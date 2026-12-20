@@ -1,0 +1,91 @@
+{
+  "28e476643c40a9d170adcaed8771ef87_1_fv0w.mid": {
+    "blocks": 4976,
+    "sha256": "8d0967c3060a07d402897f7ca10c039afdd2900e4231793c5bc8f643605640c6",
+    "netease_byte_identical": true
+  },
+  "3d38bc6849f3c579c73689a1d1745f32_0_2z7a.mid": {
+    "blocks": 24297,
+    "sha256": "d59c0874da33c15d007f0faf82526a6a00b2cb1cbc55d0b77f1bcc836f0a535b",
+    "netease_byte_identical": true
+  },
+  "mcworld": {
+    "bytes": 95287,
+    "records": 73,
+    "entities": 4976,
+    "button": [
+      -8,
+      10,
+      4
+    ],
+    "size": [
+      16,
+      20,
+      17
+    ],
+    "playsound_cmds": 4973
+  },
+  "transform": {
+    "pitch": 2.0,
+    "tick": 55,
+    "volume": 0.42
+  },
+  "samples": {
+    "bass.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 39690,
+      "seconds": 1.8,
+      "bytes": 79458
+    },
+    "bd.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 22050,
+      "seconds": 1.0,
+      "bytes": 44178
+    },
+    "bell.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 39690,
+      "seconds": 1.8,
+      "bytes": 79458
+    },
+    "flute.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 39690,
+      "seconds": 1.8,
+      "bytes": 79560
+    },
+    "guitar.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 39690,
+      "seconds": 1.8,
+      "bytes": 79458
+    },
+    "harp.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 39690,
+      "seconds": 1.8,
+      "bytes": 79458
+    },
+    "hat.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 6616,
+      "seconds": 0.3,
+      "bytes": 13310
+    },
+    "snare.wav": {
+      "rate": 22050,
+      "channels": 1,
+      "frames": 11025,
+      "seconds": 0.5,
+      "bytes": 22128
+    }
+  }
+}

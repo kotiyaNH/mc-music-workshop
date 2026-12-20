@@ -3,6 +3,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// 固定签名：CI 每版用同一把 keystore，覆盖安装不冲突。
+// 仓库只存 signing/debug.keystore.b64，工作流构建前还原；本地缺文件时这里自动解码。
+val fixedKeystoreFile = rootProject.file("signing/debug.keystore")
+if (!fixedKeystoreFile.exists()) {
+    val encoded = rootProject.file("signing/debug.keystore.b64").readText()
+    fixedKeystoreFile.parentFile.mkdirs()
+    fixedKeystoreFile.writeBytes(java.util.Base64.getMimeDecoder().decode(encoded))
+}
+
 android {
     namespace = "ci.kz.kotiya.mcmusic"
     compileSdk {
@@ -15,13 +24,24 @@ android {
         applicationId = "ci.kz.kotiya.mcmusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = fixedKeystoreFile
+            storeType = "PKCS12"
+            storePassword = "dGSTgxDximZ2CNGuTecdzb7ThiVyeWgm"
+            keyAlias = "mcmusic"
+            keyPassword = "dGSTgxDximZ2CNGuTecdzb7ThiVyeWgm"
+        }
     }
 
     buildTypes {
         debug {
-            // debug 签名，聊天内交付覆盖安装
+            // 固定签名，聊天内交付覆盖安装
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = false

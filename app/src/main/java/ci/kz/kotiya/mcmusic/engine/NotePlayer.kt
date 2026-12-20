@@ -10,8 +10,9 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * 音符盒合成试听：正弦+谐波衰减模拟 note.harp 等音色，鼓组用噪声/低频模拟。
- * 自合成，不含 Mojang 采样。后台线程流式写入 AudioTrack。
+ * 试听：优先用采样库（内置 CC0 / 用户导入音色包）变调播放，
+ * 缺失乐器回退正弦+谐波合成模拟。不含 Mojang 采样。
+ * 后台线程流式写入 AudioTrack。
  */
 class NotePlayer {
 
@@ -32,6 +33,7 @@ class NotePlayer {
     fun play(
         events: List<NoteEvent>,
         fromTick: Int,
+        samples: Map<String, PcmSample> = emptyMap(),
         onTick: (Int) -> Unit,
         onDone: () -> Unit,
     ) {
@@ -79,6 +81,8 @@ class NotePlayer {
                     val volume: Double,
                     val drumId: String?,
                     val seed: Int,
+                    val sample: PcmSample? = null,
+                    val rate: Double = 1.0,
                 )
                 val voices = ArrayList<Voice>()
                 var eventIndex = sorted.indexOfFirst { it.gameTick >= fromTick }
@@ -104,7 +108,21 @@ class NotePlayer {
                                 val midiNote = ev.sound.base + 12.0 * (kotlin.math.ln(ev.pitch) / kotlin.math.ln(2.0))
                                 440.0 * 2.0.pow((midiNote - 69.0) / 12.0)
                             }
-                            voices.add(Voice(samplePos, freq, ev.volume, drumId, ev.gameTick * 31 + ev.midi))
+                            val sampleId = drumId ?: ev.sound.id
+                            val pcm = samples[sampleId]
+                            val rate = if (pcm == null) 1.0 else if (drumId != null) {
+                                ev.pitch
+                            } else {
+                                val midiNote = ev.sound.base +
+                                    12.0 * (kotlin.math.ln(ev.pitch) / kotlin.math.ln(2.0))
+                                2.0.pow((midiNote - pcm.baseMidi) / 12.0)
+                            }
+                            voices.add(
+                                Voice(
+                                    samplePos, freq, ev.volume, drumId,
+                                    ev.gameTick * 31 + ev.midi, pcm, rate,
+                                ),
+                            )
                         }
                         eventIndex++
                     }
@@ -116,6 +134,20 @@ class NotePlayer {
                         while (iterator.hasNext()) {
                             val voice = iterator.next()
                             val age = (sampleIndex - voice.startSample).toDouble() / sampleRate
+                            val pcm = voice.sample
+                            if (pcm != null) {
+                                val srcPos = age * voice.rate * pcm.sampleRate
+                                if (srcPos >= pcm.samples.size - 1) {
+                                    iterator.remove()
+                                    continue
+                                }
+                                val idx = srcPos.toInt()
+                                val frac = (srcPos - idx).toFloat()
+                                val value = pcm.samples[idx] * (1f - frac) +
+                                    pcm.samples[idx + 1] * frac
+                                sum += value * voice.volume * 0.5
+                                continue
+                            }
                             if (age > 1.2) {
                                 iterator.remove()
                                 continue

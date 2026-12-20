@@ -12,6 +12,9 @@ import kotlin.math.sqrt
 
 enum class LayoutKind { DENSE, SPIRAL }
 
+/** 命令语法：网易版旧语法（真机实测）/ 国际版基岩当前语法。 */
+enum class CommandSyntax { NETEASE, INTERNATIONAL }
+
 data class ExportOptions(
     val title: String,
     val structureName: String,
@@ -19,6 +22,13 @@ data class ExportOptions(
     val side: Int,
     val mutedChannels: Set<Int>,
     val soundOverrides: Map<Int, Sound>,
+    /** 移调半音数（鼓轨不移调），0 = 原调。 */
+    val transpose: Int = 0,
+    /** 变速倍率，1.0 = 原速；游戏刻按 (tick-5)/speed 重算。 */
+    val speed: Double = 1.0,
+    /** 每通道音量倍率 0..1，缺省 1.0。 */
+    val channelVolumes: Map<Int, Double> = emptyMap(),
+    val syntax: CommandSyntax = CommandSyntax.NETEASE,
 )
 
 data class Estimate(
@@ -46,17 +56,46 @@ object MusicExporter {
 
     private data class Pos(val x: Int, val y: Int, val z: Int)
 
-    /** 按静音/音色覆盖过滤并重算音调后的事件（试听与导出共用）。 */
+    private interface WorldBlockLike {
+        val name: String
+        val facing: Int
+    }
+
+    private data class WorldBlock(
+        override val name: String,
+        override val facing: Int,
+        val cmd: CmdBlock?,
+    ) : WorldBlockLike
+
+    /**
+     * 按静音/音色覆盖/移调/变速/通道音量变换后的事件（试听与导出共用）。
+     * 全部默认参数（移调 0、变速 1、无音量倍率）时与 v0.1.0 逐字节一致。
+     */
     fun effectiveNotes(song: MidiSong, opt: ExportOptions): List<NoteEvent> {
+        val speedFactor = if (opt.speed > 0.0) opt.speed else 1.0
         return song.notes.filter { it.channel !in opt.mutedChannels }.map { ev ->
             val override = opt.soundOverrides[ev.channel]
-            if (override == null || override == ev.sound) ev
+            val sound = override ?: ev.sound
+            val isDrums = sound == Sound.DRUMS
+            val shiftedMidi = if (isDrums) ev.midi else (ev.midi + opt.transpose).coerceIn(0, 127)
+            val pitch = if (isDrums) MidiEngine.drumPitch(ev.midi)
+            else MidiEngine.pitchFor(sound, shiftedMidi)
+            val tick = if (speedFactor == 1.0) ev.gameTick
+            else 5 + kotlin.math.round((ev.gameTick - 5) / speedFactor).toInt()
+            val volMul = (opt.channelVolumes[ev.channel] ?: 1.0).coerceIn(0.0, 1.0)
+            val volume = if (volMul == 1.0) ev.volume
+            else round(ev.volume * volMul * 100.0) / 100.0
+            if (sound == ev.sound && shiftedMidi == ev.midi && tick == ev.gameTick &&
+                volume == ev.volume
+            ) ev
             else ev.copy(
-                sound = override,
-                pitch = if (override == Sound.DRUMS) MidiEngine.drumPitch(ev.midi)
-                else MidiEngine.pitchFor(override, ev.midi),
+                gameTick = tick,
+                midi = shiftedMidi,
+                sound = sound,
+                volume = volume,
+                pitch = pitch,
             )
-        }
+        }.sortedBy { it.gameTick } // 稳定排序，变速后仍保持时间序
     }
 
     private fun soundIdOf(ev: NoteEvent): String =
@@ -69,7 +108,7 @@ object MusicExporter {
         else r.toString()
     }
 
-    private fun commandOf(ev: NoteEvent, volume: Double): String {
+    private fun commandOf(ev: NoteEvent, volume: Double, syntax: CommandSyntax): String {
         val pitchStr = if (ev.sound == Sound.DRUMS) {
             // 鼓音调与 Python str(pitch) 一致：1 / 0.9 / 1.3
             if (ev.pitch == ev.pitch.toLong().toDouble()) ev.pitch.toLong().toString()
@@ -77,18 +116,23 @@ object MusicExporter {
         } else {
             String.format(Locale.US, "%.4f", ev.pitch)
         }
-        // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）
-        return "execute @a ~~~ playsound note.${soundIdOf(ev)} @a ~~~ ${fmtVol(volume)} $pitchStr"
+        return if (syntax == CommandSyntax.INTERNATIONAL) {
+            // 国际版基岩当前语法（1.19.50+ execute 重写后）
+            "execute as @a at @s run playsound note.${soundIdOf(ev)} @s ~ ~ ~ ${fmtVol(volume)} $pitchStr"
+        } else {
+            // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）
+            "execute @a ~~~ playsound note.${soundIdOf(ev)} @a ~~~ ${fmtVol(volume)} $pitchStr"
+        }
     }
 
     /**
      * 去重：同一刻同命令只留一条，音量按 sqrt(条数) 补偿封顶 1。
      * 返回 (gameTick, command) 列表，保持时间序。
      */
-    private fun dedupCommands(notes: List<NoteEvent>): List<Pair<Int, String>> {
+    private fun dedupCommands(notes: List<NoteEvent>, syntax: CommandSyntax): List<Pair<Int, String>> {
         val groups = LinkedHashMap<Pair<Int, String>, Triple<Int, NoteEvent, Int>>()
         for (ev in notes) {
-            val cmd = commandOf(ev, ev.volume)
+            val cmd = commandOf(ev, ev.volume, syntax)
             val key = ev.gameTick to cmd
             val existing = groups[key]
             groups[key] = if (existing == null) Triple(ev.gameTick, ev, 1)
@@ -97,16 +141,26 @@ object MusicExporter {
         return groups.values.map { (tick, ev, count) ->
             val vol = if (count > 1) min(1.0, round(ev.volume * sqrt(count.toDouble()) * 100.0) / 100.0)
             else ev.volume
-            tick to commandOf(ev, vol)
+            tick to commandOf(ev, vol, syntax)
         }
     }
 
     private fun buildBlocks(song: MidiSong, opt: ExportOptions): List<CmdBlock> {
         val notes = effectiveNotes(song, opt)
-        val commands = dedupCommands(notes)
+        val commands = dedupCommands(notes, opt.syntax)
         val blocks = ArrayList<CmdBlock>(commands.size + 3)
         blocks.add(CmdBlock("minecraft:command_block", "title @a title ♪ ${opt.title} ♪", 0, 0, 0))
-        blocks.add(CmdBlock("minecraft:chain_command_block", "gamerule commandBlockOutput false", 1, 2, 0))
+        blocks.add(
+            CmdBlock(
+                "minecraft:chain_command_block",
+                if (opt.syntax == CommandSyntax.INTERNATIONAL) {
+                    "gamerule commandblockoutput false"
+                } else {
+                    "gamerule commandBlockOutput false"
+                },
+                1, 2, 0,
+            ),
+        )
         var prev = 0
         for ((tick, cmd) in commands) {
             blocks.add(CmdBlock("minecraft:chain_command_block", cmd, 1, 2, tick - prev))
@@ -187,7 +241,7 @@ object MusicExporter {
 
     /** 廉价估算：只做去重计数与尺寸公式，不生成结构（界面 remember 同步调用）。 */
     fun estimate(song: MidiSong, opt: ExportOptions): Estimate {
-        val events = dedupCommands(effectiveNotes(song, opt)).size
+        val events = dedupCommands(effectiveNotes(song, opt), opt.syntax).size
         val blocks = events + 3
         val s = opt.side.coerceAtLeast(2)
         val size = if (opt.layout == LayoutKind.DENSE) {
@@ -426,6 +480,277 @@ object MusicExporter {
         return -1
     }
 
+
+    // ---------- 国际版 .mcworld（塔预生成在出生点旁） ----------
+    /**
+     * 国际版基岩存档：平坦地面区块 + 命令方块塔直接写进区块
+     * （subchunk + 方块实体），进游戏按按钮即播；同时附结构模板记录兜底。
+     * 命令用国际版语法（opt.syntax 应为 INTERNATIONAL，调用方保证）。
+     * 塔底 y=10（草方块 y=9 之上），出生点 (0,10,0)，塔在出生点北侧 z>=4。
+     */
+    fun buildMcWorld(
+        song: MidiSong,
+        opt: ExportOptions,
+        levelDatTemplate: ByteArray,
+        onProgress: (Float) -> Unit,
+    ): ByteArray {
+        val blocks = buildBlocks(song, opt)
+        val (positions, button, size) = layoutPositions(blocks.size, opt)
+        val originX = -size[0] / 2
+        val originY = 10
+        val originZ = 4
+        val buttonFacing = if (opt.layout == LayoutKind.DENSE) 2 else 1
+        val facingOf = mapOf(
+            Triple(0, 1, 0) to 1, Triple(0, 0, -1) to 2, Triple(0, 0, 1) to 3,
+            Triple(-1, 0, 0) to 4, Triple(1, 0, 0) to 5,
+        )
+        // 世界坐标 -> 方块（WorldBlock 定义在 object 层）
+        val worldBlocks = HashMap<Triple<Int, Int, Int>, WorldBlock>()
+        blocks.forEachIndexed { i, block ->
+            val p = positions[i]
+            val facing = if (i + 1 < blocks.size) {
+                val q = positions[i + 1]
+                facingOf[Triple(q.x - p.x, q.y - p.y, q.z - p.z)] ?: 5
+            } else 5
+            worldBlocks[Triple(originX + p.x, originY + p.y, originZ + p.z)] =
+                WorldBlock(block.blockName, facing, block)
+        }
+        worldBlocks[Triple(originX + button.x, originY + button.y, originZ + button.z)] =
+            WorldBlock("minecraft:stone_button", buttonFacing, null)
+        onProgress(0.2f)
+
+        // 区块范围：覆盖出生点与塔，并留一圈平坦地面
+        val minChunkX = Math.floorDiv(originX, 16) - 1
+        val maxChunkX = Math.floorDiv(originX + size[0] - 1, 16) + 1
+        val minChunkZ = -1
+        val maxChunkZ = Math.floorDiv(originZ + size[2] - 1, 16) + 1
+        val maxY = originY + size[1] - 1
+        val records = ArrayList<Pair<ByteArray, ByteArray>>()
+        for (chunkX in minChunkX..maxChunkX) {
+            for (chunkZ in minChunkZ..maxChunkZ) {
+                val baseX = chunkX * 16
+                val baseZ = chunkZ * 16
+                // 地面 subchunk（y 0..15）：基岩/泥土*8/草
+                val ground = HashMap<Triple<Int, Int, Int>, WorldBlock>()
+                for (lx in 0..15) for (lz in 0..15) {
+                    ground[Triple(baseX + lx, 0, baseZ + lz)] =
+                        WorldBlock("minecraft:bedrock", 0, null)
+                    for (y in 1..8) {
+                        ground[Triple(baseX + lx, y, baseZ + lz)] =
+                            WorldBlock("minecraft:dirt", 0, null)
+                    }
+                    ground[Triple(baseX + lx, 9, baseZ + lz)] =
+                        WorldBlock("minecraft:grass_block", 0, null)
+                }
+                val towerHere = worldBlocks.filterKeys { (wx, _, wz) ->
+                    wx in baseX..baseX + 15 && wz in baseZ..baseZ + 15
+                }
+                val allHere = HashMap(ground)
+                allHere.putAll(towerHere)
+                val subIndices = sortedSetOf(0)
+                for ((_, wy, _) in towerHere.keys) subIndices.add(Math.floorDiv(wy, 16))
+                for (subY in subIndices) {
+                    val value = buildSubChunk(allHere, baseX, subY * 16, baseZ)
+                    records.add(chunkKey(chunkX, chunkZ, 0x2F, subY) to value)
+                }
+                // 方块实体（命令方块）
+                val entities = towerHere.entries
+                    .filter { it.value.cmd != null }
+                    .sortedWith(compareBy({ it.key.second }, { it.key.third }, { it.key.first }))
+                if (entities.isNotEmpty()) {
+                    val out = ByteArrayOutputStream()
+                    for ((pos, wb) in entities) {
+                        out.write(commandBlockEntityNbt(pos.first, pos.second, pos.third, wb.cmd!!))
+                    }
+                    records.add(chunkKey(chunkX, chunkZ, 0x31, null) to out.toByteArray())
+                }
+                // Data2D：高度图（草方块 y=9，高度 10）+ 生物群系（1=平原）
+                val data2d = ByteArray(512 + 256)
+                for (i in 0 until 256) {
+                    data2d[i * 2] = 10
+                    data2d[512 + i] = 1
+                }
+                records.add(chunkKey(chunkX, chunkZ, 0x2D, null) to data2d)
+                // 区块版本 + 完成状态，防止游戏重新生成覆盖
+                records.add(chunkKey(chunkX, chunkZ, 0x2C, null) to byteArrayOf(40))
+                val finalized = ByteArray(4)
+                finalized[0] = 2 // FinalizedState: Done
+                records.add(chunkKey(chunkX, chunkZ, 0x36, null) to finalized)
+            }
+        }
+        onProgress(0.55f)
+        // 结构模板记录兜底（结构方块也能加载）
+        val template = buildStructure(song, opt) { }
+        val templateKey = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
+        records.add(templateKey to template)
+        val worldName = "音乐演示-${opt.title}".take(32)
+        val levelDat = patchLevelDatIntl(levelDatTemplate, worldName)
+        val table = LevelDb.buildTable(records, seqStart = 1)
+        val manifest = LevelDb.buildFreshManifest(table, lastSequence = records.size.toLong())
+        onProgress(0.85f)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            fun entry(name: String, data: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+            entry("level.dat", levelDat)
+            entry("level.dat_old", levelDat)
+            entry("levelname.txt", worldName.toByteArray(Charsets.UTF_8))
+            zip.putNextEntry(ZipEntry("db/")); zip.closeEntry()
+            entry("db/000003.ldb", table.bytes)
+            entry("db/MANIFEST-000001", manifest)
+            entry("db/CURRENT", "MANIFEST-000001\n".toByteArray(Charsets.UTF_8))
+            entry("db/000002.log", ByteArray(0))
+            entry("db/LOCK", ByteArray(0))
+        }
+        onProgress(1f)
+        return out.toByteArray()
+    }
+
+    private fun chunkKey(chunkX: Int, chunkZ: Int, tag: Int, subY: Int?): ByteArray {
+        val out = ByteArrayOutputStream()
+        for (i in 0..3) out.write((chunkX shr (8 * i)) and 0xFF)
+        for (i in 0..3) out.write((chunkZ shr (8 * i)) and 0xFF)
+        out.write(tag)
+        if (subY != null) out.write(subY and 0xFF)
+        return out.toByteArray()
+    }
+
+    /** subchunk value（version 8，单层 palette）。索引顺序 (x<<8)|(z<<4)|y。 */
+    private fun buildSubChunk(
+        blocks: Map<Triple<Int, Int, Int>, Any>,
+        baseX: Int,
+        baseY: Int,
+        baseZ: Int,
+    ): ByteArray {
+        @Suppress("UNCHECKED_CAST")
+        val typed = blocks as Map<Triple<Int, Int, Int>, WorldBlockLike>
+        return buildSubChunkTyped(typed, baseX, baseY, baseZ)
+    }
+
+
+    private fun buildSubChunkTyped(
+        blocks: Map<Triple<Int, Int, Int>, WorldBlockLike>,
+        baseX: Int,
+        baseY: Int,
+        baseZ: Int,
+    ): ByteArray {
+        val palette = ArrayList<Pair<String, Int>>()
+        val paletteIndex = HashMap<Pair<String, Int>, Int>()
+        fun paletteId(name: String, facing: Int): Int {
+            val key = name to facing
+            return paletteIndex.getOrPut(key) {
+                palette.add(key)
+                palette.size - 1
+            }
+        }
+        paletteId("minecraft:air", 0)
+        val indices = IntArray(4096)
+        for (lx in 0..15) for (lz in 0..15) for (ly in 0..15) {
+            val wb = blocks[Triple(baseX + lx, baseY + ly, baseZ + lz)]
+            indices[(lx shl 8) or (lz shl 4) or ly] =
+                if (wb == null) 0 else paletteId(wb.name, wb.facing)
+        }
+        var bits = 1
+        while ((1 shl bits) < palette.size) bits++
+        val blocksPerWord = 32 / bits
+        val wordCount = (4096 + blocksPerWord - 1) / blocksPerWord
+        val words = IntArray(wordCount)
+        for (i in indices.indices) {
+            val wordIdx = i / blocksPerWord
+            val shift = (i % blocksPerWord) * bits
+            words[wordIdx] = words[wordIdx] or (indices[i] shl shift)
+        }
+        val out = ByteArrayOutputStream()
+        out.write(8) // subchunk version
+        out.write(1) // layer count
+        out.write(bits shl 1) // palette header: bits<<1 | runtime(0)
+        for (word in words) for (i in 0..3) out.write((word shr (8 * i)) and 0xFF)
+        for (i in 0..3) out.write((palette.size shr (8 * i)) and 0xFF)
+        for ((blockName, facing) in palette) {
+            val w = NbtWriter()
+            w.compoundStart("")
+            w.tStr("name", blockName)
+            w.compoundStart("states")
+            when (blockName) {
+                "minecraft:command_block", "minecraft:chain_command_block" -> {
+                    w.tByte("conditional_bit", 0)
+                    w.tInt("facing_direction", facing)
+                }
+                "minecraft:stone_button" -> {
+                    w.tByte("button_pressed_bit", 0)
+                    w.tInt("facing_direction", facing)
+                }
+                "minecraft:bedrock" -> w.tByte("infiniburn_bit", 0)
+            }
+            w.compoundEnd()
+            w.tInt("version", 17959425)
+            w.compoundEnd()
+            out.write(w.bytes())
+        }
+        return out.toByteArray()
+    }
+
+    /** 命令方块方块实体 NBT（字段与结构模板内一致，坐标为世界坐标）。 */
+    private fun commandBlockEntityNbt(x: Int, y: Int, z: Int, block: CmdBlock): ByteArray {
+        val w = NbtWriter()
+        w.compoundStart("")
+        w.tStr("Command", block.command)
+        w.tStr("CustomName", "")
+        w.tByte("ExecuteOnFirstTick", 0)
+        w.tInt("LPCommandMode", block.lpMode)
+        w.tByte("LPCondionalMode", 0)
+        w.tByte("LPRedstoneMode", if (block.auto != 0) 0 else 1)
+        w.tLong("LastExecution", 0)
+        w.tStr("LastOutput", "")
+        w.tListStr("LastOutputParams", emptyList())
+        w.tInt("SuccessCount", 0)
+        w.tInt("TickDelay", block.delay)
+        w.tByte("TrackOutput", 1)
+        w.tInt("Version", 19)
+        w.tByte("auto", block.auto)
+        w.tByte("conditionMet", 1)
+        w.tByte("conditionalMode", 0)
+        w.tStr("id", "CommandBlock")
+        w.tByte("isMovable", 1)
+        w.tByte("powered", 0)
+        w.tInt("x", x); w.tInt("y", y); w.tInt("z", z)
+        w.compoundEnd()
+        return w.bytes()
+    }
+
+    /** 国际版 level.dat：改名、清网易字段、草方块新名、出生点/创造/命令开关。 */
+    private fun patchLevelDatIntl(template: ByteArray, worldName: String): ByteArray {
+        require(template.size > 8) { "level.dat 模板损坏" }
+        val root = NbtReader(template.copyOfRange(8, template.size)).readRootTyped()
+        val fields = LinkedHashMap(root)
+        fields.keys.removeAll { it.startsWith("netease") || it == "prid" }
+        fields["LevelName"] = NbtValue.Str(worldName)
+        fields["SpawnX"] = NbtValue.IntVal(0)
+        fields["SpawnY"] = NbtValue.IntVal(10)
+        fields["SpawnZ"] = NbtValue.IntVal(0)
+        fields["GameType"] = NbtValue.IntVal(1)
+        fields["ForceGameType"] = NbtValue.ByteVal(1)
+        fields["cheatsEnabled"] = NbtValue.ByteVal(1)
+        fields["commandsEnabled"] = NbtValue.ByteVal(1)
+        fields["commandblocksenabled"] = NbtValue.ByteVal(1)
+        val flat = fields["FlatWorldLayers"]
+        if (flat is NbtValue.Str) {
+            fields["FlatWorldLayers"] = NbtValue.Str(
+                flat.value.replace("minecraft:grass\"", "minecraft:grass_block\""),
+            )
+        }
+        val nbt = writeTypedCompound("", fields)
+        val out = ByteArrayOutputStream()
+        // 头部：存储版本 10 + NBT 长度
+        for (i in 0..3) out.write((10 shr (8 * i)) and 0xFF)
+        for (i in 0..3) out.write((nbt.size shr (8 * i)) and 0xFF)
+        out.write(nbt)
+        return out.toByteArray()
+    }
+
     // ---------- 注入解密存档副本 ----------
     fun injectIntoSaveZip(
         saveZip: ByteArray,
@@ -562,5 +887,169 @@ internal class NbtReader(private val data: ByteArray) {
             List(len) { readPayload(4) }
         }
         else -> throw IllegalArgumentException("未知 NBT 类型 $type")
+    }
+
+    /** 带类型读取根 compound 字段（level.dat 回写用）。 */
+    fun readTypedRootFields(): LinkedHashMap<String, NbtValue> {
+        val type = data[pos++].toInt()
+        require(type == 10) { "NBT 根不是 compound" }
+        readName()
+        return readTypedCompound()
+    }
+
+    private fun readTypedCompound(): LinkedHashMap<String, NbtValue> {
+        val map = LinkedHashMap<String, NbtValue>()
+        while (true) {
+            val type = data[pos++].toInt()
+            if (type == 0) break
+            val fieldName = readName()
+            map[fieldName] = readTypedPayload(type)
+        }
+        return map
+    }
+
+    private fun readTypedPayload(type: Int): NbtValue = when (type) {
+        1 -> NbtValue.ByteVal(data[pos++].toInt())
+        2 -> {
+            val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)
+            pos += 2
+            NbtValue.ShortVal(v)
+        }
+        3 -> NbtValue.IntVal(readPayload(3) as Int)
+        4 -> NbtValue.LongVal(readPayload(4) as Long)
+        5 -> {
+            var bits = 0
+            for (i in 0..3) bits = bits or ((data[pos + i].toInt() and 0xFF) shl (8 * i))
+            pos += 4
+            NbtValue.FloatVal(bits)
+        }
+        6 -> {
+            var bits = 0L
+            for (i in 0..7) bits = bits or ((data[pos + i].toLong() and 0xFF) shl (8 * i))
+            pos += 8
+            NbtValue.DoubleVal(bits)
+        }
+        7 -> {
+            val len = readPayload(3) as Int
+            val bytes = data.copyOfRange(pos, pos + len)
+            pos += len
+            NbtValue.ByteArrayVal(bytes)
+        }
+        8 -> NbtValue.Str(readName())
+        9 -> {
+            val elemType = data[pos++].toInt()
+            val len = readPayload(3) as Int
+            NbtValue.ListVal(elemType, List(len) { readTypedPayload(elemType) })
+        }
+        10 -> NbtValue.CompoundVal(readTypedCompound())
+        11 -> {
+            val len = readPayload(3) as Int
+            NbtValue.IntArrayVal(IntArray(len) { readPayload(3) as Int })
+        }
+        12 -> {
+            val len = readPayload(3) as Int
+            NbtValue.LongArrayVal(LongArray(len) { readPayload(4) as Long })
+        }
+        else -> throw IllegalArgumentException("未知 NBT 类型 $type")
+    }
+}
+
+/** 带类型 NBT 值（level.dat 解析后原样回写用，保类型与顺序）。 */
+internal sealed class NbtValue {
+    data class ByteVal(val value: Int) : NbtValue()
+    data class ShortVal(val value: Int) : NbtValue()
+    data class IntVal(val value: Int) : NbtValue()
+    data class LongVal(val value: Long) : NbtValue()
+    data class FloatVal(val bits: Int) : NbtValue()
+    data class DoubleVal(val bits: Long) : NbtValue()
+    data class ByteArrayVal(val value: ByteArray) : NbtValue()
+    data class Str(val value: String) : NbtValue()
+    data class ListVal(val elemType: Int, val items: List<NbtValue>) : NbtValue()
+    data class CompoundVal(val fields: LinkedHashMap<String, NbtValue>) : NbtValue()
+    data class IntArrayVal(val value: IntArray) : NbtValue()
+    data class LongArrayVal(val value: LongArray) : NbtValue()
+}
+
+internal fun NbtReader.readRootTyped(): LinkedHashMap<String, NbtValue> =
+    readTypedRootFields()
+
+internal fun writeTypedCompound(name: String, fields: Map<String, NbtValue>): ByteArray {
+    val out = ByteArrayOutputStream()
+    out.write(10)
+    writeTypedName(out, name)
+    writeTypedFields(out, fields)
+    out.write(0)
+    return out.toByteArray()
+}
+
+private fun writeTypedName(out: ByteArrayOutputStream, name: String) {
+    val bytes = name.toByteArray(Charsets.UTF_8)
+    out.write(bytes.size and 0xFF)
+    out.write((bytes.size shr 8) and 0xFF)
+    out.write(bytes)
+}
+
+private fun writeTypedFields(out: ByteArrayOutputStream, fields: Map<String, NbtValue>) {
+    for ((fieldName, value) in fields) {
+        out.write(nbtTypeOf(value))
+        writeTypedName(out, fieldName)
+        writeTypedPayload(out, value)
+    }
+}
+
+private fun nbtTypeOf(value: NbtValue): Int = when (value) {
+    is NbtValue.ByteVal -> 1
+    is NbtValue.ShortVal -> 2
+    is NbtValue.IntVal -> 3
+    is NbtValue.LongVal -> 4
+    is NbtValue.FloatVal -> 5
+    is NbtValue.DoubleVal -> 6
+    is NbtValue.ByteArrayVal -> 7
+    is NbtValue.Str -> 8
+    is NbtValue.ListVal -> 9
+    is NbtValue.CompoundVal -> 10
+    is NbtValue.IntArrayVal -> 11
+    is NbtValue.LongArrayVal -> 12
+}
+
+private fun writeTypedPayload(out: ByteArrayOutputStream, value: NbtValue) {
+    fun intLE(v: Int) {
+        for (i in 0..3) out.write((v shr (8 * i)) and 0xFF)
+    }
+    fun longLE(v: Long) {
+        for (i in 0..7) out.write(((v shr (8 * i)) and 0xFF).toInt())
+    }
+    when (value) {
+        is NbtValue.ByteVal -> out.write(value.value and 0xFF)
+        is NbtValue.ShortVal -> {
+            out.write(value.value and 0xFF)
+            out.write((value.value shr 8) and 0xFF)
+        }
+        is NbtValue.IntVal -> intLE(value.value)
+        is NbtValue.LongVal -> longLE(value.value)
+        is NbtValue.FloatVal -> intLE(value.bits)
+        is NbtValue.DoubleVal -> longLE(value.bits)
+        is NbtValue.ByteArrayVal -> {
+            intLE(value.value.size)
+            out.write(value.value)
+        }
+        is NbtValue.Str -> writeTypedName(out, value.value)
+        is NbtValue.ListVal -> {
+            out.write(value.elemType)
+            intLE(value.items.size)
+            for (item in value.items) writeTypedPayload(out, item)
+        }
+        is NbtValue.CompoundVal -> {
+            writeTypedFields(out, value.fields)
+            out.write(0)
+        }
+        is NbtValue.IntArrayVal -> {
+            intLE(value.value.size)
+            for (v in value.value) intLE(v)
+        }
+        is NbtValue.LongArrayVal -> {
+            intLE(value.value.size)
+            for (v in value.value) longLE(v)
+        }
     }
 }

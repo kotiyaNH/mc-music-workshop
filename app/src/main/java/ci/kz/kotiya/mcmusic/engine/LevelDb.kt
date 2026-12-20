@@ -320,13 +320,13 @@ internal object LevelDb {
     }
 
     /** 全新平坦世界 MANIFEST：comparator + log/next/seq + 一张表（与 Python 版一致）。 */
-    fun buildFreshManifest(table: TableResult): ByteArray {
+    fun buildFreshManifest(table: TableResult, lastSequence: Long = 1): ByteArray {
         val out = ByteArrayOutputStream()
         val comparator = "leveldb.BytewiseComparator".toByteArray(Charsets.UTF_8)
         writeVarint(out, 1); writeVarint(out, comparator.size.toLong()); out.write(comparator)
         writeVarint(out, 2); writeVarint(out, 2) // log_number
         writeVarint(out, 3); writeVarint(out, 4) // next_file
-        writeVarint(out, 4); writeVarint(out, 1) // last_sequence
+        writeVarint(out, 4); writeVarint(out, lastSequence) // last_sequence
         writeVarint(out, 7); writeVarint(out, 0)
         writeVarint(out, 3) // file number 000003.ldb
         writeVarint(out, table.bytes.size.toLong())
