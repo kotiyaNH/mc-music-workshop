@@ -1,6 +1,7 @@
 package ci.kz.kotiya.mcmusic.engine
 
 import java.io.ByteArrayOutputStream
+import java.util.zip.CRC32C
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
@@ -23,17 +24,21 @@ internal object LevelDb {
     )
 
     // ---------- crc32c / varint ----------
-    private val crcTable = IntArray(256) { i ->
-        var crc = i
-        repeat(8) { crc = if (crc and 1 != 0) (crc ushr 1) xor 0x82F63B78.toInt() else crc ushr 1 }
-        crc
+    // 用 java.util.zip.CRC32C（硬件加速）；旧版软件逐字节查表对大表是秒级开销。
+    /** log 记录 CRC：type 字节在前、payload 在后（LevelDB log 格式）。 */
+    fun crc32c(data: ByteArray, typeByte: Int = -1): Int {
+        val crc = CRC32C()
+        if (typeByte >= 0) crc.update(typeByte)
+        crc.update(data)
+        return crc.value.toInt()
     }
 
-    fun crc32c(data: ByteArray, typeByte: Int = -1): Int {
-        var crc = -1
-        if (typeByte >= 0) crc = crcTable[(crc xor typeByte) and 0xFF] xor (crc ushr 8)
-        for (b in data) crc = crcTable[(crc xor b.toInt()) and 0xFF] xor (crc ushr 8)
-        return crc xor -1
+    /** SSTable 块尾 CRC：块内容在前、type 字节在后（与 log 相反，旧版写反了）。 */
+    fun crc32cBlock(data: ByteArray, typeByte: Int): Int {
+        val crc = CRC32C()
+        crc.update(data)
+        crc.update(typeByte)
+        return crc.value.toInt()
     }
 
     fun maskCrc(crc: Int): Int = ((crc ushr 15) or (crc shl 17)) + 0xa282ead8.toInt()
@@ -107,11 +112,10 @@ internal object LevelDb {
         }
 
         fun finish(): ByteArray {
-            val out = ByteArrayOutputStream()
-            out.write(buf.toByteArray())
-            for (r in restarts) writeIntLE(out, r)
-            writeIntLE(out, restarts.size)
-            return out.toByteArray()
+            // 直接在 buf 后追加 restarts，少一次整块拷贝
+            for (r in restarts) writeIntLE(buf, r)
+            writeIntLE(buf, restarts.size)
+            return buf.toByteArray()
         }
 
         fun sizeEstimate(): Int = buf.size() + 4 * (restarts.size + 1)
@@ -129,11 +133,15 @@ internal object LevelDb {
      * 构建一张只含给定记录的 SSTable。records 为 (userKey, value)，
      * 内部键 = userKey + 小端 ((seq+i)<<8 | 1)。
      */
-    fun buildTable(records: List<Pair<ByteArray, ByteArray>>, seqStart: Long): TableResult {
+    fun buildTable(
+        records: List<Pair<ByteArray, ByteArray>>,
+        seqStart: Long,
+        onProgress: ((Float) -> Unit)? = null,
+    ): TableResult {
         require(records.isNotEmpty())
         val sorted = records.sortedWith { a, b -> compareBytes(a.first, b.first) }
         val out = ByteArrayOutputStream()
-        val dataBlock = BlockBuilder()
+        var dataBlock = BlockBuilder()
         val indexBlock = BlockBuilder()
         var pendingHandle: Pair<Int, Int>? = null
         var lastKey = ByteArray(0)
@@ -141,7 +149,8 @@ internal object LevelDb {
         var largest = ByteArray(0)
 
         fun writeBlock(raw: ByteArray): Pair<Int, Int> {
-            val deflater = Deflater(9, true)
+            // 1 级压缩：大表 9 级是分钟级开销，体积差对存档可忽略
+            val deflater = Deflater(1, true)
             deflater.setInput(raw)
             deflater.finish()
             val compBuf = ByteArray(raw.size + 64)
@@ -153,7 +162,7 @@ internal object LevelDb {
             val handle = out.size() to data.size
             out.write(data)
             out.write(type)
-            writeIntLE(out, maskCrc(crc32c(data, type)))
+            writeIntLE(out, maskCrc(crc32cBlock(data, type)))
             return handle
         }
 
@@ -169,8 +178,13 @@ internal object LevelDb {
             largest = ikey
             lastKey = ikey
             dataBlock.add(ikey, value)
+            if (onProgress != null && i % 16 == 15) {
+                onProgress(0.85f * (i + 1) / sorted.size)
+            }
             if (dataBlock.sizeEstimate() >= 262144) {
                 pendingHandle = writeBlock(dataBlock.finish())
+                // finish 后必须换新 builder，否则后续记录会追加到已封口的块尾
+                dataBlock = BlockBuilder()
             }
         }
         if (dataBlock.entries > 0) pendingHandle = writeBlock(dataBlock.finish())
@@ -190,9 +204,11 @@ internal object LevelDb {
         writeLongLE(footer, 0xdb4775248b80fb57uL.toLong())
         out.write(footer.toByteArray())
         val bytes = out.toByteArray()
+        onProgress?.invoke(0.9f)
         // 自校验：回读全部记录
         val back = readTable(bytes)
         require(back.size == sorted.size) { "SSTable 回读条数不一致" }
+        onProgress?.invoke(1f)
         return TableResult(bytes, smallest, largest)
     }
 
@@ -249,7 +265,7 @@ internal object LevelDb {
         val raw = table.copyOfRange(offset, offset + size)
         val type = table[offset + size].toInt() and 0xFF
         val stored = readIntLE(table, offset + size + 1)
-        require(stored == maskCrc(crc32c(raw, type))) { "SSTable 块 CRC 不一致" }
+        require(stored == maskCrc(crc32cBlock(raw, type))) { "SSTable 块 CRC 不一致" }
         return when (type) {
             0 -> raw
             4, 1 -> {

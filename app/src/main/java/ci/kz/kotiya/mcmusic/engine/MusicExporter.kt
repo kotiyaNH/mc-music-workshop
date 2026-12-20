@@ -12,6 +12,9 @@ import kotlin.math.sqrt
 
 enum class LayoutKind { DENSE, SPIRAL }
 
+/** 导出进度回调：fraction 0..1，stage 为阶段文字（界面直接显示）。 */
+typealias ExportProgress = (Float, String) -> Unit
+
 /** 命令语法：网易版旧语法（真机实测）/ 国际版基岩当前语法。 */
 enum class CommandSyntax { NETEASE, INTERNATIONAL }
 
@@ -46,6 +49,9 @@ data class Estimate(
  */
 object MusicExporter {
 
+    /** mcworld 兜底结构模板的方块数上限，超过则跳过（塔已预生成）。 */
+    private const val TEMPLATE_FALLBACK_MAX_BLOCKS = 8000
+
     private data class CmdBlock(
         val blockName: String,
         val command: String,
@@ -56,16 +62,11 @@ object MusicExporter {
 
     private data class Pos(val x: Int, val y: Int, val z: Int)
 
-    private interface WorldBlockLike {
-        val name: String
-        val facing: Int
-    }
-
     private data class WorldBlock(
-        override val name: String,
-        override val facing: Int,
+        val name: String,
+        val facing: Int,
         val cmd: CmdBlock?,
-    ) : WorldBlockLike
+    )
 
     /**
      * 按静音/音色覆盖/移调/变速/通道音量变换后的事件（试听与导出共用）。
@@ -108,13 +109,15 @@ object MusicExporter {
         else r.toString()
     }
 
+    private val pitchFormatCache = java.util.concurrent.ConcurrentHashMap<Double, String>()
+
     private fun commandOf(ev: NoteEvent, volume: Double, syntax: CommandSyntax): String {
         val pitchStr = if (ev.sound == Sound.DRUMS) {
             // 鼓音调与 Python str(pitch) 一致：1 / 0.9 / 1.3
             if (ev.pitch == ev.pitch.toLong().toDouble()) ev.pitch.toLong().toString()
             else ev.pitch.toString()
         } else {
-            String.format(Locale.US, "%.4f", ev.pitch)
+            pitchFormatCache.getOrPut(ev.pitch) { String.format(Locale.US, "%.4f", ev.pitch) }
         }
         return if (syntax == CommandSyntax.INTERNATIONAL) {
             // 国际版基岩当前语法（1.19.50+ execute 重写后）
@@ -261,42 +264,111 @@ object MusicExporter {
         return Estimate(blocks, size[0], size[1], size[2], events)
     }
 
-    // ---------- 小端 NBT 写入 ----------
-    private class NbtWriter {
-        val out = ByteArrayOutputStream()
-        fun raw(b: ByteArray) = out.write(b)
-        fun byte(v: Int) = out.write(v and 0xFF)
-        fun shortLE(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF) }
-        fun intLE(v: Int) { for (i in 0..3) out.write((v shr (8 * i)) and 0xFF) }
-        fun longLE(v: Long) { for (i in 0..7) out.write(((v shr (8 * i)) and 0xFF).toInt()) }
+    // ---------- 小端 NBT 写入（自有扩容缓冲，避免逐字节同步写） ----------
+    private class NbtWriter(initialCapacity: Int = 8192) {
+        private var buf = ByteArray(initialCapacity)
+        private var len = 0
+
+        private fun ensure(extra: Int) {
+            if (len + extra > buf.size) {
+                var cap = buf.size * 2
+                while (cap < len + extra) cap *= 2
+                buf = buf.copyOf(cap)
+            }
+        }
+
+        fun raw(b: ByteArray) {
+            ensure(b.size)
+            b.copyInto(buf, len)
+            len += b.size
+        }
+
+        fun byte(v: Int) {
+            ensure(1)
+            buf[len++] = v.toByte()
+        }
+
+        fun shortLE(v: Int) {
+            ensure(2)
+            buf[len++] = v.toByte()
+            buf[len++] = (v shr 8).toByte()
+        }
+
+        fun intLE(v: Int) {
+            ensure(4)
+            buf[len++] = v.toByte()
+            buf[len++] = (v shr 8).toByte()
+            buf[len++] = (v shr 16).toByte()
+            buf[len++] = (v shr 24).toByte()
+        }
+
+        fun longLE(v: Long) {
+            ensure(8)
+            for (i in 0..7) buf[len++] = (v shr (8 * i)).toByte()
+        }
+
         fun name(s: String) {
             val b = s.toByteArray(Charsets.UTF_8)
-            shortLE(b.size); out.write(b)
+            shortLE(b.size)
+            raw(b)
         }
-        fun tByte(n: String, v: Int) { byte(1); name(n); byte(v) }
-        fun tInt(n: String, v: Int) { byte(3); name(n); intLE(v) }
-        fun tLong(n: String, v: Long) { byte(4); name(n); longLE(v) }
-        fun tStr(n: String, v: String) { byte(8); name(n); name(v) }
+
+        /** 字段名（长度+UTF-8）缓存：命令方块实体字段名每块重复，缓存后只拷贝。 */
+        private fun fieldName(n: String) {
+            raw(nameCache.getOrPut(n) {
+                val b = n.toByteArray(Charsets.UTF_8)
+                val out = ByteArray(2 + b.size)
+                out[0] = b.size.toByte()
+                out[1] = (b.size shr 8).toByte()
+                b.copyInto(out, 2)
+                out
+            })
+        }
+
+        fun tByte(n: String, v: Int) { byte(1); fieldName(n); byte(v) }
+        fun tInt(n: String, v: Int) { byte(3); fieldName(n); intLE(v) }
+        fun tLong(n: String, v: Long) { byte(4); fieldName(n); longLE(v) }
+        fun tStr(n: String, v: String) { byte(8); fieldName(n); name(v) }
         fun tListStr(n: String, vals: List<String>) {
-            byte(9); name(n); byte(8); intLE(vals.size)
+            byte(9); fieldName(n); byte(8); intLE(vals.size)
             for (v in vals) name(v)
         }
         fun tListInt(n: String, vals: IntArray) {
-            byte(9); name(n); byte(3); intLE(vals.size)
+            byte(9); fieldName(n); byte(3); intLE(vals.size)
             for (v in vals) intLE(v)
         }
-        fun compoundStart(n: String) { byte(10); name(n) }
+        fun compoundStart(n: String) { byte(10); if (n.isEmpty()) shortLE(0) else fieldName(n) }
         fun compoundEnd() { byte(0) }
-        fun bytes(): ByteArray = out.toByteArray()
+        fun bytes(): ByteArray = buf.copyOf(len)
+
+        companion object {
+            private val nameCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+        }
     }
 
     fun buildStructure(
         song: MidiSong,
         opt: ExportOptions,
-        onProgress: (Float) -> Unit,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit = {},
     ): ByteArray {
+        onProgress(0.02f, "生成命令链…")
         val blocks = buildBlocks(song, opt)
-        onProgress(0.15f)
+        checkCancelled()
+        return buildStructureFromBlocks(blocks, opt, onProgress, checkCancelled, 0.05f, 1f)
+    }
+
+    /** 已有命令块时直接生成结构，避免重复 buildBlocks（mcworld 兜底模板复用）。 */
+    private fun buildStructureFromBlocks(
+        blocks: List<CmdBlock>,
+        opt: ExportOptions,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit,
+        from: Float,
+        to: Float,
+    ): ByteArray {
+        fun prog(f: Float, stage: String) = onProgress(from + (to - from) * f, stage)
+        prog(0.05f, "布局命令方块塔…")
         val (positions, button, size) = layoutPositions(blocks.size, opt)
         val (sx, sy, sz) = Triple(size[0], size[1], size[2])
         val buttonFacing = if (opt.layout == LayoutKind.DENSE) 2 else 1
@@ -324,7 +396,7 @@ object MusicExporter {
 
         fun idxOf(p: Pos): Int = p.x * sy * sz + p.y * sz + p.z
         val indices = IntArray(sx * sy * sz) { -1 }
-        val bpd = NbtWriter()
+        val bpd = NbtWriter(blocks.size * 320)
         blocks.forEachIndexed { i, block ->
             val p = positions[i]
             indices[idxOf(p)] = paletteId(block.blockName, facings[i])
@@ -353,10 +425,13 @@ object MusicExporter {
             bpd.tInt("x", p.x); bpd.tInt("y", p.y); bpd.tInt("z", p.z)
             bpd.compoundEnd()
             bpd.compoundEnd()
-            if (i % 4000 == 3999) onProgress(0.15f + 0.55f * (i + 1) / blocks.size)
+            if (i % 2000 == 1999) {
+                checkCancelled()
+                prog(0.1f + 0.6f * (i + 1) / blocks.size, "写入方块实体 ${i + 1}/${blocks.size}…")
+            }
         }
         indices[idxOf(button)] = paletteId("minecraft:stone_button", buttonFacing)
-        onProgress(0.75f)
+        prog(0.72f, "组装结构 NBT…")
 
         val w = NbtWriter()
         w.compoundStart("")
@@ -396,22 +471,20 @@ object MusicExporter {
         w.compoundEnd() // structure
         w.tListInt("structure_world_origin", intArrayOf(0, 0, 0))
         w.compoundEnd() // root
-        onProgress(0.9f)
+        prog(0.9f, "回读校验结构…")
         val bytes = w.bytes()
         verifyStructure(bytes, blocks.size, size)
-        onProgress(1f)
+        prog(1f, "结构生成完成")
         return bytes
     }
 
-    /** 回读校验：解析 NBT，核对 size、方块实体数与命令数。 */
+    /** 回读校验（流式跳读，不建 Map）：核对 size 与方块实体数，大曲也不慢。 */
     private fun verifyStructure(bytes: ByteArray, expectedBlocks: Int, expectedSize: IntArray) {
-        val root = NbtReader(bytes).readRoot()
-        val sizeList = root["size"] as List<*>
-        require(sizeList.map { (it as Number).toInt() } == expectedSize.toList()) { "结构 size 回读不一致" }
-        val structure = root["structure"] as Map<*, *>
-        val palette = (structure["palette"] as Map<*, *>)["default"] as Map<*, *>
-        val bpd = palette["block_position_data"] as Map<*, *>
-        require(bpd.size == expectedBlocks) { "方块实体数回读不一致: ${bpd.size} != $expectedBlocks" }
+        val (sizeList, entityCount) = NbtReader(bytes).scanStructure()
+        require(sizeList == expectedSize.toList()) { "结构 size 回读不一致" }
+        require(entityCount == expectedBlocks) {
+            "方块实体数回读不一致: $entityCount != $expectedBlocks"
+        }
     }
 
     // ---------- 平坦地图 zip ----------
@@ -419,17 +492,24 @@ object MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: ByteArray,
-        onProgress: (Float) -> Unit,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit = {},
     ): ByteArray {
-        val template = buildStructure(song, opt) { p -> onProgress(p * 0.7f) }
+        val template = buildStructure(song, opt, { p, stage ->
+            onProgress(p * 0.65f, stage)
+        }, checkCancelled)
         val worldName = "音乐演示-${opt.title}".take(32)
         val levelDat = patchLevelDat(levelDatTemplate, worldName)
         val key = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
-        val table = LevelDb.buildTable(listOf(key to template), seqStart = 1)
+        onProgress(0.68f, "打包数据库…")
+        val table = LevelDb.buildTable(listOf(key to template), seqStart = 1) { f ->
+            onProgress(0.68f + 0.17f * f, "打包数据库…")
+        }
+        checkCancelled()
         val manifest = LevelDb.buildFreshManifest(table)
-        onProgress(0.85f)
+        onProgress(0.87f, "压缩存档 zip…")
         val out = ByteArrayOutputStream()
-        ZipOutputStream(out).use { zip ->
+        ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
             fun entry(name: String, data: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(data)
@@ -446,7 +526,7 @@ object MusicExporter {
             entry("db/LOCK", ByteArray(0))
             entry("db/presets.json", "{}".toByteArray(Charsets.UTF_8))
         }
-        onProgress(1f)
+        onProgress(1f, "导出完成")
         return out.toByteArray()
     }
 
@@ -492,9 +572,13 @@ object MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: ByteArray,
-        onProgress: (Float) -> Unit,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit = {},
     ): ByteArray {
+        onProgress(0.02f, "生成命令链…")
         val blocks = buildBlocks(song, opt)
+        checkCancelled()
+        onProgress(0.08f, "布局命令方块塔…")
         val (positions, button, size) = layoutPositions(blocks.size, opt)
         val originX = -size[0] / 2
         val originY = 10
@@ -504,65 +588,83 @@ object MusicExporter {
             Triple(0, 1, 0) to 1, Triple(0, 0, -1) to 2, Triple(0, 0, 1) to 3,
             Triple(-1, 0, 0) to 4, Triple(1, 0, 0) to 5,
         )
-        // 世界坐标 -> 方块（WorldBlock 定义在 object 层）
-        val worldBlocks = HashMap<Triple<Int, Int, Int>, WorldBlock>()
+        // 一次按区块分组：键 (chunkX, chunkZ)，值 本地索引 -> 方块。
+        // 本地索引打包 (subY<<12)|(lx<<8)|(lz<<4)|ly，避免每区块全扫塔方块。
+        val byChunk = HashMap<Long, HashMap<Int, WorldBlock>>()
+        val entitiesByChunk = HashMap<Long, ArrayList<Triple<Int, Int, Int>>>()
+        fun chunkId(cx: Int, cz: Int): Long =
+            (cx.toLong() shl 32) or (cz.toLong() and 0xFFFFFFFFL)
+        fun putWorld(wx: Int, wy: Int, wz: Int, wb: WorldBlock) {
+            val cx = Math.floorDiv(wx, 16)
+            val cz = Math.floorDiv(wz, 16)
+            val lx = wx - cx * 16
+            val lz = wz - cz * 16
+            val subY = Math.floorDiv(wy, 16)
+            val ly = wy - subY * 16
+            val localIdx = (subY shl 12) or (lx shl 8) or (lz shl 4) or ly
+            byChunk.getOrPut(chunkId(cx, cz)) { HashMap() }[localIdx] = wb
+            if (wb.cmd != null) {
+                entitiesByChunk.getOrPut(chunkId(cx, cz)) { ArrayList() }
+                    .add(Triple(wx, wy, wz))
+            }
+        }
         blocks.forEachIndexed { i, block ->
             val p = positions[i]
             val facing = if (i + 1 < blocks.size) {
                 val q = positions[i + 1]
                 facingOf[Triple(q.x - p.x, q.y - p.y, q.z - p.z)] ?: 5
             } else 5
-            worldBlocks[Triple(originX + p.x, originY + p.y, originZ + p.z)] =
-                WorldBlock(block.blockName, facing, block)
+            putWorld(
+                originX + p.x, originY + p.y, originZ + p.z,
+                WorldBlock(block.blockName, facing, block),
+            )
+            if (i % 4000 == 3999) {
+                checkCancelled()
+                onProgress(0.08f + 0.12f * (i + 1) / blocks.size, "按区块分组 ${i + 1}/${blocks.size}…")
+            }
         }
-        worldBlocks[Triple(originX + button.x, originY + button.y, originZ + button.z)] =
-            WorldBlock("minecraft:stone_button", buttonFacing, null)
-        onProgress(0.2f)
+        putWorld(
+            originX + button.x, originY + button.y, originZ + button.z,
+            WorldBlock("minecraft:stone_button", buttonFacing, null),
+        )
+        onProgress(0.22f, "生成区块…")
 
         // 区块范围：覆盖出生点与塔，并留一圈平坦地面
         val minChunkX = Math.floorDiv(originX, 16) - 1
         val maxChunkX = Math.floorDiv(originX + size[0] - 1, 16) + 1
         val minChunkZ = -1
         val maxChunkZ = Math.floorDiv(originZ + size[2] - 1, 16) + 1
-        val maxY = originY + size[1] - 1
+        val chunkTotal = (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1)
+        var chunkDone = 0
         val records = ArrayList<Pair<ByteArray, ByteArray>>()
         for (chunkX in minChunkX..maxChunkX) {
             for (chunkZ in minChunkZ..maxChunkZ) {
-                val baseX = chunkX * 16
-                val baseZ = chunkZ * 16
-                // 地面 subchunk（y 0..15）：基岩/泥土*8/草
-                val ground = HashMap<Triple<Int, Int, Int>, WorldBlock>()
-                for (lx in 0..15) for (lz in 0..15) {
-                    ground[Triple(baseX + lx, 0, baseZ + lz)] =
-                        WorldBlock("minecraft:bedrock", 0, null)
-                    for (y in 1..8) {
-                        ground[Triple(baseX + lx, y, baseZ + lz)] =
-                            WorldBlock("minecraft:dirt", 0, null)
-                    }
-                    ground[Triple(baseX + lx, 9, baseZ + lz)] =
-                        WorldBlock("minecraft:grass_block", 0, null)
-                }
-                val towerHere = worldBlocks.filterKeys { (wx, _, wz) ->
-                    wx in baseX..baseX + 15 && wz in baseZ..baseZ + 15
-                }
-                val allHere = HashMap(ground)
-                allHere.putAll(towerHere)
+                checkCancelled()
+                val id = chunkId(chunkX, chunkZ)
+                val towerHere = byChunk[id] ?: emptyMap()
                 val subIndices = sortedSetOf(0)
-                for ((_, wy, _) in towerHere.keys) subIndices.add(Math.floorDiv(wy, 16))
+                for (localIdx in towerHere.keys) subIndices.add(localIdx shr 12)
                 for (subY in subIndices) {
-                    val value = buildSubChunk(allHere, baseX, subY * 16, baseZ)
+                    val value = buildSubChunk(towerHere, subY)
                     records.add(chunkKey(chunkX, chunkZ, 0x2F, subY) to value)
                 }
-                // 方块实体（命令方块）
-                val entities = towerHere.entries
-                    .filter { it.value.cmd != null }
-                    .sortedWith(compareBy({ it.key.second }, { it.key.third }, { it.key.first }))
-                if (entities.isNotEmpty()) {
-                    val out = ByteArrayOutputStream()
-                    for ((pos, wb) in entities) {
-                        out.write(commandBlockEntityNbt(pos.first, pos.second, pos.third, wb.cmd!!))
+                // 方块实体（命令方块），按 y/z/x 排序与旧版一致
+                val entityPositions = entitiesByChunk[id]
+                if (!entityPositions.isNullOrEmpty()) {
+                    entityPositions.sortWith(
+                        compareBy({ it.second }, { it.third }, { it.first }),
+                    )
+                    val out = NbtWriter(entityPositions.size * 320)
+                    for ((wx, wy, wz) in entityPositions) {
+                        val cx = Math.floorDiv(wx, 16)
+                        val cz = Math.floorDiv(wz, 16)
+                        val subY = Math.floorDiv(wy, 16)
+                        val localIdx = (subY shl 12) or ((wx - cx * 16) shl 8) or
+                            ((wz - cz * 16) shl 4) or (wy - subY * 16)
+                        val wb = towerHere.getValue(localIdx)
+                        out.raw(commandBlockEntityNbt(wx, wy, wz, wb.cmd!!))
                     }
-                    records.add(chunkKey(chunkX, chunkZ, 0x31, null) to out.toByteArray())
+                    records.add(chunkKey(chunkX, chunkZ, 0x31, null) to out.bytes())
                 }
                 // Data2D：高度图（草方块 y=9，高度 10）+ 生物群系（1=平原）
                 val data2d = ByteArray(512 + 256)
@@ -576,20 +678,37 @@ object MusicExporter {
                 val finalized = ByteArray(4)
                 finalized[0] = 2 // FinalizedState: Done
                 records.add(chunkKey(chunkX, chunkZ, 0x36, null) to finalized)
+                chunkDone++
+                onProgress(
+                    0.22f + 0.33f * chunkDone / chunkTotal,
+                    "生成区块 $chunkDone/$chunkTotal…",
+                )
             }
         }
-        onProgress(0.55f)
-        // 结构模板记录兜底（结构方块也能加载）
-        val template = buildStructure(song, opt) { }
-        val templateKey = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
-        records.add(templateKey to template)
+        // 结构模板兜底：小曲附带（结构方块也能加载）；大曲跳过——塔已预生成在
+        // 区块里，模板只是冗余，且是旧版卡在 55% 的主因之一。
+        if (blocks.size <= TEMPLATE_FALLBACK_MAX_BLOCKS) {
+            val template = buildStructureFromBlocks(
+                blocks, opt, onProgress, checkCancelled, 0.55f, 0.72f,
+            )
+            val templateKey = "structuretemplate_${opt.structureName}"
+                .toByteArray(Charsets.UTF_8)
+            records.add(templateKey to template)
+        } else {
+            onProgress(0.6f, "大曲跳过兜底模板（塔已预生成）…")
+        }
+        checkCancelled()
         val worldName = "音乐演示-${opt.title}".take(32)
         val levelDat = patchLevelDatIntl(levelDatTemplate, worldName)
-        val table = LevelDb.buildTable(records, seqStart = 1)
+        onProgress(0.74f, "打包数据库…")
+        val table = LevelDb.buildTable(records, seqStart = 1) { f ->
+            onProgress(0.74f + 0.14f * f, "打包数据库…")
+        }
+        checkCancelled()
         val manifest = LevelDb.buildFreshManifest(table, lastSequence = records.size.toLong())
-        onProgress(0.85f)
+        onProgress(0.9f, "压缩存档 zip…")
         val out = ByteArrayOutputStream()
-        ZipOutputStream(out).use { zip ->
+        ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
             fun entry(name: String, data: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(data)
@@ -605,7 +724,7 @@ object MusicExporter {
             entry("db/000002.log", ByteArray(0))
             entry("db/LOCK", ByteArray(0))
         }
-        onProgress(1f)
+        onProgress(1f, "导出完成")
         return out.toByteArray()
     }
 
@@ -618,25 +737,12 @@ object MusicExporter {
         return out.toByteArray()
     }
 
-    /** subchunk value（version 8，单层 palette）。索引顺序 (x<<8)|(z<<4)|y。 */
-    private fun buildSubChunk(
-        blocks: Map<Triple<Int, Int, Int>, Any>,
-        baseX: Int,
-        baseY: Int,
-        baseZ: Int,
-    ): ByteArray {
-        @Suppress("UNCHECKED_CAST")
-        val typed = blocks as Map<Triple<Int, Int, Int>, WorldBlockLike>
-        return buildSubChunkTyped(typed, baseX, baseY, baseZ)
-    }
-
-
-    private fun buildSubChunkTyped(
-        blocks: Map<Triple<Int, Int, Int>, WorldBlockLike>,
-        baseX: Int,
-        baseY: Int,
-        baseZ: Int,
-    ): ByteArray {
+    /**
+     * subchunk value（version 8，单层 palette）。索引顺序 (x<<8)|(z<<4)|y。
+     * towerHere 为本区块塔方块（本地索引打包 subY/lx/lz/ly）；地面层
+     * （基岩 y=0、泥土 1..8、草 9）按世界 y 直接算，不建 HashMap。
+     */
+    private fun buildSubChunk(towerHere: Map<Int, WorldBlock>, subY: Int): ByteArray {
         val palette = ArrayList<Pair<String, Int>>()
         val paletteIndex = HashMap<Pair<String, Int>, Int>()
         fun paletteId(name: String, facing: Int): Int {
@@ -648,10 +754,16 @@ object MusicExporter {
         }
         paletteId("minecraft:air", 0)
         val indices = IntArray(4096)
+        val baseY = subY * 16
         for (lx in 0..15) for (lz in 0..15) for (ly in 0..15) {
-            val wb = blocks[Triple(baseX + lx, baseY + ly, baseZ + lz)]
-            indices[(lx shl 8) or (lz shl 4) or ly] =
-                if (wb == null) 0 else paletteId(wb.name, wb.facing)
+            val wb = towerHere[(subY shl 12) or (lx shl 8) or (lz shl 4) or ly]
+            indices[(lx shl 8) or (lz shl 4) or ly] = when {
+                wb != null -> paletteId(wb.name, wb.facing)
+                baseY + ly == 0 -> paletteId("minecraft:bedrock", 0)
+                baseY + ly in 1..8 -> paletteId("minecraft:dirt", 0)
+                baseY + ly == 9 -> paletteId("minecraft:grass_block", 0)
+                else -> 0
+            }
         }
         var bits = 1
         while ((1 shl bits) < palette.size) bits++
@@ -663,34 +775,32 @@ object MusicExporter {
             val shift = (i % blocksPerWord) * bits
             words[wordIdx] = words[wordIdx] or (indices[i] shl shift)
         }
-        val out = ByteArrayOutputStream()
-        out.write(8) // subchunk version
-        out.write(1) // layer count
-        out.write(bits shl 1) // palette header: bits<<1 | runtime(0)
-        for (word in words) for (i in 0..3) out.write((word shr (8 * i)) and 0xFF)
-        for (i in 0..3) out.write((palette.size shr (8 * i)) and 0xFF)
+        val out = NbtWriter(4096)
+        out.byte(8) // subchunk version
+        out.byte(1) // layer count
+        out.byte(bits shl 1) // palette header: bits<<1 | runtime(0)
+        for (word in words) out.intLE(word)
+        out.intLE(palette.size)
         for ((blockName, facing) in palette) {
-            val w = NbtWriter()
-            w.compoundStart("")
-            w.tStr("name", blockName)
-            w.compoundStart("states")
+            out.compoundStart("")
+            out.tStr("name", blockName)
+            out.compoundStart("states")
             when (blockName) {
                 "minecraft:command_block", "minecraft:chain_command_block" -> {
-                    w.tByte("conditional_bit", 0)
-                    w.tInt("facing_direction", facing)
+                    out.tByte("conditional_bit", 0)
+                    out.tInt("facing_direction", facing)
                 }
                 "minecraft:stone_button" -> {
-                    w.tByte("button_pressed_bit", 0)
-                    w.tInt("facing_direction", facing)
+                    out.tByte("button_pressed_bit", 0)
+                    out.tInt("facing_direction", facing)
                 }
-                "minecraft:bedrock" -> w.tByte("infiniburn_bit", 0)
+                "minecraft:bedrock" -> out.tByte("infiniburn_bit", 0)
             }
-            w.compoundEnd()
-            w.tInt("version", 17959425)
-            w.compoundEnd()
-            out.write(w.bytes())
+            out.compoundEnd()
+            out.tInt("version", 17959425)
+            out.compoundEnd()
         }
-        return out.toByteArray()
+        return out.bytes()
     }
 
     /** 命令方块方块实体 NBT（字段与结构模板内一致，坐标为世界坐标）。 */
@@ -756,9 +866,12 @@ object MusicExporter {
         saveZip: ByteArray,
         song: MidiSong,
         opt: ExportOptions,
-        onProgress: (Float) -> Unit,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit = {},
     ): ByteArray {
-        val template = buildStructure(song, opt) { p -> onProgress(p * 0.5f) }
+        val template = buildStructure(song, opt, { p, stage ->
+            onProgress(p * 0.45f, stage)
+        }, checkCancelled)
         // 解开存档 zip（保留全部条目原样，只动 db/）
         val entries = LinkedHashMap<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(saveZip)).use { zip ->
@@ -791,10 +904,14 @@ object MusicExporter {
                 ?: continue
             maxSeq = maxOf(maxSeq, LevelDb.maxSequenceInTable(tableBytes))
         }
-        onProgress(0.7f)
+        onProgress(0.62f, "扫描原存档数据库…")
+        checkCancelled()
         val key = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
         val seq = maxSeq + 1
-        val table = LevelDb.buildTable(listOf(key to template), seqStart = seq)
+        onProgress(0.66f, "打包数据库…")
+        val table = LevelDb.buildTable(listOf(key to template), seqStart = seq) { f ->
+            onProgress(0.66f + 0.16f * f, "打包数据库…")
+        }
         val edit = LevelDb.buildVersionEdit(
             nextFile = newFileNum + 1,
             lastSequence = seq,
@@ -805,16 +922,17 @@ object MusicExporter {
         )
         entries[dbPrefix + String.format(Locale.US, "%06d.ldb", newFileNum)] = table.bytes
         entries[dbPrefix + manifestName] = LevelDb.appendLogRecord(manifestBytes, edit)
-        onProgress(0.85f)
+        checkCancelled()
+        onProgress(0.85f, "压缩存档 zip…")
         val out = ByteArrayOutputStream()
-        ZipOutputStream(out).use { zip ->
+        ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
             for ((name, data) in entries) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(data)
                 zip.closeEntry()
             }
         }
-        onProgress(1f)
+        onProgress(1f, "导出完成")
         return out.toByteArray()
     }
 }
@@ -828,6 +946,118 @@ internal class NbtReader(private val data: ByteArray) {
         require(type == 10) { "NBT 根不是 compound" }
         readName()
         return readCompound()
+    }
+
+    /**
+     * 流式扫描结构 NBT：返回 (size 列表, block_position_data 条目数)。
+     * 只沿 structure/palette/default/block_position_data 路径走，其余跳读，
+     * 不为每个方块实体建 Map（旧版回读 2.4 万实体建嵌套 Map 很慢）。
+     */
+    fun scanStructure(): Pair<List<Int>, Int> {
+        val type = data[pos++].toInt()
+        require(type == 10) { "NBT 根不是 compound" }
+        readName()
+        var sizeList = emptyList<Int>()
+        var entityCount = -1
+        while (true) {
+            val fieldType = data[pos++].toInt()
+            if (fieldType == 0) break
+            when (readName()) {
+                "size" -> {
+                    val elemType = data[pos++].toInt()
+                    val len = readIntRaw()
+                    sizeList = List(len) {
+                        require(elemType == 3) { "size 元素不是 int" }
+                        readIntRaw()
+                    }
+                }
+                "structure" -> entityCount = scanStructureBody()
+                else -> skipPayload(fieldType)
+            }
+        }
+        return sizeList to entityCount
+    }
+
+    private fun scanStructureBody(): Int {
+        var entityCount = -1
+        while (true) {
+            val fieldType = data[pos++].toInt()
+            if (fieldType == 0) break
+            if (readName() == "palette") {
+                while (true) {
+                    val paletteType = data[pos++].toInt()
+                    if (paletteType == 0) break
+                    if (readName() == "default") {
+                        while (true) {
+                            val defaultType = data[pos++].toInt()
+                            if (defaultType == 0) break
+                            if (readName() == "block_position_data") {
+                                entityCount = 0
+                                while (true) {
+                                    val entryType = data[pos++].toInt()
+                                    if (entryType == 0) break
+                                    readName()
+                                    skipPayload(entryType)
+                                    entityCount++
+                                }
+                            } else {
+                                skipPayload(defaultType)
+                            }
+                        }
+                    } else {
+                        skipPayload(paletteType)
+                    }
+                }
+            } else {
+                skipPayload(fieldType)
+            }
+        }
+        return entityCount
+    }
+
+    private fun readIntRaw(): Int {
+        var v = 0
+        for (i in 0..3) v = v or ((data[pos + i].toInt() and 0xFF) shl (8 * i))
+        pos += 4
+        return v
+    }
+
+    private fun skipName() {
+        val len = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)
+        pos += 2 + len
+    }
+
+    private fun skipPayload(type: Int) {
+        when (type) {
+            1 -> pos += 1
+            2 -> pos += 2
+            3, 5 -> pos += 4
+            4, 6 -> pos += 8
+            7 -> pos += 4 + readIntRawAt(pos)
+            8 -> skipName()
+            9 -> {
+                val elemType = data[pos++].toInt()
+                val len = readIntRaw()
+                repeat(len) { skipPayload(elemType) }
+            }
+            10 -> {
+                while (true) {
+                    val fieldType = data[pos++].toInt()
+                    if (fieldType == 0) break
+                    skipName()
+                    skipPayload(fieldType)
+                }
+            }
+            11 -> pos += 4 + 4 * readIntRawAt(pos)
+            12 -> pos += 4 + 8 * readIntRawAt(pos)
+            else -> throw IllegalArgumentException("未知 NBT 类型 $type")
+        }
+    }
+
+    private fun readIntRawAt(offset: Int): Int {
+        var v = 0
+        for (i in 0..3) v = v or ((data[offset + i].toInt() and 0xFF) shl (8 * i))
+        return v
     }
 
     private fun readName(): String {

@@ -82,6 +82,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -111,7 +114,10 @@ import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -288,6 +294,8 @@ private fun McMusicApp(
     // ---- 导出执行状态 ----
     var exportingLabel by remember { mutableStateOf<String?>(null) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
+    var exportStage by remember { mutableStateOf("") }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
     var pendingExportKind by remember { mutableStateOf<ExportKind?>(null) }
     var injectSourceUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -327,13 +335,6 @@ private fun McMusicApp(
     }
     val audibleChannels = remember(channels, effectiveMuted) {
         channels.map { it.channel }.filter { it !in effectiveMuted }.toSet()
-    }
-    val previewEvents = remember(
-        song, effectiveMuted, soundOverrides, channelVolumes, transpose, speed,
-    ) {
-        buildPreviewEvents(
-            song, effectiveMuted, soundOverrides, channelVolumes, transpose, speed.toDouble(),
-        )
     }
     val estimate = remember(song, layoutKind, side, effectiveMuted, soundOverrides, transpose, speed, channelVolumes) {
         val current = song ?: return@remember null
@@ -386,10 +387,15 @@ private fun McMusicApp(
     // ---- 播放控制 ----
     fun startPlaybackWith(events: List<NoteEvent>, fromTick: Int) {
         if (events.isEmpty()) {
-            status = "没有可试听的音符（可能全部通道被静音）"
+            status = when {
+                song == null -> "请先导入 MIDI 文件再试听"
+                song!!.notes.isEmpty() -> "这首 MIDI 里没有音符"
+                else -> "没有可试听的音符（可能全部通道被静音）"
+            }
             playback.playing = false
             return
         }
+        status = "试听中（${events.size} 个音符）"
         val startTick = if (fromTick >= totalTicks) 0 else fromTick.coerceAtLeast(0)
         playback.tick = startTick
         playback.playing = true
@@ -402,7 +408,15 @@ private fun McMusicApp(
         )
     }
 
-    fun startPlayback(fromTick: Int = playback.tick) = startPlaybackWith(previewEvents, fromTick)
+    fun startPlayback(fromTick: Int = playback.tick) {
+        // 现算一遍：导入后立刻点播放时派生状态可能还没跟上，
+        // 用旧的空列表会误报「全部通道被静音」。
+        val fresh = buildPreviewEvents(
+            song, effectiveMuted, soundOverrides, channelVolumes,
+            transpose, speed.toDouble(),
+        )
+        startPlaybackWith(fresh, fromTick)
+    }
 
     fun stopPlayback() {
         player.stop()
@@ -580,29 +594,45 @@ private fun McMusicApp(
             ExportKind.INJECT_SAVE -> "正在注入存档副本…"
         }
         exportProgress = 0f
-        scope.launch {
+        exportStage = "准备导出…"
+        exportJob = scope.launch {
             try {
                 val outputBytes = withContext(Dispatchers.Default) {
-                    val progress: (Float) -> Unit = { fraction ->
-                        exportProgress = fraction.coerceIn(0f, 1f)
+                    val job = currentCoroutineContext()[Job]
+                    val checkCancelled: () -> Unit = {
+                        if (job?.isCancelled == true) throw CancellationException("导出已取消")
+                    }
+                    var lastFraction = -1f
+                    var lastStage = ""
+                    val progress: (Float, String) -> Unit = { fraction, stage ->
+                        val clamped = fraction.coerceIn(0f, 1f)
+                        // 节流：阶段变化或进度涨 0.5% 才刷界面
+                        if (stage != lastStage || clamped - lastFraction >= 0.005f ||
+                            clamped >= 1f
+                        ) {
+                            lastFraction = clamped
+                            lastStage = stage
+                            exportProgress = clamped
+                            exportStage = stage
+                        }
                     }
                     when (kind) {
                         ExportKind.MCWORLD -> {
                             val template = context.assets.open("level.dat")
                                 .use { stream -> stream.readBytes() }
                             MusicExporter.buildMcWorld(
-                                currentSong, options, template, progress
+                                currentSong, options, template, progress, checkCancelled
                             )
                         }
                         ExportKind.FLAT_WORLD -> {
                             val template = context.assets.open("level.dat")
                                 .use { stream -> stream.readBytes() }
                             MusicExporter.buildFlatWorldZip(
-                                currentSong, options, template, progress
+                                currentSong, options, template, progress, checkCancelled
                             )
                         }
                         ExportKind.STRUCTURE ->
-                            MusicExporter.buildStructure(currentSong, options, progress)
+                            MusicExporter.buildStructure(currentSong, options, progress, checkCancelled)
                         ExportKind.INJECT_SAVE -> {
                             val source = sourceUri
                                 ?: throw IllegalStateException("尚未选择要注入的存档 zip")
@@ -610,7 +640,7 @@ private fun McMusicApp(
                                 ?.use { stream -> stream.readBytes() }
                                 ?: throw IllegalStateException("无法打开所选存档 zip")
                             MusicExporter.injectIntoSaveZip(
-                                saveBytes, currentSong, options, progress
+                                saveBytes, currentSong, options, progress, checkCancelled
                             )
                         }
                     }
@@ -633,10 +663,13 @@ private fun McMusicApp(
                     ExportKind.STRUCTURE -> ".mcstructure 已导出"
                     ExportKind.INJECT_SAVE -> "注入后的存档副本已导出（原存档未改动）"
                 }
+            } catch (error: CancellationException) {
+                status = "导出已取消"
             } catch (error: Exception) {
                 status = "导出失败：${error.message ?: error.javaClass.simpleName}"
             } finally {
                 exportingLabel = null
+                exportJob = null
             }
         }
     }
@@ -1130,12 +1163,14 @@ private fun McMusicApp(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "${(exportProgress * 100).roundToInt()}%",
+                        text = "${(exportProgress * 100).roundToInt()}% · $exportStage",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
             },
-            confirmButton = {}
+            confirmButton = {
+                TextButton(onClick = { exportJob?.cancel() }) { Text("取消导出") }
+            }
         )
     }
 
@@ -1911,6 +1946,131 @@ private fun LibraryColumn(
  * 右侧导出设置面板（平板常驻右栏；手机放进 ModalBottomSheet 复用同一组件）。
  * 分组：导出格式 / 歌曲 / 摆放 / 音色 / 估算 / 生成。
  */
+/**
+ * 结构等距预览：命令方块塔三面明暗 + 按钮标记 + 尺寸标注。
+ * 只画外壳并抽样（每轴最多约 14 格），大塔也不卡；随占地/布局/估算实时变。
+ */
+@Composable
+private fun StructurePreview(estimate: Estimate?, layoutKind: LayoutKind, side: Int) {
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(190.dp)
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant,
+                    androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+                )
+        ) {
+            val sizeX = estimate?.sizeX ?: side
+            val sizeY = estimate?.sizeY ?: 8
+            val sizeZ = estimate?.sizeZ ?: side
+            // 抽样步长：每轴绘制格数封顶，避免大塔逐块绘制
+            fun stepFor(n: Int): Int = maxOf(1, (n + 13) / 14)
+            val stepX = stepFor(sizeX)
+            val stepY = stepFor(sizeY)
+            val stepZ = stepFor(sizeZ)
+            val drawX = (sizeX + stepX - 1) / stepX
+            val drawY = (sizeY + stepY - 1) / stepY
+            val drawZ = (sizeZ + stepZ - 1) / stepZ
+            // 等距投影：格宽按画布与塔尺寸自适应
+            val unitW = size.width / ((drawX + drawZ) * 0.87f + 2f)
+            val unitH = size.height / (drawY * 1.35f + (drawX + drawZ) * 0.5f + 2f)
+            val u = minOf(unitW, unitH).coerceAtLeast(2f)
+            val originX = size.width / 2f
+            val groundY = size.height - u * 1.6f
+            fun project(gx: Int, gy: Int, gz: Int): Offset = Offset(
+                originX + (gx - gz) * u * 0.87f,
+                groundY - (gx + gz) * u * 0.5f - gy * u * 1.35f
+            )
+            fun cube(gx: Int, gy: Int, gz: Int, top: Color, left: Color, right: Color) {
+                val c = project(gx, gy, gz)
+                val hw = u * 0.87f
+                val hh = u * 0.5f
+                val vh = u * 1.35f
+                val topPath = Path().apply {
+                    moveTo(c.x, c.y - vh)
+                    lineTo(c.x + hw, c.y - vh + hh)
+                    lineTo(c.x, c.y - vh + 2 * hh)
+                    lineTo(c.x - hw, c.y - vh + hh)
+                    close()
+                }
+                val leftPath = Path().apply {
+                    moveTo(c.x - hw, c.y - vh + hh)
+                    lineTo(c.x, c.y - vh + 2 * hh)
+                    lineTo(c.x, c.y + 2 * hh - u * 0.35f)
+                    lineTo(c.x - hw, c.y + hh - u * 0.35f)
+                    close()
+                }
+                val rightPath = Path().apply {
+                    moveTo(c.x + hw, c.y - vh + hh)
+                    lineTo(c.x, c.y - vh + 2 * hh)
+                    lineTo(c.x, c.y + 2 * hh - u * 0.35f)
+                    lineTo(c.x + hw, c.y + hh - u * 0.35f)
+                    close()
+                }
+                drawPath(leftPath, left)
+                drawPath(rightPath, right)
+                drawPath(topPath, top)
+            }
+            val topColor = Color(0xFFE08A3C)
+            val leftColor = Color(0xFFB96A28)
+            val rightColor = Color(0xFF8F4F1B)
+            val topAlt = Color(0xFFC9762F)
+            // 从后往前、从下往上画外壳
+            for (gy in 0 until drawY) {
+                for (gz in drawZ - 1 downTo 0) {
+                    for (gx in 0 until drawX) {
+                        val onShell = gx == 0 || gz == 0 || gx == drawX - 1 ||
+                            gz == drawZ - 1 || gy == drawY - 1
+                        val filled = if (layoutKind == LayoutKind.DENSE) {
+                            onShell
+                        } else {
+                            // 螺旋只绕外圈
+                            gx == 0 || gz == 0 || gx == drawX - 1 || gz == drawZ - 1
+                        }
+                        if (!filled) continue
+                        val alt = (gx + gz + gy) % 3 == 0
+                        cube(
+                            gx, gy, gz,
+                            if (alt) topAlt else topColor, leftColor, rightColor
+                        )
+                    }
+                }
+            }
+            // 按钮标记：紧凑布局在塔底北面，螺旋在塔底上方
+            val buttonPos = if (layoutKind == LayoutKind.DENSE) {
+                project(0, 0, -1)
+            } else {
+                project(0, 1, drawZ - 1)
+            }
+            drawCircle(
+                color = Color(0xFFF5F5F5),
+                radius = (u * 0.42f).coerceAtLeast(4f),
+                center = Offset(buttonPos.x, buttonPos.y - u * 0.4f)
+            )
+            drawCircle(
+                color = Color(0xFF424242),
+                radius = (u * 0.42f).coerceAtLeast(4f),
+                center = Offset(buttonPos.x, buttonPos.y - u * 0.4f),
+                style = Stroke(width = 2f)
+            )
+        }
+        Text(
+            text = if (estimate == null) {
+                "导入 MIDI 后显示塔形预览（占地 $side×$side）"
+            } else {
+                val layoutName = if (layoutKind == LayoutKind.DENSE) "紧凑满铺" else "螺旋"
+                "$layoutName · 尺寸 ${estimate.sizeX}×${estimate.sizeY}×${estimate.sizeZ}" +
+                    " · ${estimate.blocks} 个命令方块 · 白点为按钮位置"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = labelColor
+        )
+    }
+}
+
 @Composable
 private fun ExportPanel(
     modifier: Modifier,
@@ -2099,6 +2259,10 @@ private fun ExportPanel(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+
+        // ---- 结构预览 ----
+        PanelSectionLabel("结构预览")
+        StructurePreview(estimate = estimate, layoutKind = layoutKind, side = side)
 
         // ---- 音色 ----
         PanelSectionLabel("试听音色")
