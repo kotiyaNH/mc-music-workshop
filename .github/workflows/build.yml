@@ -20,6 +20,13 @@ jobs:
           curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.6.0/gradle/wrapper/gradle-wrapper.jar
       - name: Restore level.dat template
         run: base64 -d app/src/main/assets/level.dat.b64 > app/src/main/assets/level.dat
+      - name: Restore fixed signing keystore
+        run: base64 -d signing/debug.keystore.b64 > signing/debug.keystore
+      - name: Restore CC0 samples
+        run: |
+          for f in app/src/main/assets/samples/*.wav.b64; do
+            base64 -d "$f" > "${f%.b64}"
+          done
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
