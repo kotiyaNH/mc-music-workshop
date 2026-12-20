@@ -522,13 +522,6 @@ private fun McMusicApp(
         sampleBank = withContext(Dispatchers.IO) { SampleBank.load(context) }
     }
 
-    // 外部打开的文件：解析完再消费，避免 effect 取消把解析协程带走。
-    LaunchedEffect(externalUri) {
-        val uri = externalUri ?: return@LaunchedEffect
-        loadFromUri(uri)
-        onExternalConsumed()
-    }
-
     // ---- 导出 ----
     suspend fun loadFromUri(uri: Uri) {
         if (isParsing) return
@@ -543,6 +536,13 @@ private fun McMusicApp(
             return
         }
         loadFromBytes(displayName, bytes)
+    }
+
+    // 外部打开的文件：解析完再消费，避免 effect 取消把解析协程带走。
+    LaunchedEffect(externalUri) {
+        val uri = externalUri ?: return@LaunchedEffect
+        loadFromUri(uri)
+        onExternalConsumed()
     }
 
     fun buildExportOptions(kind: ExportKind): ExportOptions = ExportOptions(
