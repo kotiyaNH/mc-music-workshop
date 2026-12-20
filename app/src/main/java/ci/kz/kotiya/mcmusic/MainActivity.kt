@@ -460,21 +460,6 @@ private fun McMusicApp(
     }
 
     // ---- 导入 ----
-    suspend fun loadFromUri(uri: Uri) {
-        if (isParsing) return
-        val displayName = queryDisplayName(context, uri)
-        val bytes = try {
-            withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { stream -> stream.readBytes() }
-                    ?: throw IllegalStateException("无法打开所选文件")
-            }
-        } catch (error: Exception) {
-            status = "打开失败：${error.message ?: error.javaClass.simpleName}"
-            return
-        }
-        loadFromBytes(displayName, bytes)
-    }
-
     suspend fun loadFromBytes(displayName: String, bytes: ByteArray) {
         if (isParsing) return
         isParsing = true
@@ -545,6 +530,21 @@ private fun McMusicApp(
     }
 
     // ---- 导出 ----
+    suspend fun loadFromUri(uri: Uri) {
+        if (isParsing) return
+        val displayName = queryDisplayName(context, uri)
+        val bytes = try {
+            withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream -> stream.readBytes() }
+                    ?: throw IllegalStateException("无法打开所选文件")
+            }
+        } catch (error: Exception) {
+            status = "打开失败：${error.message ?: error.javaClass.simpleName}"
+            return
+        }
+        loadFromBytes(displayName, bytes)
+    }
+
     fun buildExportOptions(kind: ExportKind): ExportOptions = ExportOptions(
         title = title.ifBlank {
             song?.fileName?.substringBeforeLast('.', song?.fileName ?: "音乐") ?: "音乐"

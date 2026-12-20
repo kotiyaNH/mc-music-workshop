@@ -18,7 +18,7 @@ class PcmSample(
 )
 
 /**
- * 试听音色库：内置 CC0 采样（assets/samples/*.wav，VCSL/VSCO2 CE，
+ * 试听音色库：内置 CC0 采样（assets/samples/ 下 wav，VCSL/VSCO2 CE，
  * 出处见 assets/samples/SAMPLES.md），或用户导入的音色包
  * （zip 或多个 ogg/wav，文件名 harp.ogg/bass.ogg/... 自动映射乐器，
  * 存 filesDir/soundpack/，选择持久化在 SharedPreferences）。
