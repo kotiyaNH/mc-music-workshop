@@ -123,6 +123,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import ci.kz.kotiya.mcmusic.engine.ChannelInfo
 import ci.kz.kotiya.mcmusic.engine.CommandStyle
 import ci.kz.kotiya.mcmusic.engine.CommandSyntax
@@ -239,6 +241,12 @@ class MainActivity : ComponentActivity() {
         // 明确关掉 decorFits，界面自己用 WindowInsets 避让状态栏/导航栏，
         // 标题栏与状态栏同色、图标明暗跟随主题（McMusicTheme 里设置）。
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // 默认强制全屏：隐藏状态栏，边缘滑动临时唤出
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.statusBars())
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
         setContent {
             var themeMode by remember {
                 mutableStateOf(loadThemeMode(this@MainActivity))
@@ -426,8 +434,8 @@ private fun McMusicApp(
     var trackWindowMaximized by rememberSaveable { mutableStateOf(false) }
     var trackWindowOffsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var trackWindowOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
-    var trackWindowWidthFrac by rememberSaveable { mutableFloatStateOf(1f) }
-    var trackWindowHeightFrac by rememberSaveable { mutableFloatStateOf(1f) }
+    var trackWindowWidthFrac by rememberSaveable { mutableFloatStateOf(0.88f) }
+    var trackWindowHeightFrac by rememberSaveable { mutableFloatStateOf(0.85f) }
     var trackWindowDragging by remember { mutableStateOf(false) }
     val centerPaneWidthDp = configuration.screenWidthDp - 20 -
         (if (isVeryWide && showLibraryPane && !trackWindowMaximized) {
@@ -1999,7 +2007,7 @@ private fun McMusicApp(
                                 detectDragGestures { change, drag ->
                                     change.consume()
                                     trackWindowWidthFrac = (
-                                        trackWindowWidthFrac + drag.x / 250f
+                                        trackWindowWidthFrac + drag.x / 180f
                                         ).coerceIn(0.45f, 1f)
                                 }
                             },
@@ -2011,7 +2019,7 @@ private fun McMusicApp(
                                 detectDragGestures { change, drag ->
                                     change.consume()
                                     trackWindowHeightFrac = (
-                                        trackWindowHeightFrac + drag.y / 250f
+                                        trackWindowHeightFrac + drag.y / 180f
                                         ).coerceIn(0.4f, 1f)
                                 }
                             },
@@ -2023,10 +2031,10 @@ private fun McMusicApp(
                                 detectDragGestures { change, drag ->
                                     change.consume()
                                     trackWindowWidthFrac = (
-                                        trackWindowWidthFrac + drag.x / 250f
+                                        trackWindowWidthFrac + drag.x / 180f
                                         ).coerceIn(0.45f, 1f)
                                     trackWindowHeightFrac = (
-                                        trackWindowHeightFrac + drag.y / 250f
+                                        trackWindowHeightFrac + drag.y / 180f
                                         ).coerceIn(0.4f, 1f)
                                 }
                             },
