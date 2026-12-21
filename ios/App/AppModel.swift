@@ -748,10 +748,9 @@ final class AppModel: ObservableObject {
         let url = Bundle.main.url(forResource: "level", withExtension: "dat")
             ?? Bundle.main.url(forResource: "level", withExtension: "dat",
                                subdirectory: "Resources")
-        guard let url = url else {
-            throw EngineError("内置 level.dat 模板缺失")
-        }
-        return try Data(contentsOf: url)
+        if let url = url { return try Data(contentsOf: url) }
+        if let data = EmbeddedResources.data("level.dat") { return data }
+        throw EngineError("内置 level.dat 模板缺失")
     }
 
     func executeExport(kind: ExportKind, destination: URL) {

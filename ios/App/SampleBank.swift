@@ -97,7 +97,9 @@ enum SampleBank {
             let url = Bundle.main.url(forResource: id, withExtension: "wav",
                                       subdirectory: "samples")
                 ?? Bundle.main.url(forResource: id, withExtension: "wav")
-            guard let url = url, let bytes = try? Data(contentsOf: url) else { continue }
+            let bytes = url.flatMap { try? Data(contentsOf: $0) }
+                ?? EmbeddedResources.data(id + ".wav")
+            guard let bytes = bytes else { continue }
             if let sample = decodeWav(bytes, baseMidi: builtinBaseMidi[id] ?? 0) {
                 result[id] = sample
             }
