@@ -321,6 +321,10 @@ def main():
         ('3d38bc6849f3c579c73689a1d1745f32_0_2z7a.mid', 24298, 24293, 24296, 32, [32, 24, 33],
          '1af38057f9f4b7215df0a7bbe1d0cbd6197edda438f3398e4142e1b058b68f1a'),
     ]
+    if not all(os.path.exists(os.path.expanduser(
+            f'~/workspace/user/files/{c[0]}')) for c in cases):
+        print('SKIPPED: 用户 MIDI 夹具不在本机，引擎字节级校验未运行')
+        return
     report = []
     for fname, exp_notes, exp_events, exp_blocks, exp_side, exp_size, exp_sha in cases:
         path = os.path.expanduser(f'~/workspace/user/files/{fname}')

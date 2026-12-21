@@ -592,7 +592,7 @@ private fun McMusicApp(
         if (events.isEmpty()) {
             status = when {
                 song == null -> "请先导入 MIDI 文件再试听"
-                song!!.notes.isEmpty() -> "这首 MIDI 里没有音符"
+                song?.notes?.isEmpty() == true -> "这首 MIDI 里没有音符"
                 else -> "没有可试听的音符（可能全部通道被静音）"
             }
             playback.playing = false

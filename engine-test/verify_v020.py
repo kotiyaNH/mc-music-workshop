@@ -266,9 +266,14 @@ def build_mcworld(events, side, template_dat):
     return buf.getvalue(), blocks, btn_world, size, records
 
 def main():
+    if not all(os.path.exists(os.path.expanduser(
+            f'~/workspace/user/files/{f}')) for f in KNOWN):
+        print('SKIPPED: 用户 MIDI 夹具不在本机，字节级校验未运行')
+        return
     report = {}
-    template_dat = open(os.path.expanduser(
-        '~/workspace/mc-music-workshop-android/app/src/main/assets/level.dat'), 'rb').read()
+    template_dat = open(os.path.join(
+        os.path.dirname(__file__), '..', 'app', 'src', 'main', 'assets',
+        'level.dat'), 'rb').read()
 
     # 1) 网易版逐字节
     for fname, (known_sha, exp_blocks, side) in KNOWN.items():
@@ -352,8 +357,9 @@ def main():
     report['transform'] = dict(pitch=shifted_pitch, tick=55, volume=vol)
 
     # 4) CC0 采样
-    samples_dir = os.path.expanduser(
-        '~/workspace/mc-music-workshop-android/app/src/main/assets/samples')
+    samples_dir = os.path.join(
+        os.path.dirname(__file__), '..', 'app', 'src', 'main', 'assets',
+        'samples')
     sample_info = {}
     if os.path.isdir(samples_dir):
         import wave

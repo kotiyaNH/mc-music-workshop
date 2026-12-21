@@ -129,7 +129,7 @@ for needle in ["ci.kz.kotiya.mcmusic", 'MARKETING_VERSION: "2.0.1"',
                "public.midi-audio"]:
     check(needle in yml, f"project.yml 含 {needle}")
 
-wf = (IOS / ".github/workflows/build-ios.yml").read_text()
+wf = (ANDROID / ".github/workflows/build-ios.yml").read_text()
 for needle in ["macos-latest", "Xcode_26", "base64 -D", "xcodegen generate",
                "CODE_SIGNING_ALLOWED=NO", "upload-artifact"]:
     check(needle in wf, f"工作流含 {needle}")

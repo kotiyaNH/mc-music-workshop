@@ -187,6 +187,9 @@ def decoded_world(records):
 
 
 def main():
+    if not all(os.path.exists(os.path.join(MIDI_DIR, f)) for f in v20.KNOWN):
+        print('SKIPPED: 用户 MIDI 夹具不在本机，字节级校验未运行')
+        return
     report = {}
     template_dat = open(os.path.join(
         os.path.dirname(__file__), '..', 'app', 'src', 'main', 'assets',

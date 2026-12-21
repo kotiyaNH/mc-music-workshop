@@ -541,7 +541,7 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeOut(duration: 0.22),
+            .animation(.easeOut(duration: model.trackWindowVisible ? 0.22 : 0.18),
                        value: model.trackWindowVisible)
             if showExport {
                 card { exportPanel }
