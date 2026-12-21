@@ -517,7 +517,9 @@ final class AppModel: ObservableObject {
                 }
             }
             libraryEntries = LibraryStore.entries()
-            if files.count != 1 || added != 1 {
+            if added == 0 {
+                status = "打开失败：\(failed) 个文件都不是可解析的 MIDI（检查文件是否完整）"
+            } else if files.count != 1 || added != 1 {
                 status = "批量导入完成：\(added) 首已入曲库" +
                     (failed > 0 ? "，\(failed) 个文件解析失败已跳过" : "")
             }
@@ -621,13 +623,13 @@ final class AppModel: ObservableObject {
                 AppFiles.archiveCopy(of: $0, into: AppFiles.importDir)
             }
             completion(archived)
-            // 外部选完直接打开第一首，不用回对话框再点一次
-            let midis = archived.filter {
-                ["mid", "midi"].contains($0.pathExtension.lowercased())
-            }
-            if !midis.isEmpty {
+            // 外部选完直接打开：不按扩展名过滤（很多 MIDI 文件名无后缀/哈希名），
+            // 交给解析器按文件头校验，失败会在状态栏明确报错
+            if archived.isEmpty {
+                self.status = "导入失败：选中的文件读不到（可能还在云端未下载）"
+            } else {
                 self.activeFileDialog = nil
-                self.importMidiFiles(midis)
+                self.importMidiFiles(archived)
             }
         }
     }
