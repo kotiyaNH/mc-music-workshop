@@ -39,9 +39,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -63,6 +65,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,8 +73,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.LocalMinimumInteractiveComponentEnforcement
@@ -304,12 +305,56 @@ private fun McMusicTheme(themeMode: ThemeMode, content: @Composable () -> Unit) 
         ThemeMode.DARK -> true
     }
     val context = LocalContext.current
-    // 动态取色保留（安卓原生元素），无动态色时回退标准 Material 3 配色。
-    val colorScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
+    // 地图画页面语言：浅色纯白 / 深色纯黑底，绿色主色 #1B7A43 系，
+    // 大圆角卡片；深浅跟随系统（或手动主题），不再用动态取色。
+    val colorScheme = if (dark) {
+        darkColorScheme(
+            primary = Color(0xFF3FA968),
+            onPrimary = Color(0xFF04150B),
+            primaryContainer = Color(0xFF123D24),
+            onPrimaryContainer = Color(0xFFB9E6C9),
+            secondary = Color(0xFF9CC5A8),
+            onSecondary = Color(0xFF0B2417),
+            secondaryContainer = Color(0xFF1E3327),
+            onSecondaryContainer = Color(0xFFCDEBD8),
+            background = Color(0xFF000000),
+            onBackground = Color(0xFFF2F2F2),
+            surface = Color(0xFF000000),
+            onSurface = Color(0xFFF2F2F2),
+            surfaceVariant = Color(0xFF222222),
+            onSurfaceVariant = Color(0xFFB8BDB9),
+            surfaceContainerLowest = Color(0xFF000000),
+            surfaceContainerLow = Color(0xFF141614),
+            surfaceContainer = Color(0xFF1A1C1A),
+            surfaceContainerHigh = Color(0xFF222422),
+            surfaceContainerHighest = Color(0xFF2A2C2A),
+            outline = Color(0xFF4A4F4B),
+            outlineVariant = Color(0xFF333633),
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(0xFF1B7A43),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFD9EFE1),
+            onPrimaryContainer = Color(0xFF0B3D21),
+            secondary = Color(0xFF4A6B57),
+            onSecondary = Color(0xFFFFFFFF),
+            secondaryContainer = Color(0xFFDCE9DF),
+            onSecondaryContainer = Color(0xFF173826),
+            background = Color(0xFFFFFFFF),
+            onBackground = Color(0xFF141714),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF141714),
+            surfaceVariant = Color(0xFFE9ECEA),
+            onSurfaceVariant = Color(0xFF5A615C),
+            surfaceContainerLowest = Color(0xFFFFFFFF),
+            surfaceContainerLow = Color(0xFFF2F4F3),
+            surfaceContainer = Color(0xFFECEFED),
+            surfaceContainerHigh = Color(0xFFE4E8E5),
+            surfaceContainerHighest = Color(0xFFDDE2DF),
+            outline = Color(0xFFB9C0BB),
+            outlineVariant = Color(0xFFD8DDD9),
+        )
     }
     val activity = context as? ComponentActivity
     val barColor = colorScheme.surface
@@ -323,7 +368,17 @@ private fun McMusicTheme(themeMode: ThemeMode, content: @Composable () -> Unit) 
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
     }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    MaterialTheme(
+        colorScheme = colorScheme,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(10.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(18.dp),
+            large = RoundedCornerShape(24.dp),
+            extraLarge = RoundedCornerShape(28.dp),
+        ),
+        content = content,
+    )
 }
 
 @Composable
@@ -1514,7 +1569,7 @@ private fun McMusicApp(
             modifier = Modifier
                 .padding(scaffoldPadding)
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                .background(MaterialTheme.colorScheme.background),
         ) {
             if (isParsing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -1522,7 +1577,7 @@ private fun McMusicApp(
 
             // 工具栏卡片
             Card(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
@@ -1637,7 +1692,7 @@ private fun McMusicApp(
             ) {
                 if (isVeryWide && showLibraryPane) {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
@@ -1648,7 +1703,7 @@ private fun McMusicApp(
                     }
                 }
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
@@ -1782,7 +1837,7 @@ private fun McMusicApp(
                 }
                 if (isWide && showExportPane) {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
@@ -1949,7 +2004,7 @@ private fun McMusicApp(
             title = { Text("关于 MC音乐工坊") },
             text = {
                 Text(
-                    "把 MIDI 转成《我的世界》命令方块音乐 v0.2.4：Windows 11 风" +
+                    "把 MIDI 转成《我的世界》命令方块音乐 v0.2.5：Windows 11 风" +
                         "窗口骨架 + 安卓 Material 3 原生控件，自研 Windows 文件对话框" +
                         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
                         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
@@ -1980,7 +2035,17 @@ private fun WinTitleBar(
             .padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CommandBlockGlyph(modifier = Modifier.size(24.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(
+                    MaterialTheme.colorScheme.primary,
+                    RoundedCornerShape(10.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            CommandBlockGlyph(modifier = Modifier.size(24.dp))
+        }
         Spacer(Modifier.width(10.dp))
         Text(
             text = "MC音乐工坊",
@@ -1999,20 +2064,35 @@ private fun WinTitleBar(
         // 三键命中区 48x44dp（视觉字形不变），装进标题栏 48dp 内。
         TextButton(
             onClick = onMinimize,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            modifier = Modifier.height(44.dp).widthIn(min = 48.dp)
+            shape = CircleShape,
+            colors = ButtonDefaults.textButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(44.dp)
                 .semantics { contentDescription = "最小化窗口" },
         ) { Text("—") }
         TextButton(
             onClick = onToggleFullscreen,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            modifier = Modifier.height(44.dp).widthIn(min = 48.dp)
+            shape = CircleShape,
+            colors = ButtonDefaults.textButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(44.dp)
                 .semantics { contentDescription = "切换全屏" },
         ) { Text(if (isFullscreen) "❐" else "▢") }
         TextButton(
             onClick = onClose,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            modifier = Modifier.height(44.dp).widthIn(min = 48.dp)
+            shape = CircleShape,
+            colors = ButtonDefaults.textButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.size(44.dp)
                 .semantics { contentDescription = "关闭窗口" },
         ) {
             Text(text = "✕", color = MaterialTheme.colorScheme.error)
@@ -2073,16 +2153,23 @@ private fun WinMenuBar(menus: List<WinMenu>) {
     ) {
         menus.forEach { menu ->
             var expanded by remember(menu.label) { mutableStateOf(false) }
-            Box {
+            Box(modifier = Modifier.padding(end = 6.dp)) {
                 TextButton(
                     onClick = { expanded = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.textButtonColors(
+                        containerColor =
+                            MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = 40.dp)
                         .semantics { contentDescription = "菜单：${menu.label}" },
                 ) {
                     Text(
                         text = menu.label,
                         style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
                 DropdownMenu(
@@ -2327,7 +2414,7 @@ private fun StatusBar(
     compact: Boolean,
     rightText: String = ""
 ) {
-    Surface(tonalElevation = 3.dp) {
+    Surface(color = MaterialTheme.colorScheme.background) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2335,6 +2422,11 @@ private fun StatusBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Text(
+                text = "●",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall,
+            )
             Text(
                 text = status,
                 style = MaterialTheme.typography.bodySmall,

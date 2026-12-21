@@ -1,11 +1,31 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 地图画页面语言配色：浅色纯白 / 深色纯黑底，绿色主色 #1B7A43 系，
+/// 深浅跟随系统（preferredColorScheme 切换时动态色自动跟随）。
+extension Color {
+    static let mapGreen = Color(red: 0.106, green: 0.478, blue: 0.263)
+    static let pageBackground = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark ? .black : .white
+    })
+    static let cardBackground = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.078, green: 0.086, blue: 0.078, alpha: 1)
+            : UIColor(red: 0.949, green: 0.957, blue: 0.953, alpha: 1)
+    })
+    static let capsuleBackground = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.133, green: 0.133, blue: 0.133, alpha: 1)
+            : UIColor(red: 0.914, green: 0.925, blue: 0.918, alpha: 1)
+    })
+}
+
 /// MC音乐工坊 iOS 主界面：Win11 风骨架（标题栏/菜单栏/三栏卡片/状态栏）
 /// + iOS 原生控件。iPad 横屏三栏，竖屏/窄屏曲库与导出收进抽屉（sheet）。
 struct ContentView: View {
     @StateObject private var model = AppModel()
     @AppStorage("theme_mode") private var themeModeRaw: Int = ThemeMode.system.rawValue
+    @State private var chromeCollapsed = false
 
     private var themeMode: ThemeMode {
         ThemeMode(rawValue: themeModeRaw) ?? .system
@@ -19,22 +39,27 @@ struct ContentView: View {
             let isCompact = width < 600
             VStack(spacing: 0) {
                 titleBar(isCompact: isCompact)
-                menuBar(isWide: isWide, isVeryWide: isVeryWide)
+                if !chromeCollapsed {
+                    menuBar(isWide: isWide, isVeryWide: isVeryWide)
+                }
                 Divider()
                 if model.isParsing {
                     ProgressView()
                         .progressViewStyle(.linear)
                 }
-                toolBar(isWide: isWide, isVeryWide: isVeryWide,
-                        isCompact: isCompact)
+                if !chromeCollapsed {
+                    toolBar(isWide: isWide, isVeryWide: isVeryWide,
+                            isCompact: isCompact)
+                }
                 mainColumns(width: width, isWide: isWide,
                             isVeryWide: isVeryWide, isCompact: isCompact)
                 Divider()
                 statusBar(isCompact: isCompact)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color.pageBackground)
         }
         .preferredColorScheme(themeMode.colorScheme)
+        .tint(Color.mapGreen)
         .onOpenURL { url in
             model.openExternal(url: url)
         }
@@ -139,7 +164,7 @@ struct ContentView: View {
     }
 
     private var aboutText: String {
-        "把 MIDI 转成《我的世界》命令方块音乐 v0.1.1：Windows 11 风" +
+        "把 MIDI 转成《我的世界》命令方块音乐 v0.1.5：地图画页面语言" +
         "窗口骨架 + iOS 原生控件，沙盒 Windows 文件对话框" +
         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
@@ -149,31 +174,59 @@ struct ContentView: View {
 
     // MARK: - 标题栏 / 菜单栏
 
+    private func windowButton(_ glyph: String, label: String,
+                              tint: Color = .primary,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(glyph)
+                .font(.callout.bold())
+                .foregroundStyle(tint)
+                .frame(width: 40, height: 40)
+                .background(Color.capsuleBackground)
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private func titleBar(isCompact: Bool) -> some View {
         HStack(spacing: 8) {
             CommandBlockGlyph()
-                .frame(width: 20, height: 20)
+                .frame(width: 22, height: 22)
+                .padding(7)
+                .background(Color.mapGreen)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             Text("MC音乐工坊 — \(model.song?.fileName ?? "未命名工程")")
-                .font(.callout)
+                .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            if !isCompact {
-                Text(themeMode.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            // 圆形窗口按钮（真功能）：— 折叠/展开菜单与工具栏，
+            // ▢ 切换曲库/导出栏显隐，✕ 停止试听并关闭当前工程。
+            windowButton("—", label: chromeCollapsed ? "展开菜单栏" : "折叠菜单栏") {
+                chromeCollapsed.toggle()
+            }
+            windowButton("▢", label: "切换曲库与导出栏") {
+                let next = !(model.showLibraryPane && model.showExportPane)
+                model.showLibraryPane = next
+                model.showExportPane = next
+            }
+            windowButton("✕", label: "关闭当前工程", tint: .red) {
+                model.stopPlayback()
+                model.song = nil
+                model.status = "已关闭工程，导入 MIDI 开始"
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(Color.pageBackground)
     }
 
     /// 横滑区右侧渐隐提示：暗示右边还有可滑内容，不拦截触摸。
     private var scrollFadeHint: some View {
         LinearGradient(
-            colors: [Color(.secondarySystemGroupedBackground).opacity(0),
-                     Color(.secondarySystemGroupedBackground)],
+            colors: [Color.pageBackground.opacity(0),
+                     Color.pageBackground],
             startPoint: .leading, endPoint: .trailing
         )
         .frame(width: 28)
@@ -182,8 +235,8 @@ struct ContentView: View {
 
     private func menuBar(isWide: Bool, isVeryWide: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                Menu("文件") {
+            HStack(spacing: 8) {
+                Menu {
                     Button("导入 MIDI…") { model.openImportDialog() }
                     Button("批量导入 MIDI…") { model.openImportDialog() }
                     Button("从文件 App 导入…") {
@@ -209,8 +262,16 @@ struct ContentView: View {
                             }
                         }
                     }
+                } label: {
+                    Text("文件")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
-                Menu("编辑") {
+                Menu {
                     Button("全部取消静音") { model.unmuteAll() }
                         .disabled(model.mutedChannels.isEmpty)
                     Button("全部静音") { model.muteAll() }
@@ -224,16 +285,32 @@ struct ContentView: View {
                         .disabled(model.channelVolumes.isEmpty)
                     Button("重置移调与变速") { model.resetTransposeSpeed() }
                         .disabled(model.transpose == 0 && model.speed == 1.0)
+                } label: {
+                    Text("编辑")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
-                Menu("导入") {
+                Menu {
                     Button("MIDI 文件（可多选）…") { model.openImportDialog() }
                     Button("音色包…") { model.openSoundPackDialog() }
                     Button("解密存档（注入导出）…") {
                         model.launchExport(kind: .injectSave)
                     }
                     .disabled(model.song == nil)
+                } label: {
+                    Text("导入")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
-                Menu("导出") {
+                Menu {
                     ForEach(ExportKind.allCases) { kind in
                         Button {
                             model.launchExport(kind: kind)
@@ -251,8 +328,16 @@ struct ContentView: View {
                         model.launchExport(kind: model.exportFormat)
                     }
                     .disabled(model.song == nil || model.exportingLabel != nil)
+                } label: {
+                    Text("导出")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
-                Menu("视图") {
+                Menu {
                     ForEach(ThemeMode.allCases) { mode in
                         Button {
                             themeModeRaw = mode.rawValue
@@ -278,8 +363,16 @@ struct ContentView: View {
                         .disabled(model.song == nil)
                     Button("放大时间轴") { model.zoomBy(1.3) }
                     Button("缩小时间轴") { model.zoomBy(1 / 1.3) }
+                } label: {
+                    Text("视图")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
-                Menu("工具") {
+                Menu {
                     Button(model.isPlaying ? "停止试听" : "播放试听") {
                         if model.isPlaying {
                             model.stopPlayback()
@@ -293,10 +386,26 @@ struct ContentView: View {
                         .disabled(!model.sideManual)
                     Button("清空曲库") { model.showClearLibraryConfirm = true }
                         .disabled(model.libraryEntries.isEmpty)
+                } label: {
+                    Text("工具")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
-                Menu("帮助") {
+                Menu {
                     Button("使用说明") { model.showHelp = true }
                     Button("关于 MC音乐工坊") { model.showAbout = true }
+                } label: {
+                    Text("帮助")
+                        .font(.callout.bold())
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Color.capsuleBackground)
+                        .clipShape(Capsule())
                 }
             }
             .font(.callout)
@@ -304,7 +413,7 @@ struct ContentView: View {
             .padding(.vertical, 4)
         }
         .overlay(alignment: .trailing) { scrollFadeHint }
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(Color.pageBackground)
     }
 
     // MARK: - 工具栏
@@ -373,8 +482,8 @@ struct ContentView: View {
         }
         .overlay(alignment: .trailing) { scrollFadeHint }
         .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(.secondarySystemGroupedBackground))
+            RoundedRectangle(cornerRadius: 24)
+                .fill(Color.cardBackground)
         )
         .padding(.horizontal, 10)
         .padding(.top, 8)
@@ -413,8 +522,8 @@ struct ContentView: View {
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxHeight: .infinity)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
             .shadow(color: Color.black.opacity(0.06), radius: 4, y: 1)
     }
 
@@ -512,7 +621,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .frame(height: 32)
-            .background(Color(.tertiarySystemGroupedBackground))
+            .background(Color.capsuleBackground)
             Divider()
             ScrollView(.vertical) {
                 HStack(alignment: .top, spacing: 0) {
@@ -641,7 +750,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(Color(.tertiarySystemGroupedBackground))
+                    .background(Color.capsuleBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
@@ -773,7 +882,7 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(Color(.tertiarySystemGroupedBackground))
+                .background(Color.capsuleBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
 
                 Button("生成并导出") {
@@ -795,13 +904,16 @@ struct ContentView: View {
         Text(text)
             .font(.callout)
             .bold()
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(Color.mapGreen)
     }
 
     // MARK: - 状态栏 / 导出遮罩
 
     private func statusBar(isCompact: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(Color.mapGreen)
+                .frame(width: 8, height: 8)
             Text(model.status)
                 .font(.caption)
                 .lineLimit(1)
@@ -814,12 +926,12 @@ struct ContentView: View {
             }
             Text(model.isPlaying ? "● 播放中" : "○ 已停止")
                 .font(.caption)
-                .foregroundStyle(model.isPlaying ? Color.accentColor : Color.secondary)
+                .foregroundStyle(model.isPlaying ? Color.mapGreen : Color.secondary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(Color.pageBackground)
     }
 
     private func exportOverlay(label: String) -> some View {
@@ -841,8 +953,8 @@ struct ContentView: View {
                 .buttonStyle(.bordered)
             }
             .padding(24)
-            .background(Color(.systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .background(Color.pageBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
             .shadow(radius: 12)
         }
     }
@@ -999,7 +1111,7 @@ struct TrackHeadRow: View {
                 }
                 .padding(.horizontal, 8)
                 .frame(minHeight: 28)
-                .background(Color(.tertiarySystemGroupedBackground))
+                .background(Color.capsuleBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
@@ -1046,7 +1158,7 @@ struct TrackHeadRow: View {
                 .bold()
                 // 触控目标约 40pt
                 .frame(width: 40, height: 36)
-                .background(active ? color : Color(.tertiarySystemGroupedBackground))
+                .background(active ? color : Color.capsuleBackground)
                 .foregroundStyle(active ? Color.white : Color.secondary)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
@@ -1218,7 +1330,7 @@ struct LaneCanvas: View {
                 context.stroke(line, with: .color(.red), lineWidth: 1.5)
             }
         }
-        .background(Color(.systemBackground).opacity(0.5))
+        .background(Color.pageBackground.opacity(0.5))
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -1332,7 +1444,7 @@ struct StructurePreview: View {
                                lineWidth: 2)
             }
             .frame(height: 190)
-            .background(Color(.tertiarySystemGroupedBackground))
+            .background(Color.capsuleBackground)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             Text(estimate == nil
                 ? "导入 MIDI 后显示塔形预览（占地 \(side)×\(side)）"

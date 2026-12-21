@@ -148,6 +148,7 @@ struct WinFileDialog: View {
             }
             .navigationTitle(request.title)
             .navigationBarTitleDisplayMode(.inline)
+            .tint(Color.mapGreen)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { onDismiss() }
@@ -247,7 +248,7 @@ struct WinFileDialog: View {
                     .frame(minHeight: 44)
                     .background(
                         currentDir.path == entry.dir.path
-                            ? Color.accentColor.opacity(0.15) : Color.clear
+                            ? Color.mapGreen.opacity(0.15) : Color.clear
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
@@ -282,8 +283,8 @@ struct WinFileDialog: View {
                         .frame(minHeight: 44)
                         .background(
                             selected
-                                ? Color.accentColor.opacity(0.18)
-                                : Color(.tertiarySystemGroupedBackground)
+                                ? Color.mapGreen.opacity(0.18)
+                                : Color.capsuleBackground
                         )
                         .clipShape(Capsule())
                         .contentShape(Capsule())
@@ -373,7 +374,7 @@ struct WinFileDialog: View {
                     .buttonStyle(.plain)
                     .listRowBackground(
                         selection.contains(item.url.path)
-                            ? Color.accentColor.opacity(0.15) : Color.clear
+                            ? Color.mapGreen.opacity(0.15) : Color.clear
                     )
                 }
                 .listStyle(.plain)
@@ -385,7 +386,7 @@ struct WinFileDialog: View {
     private func fileRow(_ item: WinFileItem, narrow: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: item.isDirectory ? "folder.fill" : fileIcon(item.ext))
-                .foregroundStyle(item.isDirectory ? Color.yellow : Color.accentColor)
+                .foregroundStyle(item.isDirectory ? Color.yellow : Color.mapGreen)
                 .frame(width: 22)
             Text(item.name)
                 .lineLimit(1)
