@@ -1121,7 +1121,7 @@ struct TransportBar: View {
             .buttonStyle(.bordered)
             .disabled(model.song == nil || !model.isPlaying)
             .accessibilityLabel("暂停")
-            Text(formatTickTime(playback.tick))
+            Text(formatTickTime(min(max(playback.tick, 0), model.totalTicks)))
                 .font(.callout)
                 .monospacedDigit()
             Slider(

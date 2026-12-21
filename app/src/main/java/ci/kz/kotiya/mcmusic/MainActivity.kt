@@ -549,6 +549,7 @@ private fun McMusicApp(
     LaunchedEffect(song, layoutKind, effectiveMuted, sideManual) {
         val current = song ?: return@LaunchedEffect
         if (sideManual) return@LaunchedEffect
+        delay(80) // 防抖：连点静音时合并计算，旧 effect 自动取消
         val chosen = withContext(Dispatchers.Default) {
             try {
                 AUTO_SIDE_CANDIDATES.firstOrNull { candidate ->
@@ -2288,7 +2289,8 @@ private fun TransportBar(
     onZoomFit: () -> Unit
 ) {
     var draggingValue by remember { mutableStateOf<Float?>(null) }
-    val shownTick = draggingValue?.roundToInt() ?: playback.tick
+    val shownTick = (draggingValue?.roundToInt() ?: playback.tick)
+        .coerceIn(0, totalTicks)
 
     Row(
         modifier = Modifier

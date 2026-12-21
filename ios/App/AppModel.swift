@@ -98,7 +98,11 @@ final class AppModel: ObservableObject {
     static let ticksPerSecond = 20
 
     // 歌曲与解析状态
-    @Published var song: MidiSong? = nil
+    @Published var song: MidiSong? = nil {
+        didSet { songGeneration += 1 }
+    }
+    /// 歌曲代次：同名同音符数的不同曲子也不能串缓存。
+    private var songGeneration = 0
     @Published var status: String = "尚未导入 MIDI 文件"
     @Published var isParsing: Bool = false
 
@@ -239,8 +243,17 @@ final class AppModel: ObservableObject {
 
     // MARK: - 派生数据
 
+    private var cachedChannelsGeneration = -1
+    private var cachedChannels: [ChannelInfo] = []
+
     var channels: [ChannelInfo] {
-        (song?.channels ?? []).sorted { $0.channel < $1.channel }
+        if cachedChannelsGeneration == songGeneration {
+            return cachedChannels
+        }
+        let value = (song?.channels ?? []).sorted { $0.channel < $1.channel }
+        cachedChannelsGeneration = songGeneration
+        cachedChannels = value
+        return value
     }
 
     private var cachedTotalTicksKey: String = ""
@@ -249,7 +262,7 @@ final class AppModel: ObservableObject {
     var totalTicks: Int {
         guard let song = song else { return 1 }
         // 播放时界面每刻刷新，缓存避免对大曲反复全扫音符
-        let key = "\(song.fileName)|\(song.notes.count)|\(speed)"
+        let key = "\(songGeneration)|\(speed)"
         if key == cachedTotalTicksKey { return cachedTotalTicks }
         let byDuration = Int((song.durationSec * Double(Self.ticksPerSecond)).rounded())
         let byNotes = song.notes.map { $0.gameTick }.max() ?? 0
@@ -271,7 +284,7 @@ final class AppModel: ObservableObject {
 
     var laneIndex: LaneIndex {
         let chans = channels
-        let key = "\(song?.fileName ?? "")|\(song?.notes.count ?? 0)|" +
+        let key = "\(songGeneration)|" +
             chans.map { "\($0.channel):\($0.minMidi)-\($0.maxMidi)" }.joined(separator: ",")
         if key == cachedLaneIndexKey, let cached = cachedLaneIndex {
             return cached
@@ -308,7 +321,7 @@ final class AppModel: ObservableObject {
             .map { "\($0)=\(soundOverrides[$0]?.id ?? "")" }.joined(separator: ",")
         let volumesKey = channelVolumes.keys.sorted()
             .map { "\($0)=\(channelVolumes[$0] ?? 1)" }.joined(separator: ",")
-        let key = "\(song.fileName)|\(song.notes.count)|\(layoutKind)|\(side)|" +
+        let key = "\(songGeneration)|\(layoutKind)|\(side)|" +
             "\(effectiveMuted.sorted())|\(overridesKey)|\(transpose)|\(speed)|\(volumesKey)"
         if key == cachedEstimateKey { return cachedEstimate }
         let value = MusicExporter.estimate(song, previewOptions())
@@ -332,12 +345,19 @@ final class AppModel: ObservableObject {
     }
 
     /// 自动占地：未手动改过边长时，选使塔高 <= 20 的最小候选边长。
+    private var autoSideTask: Task<Void, Never>? = nil
+
     func refreshAutoSide() {
         guard let song = song, !sideManual else { return }
         let muted = effectiveMuted
         let overrides = soundOverrides
         let layout = layoutKind
-        Task.detached(priority: .utility) {
+        let generation = songGeneration
+        autoSideTask?.cancel()
+        autoSideTask = Task.detached(priority: .utility) {
+            // 防抖：连点静音时合并计算，旧任务直接取消
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            if Task.isCancelled { return }
             let chosen = Self.autoSideCandidates.first { candidate in
                 MusicExporter.estimate(song, ExportOptions(
                     title: "preview",
@@ -349,7 +369,10 @@ final class AppModel: ObservableObject {
                 )).sizeY <= 20
             } ?? Self.autoSideCandidates.last
             await MainActor.run { [weak self] in
-                guard let self = self, !self.sideManual, let chosen = chosen else { return }
+                // 换曲后旧任务的结果作废，不许回写新曲的边长
+                guard let self = self, !self.sideManual,
+                      self.songGeneration == generation,
+                      let chosen = chosen else { return }
                 self.side = chosen
             }
         }
