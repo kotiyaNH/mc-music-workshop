@@ -519,20 +519,63 @@ struct ContentView: View {
                         centerColumn(isCompact: isCompact,
                                      centerWidth: centerWidth)
                     }
-                    .scaleEffect(model.trackWindowMaximized
-                        ? 1 : model.trackWindowScale)
+                    .scaleEffect(
+                        x: model.trackWindowMaximized
+                            ? 1 : model.trackWindowWidthFrac,
+                        y: model.trackWindowMaximized
+                            ? 1 : model.trackWindowHeightFrac,
+                        anchor: .topLeading)
                     .shadow(radius: model.trackWindowDragging ? 24 : 4)
                     .offset(model.trackWindowMaximized
                         ? .zero : model.trackWindowOffset)
-                    .overlay(alignment: .bottomTrailing) {
-                        if model.trackWindowVisible
-                            && !model.trackWindowMaximized {
-                            Color.clear.frame(width: 44, height: 44)
+                    .overlay(alignment: .trailing) {
+                        if !model.trackWindowMaximized {
+                            Color.clear.frame(width: 20)
                                 .contentShape(Rectangle())
                                 .gesture(DragGesture().onChanged { v in
-                                    model.trackWindowScale = min(1.05, max(
-                                        0.65,
-                                        1 + v.translation.width / 600))
+                                    model.trackWindowWidthFrac = min(1, max(
+                                        0.45,
+                                        model.trackWindowWidthBase
+                                            + v.translation.width / 800))
+                                }.onEnded { _ in
+                                    model.trackWindowWidthBase =
+                                        model.trackWindowWidthFrac
+                                })
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if !model.trackWindowMaximized {
+                            Color.clear.frame(height: 20)
+                                .contentShape(Rectangle())
+                                .gesture(DragGesture().onChanged { v in
+                                    model.trackWindowHeightFrac = min(1, max(
+                                        0.4,
+                                        model.trackWindowHeightBase
+                                            + v.translation.height / 800))
+                                }.onEnded { _ in
+                                    model.trackWindowHeightBase =
+                                        model.trackWindowHeightFrac
+                                })
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !model.trackWindowMaximized {
+                            Color.clear.frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                                .gesture(DragGesture().onChanged { v in
+                                    model.trackWindowWidthFrac = min(1, max(
+                                        0.45,
+                                        model.trackWindowWidthBase
+                                            + v.translation.width / 800))
+                                    model.trackWindowHeightFrac = min(1, max(
+                                        0.4,
+                                        model.trackWindowHeightBase
+                                            + v.translation.height / 800))
+                                }.onEnded { _ in
+                                    model.trackWindowWidthBase =
+                                        model.trackWindowWidthFrac
+                                    model.trackWindowHeightBase =
+                                        model.trackWindowHeightFrac
                                 })
                         }
                     }
@@ -624,7 +667,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
-            .background(.ultraThinMaterial)
+            .background(Color.capsuleBackground)
             .gesture(
                 DragGesture()
                     .onChanged { value in
