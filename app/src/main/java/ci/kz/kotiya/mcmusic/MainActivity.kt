@@ -18,6 +18,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -1732,7 +1734,7 @@ private fun McMusicApp(
                         libraryColumn(Modifier.fillMaxSize())
                     }
                 }
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier.weight(1f).fillMaxHeight()
                         .pointerInput(trackWindowMaximized) {
                             if (!trackWindowMaximized) {
@@ -1768,7 +1770,7 @@ private fun McMusicApp(
                     label = "trackWindow",
                 )
                 if (windowAnim > 0.01f) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         alpha = windowAnim
                         val sc = 0.96f + 0.04f * windowAnim
@@ -1786,12 +1788,12 @@ private fun McMusicApp(
                         defaultElevation = if (trackWindowDragging) 12.dp else 1.dp,
                     ),
                     modifier = Modifier
-                        .fillMaxWidth(
-                            if (trackWindowMaximized) 1f
+                        .width(
+                            maxWidth * if (trackWindowMaximized) 1f
                             else trackWindowWidthFrac,
                         )
-                        .fillMaxHeight(
-                            if (trackWindowMaximized) 1f
+                        .height(
+                            maxHeight * if (trackWindowMaximized) 1f
                             else trackWindowHeightFrac,
                         ),
                 ) {
@@ -1991,8 +1993,8 @@ private fun McMusicApp(
                 if (trackWindowVisible && !trackWindowMaximized) {
                     // Windows 式隐形边框手柄：拖边调宽/高，拖角同时调
                     Box(
-                        modifier = Modifier.align(Alignment.CenterEnd)
-                            .width(32.dp).fillMaxHeight(0.8f)
+                        modifier = Modifier.offset(x = maxWidth * trackWindowWidthFrac - 16.dp, y = maxHeight * 0.1f)
+                            .width(32.dp).height(maxHeight * trackWindowHeightFrac * 0.8f)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, drag ->
                                     change.consume()
@@ -2003,8 +2005,8 @@ private fun McMusicApp(
                             },
                     )
                     Box(
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                            .height(32.dp).fillMaxWidth(0.8f)
+                        modifier = Modifier.offset(x = maxWidth * 0.1f, y = maxHeight * trackWindowHeightFrac - 16.dp)
+                            .height(32.dp).width(maxWidth * trackWindowWidthFrac * 0.8f)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, drag ->
                                     change.consume()
@@ -2015,7 +2017,7 @@ private fun McMusicApp(
                             },
                     )
                     Box(
-                        modifier = Modifier.align(Alignment.BottomEnd)
+                        modifier = Modifier.offset(x = maxWidth * trackWindowWidthFrac - 28.dp, y = maxHeight * trackWindowHeightFrac - 28.dp)
                             .size(56.dp)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, drag ->
