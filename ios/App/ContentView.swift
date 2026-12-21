@@ -433,9 +433,6 @@ struct ContentView: View {
                 Button("导入") { model.openImportDialog() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("导入 MIDI")
-                if !isCompact {
-                        .buttonStyle(.bordered)
-                }
                 Button("导出") { model.launchExport(kind: model.exportFormat) }
                     .buttonStyle(.bordered)
                     .disabled(model.song == nil || model.exportingLabel != nil)
