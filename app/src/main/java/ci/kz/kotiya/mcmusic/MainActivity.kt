@@ -103,6 +103,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
@@ -1732,6 +1733,24 @@ private fun McMusicApp(
                 }
                 Box(
                     modifier = Modifier.weight(1f).fillMaxHeight()
+                        .pointerInput(trackWindowMaximized) {
+                            if (!trackWindowMaximized) {
+                                // 长按窗口任意处拖动，不只标题栏
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { trackWindowDragging = true },
+                                    onDragEnd = { trackWindowDragging = false },
+                                    onDragCancel = { trackWindowDragging = false },
+                                ) { change, drag ->
+                                    change.consume()
+                                    trackWindowOffsetX =
+                                        (trackWindowOffsetX + drag.x)
+                                            .coerceIn(-1200f, 1200f)
+                                    trackWindowOffsetY =
+                                        (trackWindowOffsetY + drag.y)
+                                            .coerceIn(-600f, 1200f)
+                                }
+                            }
+                        }
                         .graphicsLayer {
                             translationX =
                                 if (trackWindowMaximized) 0f else trackWindowOffsetX
