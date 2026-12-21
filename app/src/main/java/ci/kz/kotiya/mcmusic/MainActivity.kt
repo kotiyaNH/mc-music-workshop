@@ -10,7 +10,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibility as WindowVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -1741,7 +1741,7 @@ private fun McMusicApp(
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                AnimatedVisibility(
+                WindowVisibility(
                     visible = trackWindowVisible,
                     enter = fadeIn(tween(220)) +
                         scaleIn(tween(220), initialScale = 0.96f) +
