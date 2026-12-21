@@ -1992,39 +1992,39 @@ private fun McMusicApp(
                     // Windows 式隐形边框手柄：拖边调宽/高，拖角同时调
                     Box(
                         modifier = Modifier.align(Alignment.CenterEnd)
-                            .width(20.dp).fillMaxHeight(0.8f)
+                            .width(32.dp).fillMaxHeight(0.8f)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, drag ->
                                     change.consume()
                                     trackWindowWidthFrac = (
-                                        trackWindowWidthFrac + drag.x / 800f
+                                        trackWindowWidthFrac + drag.x / 250f
                                         ).coerceIn(0.45f, 1f)
                                 }
                             },
                     )
                     Box(
                         modifier = Modifier.align(Alignment.BottomCenter)
-                            .height(20.dp).fillMaxWidth(0.8f)
+                            .height(32.dp).fillMaxWidth(0.8f)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, drag ->
                                     change.consume()
                                     trackWindowHeightFrac = (
-                                        trackWindowHeightFrac + drag.y / 800f
+                                        trackWindowHeightFrac + drag.y / 250f
                                         ).coerceIn(0.4f, 1f)
                                 }
                             },
                     )
                     Box(
                         modifier = Modifier.align(Alignment.BottomEnd)
-                            .size(36.dp)
+                            .size(56.dp)
                             .pointerInput(Unit) {
                                 detectDragGestures { change, drag ->
                                     change.consume()
                                     trackWindowWidthFrac = (
-                                        trackWindowWidthFrac + drag.x / 800f
+                                        trackWindowWidthFrac + drag.x / 250f
                                         ).coerceIn(0.45f, 1f)
                                     trackWindowHeightFrac = (
-                                        trackWindowHeightFrac + drag.y / 800f
+                                        trackWindowHeightFrac + drag.y / 250f
                                         ).coerceIn(0.4f, 1f)
                                 }
                             },
@@ -2249,7 +2249,7 @@ private fun WinTitleBar(
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(56.dp)
                 .background(
                     MaterialTheme.colorScheme.primary,
                     RoundedCornerShape(10.dp),
