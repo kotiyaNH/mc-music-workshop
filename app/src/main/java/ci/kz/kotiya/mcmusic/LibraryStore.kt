@@ -216,6 +216,7 @@ data class SessionState(
     val side: Int,
     val sideManual: Boolean,
     val exportFormatName: String,
+    val commandStyleName: String = "FOLLOW",
     val showLibraryPane: Boolean,
     val showExportPane: Boolean,
     val injectSourcePath: String?,
@@ -258,6 +259,7 @@ object SessionStore {
                 .put("side", session.side)
                 .put("sideManual", session.sideManual)
                 .put("exportFormat", session.exportFormatName)
+                .put("commandStyle", session.commandStyleName)
                 .put("showLibraryPane", session.showLibraryPane)
                 .put("showExportPane", session.showExportPane)
                 .put("injectSourcePath", session.injectSourcePath ?: "")
@@ -319,6 +321,7 @@ object SessionStore {
                 side = obj.optInt("side", 16).coerceIn(8, 32),
                 sideManual = obj.optBoolean("sideManual"),
                 exportFormatName = obj.optString("exportFormat"),
+                commandStyleName = obj.optString("commandStyle", "FOLLOW"),
                 showLibraryPane = obj.optBoolean("showLibraryPane", true),
                 showExportPane = obj.optBoolean("showExportPane", true),
                 injectSourcePath = obj.optString("injectSourcePath")

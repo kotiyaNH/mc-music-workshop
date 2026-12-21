@@ -758,6 +758,37 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                sectionLabel("命令样式")
+                Menu {
+                    ForEach(CommandStyle.allCases) { style in
+                        Button {
+                            model.commandStyle = style
+                        } label: {
+                            if model.commandStyle == style {
+                                Label(style.label, systemImage: "checkmark")
+                            } else {
+                                Text(style.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(model.commandStyle.label)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.capsuleBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                Text(model.commandStyle.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 sectionLabel("歌曲")
                 TextField("歌名", text: $model.title)
                     .textFieldStyle(.roundedBorder)

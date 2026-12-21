@@ -18,6 +18,17 @@ typealias ExportProgress = (Float, String) -> Unit
 /** 命令语法：网易版旧语法（真机实测）/ 国际版基岩当前语法。 */
 enum class CommandSyntax { NETEASE, INTERNATIONAL }
 
+/** 命令样式三档：跟随导出格式（默认，现有行为）/ 强制网易旧语法 / 强制国际版新语法。 */
+enum class CommandStyle {
+    FOLLOW, NETEASE, INTERNATIONAL;
+
+    fun resolve(isMcWorld: Boolean): CommandSyntax = when (this) {
+        FOLLOW -> if (isMcWorld) CommandSyntax.INTERNATIONAL else CommandSyntax.NETEASE
+        NETEASE -> CommandSyntax.NETEASE
+        INTERNATIONAL -> CommandSyntax.INTERNATIONAL
+    }
+}
+
 data class ExportOptions(
     val title: String,
     val structureName: String,

@@ -118,6 +118,13 @@ final class AppModel: ObservableObject {
 
     // 导出设置
     @Published var exportFormat: ExportKind = .mcworld
+    @Published var commandStyle: CommandStyle =
+        CommandStyle(rawValue: UserDefaults.standard.string(
+            forKey: "commandStyle") ?? "") ?? .follow {
+        didSet {
+            UserDefaults.standard.set(commandStyle.rawValue, forKey: "commandStyle")
+        }
+    }
     @Published var title: String = ""
     @Published var structureName: String = AppModel.defaultStructureName
     @Published var layoutKind: LayoutKind = .dense
@@ -792,7 +799,7 @@ final class AppModel: ObservableObject {
             transpose: transpose,
             speed: speed,
             channelVolumes: channelVolumes,
-            syntax: kind == .mcworld ? .international : .netease
+            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld)
         )
     }
 

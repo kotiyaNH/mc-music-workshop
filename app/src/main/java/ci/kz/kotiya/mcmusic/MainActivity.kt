@@ -116,6 +116,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import ci.kz.kotiya.mcmusic.engine.ChannelInfo
+import ci.kz.kotiya.mcmusic.engine.CommandStyle
 import ci.kz.kotiya.mcmusic.engine.CommandSyntax
 import ci.kz.kotiya.mcmusic.engine.PcmSample
 import ci.kz.kotiya.mcmusic.engine.SampleBank
@@ -445,6 +446,7 @@ private fun McMusicApp(
     var sampleBank by remember { mutableStateOf<Map<String, PcmSample>>(emptyMap()) }
     var showLibrarySheet by rememberSaveable { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(ExportKind.MCWORLD) }
+    var commandStyle by remember { mutableStateOf(CommandStyle.FOLLOW) }
 
     // ---- 导出设置 ----
     var title by remember { mutableStateOf("") }
@@ -725,6 +727,9 @@ private fun McMusicApp(
                 exportFormat = ExportKind.values()
                     .firstOrNull { it.name == restored.exportFormatName }
                     ?: exportFormat
+                commandStyle = CommandStyle.values()
+                    .firstOrNull { it.name == restored.commandStyleName }
+                    ?: CommandStyle.FOLLOW
                 showLibraryPane = restored.showLibraryPane
                 showExportPane = restored.showExportPane
                 injectSourceFile = restored.injectSourcePath
@@ -874,7 +879,7 @@ private fun McMusicApp(
     LaunchedEffect(
         currentLibraryId, song, mutedChannels, soloChannels, soundOverrides,
         channelVolumes, transpose, speed, title, structureName, layoutKind,
-        side, sideManual, exportFormat, showLibraryPane, showExportPane,
+        side, sideManual, exportFormat, commandStyle, showLibraryPane, showExportPane,
         injectSourceFile,
     ) {
         val libraryId = currentLibraryId ?: return@LaunchedEffect
@@ -897,6 +902,7 @@ private fun McMusicApp(
                 side = side,
                 sideManual = sideManual,
                 exportFormatName = exportFormat.name,
+                commandStyleName = commandStyle.name,
                 showLibraryPane = showLibraryPane,
                 showExportPane = showExportPane,
                 injectSourcePath = injectSourceFile?.absolutePath,
@@ -943,11 +949,7 @@ private fun McMusicApp(
         transpose = transpose,
         speed = speed.toDouble(),
         channelVolumes = channelVolumes,
-        syntax = if (kind == ExportKind.MCWORLD) {
-            CommandSyntax.INTERNATIONAL
-        } else {
-            CommandSyntax.NETEASE
-        },
+        syntax = commandStyle.resolve(kind == ExportKind.MCWORLD),
     )
 
     fun executeExport(kind: ExportKind, destination: File) {
@@ -1280,6 +1282,8 @@ private fun McMusicApp(
             onSideAuto = { sideManual = false },
             exportFormat = exportFormat,
             onFormatChange = { newFormat -> exportFormat = newFormat },
+            commandStyle = commandStyle,
+            onCommandStyleChange = { newStyle -> commandStyle = newStyle },
             transpose = transpose,
             onTransposeChange = { newTranspose -> transpose = newTranspose },
             onTransposeFinished = { restartIfPlaying() },
@@ -3221,6 +3225,12 @@ private fun StructurePreview(estimate: Estimate?, layoutKind: LayoutKind, side: 
     }
 }
 
+private fun commandStyleLabel(style: CommandStyle): String = when (style) {
+    CommandStyle.FOLLOW -> "跟随导出格式（默认）"
+    CommandStyle.NETEASE -> "网易旧语法"
+    CommandStyle.INTERNATIONAL -> "国际版新语法"
+}
+
 @Composable
 private fun ExportPanel(
     modifier: Modifier,
@@ -3238,6 +3248,8 @@ private fun ExportPanel(
     onSideAuto: () -> Unit,
     exportFormat: ExportKind,
     onFormatChange: (ExportKind) -> Unit,
+    commandStyle: CommandStyle,
+    onCommandStyleChange: (CommandStyle) -> Unit,
     transpose: Int,
     onTransposeChange: (Int) -> Unit,
     onTransposeFinished: () -> Unit = {},
@@ -3332,6 +3344,80 @@ private fun ExportPanel(
                     "结构文件：放进存档后用结构方块按结构名加载。"
                 ExportKind.INJECT_SAVE ->
                     "选一个解密存档 zip，导出注入结构后的新副本，原存档不动。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // ---- 命令样式 ----
+        PanelSectionLabel("命令样式")
+        var styleExpanded by remember { mutableStateOf(false) }
+        ExposedDropdownMenuBox(
+            expanded = styleExpanded,
+            onExpandedChange = { newExpanded -> styleExpanded = newExpanded }
+        ) {
+            OutlinedButton(
+                onClick = { styleExpanded = true },
+                modifier = Modifier.menuAnchor().fillMaxWidth()
+            ) {
+                Text(
+                    text = commandStyleLabel(commandStyle),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                ExposedDropdownMenuDefaults.TrailingIcon(expanded = styleExpanded)
+            }
+            ExposedDropdownMenu(
+                expanded = styleExpanded,
+                onDismissRequest = { styleExpanded = false },
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                CommandStyle.values().forEach { candidate ->
+                    val isChosen = candidate == commandStyle
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = (if (isChosen) "✓ " else "　 ") +
+                                    commandStyleLabel(candidate),
+                                fontWeight = if (isChosen) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                }
+                            )
+                        },
+                        onClick = {
+                            styleExpanded = false
+                            onCommandStyleChange(candidate)
+                        },
+                        colors = MenuDefaults.itemColors(
+                            textColor = if (isChosen) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        ),
+                        modifier = Modifier.background(
+                            if (isChosen) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                Color.Transparent
+                            },
+                            RoundedCornerShape(12.dp)
+                        )
+                    )
+                }
+            }
+        }
+        Text(
+            text = when (commandStyle) {
+                CommandStyle.FOLLOW ->
+                    "国际版存档用新语法，其余格式用网易旧语法。"
+                CommandStyle.NETEASE ->
+                    "全部格式强制网易旧语法 execute @a ~~~ playsound。"
+                CommandStyle.INTERNATIONAL ->
+                    "全部格式强制国际版新语法 execute as @a at @s run playsound。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -14,6 +14,40 @@ enum CommandSyntax {
     case international
 }
 
+/// 命令样式三档：跟随导出格式（默认，现有行为）/ 强制网易旧语法 / 强制国际版新语法。
+enum CommandStyle: String, CaseIterable, Identifiable {
+    case follow
+    case netease
+    case international
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .follow: return "跟随导出格式（默认）"
+        case .netease: return "网易旧语法"
+        case .international: return "国际版新语法"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .follow: return "国际版存档用新语法，其余格式用网易旧语法。"
+        case .netease: return "全部格式强制网易旧语法 execute @a ~~~ playsound。"
+        case .international:
+            return "全部格式强制国际版新语法 execute as @a at @s run playsound。"
+        }
+    }
+
+    func resolve(isMcWorld: Bool) -> CommandSyntax {
+        switch self {
+        case .follow: return isMcWorld ? .international : .netease
+        case .netease: return .netease
+        case .international: return .international
+        }
+    }
+}
+
 struct ExportOptions {
     var title: String
     var structureName: String
