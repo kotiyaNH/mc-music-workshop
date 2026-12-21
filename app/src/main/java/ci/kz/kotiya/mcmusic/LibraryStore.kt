@@ -1,6 +1,7 @@
 package ci.kz.kotiya.mcmusic
 
 import android.content.Context
+import ci.kz.kotiya.mcmusic.engine.HIDDEN_BLOCK_PRESETS
 import ci.kz.kotiya.mcmusic.engine.LayoutKind
 import ci.kz.kotiya.mcmusic.engine.Sound
 import java.io.File
@@ -337,7 +338,8 @@ object SessionStore {
                 inventoryPresetBlockId = obj.optString(
                     "presetBlockId",
                     "minecraft:structure_block",
-                ).ifBlank { "minecraft:structure_block" },
+                ).takeIf { id -> HIDDEN_BLOCK_PRESETS.any { it.first == id } }
+                    ?: "minecraft:structure_block",
                 inventoryPresetSlot = obj.optInt("presetSlot").coerceIn(0, 35),
                 inventoryPresetCount = obj.optInt("presetCount", 1).coerceIn(1, 64),
                 inventoryPresetStructureName = obj.optString("presetStructureName"),

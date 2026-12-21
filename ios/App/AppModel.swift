@@ -182,7 +182,7 @@ final class AppModel: ObservableObject {
     var inventoryPresetSlotLabel: String {
         inventoryPresetSlot < 9
             ? "快捷栏 \(inventoryPresetSlot + 1)"
-            : "背包 \(inventoryPresetSlot + 1)"
+            : "背包 \(inventoryPresetSlot - 8)"
     }
 
     // 导出执行状态

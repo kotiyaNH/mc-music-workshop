@@ -842,10 +842,10 @@ struct ContentView: View {
                                     model.inventoryPresetSlot = slot
                                 } label: {
                                     if model.inventoryPresetSlot == slot {
-                                        Label("背包 \(slot + 1)",
+                                        Label("背包 \(slot - 8)",
                                               systemImage: "checkmark")
                                     } else {
-                                        Text("背包 \(slot + 1)")
+                                        Text("背包 \(slot - 8)")
                                     }
                                 }
                             }

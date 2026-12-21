@@ -554,7 +554,7 @@ object MusicExporter {
      * 供 list 元素直接使用）。字段顺序照真实存档样本：
      * Block、Count、Damage、Name、Slot、WasPickedUp，结构方块的 tag 在最后。
      */
-    private fun writePresetItem(w: NbtWriter, song: MidiSong, opt: ExportOptions) {
+    private fun writePresetItem(w: NbtWriter, opt: ExportOptions, est: Estimate?) {
         val preset = opt.inventoryPreset
         val slot = preset.slot.coerceIn(0, 35)
         val count = preset.count.coerceIn(1, 64)
@@ -584,7 +584,6 @@ object MusicExporter {
         w.tByte("WasPickedUp", 0)
         if (preset.blockId == "minecraft:structure_block") {
             // 预设成加载模式：结构名与尺寸填好，进游戏放下即可加载塔。
-            val est = estimate(song, opt)
             w.compoundStart("tag")
             w.tByte("animationMode", 0)
             w.tFloat("animationSeconds", 0f)
@@ -606,9 +605,9 @@ object MusicExporter {
             w.tInt("xStructureOffset", 0)
             w.tInt("yStructureOffset", 0)
             w.tInt("zStructureOffset", 0)
-            w.tInt("xStructureSize", est.sizeX)
-            w.tInt("yStructureSize", est.sizeY)
-            w.tInt("zStructureSize", est.sizeZ)
+            w.tInt("xStructureSize", est?.sizeX ?: 0)
+            w.tInt("yStructureSize", est?.sizeY ?: 0)
+            w.tInt("zStructureSize", est?.sizeZ ?: 0)
             w.compoundEnd() // tag
         }
         w.compoundEnd() // item
@@ -627,9 +626,12 @@ object MusicExporter {
     /** 36 格背包 list 字段：空位加指定格替换为预置方块。 */
     private fun writeInventoryList(w: NbtWriter, song: MidiSong, opt: ExportOptions) {
         val slot = opt.inventoryPreset.slot.coerceIn(0, 35)
+        val est = if (opt.inventoryPreset.blockId == "minecraft:structure_block") {
+            estimate(song, opt)
+        } else null
         w.listStart("Inventory", 10, 36)
         for (i in 0 until 36) {
-            if (i == slot) writePresetItem(w, song, opt) else writeEmptyItem(w, i)
+            if (i == slot) writePresetItem(w, opt, est) else writeEmptyItem(w, i)
         }
     }
 
@@ -894,21 +896,31 @@ object MusicExporter {
                         inventoryField.end,
                     )
                 }
-                // 替换位置：先按 Slot 字段找，找不到按下标（可能需补空位）。
-                val matchIndex = items.indexOfFirst { it.second == slot }
-                val replaceIndex = if (matchIndex >= 0) matchIndex else slot
-                val newCount = maxOf(36, items.size, replaceIndex + 1)
+                // 与 iOS 一致的规范化校验：格数超限、缺 Slot、越界或重复格
+                // 都放弃预置，避免写出重复 Slot 让游戏处理结果不确定。
+                if (items.size > 36) {
+                    throw IllegalArgumentException("Inventory 格数超限")
+                }
+                val existingBySlot = HashMap<Int, IntRange>()
+                for ((range, itemSlot) in items) {
+                    if (itemSlot == null || itemSlot !in 0..35 ||
+                        existingBySlot.put(itemSlot, range) != null
+                    ) {
+                        throw IllegalArgumentException("Inventory Slot 异常")
+                    }
+                }
+                val est = if (opt.inventoryPreset.blockId == "minecraft:structure_block") {
+                    estimate(song, opt)
+                } else null
                 val w = NbtWriter(4096)
-                w.listStart("Inventory", 10, newCount)
-                for (i in 0 until newCount) {
+                w.listStart("Inventory", 10, 36)
+                for (i in 0 until 36) {
+                    val range = existingBySlot[i]
                     when {
-                        i == replaceIndex -> writePresetItem(w, song, opt)
-                        i < items.size -> {
-                            val range = items[i].first
-                            w.raw(
-                                playerBytes.copyOfRange(range.first, range.last + 1),
-                            )
-                        }
+                        i == slot -> writePresetItem(w, opt, est)
+                        range != null -> w.raw(
+                            playerBytes.copyOfRange(range.first, range.last + 1),
+                        )
                         else -> writeEmptyItem(w, i)
                     }
                 }
