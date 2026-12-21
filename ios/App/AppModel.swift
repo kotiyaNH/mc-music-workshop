@@ -621,6 +621,14 @@ final class AppModel: ObservableObject {
                 AppFiles.archiveCopy(of: $0, into: AppFiles.importDir)
             }
             completion(archived)
+            // 外部选完直接打开第一首，不用回对话框再点一次
+            let midis = archived.filter {
+                ["mid", "midi"].contains($0.pathExtension.lowercased())
+            }
+            if !midis.isEmpty {
+                self.activeFileDialog = nil
+                self.importMidiFiles(midis)
+            }
         }
     }
 

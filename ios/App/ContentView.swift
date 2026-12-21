@@ -859,7 +859,7 @@ struct TransportBar: View {
             Button {
                 model.startPlayback()
             } label: {
-                Label("播放", systemImage: "play.fill")
+                Image(systemName: "play.fill").frame(width: 28, height: 28)
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.song == nil || model.isPlaying)
@@ -867,7 +867,7 @@ struct TransportBar: View {
             Button {
                 model.stopPlayback()
             } label: {
-                Label("停止", systemImage: "stop.fill")
+                Image(systemName: "stop.fill").frame(width: 28, height: 28)
             }
             .buttonStyle(.bordered)
             .disabled(model.song == nil || !model.isPlaying)
@@ -894,6 +894,8 @@ struct TransportBar: View {
             Button("适应") { model.zoomToFit() }
                 .buttonStyle(.bordered)
                 .disabled(model.song == nil)
+                .lineLimit(1)
+                .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
