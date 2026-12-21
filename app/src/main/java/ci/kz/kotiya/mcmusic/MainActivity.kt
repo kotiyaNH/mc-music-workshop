@@ -1993,7 +1993,7 @@ private fun WinTitleBar(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         // 三键命中区 48x44dp（视觉字形不变），装进标题栏 48dp 内。
@@ -2266,7 +2266,7 @@ private fun SongInfoBar(song: MidiSong?, compact: Boolean = false) {
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis
+                overflow = TextOverflow.Ellipsis
             )
             val namedTracks = song.trackNames.filter { trackName -> trackName.isNotBlank() }
             // compact 收一层：轨道名次要行隐藏，信息合并进单行。
@@ -2931,7 +2931,7 @@ private fun LibraryColumn(
                             MaterialTheme.colorScheme.onSurface
                         },
                         maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${entry.channelCount} 通道 · ${entry.noteCount} 音 · " +
