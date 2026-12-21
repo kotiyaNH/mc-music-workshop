@@ -221,6 +221,9 @@ final class AppModel: ObservableObject {
     // 预览轨道 Windows 窗口状态：关闭/最小化只隐藏，不销毁播放与滚动状态
     @Published var trackWindowVisible = true
     @Published var trackWindowMaximized = false
+    @Published var trackWindowOffset = CGSize.zero
+    @Published var importError: String? = nil
+    var trackWindowOffsetBase = CGSize.zero
     @Published var showClearLibraryConfirm = false
     @Published var activeFileDialog: ActiveFileDialog? = nil
     @Published var showDocumentPicker = false
@@ -706,17 +709,32 @@ final class AppModel: ObservableObject {
         completion: @escaping ([URL]) -> Void
     ) {
         presentDocumentPicker(types: types, multi: true, inDialog: true) { urls in
-            let archived = urls.compactMap {
-                AppFiles.archiveCopy(of: $0, into: AppFiles.importDir)
+            let archived = urls.compactMap { url -> URL? in
+                guard let copied = AppFiles.archiveCopy(
+                    of: url, into: AppFiles.importDir) else { return nil }
+                // 无后缀文件补 .mid，保证在对话框/曲库里可见
+                if copied.pathExtension.isEmpty {
+                    let renamed = copied.appendingPathExtension("mid")
+                    if (try? FileManager.default.moveItem(
+                        at: copied, to: renamed)) != nil {
+                        return renamed
+                    }
+                }
+                return copied
             }
             completion(archived)
             // 外部选完直接打开：不按扩展名过滤（很多 MIDI 文件名无后缀/哈希名），
             // 交给解析器按文件头校验，失败会在状态栏明确报错
-            if archived.isEmpty {
-                self.status = "导入失败：选中的文件读不到（可能还在云端未下载）"
-            } else {
+            // 等系统选择器完全收起再关对话框/导入，避免 sheet 叠 sheet
+            // 时关闭被吞、选完又回到空对话框（真机录屏复现）。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 self.activeFileDialog = nil
-                self.importMidiFiles(archived)
+                if archived.isEmpty {
+                    self.status = "导入失败：选中的文件读不到（可能还在云端未下载）"
+                    self.importError = self.status
+                } else {
+                    self.importMidiFiles(archived)
+                }
             }
         }
     }

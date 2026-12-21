@@ -10,14 +10,8 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility as WindowVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -106,6 +100,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
@@ -424,6 +420,8 @@ private fun McMusicApp(
     // 预览轨道 Windows 窗口状态：关闭/最小化只隐藏，播放与滚动状态不销毁
     var trackWindowVisible by rememberSaveable { mutableStateOf(true) }
     var trackWindowMaximized by rememberSaveable { mutableStateOf(false) }
+    var trackWindowOffsetX by rememberSaveable { mutableFloatStateOf(0f) }
+    var trackWindowOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
     val centerPaneWidthDp = configuration.screenWidthDp - 20 -
         (if (isVeryWide && showLibraryPane && !trackWindowMaximized) {
             libraryPaneWidth.value.toInt() + 10
@@ -1372,7 +1370,6 @@ private fun McMusicApp(
             label = "文件",
             items = buildList {
                 add(WinMenuItem("导入 MIDI…") { openImportDialog(multiSelect = false) })
-                add(WinMenuItem("批量导入 MIDI…") { openImportDialog() })
                 add(
                     WinMenuItem("打开曲库") {
                         // 三栏时显示常驻栏（之前栏被隐藏时此项是灰的、无路可走），
@@ -1639,16 +1636,6 @@ private fun McMusicApp(
                     ) {
                         Text("导入")
                     }
-                    if (!isCompact) {
-                        OutlinedButton(
-                            onClick = { openImportDialog() },
-                            modifier = Modifier.semantics {
-                                contentDescription = "批量导入 MIDI 文件"
-                            },
-                        ) {
-                            Text("批量导入")
-                        }
-                    }
                     OutlinedButton(
                         onClick = { launchExport(exportFormat) },
                         enabled = song != null && exportingLabel == null,
@@ -1740,16 +1727,32 @@ private fun McMusicApp(
                         libraryColumn(Modifier.fillMaxSize())
                     }
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                WindowVisibility(
-                    visible = trackWindowVisible,
-                    enter = fadeIn(tween(220)) +
-                        scaleIn(tween(220), initialScale = 0.96f) +
-                        slideInVertically(tween(220)) { it / 24 },
-                    exit = fadeOut(tween(180)) +
-                        scaleOut(tween(180), targetScale = 0.96f) +
-                        slideOutVertically(tween(180)) { it / 24 },
-                    modifier = Modifier.fillMaxSize(),
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                        .graphicsLayer {
+                            translationX =
+                                if (trackWindowMaximized) 0f else trackWindowOffsetX
+                            translationY =
+                                if (trackWindowMaximized) 0f else trackWindowOffsetY
+                        },
+                ) {
+                // 手动动画避开 RowScope.AnimatedVisibility 接收者歧义
+                val windowAnim by animateFloatAsState(
+                    targetValue = if (trackWindowVisible) 1f else 0f,
+                    animationSpec = tween(
+                        if (trackWindowVisible) 220 else 180,
+                    ),
+                    label = "trackWindow",
+                )
+                if (windowAnim > 0.01f) {
+                Box(
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        alpha = windowAnim
+                        val sc = 0.96f + 0.04f * windowAnim
+                        scaleX = sc
+                        scaleY = sc
+                        translationY = (1f - windowAnim) * 24f
+                    },
                 ) {
                 Card(
                     shape = RoundedCornerShape(24.dp),
@@ -1766,6 +1769,19 @@ private fun McMusicApp(
                                 .background(
                                     MaterialTheme.colorScheme.surfaceContainerLow,
                                 )
+                                .pointerInput(trackWindowMaximized) {
+                                    if (!trackWindowMaximized) {
+                                        detectDragGestures { change, drag ->
+                                            change.consume()
+                                            trackWindowOffsetX =
+                                                (trackWindowOffsetX + drag.x)
+                                                    .coerceIn(-600f, 600f)
+                                            trackWindowOffsetY =
+                                                (trackWindowOffsetY + drag.y)
+                                                    .coerceIn(-200f, 600f)
+                                        }
+                                    }
+                                }
                                 .padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1934,6 +1950,7 @@ private fun McMusicApp(
                     }
                 }
                 }
+                }
                 if (!trackWindowVisible) {
                     Button(
                         onClick = { trackWindowVisible = true },
@@ -1943,7 +1960,7 @@ private fun McMusicApp(
                     ) {
                         Text(
                             if (playback.playing) {
-                                "预览轨道 ● 播放中（点此恢复）"
+                                "预览轨道 ● 播放中 ${if (totalTicks > 0) playback.tick * 100 / totalTicks else 0}%（点此恢复）"
                             } else {
                                 "预览轨道（点此恢复）"
                             },
@@ -2125,7 +2142,7 @@ private fun McMusicApp(
                         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
                         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
                         "音色映射到音符盒。试听内置 CC0 采样（VCSL/VSCO2 CE），" +
-                        "可导入自己的音色包。全部在本机离线完成。",
+                        "可导入自己的音色包。全部在本机离线完成。非官方同人工具，与 Mojang/Microsoft/网易无隶属关系，未使用原版采样。",
                 )
             },
             confirmButton = {

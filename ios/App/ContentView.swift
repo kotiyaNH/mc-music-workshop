@@ -138,6 +138,14 @@ struct ContentView: View {
         } message: {
             Text(helpText)
         }
+        .alert("导入失败", isPresented: Binding(
+            get: { model.importError != nil },
+            set: { if !$0 { model.importError = nil } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(model.importError ?? "")
+        }
         .alert("关于 MC音乐工坊", isPresented: $model.showAbout) {
             Button("关闭", role: .cancel) {}
         } message: {
@@ -164,12 +172,12 @@ struct ContentView: View {
     }
 
     private var aboutText: String {
-        "把 MIDI 转成《我的世界》命令方块音乐 v0.1.5：地图画页面语言" +
+        "把 MIDI 转成《我的世界》命令方块音乐 v2.0.1：地图画页面语言" +
         "窗口骨架 + iOS 原生控件，沙盒 Windows 文件对话框" +
         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
         "音色映射到音符盒。试听内置 CC0 采样（VCSL/VSCO2 CE），" +
-        "可导入自己的音色包。全部在本机离线完成。"
+        "可导入自己的音色包。全部在本机离线完成。非官方同人工具，与 Mojang/Microsoft/网易无隶属关系，未使用原版采样。"
     }
 
     // MARK: - 标题栏 / 菜单栏
@@ -238,7 +246,6 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Menu {
                     Button("导入 MIDI…") { model.openImportDialog() }
-                    Button("批量导入 MIDI…") { model.openImportDialog() }
                     Button("从文件 App 导入…") {
                         model.presentDocumentPicker(
                             types: AppModel.midiTypes, multi: true
@@ -427,7 +434,6 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("导入 MIDI")
                 if !isCompact {
-                    Button("批量导入") { model.openImportDialog() }
                         .buttonStyle(.bordered)
                 }
                 Button("导出") { model.launchExport(kind: model.exportFormat) }
@@ -516,6 +522,8 @@ struct ContentView: View {
                         centerColumn(isCompact: isCompact,
                                      centerWidth: centerWidth)
                     }
+                    .offset(model.trackWindowMaximized
+                        ? .zero : model.trackWindowOffset)
                     .transition(.asymmetric(
                         insertion: .opacity
                             .combined(with: .scale(scale: 0.96))
@@ -529,7 +537,7 @@ struct ContentView: View {
                         model.trackWindowVisible = true
                     } label: {
                         Text(model.isPlaying
-                            ? "预览轨道 ● 播放中（点此恢复）"
+                            ? "预览轨道 ● 播放中 \(model.totalTicks > 0 ? model.playback.tick * 100 / model.totalTicks : 0)%（点此恢复）"
                             : "预览轨道（点此恢复）")
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
@@ -605,6 +613,26 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .background(Color.capsuleBackground)
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        guard !model.trackWindowMaximized else { return }
+                        model.trackWindowOffset = CGSize(
+                            width: min(300, max(-300,
+                                model.trackWindowOffsetBase.width
+                                    + value.translation.width)),
+                            height: min(300, max(-100,
+                                model.trackWindowOffsetBase.height
+                                    + value.translation.height))
+                        )
+                    }
+                    .onEnded { _ in
+                        model.trackWindowOffsetBase = model.trackWindowOffset
+                    }
+            )
+            .onTapGesture(count: 2) {
+                model.trackWindowMaximized.toggle()
+            }
             TransportBar(model: model, playback: model.playback)
             songInfoBar
             Divider()
@@ -664,7 +692,6 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.isParsing)
-                Button("批量导入") { model.openImportDialog() }
                     .buttonStyle(.bordered)
                     .disabled(model.isParsing)
             }
@@ -727,7 +754,6 @@ struct ContentView: View {
                 Button("导入 MIDI") { model.openImportDialog() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("导入 MIDI")
-                Button("批量导入") { model.openImportDialog() }
                     .buttonStyle(.bordered)
             }
             .padding(.horizontal, 14)
