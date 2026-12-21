@@ -379,7 +379,7 @@ enum MusicExporter {
     static func buildStructure(
         song: MidiSong,
         opt: ExportOptions,
-        onProgress: ExportProgress,
+        onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
         onProgress(0.02, "生成命令链…")
@@ -395,7 +395,7 @@ enum MusicExporter {
     private static func buildStructureFromBlocks(
         _ blocks: [CmdBlock],
         opt: ExportOptions,
-        onProgress: ExportProgress,
+        onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void,
         from: Float,
         to: Float
@@ -506,7 +506,7 @@ enum MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: Data,
-        onProgress: ExportProgress,
+        onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
         let template = try buildStructure(song: song, opt: opt, onProgress: { p, stage in
@@ -587,7 +587,7 @@ enum MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: Data,
-        onProgress: ExportProgress,
+        onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
         onProgress(0.02, "生成命令链…")
@@ -881,7 +881,7 @@ enum MusicExporter {
         saveZip: Data,
         song: MidiSong,
         opt: ExportOptions,
-        onProgress: ExportProgress,
+        onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
         let template = try buildStructure(song: song, opt: opt, onProgress: { p, stage in
