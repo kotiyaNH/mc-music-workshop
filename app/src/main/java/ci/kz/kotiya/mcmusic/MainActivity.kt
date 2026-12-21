@@ -3415,9 +3415,9 @@ private fun ExportPanel(
                 CommandStyle.FOLLOW ->
                     "国际版存档用新语法，其余格式用网易旧语法。"
                 CommandStyle.NETEASE ->
-                    "全部格式强制网易旧语法 execute @a ~~~ playsound。"
+                    "网易版及同内核版本选这个（execute @a ~~~ playsound），真机已验证能响。"
                 CommandStyle.INTERNATIONAL ->
-                    "全部格式强制国际版新语法 execute as @a at @s run playsound。"
+                    "仅真正的新版国际版选这个（execute as @a at @s run），同内核版本会语法错误没声音。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant

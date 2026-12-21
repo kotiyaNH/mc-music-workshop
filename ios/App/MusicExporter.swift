@@ -33,9 +33,9 @@ enum CommandStyle: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .follow: return "国际版存档用新语法，其余格式用网易旧语法。"
-        case .netease: return "全部格式强制网易旧语法 execute @a ~~~ playsound。"
+        case .netease: return "网易版及同内核版本选这个（execute @a ~~~ playsound），真机已验证能响。"
         case .international:
-            return "全部格式强制国际版新语法 execute as @a at @s run playsound。"
+            return "仅真正的新版国际版选这个，同内核版本会语法错误没声音。"
         }
     }
 
