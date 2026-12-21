@@ -4,9 +4,12 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import kotlin.concurrent.thread
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
@@ -93,6 +96,7 @@ class NotePlayer {
                     val rate: Double = 1.0,
                 )
                 val voices = ArrayList<Voice>()
+                var masterGain = 1.0
                 var eventIndex = sorted.indexOfFirst { it.gameTick >= fromTick }
                 if (eventIndex < 0) eventIndex = sorted.size
                 var currentTick = fromTick
@@ -125,6 +129,7 @@ class NotePlayer {
                                     12.0 * (kotlin.math.ln(ev.pitch) / kotlin.math.ln(2.0))
                                 2.0.pow((midiNote - pcm.baseMidi) / 12.0)
                             }
+                            if (voices.size >= 64) voices.removeAt(0)
                             voices.add(
                                 Voice(
                                     samplePos, freq, ev.volume, drumId,
@@ -173,7 +178,15 @@ class NotePlayer {
                                 noise * exp(-age * 30.0) * voice.volume * 0.12
                             }
                         }
-                        buffer[i] = (sum.coerceIn(-0.95, 0.95) * 32767).toInt().toShort()
+                        // 多轨防爆音：按活跃声部数平滑降增益，软膝限幅兜底，禁止硬削波
+                        val targetGain = 1.0 / sqrt(maxOf(1.0, voices.size / 2.0))
+                        val coef = if (targetGain < masterGain) 0.002 else 0.0002
+                        masterGain += (targetGain - masterGain) * coef
+                        val x = sum * masterGain
+                        val ax = abs(x)
+                        val limited = if (ax <= 0.8) x
+                            else (if (x < 0) -1.0 else 1.0) * (0.8 + 0.15 * tanh((ax - 0.8) / 0.15))
+                        buffer[i] = (limited * 32767).toInt().toShort()
                     }
                     audioTrack.write(buffer, 0, buffer.size)
                     samplePos += chunkSamples

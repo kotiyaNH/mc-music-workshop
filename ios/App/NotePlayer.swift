@@ -6,6 +6,7 @@ import AVFoundation
 /// AVAudioEngine + AVAudioSourceNode 实时混音，合成公式与安卓 NotePlayer.kt 一致：
 /// 采样 value*volume*0.5；正弦 (sin*0.7+sin2*0.2)*exp(-4t)*volume*0.22；
 /// bd sin*exp(-18t)*volume*0.35；snare/hat 噪声*exp(-30t)*volume*0.12。
+/// 混音后按活跃声部数平滑降增益 + 软膝限幅，防多轨硬削波爆音。
 final class NotePlayer {
 
     private(set) var isPlaying = false
@@ -26,6 +27,7 @@ final class NotePlayer {
 
     // 以下状态由 lock 保护，渲染回调与主线程共用
     private var voices: [Voice] = []
+    private var masterGain = 1.0
     private var events: [NoteEvent] = []
     private var samples: [String: PcmSample] = [:]
     private var eventIndex = 0
@@ -60,6 +62,7 @@ final class NotePlayer {
         events = sorted
         samples = inputSamples
         voices = []
+        masterGain = 1.0
         fromTick = startTick
         endTick = (sorted.last?.gameTick ?? startTick) + 20
         eventIndex = sorted.firstIndex { $0.gameTick >= startTick } ?? sorted.count
@@ -206,6 +209,7 @@ final class NotePlayer {
         } else {
             rate = 1.0
         }
+        if voices.count >= 64 { voices.removeFirst() }
         voices.append(Voice(
             startSample: atSample, freq: freq, volume: ev.volume,
             drumId: drumId, seed: ev.gameTick * 31 + ev.midi,
@@ -253,7 +257,14 @@ final class NotePlayer {
             }
             i -= 1
         }
-        return min(0.95, max(-0.95, sum))
+        // 多轨防爆音：按活跃声部数平滑降增益，软膝限幅兜底，禁止硬削波（与安卓一致）
+        let targetGain = 1.0 / sqrt(max(1.0, Double(voices.count) / 2.0))
+        let coef = targetGain < masterGain ? 0.002 : 0.0002
+        masterGain += (targetGain - masterGain) * coef
+        let x = sum * masterGain
+        let ax = abs(x)
+        if ax <= 0.8 { return x }
+        return (x < 0 ? -1.0 : 1.0) * (0.8 + 0.15 * tanh((ax - 0.8) / 0.15))
     }
 
     /// 确定性伪噪声（同 seed+采样位置恒定，与安卓 Random(seed+index) 思路一致）。
