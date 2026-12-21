@@ -1,18 +1,11 @@
-import java.util.Base64
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 固定签名：CI 每版用同一把 keystore，覆盖安装不冲突。
-// 仓库只存 signing/debug.keystore.b64，工作流构建前还原；本地缺文件时这里自动解码。
+// 固定签名（v0.2.6 起新钥匙）：keystore 与密码只存 GitHub Secrets，
+// CI 构建前还原 signing/debug.keystore 并注入环境变量；仓库内无签名文件。
 val fixedKeystoreFile = rootProject.file("signing/debug.keystore")
-if (!fixedKeystoreFile.exists()) {
-    val encoded = rootProject.file("signing/debug.keystore.b64").readText()
-    fixedKeystoreFile.parentFile.mkdirs()
-    fixedKeystoreFile.writeBytes(Base64.getMimeDecoder().decode(encoded))
-}
 
 android {
     namespace = "ci.kz.kotiya.mcmusic"
@@ -26,17 +19,17 @@ android {
         applicationId = "ci.kz.kotiya.mcmusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "0.2.5"
+        versionCode = 8
+        versionName = "0.2.6"
     }
 
     signingConfigs {
         getByName("debug") {
             storeFile = fixedKeystoreFile
             storeType = "PKCS12"
-            storePassword = "dGSTgxDximZ2CNGuTecdzb7ThiVyeWgm"
-            keyAlias = "mcmusic"
-            keyPassword = "dGSTgxDximZ2CNGuTecdzb7ThiVyeWgm"
+            storePassword = System.getenv("MCMUSIC_KEYSTORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("MCMUSIC_KEY_ALIAS") ?: "mcmusic"
+            keyPassword = System.getenv("MCMUSIC_KEY_PASSWORD") ?: ""
         }
     }
 
