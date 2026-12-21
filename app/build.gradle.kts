@@ -19,8 +19,8 @@ android {
         applicationId = "ci.kz.kotiya.mcmusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.2.7"
+        versionCode = 10
+        versionName = "2.0.1"
     }
 
     signingConfigs {

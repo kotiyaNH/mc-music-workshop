@@ -119,12 +119,12 @@ pbx = (IOS / "McMusicWorkshop.xcodeproj/project.pbxproj").read_text()
 for m in re.finditer(r"path = (App/[^;]+);", pbx):
     check((IOS / m.group(1)).exists(), f"pbxproj 引用存在 {m.group(1)}")
 check("ci.kz.kotiya.mcmusic" in pbx, "pbxproj 包名")
-check("MARKETING_VERSION = 0.1.7" in pbx, "pbxproj 版本 0.1.7")
+check("MARKETING_VERSION = 2.0.1" in pbx, "pbxproj 版本 2.0.1")
 check("IPHONEOS_DEPLOYMENT_TARGET = 26.0" in pbx, "pbxproj 最低 iOS 26")
 check("SWIFT_VERSION = 5.0" in pbx, "pbxproj SWIFT_VERSION 5.0")
 
 yml = (IOS / "project.yml").read_text()
-for needle in ["ci.kz.kotiya.mcmusic", 'MARKETING_VERSION: "0.1.7"',
+for needle in ["ci.kz.kotiya.mcmusic", 'MARKETING_VERSION: "2.0.1"',
                'IPHONEOS_DEPLOYMENT_TARGET: "26.0"', 'SWIFT_VERSION: "5.0"',
                "public.midi-audio"]:
     check(needle in yml, f"project.yml 含 {needle}")
