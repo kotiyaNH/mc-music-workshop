@@ -172,7 +172,7 @@ struct ContentView: View {
     }
 
     private var aboutText: String {
-        "把 MIDI 转成《我的世界》命令方块音乐 v2.0.1：地图画页面语言" +
+        "把 MIDI 转成《我的世界》命令方块音乐 v2.0.2：地图画页面语言" +
         "窗口骨架 + iOS 原生控件，沙盒 Windows 文件对话框" +
         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
