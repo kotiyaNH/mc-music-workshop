@@ -497,7 +497,9 @@ struct ContentView: View {
         let libraryWidth: CGFloat = width >= 1400 ? 264 : (width >= 1200 ? 240 : 216)
         let exportWidth: CGFloat = width >= 1400 ? 344 : (width >= 1100 ? 308 : 288)
         let showLibrary = isVeryWide && model.showLibraryPane
+            && !model.trackWindowMaximized
         let showExport = isWide && model.showExportPane
+            && !model.trackWindowMaximized
         let centerWidth = width - 20
             - (showLibrary ? libraryWidth + 10 : 0)
             - (showExport ? exportWidth + 10 : 0)
@@ -506,10 +508,41 @@ struct ContentView: View {
                 card { libraryColumn }
                     .frame(width: libraryWidth)
             }
-            card {
-                centerColumn(isCompact: isCompact, centerWidth: centerWidth)
+            // 固定占位容器内做缩放/透明度动画，不引起三栏重排抖动；
+            // 关闭后窗口移出层级，不留透明层挡点击，底部按钮恢复。
+            ZStack(alignment: .bottom) {
+                if model.trackWindowVisible {
+                    card {
+                        centerColumn(isCompact: isCompact,
+                                     centerWidth: centerWidth)
+                    }
+                    .transition(.asymmetric(
+                        insertion: .opacity
+                            .combined(with: .scale(scale: 0.96))
+                            .combined(with: .offset(y: 12)),
+                        removal: .opacity
+                            .combined(with: .scale(scale: 0.96))
+                            .combined(with: .offset(y: 12))
+                    ))
+                } else {
+                    Button {
+                        model.trackWindowVisible = true
+                    } label: {
+                        Text(model.isPlaying
+                            ? "预览轨道 ● 播放中（点此恢复）"
+                            : "预览轨道（点此恢复）")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("恢复预览轨道窗口")
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+                }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeOut(duration: 0.22),
+                       value: model.trackWindowVisible)
             if showExport {
                 card { exportPanel }
                     .frame(width: exportWidth)
@@ -532,6 +565,46 @@ struct ContentView: View {
     private func centerColumn(isCompact: Bool,
                               centerWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
+            // Windows 风格标题栏：最小化/最大化/关闭，点击立即生效
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color(red: 0.91, green: 0.53, blue: 0.20))
+                    .frame(width: 28, height: 28)
+                    .overlay {
+                        Image(systemName: "play.fill")
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                    }
+                Text("预览轨道" + (model.song.map { " — \($0.fileName)" } ?? ""))
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button {
+                    model.trackWindowVisible = false
+                } label: {
+                    Text("—").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("最小化预览轨道")
+                Button {
+                    model.trackWindowMaximized.toggle()
+                } label: {
+                    Text(model.trackWindowMaximized ? "❐" : "□")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("最大化或还原预览轨道")
+                Button {
+                    model.trackWindowVisible = false
+                    model.trackWindowMaximized = false
+                } label: {
+                    Text("×").foregroundStyle(.red)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("关闭预览轨道")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Color.capsuleBackground)
             TransportBar(model: model, playback: model.playback)
             songInfoBar
             Divider()

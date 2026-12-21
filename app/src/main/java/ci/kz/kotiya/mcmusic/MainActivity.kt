@@ -10,6 +10,14 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -411,9 +419,18 @@ private fun McMusicApp(
         configuration.screenWidthDp >= 1100 -> 308.dp
         else -> 288.dp
     }
+    var showLibraryPane by rememberSaveable { mutableStateOf(true) }
+    var showExportPane by rememberSaveable { mutableStateOf(true) }
+    // 预览轨道 Windows 窗口状态：关闭/最小化只隐藏，播放与滚动状态不销毁
+    var trackWindowVisible by rememberSaveable { mutableStateOf(true) }
+    var trackWindowMaximized by rememberSaveable { mutableStateOf(false) }
     val centerPaneWidthDp = configuration.screenWidthDp - 20 -
-        (if (isVeryWide) libraryPaneWidth.value.toInt() + 10 else 0) -
-        (if (isWide) exportPaneWidth.value.toInt() + 10 else 0)
+        (if (isVeryWide && showLibraryPane && !trackWindowMaximized) {
+            libraryPaneWidth.value.toInt() + 10
+        } else 0) -
+        (if (isWide && showExportPane && !trackWindowMaximized) {
+            exportPaneWidth.value.toInt() + 10
+        } else 0)
     // 轨道头占中间栏约 38%，夹在 176..292dp；窄时自动进入紧凑文案。
     val trackHeadWidth = (centerPaneWidthDp * 0.38f).dp
         .coerceIn(176.dp, 292.dp)
@@ -470,8 +487,6 @@ private fun McMusicApp(
     var showHelp by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showExportSheet by rememberSaveable { mutableStateOf(false) }
-    var showLibraryPane by rememberSaveable { mutableStateOf(true) }
-    var showExportPane by rememberSaveable { mutableStateOf(true) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showExitConfirm by rememberSaveable { mutableStateOf(false) }
     var showClearLibraryConfirm by rememberSaveable { mutableStateOf(false) }
@@ -1713,7 +1728,7 @@ private fun McMusicApp(
                     .padding(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isVeryWide && showLibraryPane) {
+                if (isVeryWide && showLibraryPane && !trackWindowMaximized) {
                     Card(
                         shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
@@ -1725,15 +1740,75 @@ private fun McMusicApp(
                         libraryColumn(Modifier.fillMaxSize())
                     }
                 }
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                AnimatedVisibility(
+                    visible = trackWindowVisible,
+                    enter = fadeIn(tween(220)) +
+                        scaleIn(tween(220), initialScale = 0.96f) +
+                        slideInVertically(tween(220)) { it / 24 },
+                    exit = fadeOut(tween(180)) +
+                        scaleOut(tween(180), targetScale = 0.96f) +
+                        slideOutVertically(tween(180)) { it / 24 },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
+                        // Windows 风格标题栏：最小化/最大化/关闭，点击立即生效
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerLow,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(28.dp)
+                                    .background(
+                                        Color(0xFFE88732),
+                                        RoundedCornerShape(7.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("▶", color = Color.White)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "预览轨道" +
+                                    (song?.fileName?.let { " — $it" } ?: ""),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                softWrap = false,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            TextButton(
+                                onClick = { trackWindowVisible = false },
+                                modifier = Modifier.size(44.dp)
+                                    .semantics { contentDescription = "最小化预览轨道" },
+                            ) { Text("—") }
+                            TextButton(
+                                onClick = {
+                                    trackWindowMaximized = !trackWindowMaximized
+                                },
+                                modifier = Modifier.size(44.dp)
+                                    .semantics { contentDescription = "最大化或还原预览轨道" },
+                            ) { Text(if (trackWindowMaximized) "❐" else "□") }
+                            TextButton(
+                                onClick = {
+                                    trackWindowVisible = false
+                                    trackWindowMaximized = false
+                                },
+                                modifier = Modifier.size(44.dp)
+                                    .semantics { contentDescription = "关闭预览轨道" },
+                            ) { Text("×", color = MaterialTheme.colorScheme.error) }
+                        }
                         TransportBar(
                             playback = playback,
                             totalTicks = totalTicks,
@@ -1858,7 +1933,25 @@ private fun McMusicApp(
                         }
                     }
                 }
-                if (isWide && showExportPane) {
+                }
+                if (!trackWindowVisible) {
+                    Button(
+                        onClick = { trackWindowVisible = true },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(16.dp)
+                            .semantics { contentDescription = "恢复预览轨道窗口" },
+                    ) {
+                        Text(
+                            if (playback.playing) {
+                                "预览轨道 ● 播放中（点此恢复）"
+                            } else {
+                                "预览轨道（点此恢复）"
+                            },
+                        )
+                    }
+                }
+                }
+                if (isWide && showExportPane && !trackWindowMaximized) {
                     Card(
                         shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(

@@ -218,6 +218,9 @@ final class AppModel: ObservableObject {
     @Published var showExportSheet = false
     @Published var showLibraryPane = true
     @Published var showExportPane = true
+    // 预览轨道 Windows 窗口状态：关闭/最小化只隐藏，不销毁播放与滚动状态
+    @Published var trackWindowVisible = true
+    @Published var trackWindowMaximized = false
     @Published var showClearLibraryConfirm = false
     @Published var activeFileDialog: ActiveFileDialog? = nil
     @Published var showDocumentPicker = false
