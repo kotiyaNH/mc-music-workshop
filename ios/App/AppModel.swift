@@ -744,7 +744,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private static func levelDatTemplate() throws -> Data {
+    private nonisolated static func levelDatTemplate() throws -> Data {
         let url = Bundle.main.url(forResource: "level", withExtension: "dat")
             ?? Bundle.main.url(forResource: "level", withExtension: "dat",
                                subdirectory: "Resources")
