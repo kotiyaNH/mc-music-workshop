@@ -101,6 +101,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -422,6 +424,8 @@ private fun McMusicApp(
     var trackWindowMaximized by rememberSaveable { mutableStateOf(false) }
     var trackWindowOffsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var trackWindowOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
+    var trackWindowScale by rememberSaveable { mutableFloatStateOf(1f) }
+    var trackWindowDragging by remember { mutableStateOf(false) }
     val centerPaneWidthDp = configuration.screenWidthDp - 20 -
         (if (isVeryWide && showLibraryPane && !trackWindowMaximized) {
             libraryPaneWidth.value.toInt() + 10
@@ -1722,7 +1726,8 @@ private fun McMusicApp(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.width(libraryPaneWidth).fillMaxHeight(),
+                        modifier = Modifier.width(libraryPaneWidth).fillMaxHeight()
+                            .blur(if (trackWindowDragging) 8.dp else 0.dp),
                     ) {
                         libraryColumn(Modifier.fillMaxSize())
                     }
@@ -1748,7 +1753,8 @@ private fun McMusicApp(
                 Box(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         alpha = windowAnim
-                        val sc = 0.96f + 0.04f * windowAnim
+                        val sc = (0.96f + 0.04f * windowAnim) *
+                            if (trackWindowMaximized) 1f else trackWindowScale
                         scaleX = sc
                         scaleY = sc
                         translationY = (1f - windowAnim) * 24f
@@ -1759,7 +1765,9 @@ private fun McMusicApp(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = if (trackWindowDragging) 12.dp else 1.dp,
+                    ),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -1771,7 +1779,11 @@ private fun McMusicApp(
                                 )
                                 .pointerInput(trackWindowMaximized) {
                                     if (!trackWindowMaximized) {
-                                        detectDragGestures { change, drag ->
+                                        detectDragGestures(
+                                            onDragStart = { trackWindowDragging = true },
+                                            onDragEnd = { trackWindowDragging = false },
+                                            onDragCancel = { trackWindowDragging = false },
+                                        ) { change, drag ->
                                             change.consume()
                                             trackWindowOffsetX =
                                                 (trackWindowOffsetX + drag.x)
@@ -1951,6 +1963,29 @@ private fun McMusicApp(
                 }
                 }
                 }
+                if (trackWindowVisible && !trackWindowMaximized) {
+                    // 四角拖动缩放窗口
+                    listOf(
+                        Alignment.TopStart to -1f,
+                        Alignment.TopEnd to 1f,
+                        Alignment.BottomStart to -1f,
+                        Alignment.BottomEnd to 1f,
+                    ).forEach { (align, sign) ->
+                        Box(
+                            modifier = Modifier.align(align).size(40.dp)
+                                .pointerInput(sign) {
+                                    detectDragGestures { change, drag ->
+                                        change.consume()
+                                        trackWindowScale = (
+                                            trackWindowScale +
+                                                sign * drag.x / 600f +
+                                                drag.y / 1200f
+                                            ).coerceIn(0.65f, 1.05f)
+                                    }
+                                },
+                        )
+                    }
+                }
                 if (!trackWindowVisible) {
                     Button(
                         onClick = { trackWindowVisible = true },
@@ -1975,7 +2010,8 @@ private fun McMusicApp(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.width(exportPaneWidth).fillMaxHeight(),
+                        modifier = Modifier.width(exportPaneWidth).fillMaxHeight()
+                            .blur(if (trackWindowDragging) 8.dp else 0.dp),
                     ) {
                         exportPanel(Modifier.fillMaxSize())
                     }

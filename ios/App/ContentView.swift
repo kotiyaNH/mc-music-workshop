@@ -522,8 +522,23 @@ struct ContentView: View {
                         centerColumn(isCompact: isCompact,
                                      centerWidth: centerWidth)
                     }
+                    .scaleEffect(model.trackWindowMaximized
+                        ? 1 : model.trackWindowScale)
+                    .shadow(radius: model.trackWindowDragging ? 24 : 4)
                     .offset(model.trackWindowMaximized
                         ? .zero : model.trackWindowOffset)
+                    .overlay(alignment: .bottomTrailing) {
+                        if model.trackWindowVisible
+                            && !model.trackWindowMaximized {
+                            Color.clear.frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                                .gesture(DragGesture().onChanged { v in
+                                    model.trackWindowScale = min(1.05, max(
+                                        0.65,
+                                        1 + v.translation.width / 600))
+                                })
+                        }
+                    }
                     .transition(.asymmetric(
                         insertion: .opacity
                             .combined(with: .scale(scale: 0.96))
@@ -612,11 +627,12 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
-            .background(Color.capsuleBackground)
+            .background(.ultraThinMaterial)
             .gesture(
                 DragGesture()
                     .onChanged { value in
                         guard !model.trackWindowMaximized else { return }
+                        model.trackWindowDragging = true
                         model.trackWindowOffset = CGSize(
                             width: min(300, max(-300,
                                 model.trackWindowOffsetBase.width
@@ -628,6 +644,7 @@ struct ContentView: View {
                     }
                     .onEnded { _ in
                         model.trackWindowOffsetBase = model.trackWindowOffset
+                        model.trackWindowDragging = false
                     }
             )
             .onTapGesture(count: 2) {

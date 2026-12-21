@@ -224,6 +224,8 @@ final class AppModel: ObservableObject {
     @Published var trackWindowOffset = CGSize.zero
     @Published var importError: String? = nil
     var trackWindowOffsetBase = CGSize.zero
+    @Published var trackWindowScale: CGFloat = 1
+    @Published var trackWindowDragging = false
     @Published var showClearLibraryConfirm = false
     @Published var activeFileDialog: ActiveFileDialog? = nil
     @Published var showDocumentPicker = false
