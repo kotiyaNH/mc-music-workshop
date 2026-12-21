@@ -21,13 +21,19 @@ jobs:
       - name: Restore level.dat template
         run: base64 -d app/src/main/assets/level.dat.b64 > app/src/main/assets/level.dat
       - name: Restore fixed signing keystore
-        run: base64 -d signing/debug.keystore.b64 > signing/debug.keystore
+        env:
+          MCMUSIC_KEYSTORE_PASSWORD: ${{ secrets.MCMUSIC_KEYSTORE_PASSWORD }}
+        run: base64 -d signing/debug.keystore.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -out signing/debug.keystore -pass pass:$MCMUSIC_KEYSTORE_PASSWORD
       - name: Restore CC0 samples
         run: |
           for f in app/src/main/assets/samples/*.wav.b64; do
             base64 -d "$f" > "${f%.b64}"
           done
       - name: Build debug APK
+        env:
+          MCMUSIC_KEYSTORE_PASSWORD: ${{ secrets.MCMUSIC_KEYSTORE_PASSWORD }}
+          MCMUSIC_KEY_ALIAS: ${{ secrets.MCMUSIC_KEY_ALIAS }}
+          MCMUSIC_KEY_PASSWORD: ${{ secrets.MCMUSIC_KEY_PASSWORD }}
         run: ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
