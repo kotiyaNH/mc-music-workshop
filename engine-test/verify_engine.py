@@ -85,28 +85,36 @@ def parse(path):
     return fmt, ntrk, division, events, duration, programs
 
 def fmt_vol(v):
-    r = round(v * 100) / 100
-    return f'{r:.1f}' if r == int(r) else repr(r)
+    return f'{round(v * 100) / 100:.2f}'.rstrip('0').rstrip('.')
+
+def fmt_pitch(ev):
+    pitch, is_drum = ev[5], ev[6]
+    if is_drum:
+        return str(int(pitch)) if pitch == int(pitch) else repr(pitch)
+    return f'{pitch:.3f}'.rstrip('0').rstrip('.')
 
 def command(ev, vol):
-    gtick, ch, midi, sound, _v, pitch, is_drum = ev
-    pitch_str = (str(int(pitch)) if pitch == int(pitch) else repr(pitch)) if is_drum else f'{pitch:.4f}'
-    return f'execute @a ~~~ playsound note.{sound} @a ~~~ {fmt_vol(vol)} {pitch_str}'
+    # 声源眼睛高度 ~ ~1.62 ~，转向声像不漂移
+    return (f'execute @a ~ ~1.62 ~ playsound note.{ev[3]} @a ~~~ '
+            f'{fmt_vol(vol)} {fmt_pitch(ev)}')
 
-def build_blocks(events, title='音乐'):
+def dedup(events, cmd_fn):
+    # 同刻同音色同音高合并（跨力度），音量 sqrt(Σv²) 封顶 1
     groups, order = {}, []
     for ev in events:
-        key = (ev[0], command(ev, ev[4]))
+        key = (ev[0], ev[3], fmt_pitch(ev))
         if key not in groups:
-            groups[key] = [ev, 0]; order.append(key)
-        groups[key][1] += 1
-    commands = []
-    for key in order:
-        ev, count = groups[key]
-        vol = min(1.0, round(ev[4] * math.sqrt(count) * 100) / 100) if count > 1 else ev[4]
-        commands.append((ev[0], command(ev, vol)))
-    blocks = [('minecraft:command_block', f'title @a title ♪ {title} ♪', 0, 0, 0),
-              ('minecraft:chain_command_block', 'gamerule commandBlockOutput false', 1, 2, 0)]
+            groups[key] = [ev, 0.0]; order.append(key)
+        groups[key][1] += ev[4] * ev[4]
+    return [(groups[k][0][0],
+             cmd_fn(groups[k][0],
+                    min(1.0, round(math.sqrt(groups[k][1]) * 100) / 100)))
+            for k in order]
+
+def build_blocks(events, title='音乐'):
+    commands = dedup(events, command)
+    blocks = [('minecraft:command_block', 'gamerule commandBlockOutput false', 0, 0, 0),
+              ('minecraft:chain_command_block', f'title @a title ♪ {title} ♪', 1, 2, 0)]
     prev = 0
     for tick, cmd in commands:
         blocks.append(('minecraft:chain_command_block', cmd, 1, 2, tick - prev)); prev = tick
@@ -162,7 +170,7 @@ def build_structure(blocks, s):
             + t_int('LPCommandMode', lp) + t_byte('LPCondionalMode', 0) \
             + t_byte('LPRedstoneMode', 0 if auto else 1) + t_long('LastExecution', 0) \
             + t_str('LastOutput', '') + t_list_str('LastOutputParams', []) \
-            + t_int('SuccessCount', 0) + t_int('TickDelay', delay) + t_byte('TrackOutput', 1) \
+            + t_int('SuccessCount', 0) + t_int('TickDelay', delay) + t_byte('TrackOutput', 0) \
             + t_int('Version', 19) + t_byte('auto', auto) + t_byte('conditionMet', 1) \
             + t_byte('conditionalMode', 0) + t_str('id', 'CommandBlock') \
             + t_byte('isMovable', 1) + t_byte('powered', 0) \
@@ -308,18 +316,19 @@ def append_log(existing, payload):
 
 def main():
     cases = [
-        ('28e476643c40a9d170adcaed8771ef87_1_fv0w.mid', 5178, 4973, 4976, 16, [16, 20, 17], '/tmp/ref1.mcstructure'),
-        ('3d38bc6849f3c579c73689a1d1745f32_0_2z7a.mid', 24298, 24294, 24297, 32, [32, 24, 33], '/tmp/ref2.mcstructure'),
+        ('28e476643c40a9d170adcaed8771ef87_1_fv0w.mid', 5178, 4929, 4932, 16, [16, 20, 17],
+         '27e00838e2372dae9499e7d7d378bad450af108793a1b353ece3f9efab41fc6a'),
+        ('3d38bc6849f3c579c73689a1d1745f32_0_2z7a.mid', 24298, 24293, 24296, 32, [32, 24, 33],
+         '1af38057f9f4b7215df0a7bbe1d0cbd6197edda438f3398e4142e1b058b68f1a'),
     ]
     report = []
-    for fname, exp_notes, exp_events, exp_blocks, exp_side, exp_size, ref_path in cases:
+    for fname, exp_notes, exp_events, exp_blocks, exp_side, exp_size, exp_sha in cases:
         path = os.path.expanduser(f'~/workspace/user/files/{fname}')
         fmt, ntrk, division, events, duration, programs = parse(path)
         blocks, dedup_events = build_blocks(events)
         side = auto_side(len(blocks))
         tpl, size = build_structure(blocks, side)
-        ref = open(ref_path, 'rb').read() if os.path.exists(ref_path) else b''
-        same = tpl == ref
+        same = hashlib.sha256(tpl).hexdigest() == exp_sha
         row = dict(file=fname, format=fmt, tracks=ntrk, division=division,
                    notes=len(events), duration_sec=round(duration, 1),
                    channels=len(set(e[1] for e in events)),
@@ -332,7 +341,7 @@ def main():
         assert dedup_events == exp_events, row
         assert len(blocks) == exp_blocks, row
         assert side == exp_side and size == exp_size, row
-        assert same, f'{fname} 与 Python 参考版不逐字节一致'
+        assert same, f'{fname} 结构 sha256 与已知口径不一致'
         print(json.dumps(row, ensure_ascii=False))
 
     # 平坦地图 zip + 注入回读（用第一首结构）

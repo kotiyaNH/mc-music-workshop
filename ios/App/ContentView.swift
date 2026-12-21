@@ -789,6 +789,112 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                sectionLabel("背包预置方块")
+                Toggle("启用预置", isOn: $model.inventoryPresetEnabled)
+                if model.inventoryPresetEnabled {
+                    Menu {
+                        ForEach(InventoryPreset.hiddenBlocks, id: \.id) { block in
+                            Button {
+                                model.inventoryPresetBlockId = block.id
+                            } label: {
+                                if model.inventoryPresetBlockId == block.id {
+                                    Label("\(block.label)（\(block.id)）",
+                                          systemImage: "checkmark")
+                                } else {
+                                    Text("\(block.label)（\(block.id)）")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("\(model.inventoryPresetBlockLabel)（\(model.inventoryPresetBlockId)）")
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.capsuleBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("预置方块类型")
+
+                    Menu {
+                        Section("快捷栏") {
+                            ForEach(0..<9, id: \.self) { slot in
+                                Button {
+                                    model.inventoryPresetSlot = slot
+                                } label: {
+                                    if model.inventoryPresetSlot == slot {
+                                        Label("快捷栏 \(slot + 1)",
+                                              systemImage: "checkmark")
+                                    } else {
+                                        Text("快捷栏 \(slot + 1)")
+                                    }
+                                }
+                            }
+                        }
+                        Section("背包") {
+                            ForEach(9..<36, id: \.self) { slot in
+                                Button {
+                                    model.inventoryPresetSlot = slot
+                                } label: {
+                                    if model.inventoryPresetSlot == slot {
+                                        Label("背包 \(slot + 1)",
+                                              systemImage: "checkmark")
+                                    } else {
+                                        Text("背包 \(slot + 1)")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("格子：\(model.inventoryPresetSlotLabel)")
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.capsuleBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("预置格子")
+
+                    Stepper(
+                        "数量 \(model.inventoryPresetCount)",
+                        value: $model.inventoryPresetCount,
+                        in: 1...64
+                    )
+                    HStack(spacing: 8) {
+                        ForEach([1, 16, 64], id: \.self) { count in
+                            Button("\(count)") {
+                                model.inventoryPresetCount = count
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+
+                    if model.inventoryPresetBlockId ==
+                        "minecraft:structure_block" {
+                        TextField(
+                            "结构名（留空用 \(model.structureName)）",
+                            text: $model.inventoryPresetStructureName
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                    }
+                    Text("平坦地图/国际版/注入存档导出时把所选方块放进玩家背包指定格，结构文件不带背包；注入存档会替换该格原有物品。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 sectionLabel("歌曲")
                 TextField("歌名", text: $model.title)
                     .textFieldStyle(.roundedBorder)

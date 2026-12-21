@@ -217,6 +217,12 @@ data class SessionState(
     val sideManual: Boolean,
     val exportFormatName: String,
     val commandStyleName: String = "FOLLOW",
+    // 背包预置方块设置；旧会话没有这些字段时默认关闭、快捷栏第 1 格、数量 1。
+    val inventoryPresetEnabled: Boolean = false,
+    val inventoryPresetBlockId: String = "minecraft:structure_block",
+    val inventoryPresetSlot: Int = 0,
+    val inventoryPresetCount: Int = 1,
+    val inventoryPresetStructureName: String = "",
     val showLibraryPane: Boolean,
     val showExportPane: Boolean,
     val injectSourcePath: String?,
@@ -260,6 +266,11 @@ object SessionStore {
                 .put("sideManual", session.sideManual)
                 .put("exportFormat", session.exportFormatName)
                 .put("commandStyle", session.commandStyleName)
+                .put("presetEnabled", session.inventoryPresetEnabled)
+                .put("presetBlockId", session.inventoryPresetBlockId)
+                .put("presetSlot", session.inventoryPresetSlot)
+                .put("presetCount", session.inventoryPresetCount)
+                .put("presetStructureName", session.inventoryPresetStructureName)
                 .put("showLibraryPane", session.showLibraryPane)
                 .put("showExportPane", session.showExportPane)
                 .put("injectSourcePath", session.injectSourcePath ?: "")
@@ -322,6 +333,14 @@ object SessionStore {
                 sideManual = obj.optBoolean("sideManual"),
                 exportFormatName = obj.optString("exportFormat"),
                 commandStyleName = obj.optString("commandStyle", "FOLLOW"),
+                inventoryPresetEnabled = obj.optBoolean("presetEnabled"),
+                inventoryPresetBlockId = obj.optString(
+                    "presetBlockId",
+                    "minecraft:structure_block",
+                ).ifBlank { "minecraft:structure_block" },
+                inventoryPresetSlot = obj.optInt("presetSlot").coerceIn(0, 35),
+                inventoryPresetCount = obj.optInt("presetCount", 1).coerceIn(1, 64),
+                inventoryPresetStructureName = obj.optString("presetStructureName"),
                 showLibraryPane = obj.optBoolean("showLibraryPane", true),
                 showExportPane = obj.optBoolean("showExportPane", true),
                 injectSourcePath = obj.optString("injectSourcePath")

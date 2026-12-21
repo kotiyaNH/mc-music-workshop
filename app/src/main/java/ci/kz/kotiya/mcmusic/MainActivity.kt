@@ -122,6 +122,8 @@ import ci.kz.kotiya.mcmusic.engine.PcmSample
 import ci.kz.kotiya.mcmusic.engine.SampleBank
 import ci.kz.kotiya.mcmusic.engine.Estimate
 import ci.kz.kotiya.mcmusic.engine.ExportOptions
+import ci.kz.kotiya.mcmusic.engine.HIDDEN_BLOCK_PRESETS
+import ci.kz.kotiya.mcmusic.engine.InventoryPreset
 import ci.kz.kotiya.mcmusic.engine.LayoutKind
 import ci.kz.kotiya.mcmusic.engine.MidiEngine
 import ci.kz.kotiya.mcmusic.engine.MidiSong
@@ -447,6 +449,7 @@ private fun McMusicApp(
     var showLibrarySheet by rememberSaveable { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(ExportKind.MCWORLD) }
     var commandStyle by remember { mutableStateOf(CommandStyle.FOLLOW) }
+    var inventoryPreset by remember { mutableStateOf(InventoryPreset()) }
 
     // ---- 导出设置 ----
     var title by remember { mutableStateOf("") }
@@ -730,6 +733,13 @@ private fun McMusicApp(
                 commandStyle = CommandStyle.values()
                     .firstOrNull { it.name == restored.commandStyleName }
                     ?: CommandStyle.FOLLOW
+                inventoryPreset = InventoryPreset(
+                    enabled = restored.inventoryPresetEnabled,
+                    blockId = restored.inventoryPresetBlockId,
+                    slot = restored.inventoryPresetSlot,
+                    count = restored.inventoryPresetCount,
+                    structureName = restored.inventoryPresetStructureName,
+                )
                 showLibraryPane = restored.showLibraryPane
                 showExportPane = restored.showExportPane
                 injectSourceFile = restored.injectSourcePath
@@ -879,8 +889,8 @@ private fun McMusicApp(
     LaunchedEffect(
         currentLibraryId, song, mutedChannels, soloChannels, soundOverrides,
         channelVolumes, transpose, speed, title, structureName, layoutKind,
-        side, sideManual, exportFormat, commandStyle, showLibraryPane, showExportPane,
-        injectSourceFile,
+        side, sideManual, exportFormat, commandStyle, inventoryPreset,
+        showLibraryPane, showExportPane, injectSourceFile,
     ) {
         val libraryId = currentLibraryId ?: return@LaunchedEffect
         val currentSong = song ?: return@LaunchedEffect
@@ -903,6 +913,11 @@ private fun McMusicApp(
                 sideManual = sideManual,
                 exportFormatName = exportFormat.name,
                 commandStyleName = commandStyle.name,
+                inventoryPresetEnabled = inventoryPreset.enabled,
+                inventoryPresetBlockId = inventoryPreset.blockId,
+                inventoryPresetSlot = inventoryPreset.slot,
+                inventoryPresetCount = inventoryPreset.count,
+                inventoryPresetStructureName = inventoryPreset.structureName,
                 showLibraryPane = showLibraryPane,
                 showExportPane = showExportPane,
                 injectSourcePath = injectSourceFile?.absolutePath,
@@ -950,6 +965,7 @@ private fun McMusicApp(
         speed = speed.toDouble(),
         channelVolumes = channelVolumes,
         syntax = commandStyle.resolve(kind == ExportKind.MCWORLD),
+        inventoryPreset = inventoryPreset,
     )
 
     fun executeExport(kind: ExportKind, destination: File) {
@@ -1284,6 +1300,8 @@ private fun McMusicApp(
             onFormatChange = { newFormat -> exportFormat = newFormat },
             commandStyle = commandStyle,
             onCommandStyleChange = { newStyle -> commandStyle = newStyle },
+            inventoryPreset = inventoryPreset,
+            onInventoryPresetChange = { newPreset -> inventoryPreset = newPreset },
             transpose = transpose,
             onTransposeChange = { newTranspose -> transpose = newTranspose },
             onTransposeFinished = { restartIfPlaying() },
@@ -3231,6 +3249,16 @@ private fun commandStyleLabel(style: CommandStyle): String = when (style) {
     CommandStyle.INTERNATIONAL -> "国际版新语法"
 }
 
+/** 背包格标注：0..8 为快捷栏第 1..9 格，9..35 为背包第 1..27 格。 */
+private fun presetSlotLabel(slot: Int): String {
+    val safeSlot = slot.coerceIn(0, 35)
+    return if (safeSlot < 9) {
+        "快捷栏第 ${safeSlot + 1} 格"
+    } else {
+        "背包第 ${safeSlot - 8} 格（总第 ${safeSlot + 1} 格）"
+    }
+}
+
 @Composable
 private fun ExportPanel(
     modifier: Modifier,
@@ -3250,6 +3278,8 @@ private fun ExportPanel(
     onFormatChange: (ExportKind) -> Unit,
     commandStyle: CommandStyle,
     onCommandStyleChange: (CommandStyle) -> Unit,
+    inventoryPreset: InventoryPreset,
+    onInventoryPresetChange: (InventoryPreset) -> Unit,
     transpose: Int,
     onTransposeChange: (Int) -> Unit,
     onTransposeFinished: () -> Unit = {},
@@ -3422,6 +3452,242 @@ private fun ExportPanel(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        // ---- 背包预置方块 ----
+        PanelSectionLabel("背包预置方块")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "导出时把隐藏方块放进背包",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = inventoryPreset.enabled,
+                onCheckedChange = { enabled ->
+                    onInventoryPresetChange(
+                        inventoryPreset.copy(enabled = enabled)
+                    )
+                }
+            )
+        }
+        Text(
+            text = "平坦地图、国际版存档与注入副本生效，进游戏背包里就有；" +
+                ".mcstructure 结构文件本身没有背包，不生效。" +
+                "注入副本会替换原存档该格的物品。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (inventoryPreset.enabled) {
+            // 方块类型下拉（同命令样式款：选中项打勾加胶囊底色）
+            var blockExpanded by remember { mutableStateOf(false) }
+            val currentBlockLabel = HIDDEN_BLOCK_PRESETS
+                .firstOrNull { it.first == inventoryPreset.blockId }?.second
+                ?: inventoryPreset.blockId
+            ExposedDropdownMenuBox(
+                expanded = blockExpanded,
+                onExpandedChange = { newExpanded -> blockExpanded = newExpanded }
+            ) {
+                OutlinedButton(
+                    onClick = { blockExpanded = true },
+                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                ) {
+                    Text(
+                        text = currentBlockLabel,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = blockExpanded)
+                }
+                ExposedDropdownMenu(
+                    expanded = blockExpanded,
+                    onDismissRequest = { blockExpanded = false },
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    HIDDEN_BLOCK_PRESETS.forEach { (blockId, blockLabel) ->
+                        val isChosen = blockId == inventoryPreset.blockId
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = (if (isChosen) "✓ " else "　 ") + blockLabel,
+                                    fontWeight = if (isChosen) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    }
+                                )
+                            },
+                            onClick = {
+                                blockExpanded = false
+                                onInventoryPresetChange(
+                                    inventoryPreset.copy(blockId = blockId)
+                                )
+                            },
+                            colors = MenuDefaults.itemColors(
+                                textColor = if (isChosen) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            ),
+                            modifier = Modifier.background(
+                                if (isChosen) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                RoundedCornerShape(12.dp)
+                            )
+                        )
+                    }
+                }
+            }
+            // 格子：先分快捷栏/背包，再下拉选第几格
+            val inHotbar = inventoryPreset.slot.coerceIn(0, 35) < 9
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = inHotbar,
+                    onClick = {
+                        if (!inHotbar) {
+                            onInventoryPresetChange(
+                                inventoryPreset.copy(slot = 0)
+                            )
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                ) { Text("快捷栏") }
+                SegmentedButton(
+                    selected = !inHotbar,
+                    onClick = {
+                        if (inHotbar) {
+                            onInventoryPresetChange(
+                                inventoryPreset.copy(slot = 9)
+                            )
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                ) { Text("背包") }
+            }
+            var slotExpanded by remember { mutableStateOf(false) }
+            ExposedDropdownMenuBox(
+                expanded = slotExpanded,
+                onExpandedChange = { newExpanded -> slotExpanded = newExpanded }
+            ) {
+                OutlinedButton(
+                    onClick = { slotExpanded = true },
+                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                ) {
+                    Text(
+                        text = presetSlotLabel(inventoryPreset.slot),
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = slotExpanded)
+                }
+                ExposedDropdownMenu(
+                    expanded = slotExpanded,
+                    onDismissRequest = { slotExpanded = false },
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    val slotOptions = if (inHotbar) 0..8 else 9..35
+                    slotOptions.forEach { candidate ->
+                        val isChosen = candidate == inventoryPreset.slot
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = (if (isChosen) "✓ " else "　 ") +
+                                        presetSlotLabel(candidate),
+                                    fontWeight = if (isChosen) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    }
+                                )
+                            },
+                            onClick = {
+                                slotExpanded = false
+                                onInventoryPresetChange(
+                                    inventoryPreset.copy(slot = candidate)
+                                )
+                            },
+                            colors = MenuDefaults.itemColors(
+                                textColor = if (isChosen) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            ),
+                            modifier = Modifier.background(
+                                if (isChosen) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                RoundedCornerShape(12.dp)
+                            )
+                        )
+                    }
+                }
+            }
+            // 数量分段
+            Text(
+                text = "数量",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = inventoryPreset.count == 1,
+                    onClick = {
+                        onInventoryPresetChange(
+                            inventoryPreset.copy(count = 1)
+                        )
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
+                ) { Text("1") }
+                SegmentedButton(
+                    selected = inventoryPreset.count == 16,
+                    onClick = {
+                        onInventoryPresetChange(
+                            inventoryPreset.copy(count = 16)
+                        )
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+                ) { Text("16") }
+                SegmentedButton(
+                    selected = inventoryPreset.count == 64,
+                    onClick = {
+                        onInventoryPresetChange(
+                            inventoryPreset.copy(count = 64)
+                        )
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
+                ) { Text("64") }
+            }
+            if (inventoryPreset.blockId == "minecraft:structure_block") {
+                OutlinedTextField(
+                    value = inventoryPreset.structureName,
+                    onValueChange = { newName ->
+                        onInventoryPresetChange(
+                            inventoryPreset.copy(structureName = newName)
+                        )
+                    },
+                    label = { Text("结构方块预设结构名") },
+                    placeholder = {
+                        Text(structureName.ifBlank { DEFAULT_STRUCTURE_NAME })
+                    },
+                    supportingText = {
+                        Text("已预设为加载模式并填好塔尺寸；留空跟随当前结构名。")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
 
         // ---- 歌曲 ----
         PanelSectionLabel("歌曲")

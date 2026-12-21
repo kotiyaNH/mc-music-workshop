@@ -48,6 +48,41 @@ enum CommandStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// 背包预置方块：导出世界/注入存档时把隐藏方块放进玩家背包指定格。
+/// 默认关闭；关闭时导出字节与加此功能前完全一致。
+struct InventoryPreset {
+    var enabled = false
+    var blockId = "minecraft:structure_block"
+    /// 背包格 0..35（0..8 快捷栏，9..35 背包）。
+    var slot = 0
+    var count = 1
+    /// 结构方块预填的结构名，空则用 ExportOptions.structureName。
+    var structureName = ""
+
+    struct HiddenBlock: Identifiable {
+        var id: String
+        var label: String
+    }
+
+    /// 隐藏方块清单（id + 中文名），与安卓端对齐。
+    static let hiddenBlocks: [HiddenBlock] = [
+        HiddenBlock(id: "minecraft:structure_block", label: "结构方块"),
+        HiddenBlock(id: "minecraft:command_block", label: "命令方块"),
+        HiddenBlock(id: "minecraft:chain_command_block", label: "连锁命令方块"),
+        HiddenBlock(id: "minecraft:repeating_command_block", label: "循环命令方块"),
+        HiddenBlock(id: "minecraft:barrier", label: "屏障"),
+        HiddenBlock(id: "minecraft:light_block", label: "光源方块"),
+        HiddenBlock(id: "minecraft:structure_void", label: "结构空位"),
+        HiddenBlock(id: "minecraft:deny", label: "拒绝方块"),
+        HiddenBlock(id: "minecraft:allow", label: "允许方块"),
+        HiddenBlock(id: "minecraft:border_block", label: "边界方块"),
+    ]
+
+    static func label(for blockId: String) -> String {
+        hiddenBlocks.first { $0.id == blockId }?.label ?? blockId
+    }
+}
+
 struct ExportOptions {
     var title: String
     var structureName: String
@@ -62,6 +97,7 @@ struct ExportOptions {
     /// 每通道音量倍率 0..1，缺省 1.0。
     var channelVolumes: [Int: Double] = [:]
     var syntax: CommandSyntax = .netease
+    var inventoryPreset: InventoryPreset = InventoryPreset()
 }
 
 struct Estimate {
@@ -134,57 +170,59 @@ enum MusicExporter {
     }
 
     private static func fmtVol(_ v: Double) -> String {
-        // 与安卓 fmtVol 口径一致：0.85 / 0.5 / 1.0
-        let r = (v * 100.0).rounded() / 100.0
-        if r == Double(Int64(r)) {
-            return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), r)
+        // 与安卓一致：2 位小数去尾零 0.85 / 0.5 / 1
+        var s = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"),
+                       (v * 100.0).rounded() / 100.0)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    private static func fmtPitch(_ ev: NoteEvent) -> String {
+        if ev.sound == .drums {
+            return ev.pitch == Double(Int64(ev.pitch))
+                ? "\(Int64(ev.pitch))" : "\(ev.pitch)"
         }
-        return "\(r)"
+        // 3 位小数去尾零：0.472 / 2.37 / 1
+        var s = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), ev.pitch)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
     }
 
     private static func commandOf(_ ev: NoteEvent, volume: Double,
                                   syntax: CommandSyntax) -> String {
-        let pitchStr: String
-        if ev.sound == .drums {
-            // 鼓音调与安卓一致：1 / 0.9 / 1.3
-            pitchStr = ev.pitch == Double(Int64(ev.pitch))
-                ? "\(Int64(ev.pitch))" : "\(ev.pitch)"
-        } else {
-            pitchStr = String(format: "%.4f",
-                              locale: Locale(identifier: "en_US_POSIX"), ev.pitch)
-        }
+        // 声源抬到眼睛高度（脚底 +1.62）：与双耳同高同点，转向声像不漂移
         if syntax == .international {
-            // 国际版基岩当前语法（1.19.50+ execute 重写后）
-            return "execute as @a at @s run playsound note.\(soundIdOf(ev)) @s ~ ~ ~ \(fmtVol(volume)) \(pitchStr)"
+            return "execute as @a at @s positioned ~ ~1.62 ~ run playsound "
+                + "note.\(soundIdOf(ev)) @s ~ ~ ~ \(fmtVol(volume)) \(fmtPitch(ev))"
         }
         // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）
-        return "execute @a ~~~ playsound note.\(soundIdOf(ev)) @a ~~~ \(fmtVol(volume)) \(pitchStr)"
+        return "execute @a ~ ~1.62 ~ playsound note.\(soundIdOf(ev)) @a ~~~ "
+            + "\(fmtVol(volume)) \(fmtPitch(ev))"
     }
 
-    /// 去重：同一刻同命令只留一条，音量按 sqrt(条数) 补偿封顶 1。
-    /// 返回 (gameTick, command) 列表，保持时间序。
+    /// 去重：同一刻同音色同音高只留一条（不同力度也合并，少一次 execute
+    /// 减卡顿），音量按能量叠加 sqrt(Σv²) 封顶 1。保持时间序。
     private static func dedupCommands(
         _ notes: [NoteEvent], syntax: CommandSyntax
     ) -> [(Int, String)] {
-        struct Key: Hashable { var tick: Int; var cmd: String }
+        struct Key: Hashable { var tick: Int; var sound: String; var pitch: String }
         var order: [Key] = []
-        var groups: [Key: (Int, NoteEvent, Int)] = [:]
+        var groups: [Key: (NoteEvent, Double)] = [:]
         for ev in notes {
-            let cmd = commandOf(ev, volume: ev.volume, syntax: syntax)
-            let key = Key(tick: ev.gameTick, cmd: cmd)
+            let key = Key(tick: ev.gameTick, sound: soundIdOf(ev), pitch: fmtPitch(ev))
             if let existing = groups[key] {
-                groups[key] = (existing.0, existing.1, existing.2 + 1)
+                groups[key] = (existing.0, existing.1 + ev.volume * ev.volume)
             } else {
-                groups[key] = (ev.gameTick, ev, 1)
+                groups[key] = (ev, ev.volume * ev.volume)
                 order.append(key)
             }
         }
         return order.map { key in
-            let (tick, ev, count) = groups[key] ?? (key.tick, notes[0], 1)
-            let vol = count > 1
-                ? min(1.0, (ev.volume * sqrt(Double(count)) * 100.0).rounded() / 100.0)
-                : ev.volume
-            return (tick, commandOf(ev, volume: vol, syntax: syntax))
+            let (ev, energy) = groups[key] ?? (notes[0], 0)
+            let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
+            return (ev.gameTick, commandOf(ev, volume: vol, syntax: syntax))
         }
     }
 
@@ -193,16 +231,17 @@ enum MusicExporter {
         let commands = dedupCommands(notes, syntax: opt.syntax)
         var blocks: [CmdBlock] = []
         blocks.reserveCapacity(commands.count + 3)
+        // 先关命令输出再播，减少输出记录开销（减卡顿）
         blocks.append(CmdBlock(
             blockName: "minecraft:command_block",
-            command: "title @a title ♪ \(opt.title) ♪", auto: 0, lpMode: 0, delay: 0
-        ))
-        blocks.append(CmdBlock(
-            blockName: "minecraft:chain_command_block",
             command: opt.syntax == .international
                 ? "gamerule commandblockoutput false"
                 : "gamerule commandBlockOutput false",
-            auto: 1, lpMode: 2, delay: 0
+            auto: 0, lpMode: 0, delay: 0
+        ))
+        blocks.append(CmdBlock(
+            blockName: "minecraft:chain_command_block",
+            command: "title @a title ♪ \(opt.title) ♪", auto: 1, lpMode: 2, delay: 0
         ))
         var prev = 0
         for (tick, cmd) in commands {
@@ -346,10 +385,18 @@ enum MusicExporter {
             shortLE(b.count)
             raw(b)
         }
+        func floatLE(_ v: Float) {
+            intLE(Int(Int32(bitPattern: v.bitPattern)))
+        }
         func tByte(_ n: String, _ v: Int) { byte(1); name(n); byte(v) }
+        func tShort(_ n: String, _ v: Int) { byte(2); name(n); shortLE(v) }
         func tInt(_ n: String, _ v: Int) { byte(3); name(n); intLE(v) }
         func tLong(_ n: String, _ v: Int64) { byte(4); name(n); longLE(v) }
+        func tFloat(_ n: String, _ v: Float) { byte(5); name(n); floatLE(v) }
         func tStr(_ n: String, _ v: String) { byte(8); name(n); name(v) }
+        func listStart(_ n: String, elemType: Int, count: Int) {
+            byte(9); name(n); byte(elemType); intLE(count)
+        }
         func tListStr(_ n: String, _ vals: [String]) {
             byte(9); name(n); byte(8); intLE(vals.count)
             for v in vals { name(v) }
@@ -380,7 +427,7 @@ enum MusicExporter {
         w.tListStr("LastOutputParams", [])
         w.tInt("SuccessCount", 0)
         w.tInt("TickDelay", block.delay)
-        w.tByte("TrackOutput", 1)
+        w.tByte("TrackOutput", 0) // 不记录输出，减卡顿
         w.tInt("Version", 19)
         w.tByte("auto", block.auto)
         w.tByte("conditionMet", 1)
@@ -534,6 +581,376 @@ enum MusicExporter {
         }
     }
 
+    // MARK: - 背包预置方块（~local_player）
+
+    /// Bedrock 玩家记录键：值为小端 NBT root compound。
+    private static let localPlayerKey = Data("~local_player".utf8)
+
+    private static func presetSlot(_ opt: ExportOptions) -> Int {
+        min(35, max(0, opt.inventoryPreset.slot))
+    }
+
+    private static func presetCount(_ opt: ExportOptions) -> Int {
+        min(64, max(1, opt.inventoryPreset.count))
+    }
+
+    private static func presetSize(
+        _ song: MidiSong, _ opt: ExportOptions
+    ) -> (Int, Int, Int) {
+        let est = estimate(song, opt)
+        return (est.sizeX, est.sizeY, est.sizeZ)
+    }
+
+    /// 空物品 compound 载荷（字段 + 结束符），slot 为 nil 时不写 Slot
+    /// （Armor / Mainhand / Offhand 的空位无 Slot）。
+    private static func writeEmptyItem(_ w: NbtWriter, slot: Int?) {
+        w.tByte("Count", 0)
+        w.tShort("Damage", 0)
+        w.tStr("Name", "")
+        if let slot = slot { w.tByte("Slot", slot) }
+        w.tByte("WasPickedUp", 0)
+        w.compoundEnd()
+    }
+
+    /// 预置物品 compound 载荷（字段 + 结束符）。
+    private static func writePresetItem(
+        _ w: NbtWriter, opt: ExportOptions, size: (Int, Int, Int), slot: Int
+    ) {
+        let preset = opt.inventoryPreset
+        w.compoundStart("Block")
+        w.tStr("name", preset.blockId)
+        w.compoundStart("states")
+        switch preset.blockId {
+        case "minecraft:structure_block":
+            w.tStr("structure_block_type", "load")
+        case "minecraft:command_block", "minecraft:chain_command_block",
+             "minecraft:repeating_command_block":
+            w.tByte("conditional_bit", 0)
+            w.tInt("facing_direction", 0)
+        case "minecraft:light_block":
+            w.tInt("block_light_level", 15)
+        default:
+            break
+        }
+        w.compoundEnd() // states
+        w.tShort("val", 0)
+        w.tInt("version", 18168865)
+        w.compoundEnd() // Block
+        w.tByte("Count", presetCount(opt))
+        w.tShort("Damage", 0)
+        w.tStr("Name", preset.blockId)
+        w.tByte("Slot", slot)
+        w.tByte("WasPickedUp", 0)
+        if preset.blockId == "minecraft:structure_block" {
+            w.compoundStart("tag")
+            w.tByte("animationMode", 0)
+            w.tFloat("animationSeconds", 0)
+            w.tInt("data", 2)
+            w.tStr("dataField", "")
+            w.tByte("ignoreEntities", 0)
+            w.tFloat("integrity", 100)
+            w.tByte("isPowered", 0)
+            w.tByte("mirror", 0)
+            w.tInt("redstoneSaveMode", 0)
+            w.tByte("removeBlocks", 0)
+            w.tByte("rotation", 0)
+            w.tLong("seed", 0)
+            w.tByte("showBoundingBox", 1)
+            w.tStr("structureName", preset.structureName.isEmpty
+                ? opt.structureName : preset.structureName)
+            w.tInt("xStructureOffset", 0)
+            w.tInt("xStructureSize", size.0)
+            w.tInt("yStructureOffset", 0)
+            w.tInt("yStructureSize", size.1)
+            w.tInt("zStructureOffset", 0)
+            w.tInt("zStructureSize", size.2)
+            w.compoundEnd() // tag
+        }
+        w.compoundEnd()
+    }
+
+    /// Inventory 列表字段：36 格，指定格放预置物品，其余格优先原样保留
+    /// 已有物品原始字节（注入时），没有则写空位。
+    private static func writeInventoryList(
+        _ w: NbtWriter, opt: ExportOptions, size: (Int, Int, Int),
+        existingItems: [Int: [UInt8]] = [:]
+    ) {
+        w.listStart("Inventory", elemType: 10, count: 36)
+        for slot in 0..<36 {
+            if slot == presetSlot(opt) {
+                writePresetItem(w, opt: opt, size: size, slot: slot)
+            } else if let raw = existingItems[slot] {
+                w.raw(raw)
+            } else {
+                writeEmptyItem(w, slot: slot)
+            }
+        }
+    }
+
+    /// 合成默认玩家 NBT（新鲜存档 / 注入时找不到玩家记录用）：
+    /// 创造模式、出生点 (0,10,0)、背包指定格放预置方块。
+    private static func defaultPlayerNbt(
+        opt: ExportOptions, size: (Int, Int, Int)
+    ) -> Data {
+        let w = NbtWriter()
+        w.compoundStart("")
+        w.tShort("Air", 300)
+        w.listStart("Armor", elemType: 10, count: 5)
+        for _ in 0..<5 { writeEmptyItem(w, slot: nil) }
+        w.listStart("Attributes", elemType: 10, count: 1)
+        w.tFloat("Base", 20)
+        w.tFloat("Current", 20)
+        w.tFloat("DefaultMax", 20)
+        w.tFloat("DefaultMin", 0)
+        w.tFloat("Max", 20)
+        w.tFloat("Min", 0)
+        w.tStr("Name", "minecraft:health")
+        w.compoundEnd()
+        w.tInt("DimensionId", 0)
+        w.listStart("EnderChestInventory", elemType: 10, count: 27)
+        for slot in 0..<27 { writeEmptyItem(w, slot: slot) }
+        w.tFloat("FallDistance", 0)
+        writeInventoryList(w, opt: opt, size: size)
+        w.listStart("Mainhand", elemType: 10, count: 1)
+        writeEmptyItem(w, slot: nil)
+        w.listStart("Offhand", elemType: 10, count: 1)
+        writeEmptyItem(w, slot: nil)
+        w.tByte("OnGround", 1)
+        w.tInt("PlayerGameMode", 1)
+        w.listStart("Pos", elemType: 5, count: 3)
+        w.floatLE(0.5); w.floatLE(10); w.floatLE(0.5)
+        w.listStart("Rotation", elemType: 5, count: 2)
+        w.floatLE(0); w.floatLE(0)
+        let slot = presetSlot(opt)
+        w.tInt("SelectedInventorySlot", slot < 9 ? slot : 0)
+        w.tInt("SpawnX", 0)
+        w.tInt("SpawnY", 10)
+        w.tInt("SpawnZ", 0)
+        w.tLong("UniqueID", -1)
+        w.compoundStart("abilities")
+        for name in ["attackmobs", "attackplayers", "build", "doorsandswitches",
+                     "instabuild", "invulnerable", "mayfly", "mine", "op",
+                     "opencontainers", "teleport"] {
+            w.tByte(name, 1)
+        }
+        w.tFloat("flySpeed", 0.05)
+        w.tByte("flying", 0)
+        w.tByte("lightning", 0)
+        w.tFloat("verticalFlySpeed", 1)
+        w.tFloat("walkSpeed", 0.1)
+        w.compoundEnd() // abilities
+        w.tListStr("definitions", ["+minecraft:player"])
+        w.tStr("format_version", "1.12.0")
+        w.tStr("identifier", "minecraft:player")
+        w.tInt("permissionsLevel", 2)
+        w.tInt("playerPermissionsLevel", 2)
+        w.compoundEnd() // root
+        return w.bytes()
+    }
+
+    /// 原始字节跨度扫描器：只定位字段边界、不解码值，注入时逐字段原样
+    /// 拼接，未知字段字节级保留。任何越界/未知类型都抛错放弃预置。
+    private struct NbtParseFailure: Error {}
+
+    private struct RawField {
+        var name: String
+        var type: Int
+        var start: Int
+        var payloadStart: Int
+        var end: Int
+    }
+
+    private struct RawNbtScanner {
+        let data: [UInt8]
+        var pos = 0
+
+        mutating func readByte() throws -> Int {
+            guard pos < data.count else { throw NbtParseFailure() }
+            defer { pos += 1 }
+            return Int(data[pos])
+        }
+
+        mutating func readShortLength() throws -> Int {
+            guard pos + 2 <= data.count else { throw NbtParseFailure() }
+            let value = Int(data[pos]) | (Int(data[pos + 1]) << 8)
+            pos += 2
+            return value
+        }
+
+        mutating func readInt32() throws -> Int {
+            guard pos + 4 <= data.count else { throw NbtParseFailure() }
+            var value: UInt32 = 0
+            for i in 0..<4 {
+                value |= UInt32(data[pos + i]) << UInt32(8 * i)
+            }
+            pos += 4
+            return Int(Int32(bitPattern: value))
+        }
+
+        mutating func skipBytes(_ count: Int) throws {
+            guard count >= 0, pos + count <= data.count else {
+                throw NbtParseFailure()
+            }
+            pos += count
+        }
+
+        mutating func readName() throws -> String {
+            let length = try readShortLength()
+            guard pos + length <= data.count else { throw NbtParseFailure() }
+            let name = String(decoding: data[pos..<(pos + length)], as: UTF8.self)
+            pos += length
+            return name
+        }
+
+        mutating func skipPayload(
+            _ type: Int, fieldName: String?, depth: Int
+        ) throws {
+            guard depth <= 64 else { throw NbtParseFailure() }
+            switch type {
+            case 1:
+                try skipBytes(1)
+            case 2:
+                try skipBytes(2)
+            case 3, 5:
+                try skipBytes(4)
+            case 4, 6:
+                try skipBytes(8)
+            case 7:
+                try skipBytes(try readInt32())
+            case 8:
+                // 真实存档 scriptData 是 type8 但 int32 长度，
+                // 其余字符串是 short 长度
+                let length = fieldName == "scriptData"
+                    ? try readInt32() : try readShortLength()
+                try skipBytes(length)
+            case 9:
+                let elemType = try readByte()
+                let length = try readInt32()
+                guard length >= 0, length <= data.count else {
+                    throw NbtParseFailure()
+                }
+                for _ in 0..<length {
+                    try skipPayload(elemType, fieldName: nil, depth: depth + 1)
+                }
+            case 10:
+                while true {
+                    let fieldType = try readByte()
+                    if fieldType == 0 { break }
+                    let name = try readName()
+                    try skipPayload(fieldType, fieldName: name, depth: depth + 1)
+                }
+            case 11:
+                let length = try readInt32()
+                guard length >= 0, length <= (data.count - pos) / 4 else {
+                    throw NbtParseFailure()
+                }
+                pos += 4 * length
+            case 12:
+                let length = try readInt32()
+                guard length >= 0, length <= (data.count - pos) / 8 else {
+                    throw NbtParseFailure()
+                }
+                pos += 8 * length
+            default:
+                throw NbtParseFailure()
+            }
+        }
+
+        /// 读 compound 载荷的字段跨度（pos 停在结束符之后）。
+        mutating func readCompoundFields(depth: Int) throws -> [RawField] {
+            var fields: [RawField] = []
+            while true {
+                let start = pos
+                let type = try readByte()
+                if type == 0 { break }
+                let name = try readName()
+                let payloadStart = pos
+                try skipPayload(type, fieldName: name, depth: depth)
+                fields.append(RawField(
+                    name: name, type: type, start: start,
+                    payloadStart: payloadStart, end: pos
+                ))
+            }
+            return fields
+        }
+    }
+
+    /// 替换已有玩家 NBT 的 Inventory 指定格，其余字段原始字节原样保留；
+    /// 解析失败返回 nil（放弃预置，不让导出失败）。
+    private static func patchPlayerInventory(
+        _ data: Data, opt: ExportOptions, size: (Int, Int, Int)
+    ) -> Data? {
+        do {
+            return try patchPlayerInventoryOrThrow(data, opt: opt, size: size)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func patchPlayerInventoryOrThrow(
+        _ data: Data, opt: ExportOptions, size: (Int, Int, Int)
+    ) throws -> Data {
+        var scanner = RawNbtScanner(data: [UInt8](data))
+        guard try scanner.readByte() == 10 else { throw NbtParseFailure() }
+        _ = try scanner.readName()
+        let headerEnd = scanner.pos
+        let fields = try scanner.readCompoundFields(depth: 0)
+        let rootEnd = scanner.pos
+        let inventoryFields = fields.filter { $0.name == "Inventory" }
+        guard inventoryFields.count <= 1 else { throw NbtParseFailure() }
+
+        var existingItems: [Int: [UInt8]] = [:]
+        if let inventory = inventoryFields.first {
+            guard inventory.type == 9 else { throw NbtParseFailure() }
+            var invScanner = RawNbtScanner(data: scanner.data)
+            invScanner.pos = inventory.payloadStart
+            let elemType = try invScanner.readByte()
+            let count = try invScanner.readInt32()
+            guard elemType == 10, count >= 0, count <= 36 else {
+                throw NbtParseFailure()
+            }
+            for _ in 0..<count {
+                let itemStart = invScanner.pos
+                let itemFields = try invScanner.readCompoundFields(depth: 1)
+                let slotFields = itemFields.filter { $0.name == "Slot" }
+                guard slotFields.count == 1, slotFields[0].type == 1 else {
+                    throw NbtParseFailure()
+                }
+                let slot = Int(Int8(
+                    bitPattern: scanner.data[slotFields[0].payloadStart]
+                ))
+                guard (0...35).contains(slot), existingItems[slot] == nil else {
+                    throw NbtParseFailure()
+                }
+                existingItems[slot] = Array(scanner.data[itemStart..<invScanner.pos])
+            }
+            guard invScanner.pos == inventory.end else {
+                throw NbtParseFailure()
+            }
+        }
+
+        let inventoryWriter = NbtWriter()
+        writeInventoryList(
+            inventoryWriter, opt: opt, size: size, existingItems: existingItems
+        )
+        let inventoryField = inventoryWriter.bytes()
+        var out = Data()
+        out.append(contentsOf: scanner.data[0..<headerEnd])
+        for field in fields {
+            if field.name == "Inventory" {
+                out.append(inventoryField)
+            } else {
+                out.append(contentsOf: scanner.data[field.start..<field.end])
+            }
+        }
+        if inventoryFields.isEmpty { out.append(inventoryField) }
+        out.append(0)
+        if rootEnd < scanner.data.count {
+            out.append(contentsOf: scanner.data[rootEnd..<scanner.data.count])
+        }
+        return out
+    }
+
     // MARK: - 平坦地图 zip（网易版）
 
     static func buildFlatWorldZip(
@@ -549,14 +966,22 @@ enum MusicExporter {
         let worldName = String("音乐演示-\(opt.title)".prefix(32))
         let levelDat = try patchLevelDat(levelDatTemplate, worldName: worldName)
         let key = Data("structuretemplate_\(opt.structureName)".utf8)
+        var records: [(Data, Data)] = [(key, template)]
+        if opt.inventoryPreset.enabled {
+            records.append((localPlayerKey, defaultPlayerNbt(
+                opt: opt, size: presetSize(song, opt)
+            )))
+        }
         onProgress(0.68, "打包数据库…")
         let table = try LevelDb.buildTable(
-            records: [(key, template)], seqStart: 1
+            records: records, seqStart: 1
         ) { f in
             onProgress(0.68 + 0.17 * f, "打包数据库…")
         }
         try checkCancelled()
-        let manifest = LevelDb.buildFreshManifest(table)
+        let manifest = LevelDb.buildFreshManifest(
+            table, lastSequence: Int64(records.count)
+        )
         onProgress(0.87, "压缩存档 zip…")
         let zip = ZipArchive.write(entries: [
             .init(name: "level.dat", data: levelDat),
@@ -743,6 +1168,11 @@ enum MusicExporter {
             records.append((templateKey, template))
         } else {
             onProgress(0.6, "大曲跳过兜底模板（塔已预生成）…")
+        }
+        if opt.inventoryPreset.enabled {
+            records.append((localPlayerKey, defaultPlayerNbt(
+                opt: opt, size: (size[0], size[1], size[2])
+            )))
         }
         try checkCancelled()
         let worldName = String("音乐演示-\(opt.title)".prefix(32))
@@ -948,27 +1378,63 @@ enum MusicExporter {
             .compactMap { LevelDb.fileNumberOf(String($0.name.dropFirst(dbPrefix.count))) }
             .max() ?? 0
         let newFileNum = max(info.nextFile, maxExisting + 1)
-        // 扫描存活表最大 sequence，避免与已有记录冲突
+        // 扫描存活表最大 sequence，避免与已有记录冲突；预置开启时
+        // 顺带找 ~local_player 最新一条（internal key = userkey + 8 字节
+        // tag，seq = tag>>8，type = tag&0xff，须为 1=put）。
         var maxSeq = info.lastSequence
+        var existingPlayer: Data? = nil
+        var existingPlayerSeq: Int64 = -1
         for num in info.liveTables {
             let padded = String(format: "%06lld", locale: Locale(identifier: "en_US_POSIX"), num)
             guard let tableBytes = entryData(dbPrefix + padded + ".ldb")
                 ?? entryData(dbPrefix + padded + ".sst") else { continue }
-            maxSeq = max(maxSeq, try LevelDb.maxSequenceInTable(tableBytes))
+            for (ikey, value) in try LevelDb.readTable(tableBytes)
+            where ikey.count >= 8 {
+                var tag: UInt64 = 0
+                for i in 0..<8 {
+                    tag |= UInt64(ikey[ikey.endIndex - 8 + i]) << UInt64(8 * i)
+                }
+                let recordSeq = Int64(bitPattern: tag >> 8)
+                if recordSeq > maxSeq { maxSeq = recordSeq }
+                if opt.inventoryPreset.enabled,
+                   ikey.count == localPlayerKey.count + 8,
+                   ikey.prefix(localPlayerKey.count) == localPlayerKey,
+                   tag & 0xFF == 1,
+                   recordSeq > existingPlayerSeq {
+                    existingPlayer = value
+                    existingPlayerSeq = recordSeq
+                }
+            }
         }
         onProgress(0.62, "扫描原存档数据库…")
         try checkCancelled()
         let key = Data("structuretemplate_\(opt.structureName)".utf8)
+        var records: [(Data, Data)] = [(key, template)]
+        if opt.inventoryPreset.enabled {
+            let size = presetSize(song, opt)
+            if let existingPlayer = existingPlayer {
+                // 解析失败则放弃预置（不写玩家记录），导出照常完成
+                if let patched = patchPlayerInventory(
+                    existingPlayer, opt: opt, size: size
+                ) {
+                    records.append((localPlayerKey, patched))
+                }
+            } else {
+                records.append((localPlayerKey, defaultPlayerNbt(
+                    opt: opt, size: size
+                )))
+            }
+        }
         let seq = maxSeq + 1
         onProgress(0.66, "打包数据库…")
         let table = try LevelDb.buildTable(
-            records: [(key, template)], seqStart: seq
+            records: records, seqStart: seq
         ) { f in
             onProgress(0.66 + 0.16 * f, "打包数据库…")
         }
         let edit = LevelDb.buildVersionEdit(
             nextFile: newFileNum + 1,
-            lastSequence: seq,
+            lastSequence: seq + Int64(records.count) - 1,
             fileNum: newFileNum,
             fileSize: Int64(table.bytes.count),
             smallest: table.smallest,

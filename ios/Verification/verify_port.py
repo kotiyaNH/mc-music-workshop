@@ -66,11 +66,11 @@ pairs = [
     ("app/src/main/java/ci/kz/kotiya/mcmusic/engine/MidiEngine.kt",
      'BELL("bell", 90', "App/MidiEngine.swift", "case .bell: return 90"),
     ("app/src/main/java/ci/kz/kotiya/mcmusic/engine/MusicExporter.kt",
-     "execute @a ~~~ playsound note.",
-     "App/MusicExporter.swift", "execute @a ~~~ playsound note."),
+     "execute @a ~ ~1.62 ~ playsound note.",
+     "App/MusicExporter.swift", "execute @a ~ ~1.62 ~ playsound note."),
     ("app/src/main/java/ci/kz/kotiya/mcmusic/engine/MusicExporter.kt",
-     "execute as @a at @s run playsound note.",
-     "App/MusicExporter.swift", "execute as @a at @s run playsound note."),
+     "execute as @a at @s positioned ~ ~1.62 ~ run playsound ",
+     "App/MusicExporter.swift", "execute as @a at @s positioned ~ ~1.62 ~ run playsound "),
     ("app/src/main/java/ci/kz/kotiya/mcmusic/engine/MusicExporter.kt",
      "17959425", "App/MusicExporter.swift", "17959425"),
     ("app/src/main/java/ci/kz/kotiya/mcmusic/engine/LevelDb.kt",
@@ -119,12 +119,12 @@ pbx = (IOS / "McMusicWorkshop.xcodeproj/project.pbxproj").read_text()
 for m in re.finditer(r"path = (App/[^;]+);", pbx):
     check((IOS / m.group(1)).exists(), f"pbxproj 引用存在 {m.group(1)}")
 check("ci.kz.kotiya.mcmusic" in pbx, "pbxproj 包名")
-check("MARKETING_VERSION = 0.1.6" in pbx, "pbxproj 版本 0.1.6")
+check("MARKETING_VERSION = 0.1.7" in pbx, "pbxproj 版本 0.1.7")
 check("IPHONEOS_DEPLOYMENT_TARGET = 26.0" in pbx, "pbxproj 最低 iOS 26")
 check("SWIFT_VERSION = 5.0" in pbx, "pbxproj SWIFT_VERSION 5.0")
 
 yml = (IOS / "project.yml").read_text()
-for needle in ["ci.kz.kotiya.mcmusic", 'MARKETING_VERSION: "0.1.6"',
+for needle in ["ci.kz.kotiya.mcmusic", 'MARKETING_VERSION: "0.1.7"',
                'IPHONEOS_DEPLOYMENT_TARGET: "26.0"', 'SWIFT_VERSION: "5.0"',
                "public.midi-audio"]:
     check(needle in yml, f"project.yml 含 {needle}")

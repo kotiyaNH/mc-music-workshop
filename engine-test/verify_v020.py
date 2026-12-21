@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """v0.2.0 校验：Python 镜像 Kotlin 新逻辑。
-1) 网易版默认参数结构与 v0.1.0 已知 sha256 逐字节一致（4976/24297 方块）。
+1) 网易版默认参数结构与已知 sha256 逐字节一致（播放优化后口径）。
 2) 国际版 .mcworld 镜像生成 + 回读：level.dat 字段、区块记录、subchunk
    palette/索引、方块实体命令语法、按钮位置、Data2D/Version/FinalizedState。
 3) 移调/变速/通道音量变换口径。
@@ -13,31 +13,19 @@ import verify_engine as ve
 
 KNOWN = {
     '28e476643c40a9d170adcaed8771ef87_1_fv0w.mid':
-        ('8d0967c3060a07d402897f7ca10c039afdd2900e4231793c5bc8f643605640c6', 4976, 16),
+        ('27e00838e2372dae9499e7d7d378bad450af108793a1b353ece3f9efab41fc6a', 4932, 16),
     '3d38bc6849f3c579c73689a1d1745f32_0_2z7a.mid':
-        ('d59c0874da33c15d007f0faf82526a6a00b2cb1cbc55d0b77f1bcc836f0a535b', 24297, 32),
+        ('1af38057f9f4b7215df0a7bbe1d0cbd6197edda438f3398e4142e1b058b68f1a', 24296, 32),
 }
 
 def intl_command(ev, vol):
-    gtick, ch, midi, sound, _v, pitch, is_drum = ev
-    pitch_str = (str(int(pitch)) if pitch == int(pitch) else repr(pitch)) if is_drum else f'{pitch:.4f}'
-    return (f'execute as @a at @s run playsound note.{sound} @s ~ ~ ~ '
-            f'{ve.fmt_vol(vol)} {pitch_str}')
+    return (f'execute as @a at @s positioned ~ ~1.62 ~ run playsound '
+            f'note.{ev[3]} @s ~ ~ ~ {ve.fmt_vol(vol)} {ve.fmt_pitch(ev)}')
 
 def build_blocks_intl(events, title='音乐'):
-    groups, order = {}, []
-    for ev in events:
-        key = (ev[0], intl_command(ev, ev[4]))
-        if key not in groups:
-            groups[key] = [ev, 0]; order.append(key)
-        groups[key][1] += 1
-    commands = []
-    for key in order:
-        ev, count = groups[key]
-        vol = min(1.0, round(ev[4] * math.sqrt(count) * 100) / 100) if count > 1 else ev[4]
-        commands.append((ev[0], intl_command(ev, vol)))
-    blocks = [('minecraft:command_block', f'title @a title ♪ {title} ♪', 0, 0, 0),
-              ('minecraft:chain_command_block', 'gamerule commandblockoutput false', 1, 2, 0)]
+    commands = ve.dedup(events, intl_command)
+    blocks = [('minecraft:command_block', 'gamerule commandblockoutput false', 0, 0, 0),
+              ('minecraft:chain_command_block', f'title @a title ♪ {title} ♪', 1, 2, 0)]
     prev = 0
     for tick, cmd in commands:
         blocks.append(('minecraft:chain_command_block', cmd, 1, 2, tick - prev))
@@ -201,7 +189,7 @@ def cmd_entity_nbt(x, y, z, block):
             + ve.t_byte('LPRedstoneMode', 0 if auto else 1)
             + ve.t_long('LastExecution', 0) + ve.t_str('LastOutput', '')
             + ve.t_list_str('LastOutputParams', []) + ve.t_int('SuccessCount', 0)
-            + ve.t_int('TickDelay', delay) + ve.t_byte('TrackOutput', 1)
+            + ve.t_int('TickDelay', delay) + ve.t_byte('TrackOutput', 0)
             + ve.t_int('Version', 19) + ve.t_byte('auto', auto)
             + ve.t_byte('conditionMet', 1) + ve.t_byte('conditionalMode', 0)
             + ve.t_str('id', 'CommandBlock') + ve.t_byte('isMovable', 1)
@@ -339,7 +327,7 @@ def main():
     assert total_entities == len(blocks), (total_entities, len(blocks))
     plays = [c for c in sample_cmds if 'playsound' in c]
     assert plays and all(
-        c.startswith('execute as @a at @s run playsound note.') for c in plays)
+        c.startswith('execute as @a at @s positioned ~ ~1.62 ~ run playsound note.') for c in plays)
     assert any(c == 'gamerule commandblockoutput false' for c in sample_cmds)
     # Data2D/Version/Finalized
     for key, value in rec.items():

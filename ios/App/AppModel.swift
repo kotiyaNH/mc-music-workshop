@@ -131,6 +131,60 @@ final class AppModel: ObservableObject {
     @Published var side: Int = 16
     @Published var sideManual: Bool = false
 
+    // 背包预置方块（持久化，默认关闭）
+    @Published var inventoryPresetEnabled: Bool =
+        UserDefaults.standard.bool(forKey: "inventoryPresetEnabled") {
+        didSet {
+            UserDefaults.standard.set(
+                inventoryPresetEnabled, forKey: "inventoryPresetEnabled")
+        }
+    }
+    @Published var inventoryPresetBlockId: String = {
+        let stored = UserDefaults.standard.string(
+            forKey: "inventoryPresetBlockId") ?? ""
+        return InventoryPreset.hiddenBlocks.contains { $0.id == stored }
+            ? stored : "minecraft:structure_block"
+    }() {
+        didSet {
+            UserDefaults.standard.set(
+                inventoryPresetBlockId, forKey: "inventoryPresetBlockId")
+        }
+    }
+    @Published var inventoryPresetSlot: Int = min(35, max(0,
+        UserDefaults.standard.integer(forKey: "inventoryPresetSlot"))) {
+        didSet {
+            UserDefaults.standard.set(
+                inventoryPresetSlot, forKey: "inventoryPresetSlot")
+        }
+    }
+    @Published var inventoryPresetCount: Int = min(64, max(1,
+        UserDefaults.standard.object(
+            forKey: "inventoryPresetCount") as? Int ?? 1)) {
+        didSet {
+            UserDefaults.standard.set(
+                inventoryPresetCount, forKey: "inventoryPresetCount")
+        }
+    }
+    @Published var inventoryPresetStructureName: String =
+        UserDefaults.standard.string(
+            forKey: "inventoryPresetStructureName") ?? "" {
+        didSet {
+            UserDefaults.standard.set(
+                inventoryPresetStructureName,
+                forKey: "inventoryPresetStructureName")
+        }
+    }
+
+    var inventoryPresetBlockLabel: String {
+        InventoryPreset.label(for: inventoryPresetBlockId)
+    }
+
+    var inventoryPresetSlotLabel: String {
+        inventoryPresetSlot < 9
+            ? "快捷栏 \(inventoryPresetSlot + 1)"
+            : "背包 \(inventoryPresetSlot + 1)"
+    }
+
     // 导出执行状态
     @Published var exportingLabel: String? = nil
     @Published var exportProgress: Float = 0
@@ -799,7 +853,14 @@ final class AppModel: ObservableObject {
             transpose: transpose,
             speed: speed,
             channelVolumes: channelVolumes,
-            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld)
+            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld),
+            inventoryPreset: InventoryPreset(
+                enabled: inventoryPresetEnabled,
+                blockId: inventoryPresetBlockId,
+                slot: inventoryPresetSlot,
+                count: inventoryPresetCount,
+                structureName: inventoryPresetStructureName
+            )
         )
     }
 

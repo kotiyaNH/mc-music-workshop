@@ -29,6 +29,33 @@ enum class CommandStyle {
     }
 }
 
+/**
+ * 背包预置方块：导出存档时把一个隐藏方块放进玩家背包指定格。
+ * 默认关闭，关闭时导出字节与旧版完全一致。
+ * structureName 为空表示跟随 ExportOptions.structureName（仅结构方块用）。
+ */
+data class InventoryPreset(
+    val enabled: Boolean = false,
+    val blockId: String = "minecraft:structure_block",
+    val slot: Int = 0,
+    val count: Int = 1,
+    val structureName: String = "",
+)
+
+/** 可预置的隐藏方块清单：方块 id 到中文名，界面下拉直接用。 */
+val HIDDEN_BLOCK_PRESETS: List<Pair<String, String>> = listOf(
+    "minecraft:structure_block" to "结构方块",
+    "minecraft:command_block" to "命令方块",
+    "minecraft:chain_command_block" to "连锁命令方块",
+    "minecraft:repeating_command_block" to "循环命令方块",
+    "minecraft:barrier" to "屏障",
+    "minecraft:light_block" to "光源方块",
+    "minecraft:structure_void" to "结构空位",
+    "minecraft:deny" to "拒绝方块",
+    "minecraft:allow" to "允许方块",
+    "minecraft:border_block" to "边界方块",
+)
+
 data class ExportOptions(
     val title: String,
     val structureName: String,
@@ -43,6 +70,8 @@ data class ExportOptions(
     /** 每通道音量倍率 0..1，缺省 1.0。 */
     val channelVolumes: Map<Int, Double> = emptyMap(),
     val syntax: CommandSyntax = CommandSyntax.NETEASE,
+    /** 背包预置方块，默认关闭（关闭时不写玩家记录）。 */
+    val inventoryPreset: InventoryPreset = InventoryPreset(),
 )
 
 data class Estimate(
@@ -114,48 +143,55 @@ object MusicExporter {
         if (ev.sound == Sound.DRUMS) MidiEngine.drumSoundId(ev.midi) else ev.sound.id
 
     private fun fmtVol(v: Double): String {
-        // 与 Python round(x,2) 后 str() 口径一致：0.85 / 0.5 / 1.0
-        val r = round(v * 100.0) / 100.0
-        return if (r == r.toLong().toDouble()) String.format(Locale.US, "%.1f", r)
-        else r.toString()
+        // 2 位小数去尾零缩短命令：0.85 / 0.5 / 1
+        val s = String.format(Locale.US, "%.2f", round(v * 100.0) / 100.0)
+        return s.trimEnd('0').trimEnd('.')
+    }
+
+    private fun fmtPitch(ev: NoteEvent): String {
+        if (ev.sound == Sound.DRUMS) {
+            return if (ev.pitch == ev.pitch.toLong().toDouble()) {
+                ev.pitch.toLong().toString()
+            } else ev.pitch.toString()
+        }
+        // 3 位小数足够（误差 <2 音分，听不出），去尾零：0.472 / 2.37 / 1
+        return pitchFormatCache.getOrPut(ev.pitch) {
+            String.format(Locale.US, "%.3f", ev.pitch).trimEnd('0').trimEnd('.')
+        }
     }
 
     private val pitchFormatCache = java.util.concurrent.ConcurrentHashMap<Double, String>()
 
     private fun commandOf(ev: NoteEvent, volume: Double, syntax: CommandSyntax): String {
-        val pitchStr = if (ev.sound == Sound.DRUMS) {
-            // 鼓音调与 Python str(pitch) 一致：1 / 0.9 / 1.3
-            if (ev.pitch == ev.pitch.toLong().toDouble()) ev.pitch.toLong().toString()
-            else ev.pitch.toString()
-        } else {
-            pitchFormatCache.getOrPut(ev.pitch) { String.format(Locale.US, "%.4f", ev.pitch) }
-        }
+        // 声源抬到眼睛高度（脚底 +1.62）：与双耳同高同点，转向时声像不漂移、
+        // 音量不忽大忽小（旧版在脚底，头部转动时相对方位变化明显）。
         return if (syntax == CommandSyntax.INTERNATIONAL) {
             // 国际版基岩当前语法（1.19.50+ execute 重写后）
-            "execute as @a at @s run playsound note.${soundIdOf(ev)} @s ~ ~ ~ ${fmtVol(volume)} $pitchStr"
+            "execute as @a at @s positioned ~ ~1.62 ~ run playsound " +
+                "note.${soundIdOf(ev)} @s ~ ~ ~ ${fmtVol(volume)} ${fmtPitch(ev)}"
         } else {
             // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）
-            "execute @a ~~~ playsound note.${soundIdOf(ev)} @a ~~~ ${fmtVol(volume)} $pitchStr"
+            "execute @a ~ ~1.62 ~ playsound note.${soundIdOf(ev)} @a ~~~ " +
+                "${fmtVol(volume)} ${fmtPitch(ev)}"
         }
     }
 
     /**
-     * 去重：同一刻同命令只留一条，音量按 sqrt(条数) 补偿封顶 1。
-     * 返回 (gameTick, command) 列表，保持时间序。
+     * 去重：同一刻同音色同音高只留一条（不同力度也合并，少一个命令方块
+     * 就少一次 execute，减卡顿），音量按能量叠加 sqrt(Σv²) 封顶 1，
+     * 与多条叠响听感一致。返回 (gameTick, command) 列表，保持时间序。
      */
     private fun dedupCommands(notes: List<NoteEvent>, syntax: CommandSyntax): List<Pair<Int, String>> {
-        val groups = LinkedHashMap<Pair<Int, String>, Triple<Int, NoteEvent, Int>>()
+        val groups = LinkedHashMap<Triple<Int, String, String>, Pair<NoteEvent, Double>>()
         for (ev in notes) {
-            val cmd = commandOf(ev, ev.volume, syntax)
-            val key = ev.gameTick to cmd
+            val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
             val existing = groups[key]
-            groups[key] = if (existing == null) Triple(ev.gameTick, ev, 1)
-            else Triple(existing.first, existing.second, existing.third + 1)
+            groups[key] = if (existing == null) ev to ev.volume * ev.volume
+            else existing.first to existing.second + ev.volume * ev.volume
         }
-        return groups.values.map { (tick, ev, count) ->
-            val vol = if (count > 1) min(1.0, round(ev.volume * sqrt(count.toDouble()) * 100.0) / 100.0)
-            else ev.volume
-            tick to commandOf(ev, vol, syntax)
+        return groups.values.map { (ev, energy) ->
+            val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
+            ev.gameTick to commandOf(ev, vol, syntax)
         }
     }
 
@@ -163,18 +199,19 @@ object MusicExporter {
         val notes = effectiveNotes(song, opt)
         val commands = dedupCommands(notes, opt.syntax)
         val blocks = ArrayList<CmdBlock>(commands.size + 3)
-        blocks.add(CmdBlock("minecraft:command_block", "title @a title ♪ ${opt.title} ♪", 0, 0, 0))
+        // 先关命令输出再播，减少每条命令的输出记录开销（减卡顿）
         blocks.add(
             CmdBlock(
-                "minecraft:chain_command_block",
+                "minecraft:command_block",
                 if (opt.syntax == CommandSyntax.INTERNATIONAL) {
                     "gamerule commandblockoutput false"
                 } else {
                     "gamerule commandBlockOutput false"
                 },
-                1, 2, 0,
+                0, 0, 0,
             ),
         )
+        blocks.add(CmdBlock("minecraft:chain_command_block", "title @a title ♪ ${opt.title} ♪", 1, 2, 0))
         var prev = 0
         for ((tick, cmd) in commands) {
             blocks.add(CmdBlock("minecraft:chain_command_block", cmd, 1, 2, tick - prev))
@@ -336,8 +373,15 @@ object MusicExporter {
             })
         }
 
+        fun floatRaw(v: Float) { intLE(v.toRawBits()) }
         fun tByte(n: String, v: Int) { byte(1); fieldName(n); byte(v) }
+        fun tShort(n: String, v: Int) { byte(2); fieldName(n); shortLE(v) }
         fun tInt(n: String, v: Int) { byte(3); fieldName(n); intLE(v) }
+        fun tFloat(n: String, v: Float) { byte(5); fieldName(n); floatRaw(v) }
+        /** list 字段头：类型 9 + 字段名 + 元素类型 + 元素个数，元素随后逐个写。 */
+        fun listStart(n: String, elemType: Int, count: Int) {
+            byte(9); fieldName(n); byte(elemType); intLE(count)
+        }
         fun tLong(n: String, v: Long) { byte(4); fieldName(n); longLE(v) }
         fun tStr(n: String, v: String) { byte(8); fieldName(n); name(v) }
         fun tListStr(n: String, vals: List<String>) {
@@ -425,7 +469,7 @@ object MusicExporter {
             bpd.tListStr("LastOutputParams", emptyList())
             bpd.tInt("SuccessCount", 0)
             bpd.tInt("TickDelay", block.delay)
-            bpd.tByte("TrackOutput", 1)
+            bpd.tByte("TrackOutput", 0) // 不记录输出，减卡顿
             bpd.tInt("Version", 19)
             bpd.tByte("auto", block.auto)
             bpd.tByte("conditionMet", 1)
@@ -498,6 +542,400 @@ object MusicExporter {
         }
     }
 
+    // ---------- 背包预置方块 ----------
+    // 玩家记录键。level.dat 模板没有 Player，基岩版本地玩家在 LevelDB 里。
+    private val LOCAL_PLAYER_KEY = "~local_player".toByteArray(Charsets.UTF_8)
+
+    // 物品 Block.version 样本值（真实存档背包物品抄录）。
+    private const val ITEM_BLOCK_VERSION = 18168865
+
+    /**
+     * 写一个背包物品 compound 的字段与结束标记（不写类型和字段名，
+     * 供 list 元素直接使用）。字段顺序照真实存档样本：
+     * Block、Count、Damage、Name、Slot、WasPickedUp，结构方块的 tag 在最后。
+     */
+    private fun writePresetItem(w: NbtWriter, song: MidiSong, opt: ExportOptions) {
+        val preset = opt.inventoryPreset
+        val slot = preset.slot.coerceIn(0, 35)
+        val count = preset.count.coerceIn(1, 64)
+        w.compoundStart("Block")
+        w.tStr("name", preset.blockId)
+        w.compoundStart("states")
+        when (preset.blockId) {
+            "minecraft:structure_block" ->
+                w.tStr("structure_block_type", "load")
+            "minecraft:command_block",
+            "minecraft:chain_command_block",
+            "minecraft:repeating_command_block" -> {
+                w.tByte("conditional_bit", 0)
+                w.tInt("facing_direction", 0)
+            }
+            "minecraft:light_block" -> w.tInt("block_light_level", 15)
+            else -> Unit // 屏障等其余方块 states 为空
+        }
+        w.compoundEnd() // states
+        w.tShort("val", 0)
+        w.tInt("version", ITEM_BLOCK_VERSION)
+        w.compoundEnd() // Block
+        w.tByte("Count", count)
+        w.tShort("Damage", 0)
+        w.tStr("Name", preset.blockId)
+        w.tByte("Slot", slot)
+        w.tByte("WasPickedUp", 0)
+        if (preset.blockId == "minecraft:structure_block") {
+            // 预设成加载模式：结构名与尺寸填好，进游戏放下即可加载塔。
+            val est = estimate(song, opt)
+            w.compoundStart("tag")
+            w.tByte("animationMode", 0)
+            w.tFloat("animationSeconds", 0f)
+            w.tInt("data", 2)
+            w.tStr("dataField", "")
+            w.tByte("ignoreEntities", 0)
+            w.tFloat("integrity", 100f)
+            w.tByte("isPowered", 0)
+            w.tByte("mirror", 0)
+            w.tInt("redstoneSaveMode", 0)
+            w.tByte("removeBlocks", 0)
+            w.tByte("rotation", 0)
+            w.tLong("seed", 0)
+            w.tByte("showBoundingBox", 1)
+            w.tStr(
+                "structureName",
+                preset.structureName.ifBlank { opt.structureName },
+            )
+            w.tInt("xStructureOffset", 0)
+            w.tInt("yStructureOffset", 0)
+            w.tInt("zStructureOffset", 0)
+            w.tInt("xStructureSize", est.sizeX)
+            w.tInt("yStructureSize", est.sizeY)
+            w.tInt("zStructureSize", est.sizeZ)
+            w.compoundEnd() // tag
+        }
+        w.compoundEnd() // item
+    }
+
+    /** 空物品 compound 字段与结束标记；slot 为 null 时不写 Slot（盔甲/主副手）。 */
+    private fun writeEmptyItem(w: NbtWriter, slot: Int?) {
+        w.tByte("Count", 0)
+        w.tShort("Damage", 0)
+        w.tStr("Name", "")
+        if (slot != null) w.tByte("Slot", slot)
+        w.tByte("WasPickedUp", 0)
+        w.compoundEnd()
+    }
+
+    /** 36 格背包 list 字段：空位加指定格替换为预置方块。 */
+    private fun writeInventoryList(w: NbtWriter, song: MidiSong, opt: ExportOptions) {
+        val slot = opt.inventoryPreset.slot.coerceIn(0, 35)
+        w.listStart("Inventory", 10, 36)
+        for (i in 0 until 36) {
+            if (i == slot) writePresetItem(w, song, opt) else writeEmptyItem(w, i)
+        }
+    }
+
+    /**
+     * 合成默认玩家 NBT（新鲜存档没有玩家记录、注入存档找不到玩家时用）：
+     * 创造模式、出生点上方、背包带预置方块，其余给游戏能接受的最小字段集。
+     */
+    private fun buildDefaultPlayer(song: MidiSong, opt: ExportOptions): ByteArray {
+        val slot = opt.inventoryPreset.slot.coerceIn(0, 35)
+        val w = NbtWriter(4096)
+        w.compoundStart("")
+        w.tShort("Air", 300)
+        w.listStart("Armor", 10, 5)
+        repeat(5) { writeEmptyItem(w, null) }
+        w.listStart("Attributes", 10, 1)
+        w.tFloat("Base", 20f)
+        w.tFloat("Current", 20f)
+        w.tFloat("DefaultMax", 20f)
+        w.tFloat("DefaultMin", 0f)
+        w.tFloat("Max", 20f)
+        w.tFloat("Min", 0f)
+        w.tStr("Name", "minecraft:health")
+        w.compoundEnd() // Attributes[0]
+        w.tInt("DimensionId", 0)
+        w.listStart("EnderChestInventory", 10, 27)
+        for (i in 0 until 27) writeEmptyItem(w, i)
+        w.tFloat("FallDistance", 0f)
+        writeInventoryList(w, song, opt)
+        w.listStart("Mainhand", 10, 1)
+        writeEmptyItem(w, null)
+        w.tByte("OnGround", 1)
+        w.listStart("Offhand", 10, 1)
+        writeEmptyItem(w, null)
+        w.tInt("PlayerGameMode", 1)
+        w.listStart("Pos", 5, 3)
+        w.floatRaw(0.5f); w.floatRaw(10f); w.floatRaw(0.5f)
+        w.listStart("Rotation", 5, 2)
+        w.floatRaw(0f); w.floatRaw(0f)
+        w.tInt("SelectedInventorySlot", if (slot < 9) slot else 0)
+        w.tInt("SpawnX", 0)
+        w.tInt("SpawnY", 10)
+        w.tInt("SpawnZ", 0)
+        w.tLong("UniqueID", -1)
+        w.compoundStart("abilities")
+        w.tByte("attackmobs", 1)
+        w.tByte("attackplayers", 1)
+        w.tByte("build", 1)
+        w.tByte("doorsandswitches", 1)
+        w.tByte("instabuild", 1)
+        w.tByte("invulnerable", 1)
+        w.tByte("mayfly", 1)
+        w.tByte("mine", 1)
+        w.tByte("op", 1)
+        w.tByte("opencontainers", 1)
+        w.tByte("teleport", 1)
+        w.tFloat("flySpeed", 0.05f)
+        w.tByte("flying", 0)
+        w.tByte("lightning", 0)
+        w.tFloat("verticalFlySpeed", 1f)
+        w.tFloat("walkSpeed", 0.1f)
+        w.compoundEnd() // abilities
+        w.listStart("definitions", 8, 1)
+        w.name("+minecraft:player")
+        w.tStr("format_version", "1.12.0")
+        w.tStr("identifier", "minecraft:player")
+        w.tInt("permissionsLevel", 2)
+        w.tInt("playerPermissionsLevel", 2)
+        w.compoundEnd() // root
+        return w.bytes()
+    }
+
+    /** root 字段的原始字节区间：start 为类型字节处，end 为 payload 之后。 */
+    private class RawField(
+        val name: String,
+        val type: Int,
+        val start: Int,
+        val payloadStart: Int,
+        val end: Int,
+    )
+
+    /**
+     * 玩家 NBT 原始区间解析器：只记录每个 root 字段的起止偏移并跳读
+     * payload，不建值对象，未知字段重组时逐字节原样保留。
+     * 真实存档的 scriptData 是长字符串：类型 8 但长度为 int32 而非
+     * short，所以解析分两种模式各试一遍（先 int32 后 short），
+     * 哪种能完整走到 root 结束且正好消费全部字节就用哪种；
+     * 两种都失败则抛异常，由调用方放弃预置、继续原注入。
+     */
+    private class RawPlayerParser(
+        private val data: ByteArray,
+        private val scriptDataInt32: Boolean,
+    ) {
+        private var pos = 0
+
+        private fun fail(): Nothing =
+            throw IllegalArgumentException("玩家 NBT 解析失败 @ $pos")
+
+        private fun need(count: Int) {
+            if (count < 0 || pos > data.size - count) fail()
+        }
+
+        private fun u8(): Int {
+            need(1)
+            return data[pos++].toInt() and 0xFF
+        }
+
+        private fun shortLE(): Int {
+            need(2)
+            val v = (data[pos].toInt() and 0xFF) or
+                ((data[pos + 1].toInt() and 0xFF) shl 8)
+            pos += 2
+            return v
+        }
+
+        private fun intLE(): Int {
+            need(4)
+            var v = 0
+            for (i in 0..3) v = v or ((data[pos + i].toInt() and 0xFF) shl (8 * i))
+            pos += 4
+            return v
+        }
+
+        private fun skipBytes(count: Long) {
+            if (count < 0 || count > (data.size - pos).toLong()) fail()
+            pos += count.toInt()
+        }
+
+        private fun readName(): String {
+            val len = shortLE()
+            need(len)
+            val s = String(data, pos, len, Charsets.UTF_8)
+            pos += len
+            return s
+        }
+
+        private fun skipString(fieldName: String?) {
+            if (fieldName == "scriptData" && scriptDataInt32) {
+                skipBytes(intLE().toLong())
+            } else {
+                skipBytes(shortLE().toLong())
+            }
+        }
+
+        private fun skipPayload(type: Int, fieldName: String?, depth: Int) {
+            if (depth > 64) fail()
+            when (type) {
+                1 -> skipBytes(1)
+                2 -> skipBytes(2)
+                3, 5 -> skipBytes(4)
+                4, 6 -> skipBytes(8)
+                7 -> skipBytes(intLE().toLong())
+                8 -> skipString(fieldName)
+                9 -> {
+                    val elemType = u8()
+                    val count = intLE()
+                    if (count < 0 || count > 1_000_000) fail()
+                    if (elemType == 0) {
+                        if (count != 0) fail()
+                    } else {
+                        repeat(count) { skipPayload(elemType, null, depth + 1) }
+                    }
+                }
+                10 -> {
+                    while (true) {
+                        val fieldType = u8()
+                        if (fieldType == 0) break
+                        val name = readName()
+                        skipPayload(fieldType, name, depth + 1)
+                    }
+                }
+                11 -> skipBytes(intLE().toLong() * 4)
+                12 -> skipBytes(intLE().toLong() * 8)
+                else -> fail()
+            }
+        }
+
+        /** 解析 root 字段区间；成功时 pos 恰在数据末尾。 */
+        fun parseRootFields(): List<RawField> {
+            if (u8() != 10) fail()
+            readName() // root 名（通常为空）
+            val fields = ArrayList<RawField>()
+            while (true) {
+                val start = pos
+                val type = u8()
+                if (type == 0) break
+                val name = readName()
+                val payloadStart = pos
+                skipPayload(type, name, 0)
+                fields.add(RawField(name, type, start, payloadStart, pos))
+            }
+            if (pos != data.size) fail()
+            return fields
+        }
+
+        /**
+         * 解析 Inventory list payload（payloadStart 处起）：
+         * 返回每项 compound 的原始区间与它的 Slot 值（无 Slot 字段为 null）。
+         * 结构不对时抛异常，调用方放弃预置。
+         */
+        fun parseInventoryItems(
+            payloadStart: Int,
+            expectedEnd: Int,
+        ): List<Pair<IntRange, Int?>> {
+            pos = payloadStart
+            if (u8() != 10) fail() // 元素必须是 compound
+            val count = intLE()
+            if (count < 0 || count > 1000) fail()
+            val items = ArrayList<Pair<IntRange, Int?>>(count)
+            repeat(count) {
+                val itemStart = pos
+                var slotValue: Int? = null
+                while (true) {
+                    val fieldType = u8()
+                    if (fieldType == 0) break
+                    val name = readName()
+                    if (name == "Slot" && fieldType == 1) {
+                        need(1)
+                        slotValue = data[pos].toInt() // byte 有符号，格号 0..35
+                        pos += 1
+                    } else {
+                        skipPayload(fieldType, name, 1)
+                    }
+                }
+                items.add((itemStart until pos) to slotValue)
+            }
+            if (pos != expectedEnd) fail()
+            return items
+        }
+    }
+
+    /**
+     * 把预置方块写进已有玩家 NBT：其余 root 字段逐字节原样拼接，
+     * 只替换 Inventory 字段（没有该字段则在 root 结束前插入）。
+     * 背包项按 Slot 字段匹配替换，无匹配按下标，列表不足 36 补空位。
+     * 解析任何一步失败返回 null，调用方放弃预置但继续原注入。
+     */
+    private fun patchPlayerInventory(
+        playerBytes: ByteArray,
+        song: MidiSong,
+        opt: ExportOptions,
+    ): ByteArray? {
+        val slot = opt.inventoryPreset.slot.coerceIn(0, 35)
+        for (scriptDataInt32 in booleanArrayOf(true, false)) {
+            try {
+                val parser = RawPlayerParser(playerBytes, scriptDataInt32)
+                val fields = parser.parseRootFields()
+                val inventories = fields.filter { it.name == "Inventory" }
+                // 重复字段或类型不对：抛异常换下一种解析模式，
+                // 两种模式都这样才放弃预置。
+                if (inventories.size > 1) {
+                    throw IllegalArgumentException("Inventory 字段重复")
+                }
+                val inventoryField = inventories.firstOrNull()
+                if (inventoryField != null && inventoryField.type != 9) {
+                    throw IllegalArgumentException("Inventory 不是 list")
+                }
+                val items = if (inventoryField == null) {
+                    emptyList()
+                } else {
+                    parser.parseInventoryItems(
+                        inventoryField.payloadStart,
+                        inventoryField.end,
+                    )
+                }
+                // 替换位置：先按 Slot 字段找，找不到按下标（可能需补空位）。
+                val matchIndex = items.indexOfFirst { it.second == slot }
+                val replaceIndex = if (matchIndex >= 0) matchIndex else slot
+                val newCount = maxOf(36, items.size, replaceIndex + 1)
+                val w = NbtWriter(4096)
+                w.listStart("Inventory", 10, newCount)
+                for (i in 0 until newCount) {
+                    when {
+                        i == replaceIndex -> writePresetItem(w, song, opt)
+                        i < items.size -> {
+                            val range = items[i].first
+                            w.raw(
+                                playerBytes.copyOfRange(range.first, range.last + 1),
+                            )
+                        }
+                        else -> writeEmptyItem(w, i)
+                    }
+                }
+                val newField = w.bytes()
+                val out = ByteArrayOutputStream(playerBytes.size + newField.size)
+                if (inventoryField == null) {
+                    // 插在 root 结束标记（最后一字节）之前。
+                    out.write(playerBytes, 0, playerBytes.size - 1)
+                    out.write(newField)
+                    out.write(0)
+                } else {
+                    out.write(playerBytes, 0, inventoryField.start)
+                    out.write(newField)
+                    out.write(
+                        playerBytes,
+                        inventoryField.end,
+                        playerBytes.size - inventoryField.end,
+                    )
+                }
+                return out.toByteArray()
+            } catch (_: Exception) {
+                // 换一种 scriptData 长度模式再试；都失败则放弃预置。
+            }
+        }
+        return null
+    }
+
     // ---------- 平坦地图 zip ----------
     fun buildFlatWorldZip(
         song: MidiSong,
@@ -512,12 +950,22 @@ object MusicExporter {
         val worldName = "音乐演示-${opt.title}".take(32)
         val levelDat = patchLevelDat(levelDatTemplate, worldName)
         val key = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
+        val records = ArrayList<Pair<ByteArray, ByteArray>>()
+        records.add(key to template)
+        if (opt.inventoryPreset.enabled) {
+            records.add(LOCAL_PLAYER_KEY to buildDefaultPlayer(song, opt))
+        }
         onProgress(0.68f, "打包数据库…")
-        val table = LevelDb.buildTable(listOf(key to template), seqStart = 1) { f ->
+        val table = LevelDb.buildTable(records, seqStart = 1) { f ->
             onProgress(0.68f + 0.17f * f, "打包数据库…")
         }
         checkCancelled()
-        val manifest = LevelDb.buildFreshManifest(table)
+        // seq 从 1 起按排序逐条递增，lastSequence 等于记录条数
+        //（关闭预置时为 1，与旧版默认参数一致，字节不变）。
+        val manifest = LevelDb.buildFreshManifest(
+            table,
+            lastSequence = records.size.toLong(),
+        )
         onProgress(0.87f, "压缩存档 zip…")
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
@@ -708,6 +1156,9 @@ object MusicExporter {
         } else {
             onProgress(0.6f, "大曲跳过兜底模板（塔已预生成）…")
         }
+        if (opt.inventoryPreset.enabled) {
+            records.add(LOCAL_PLAYER_KEY to buildDefaultPlayer(song, opt))
+        }
         checkCancelled()
         val worldName = "音乐演示-${opt.title}".take(32)
         val levelDat = patchLevelDatIntl(levelDatTemplate, worldName)
@@ -829,7 +1280,7 @@ object MusicExporter {
         w.tListStr("LastOutputParams", emptyList())
         w.tInt("SuccessCount", 0)
         w.tInt("TickDelay", block.delay)
-        w.tByte("TrackOutput", 1)
+        w.tByte("TrackOutput", 0) // 不记录输出，减卡顿
         w.tInt("Version", 19)
         w.tByte("auto", block.auto)
         w.tByte("conditionMet", 1)
@@ -907,25 +1358,73 @@ object MusicExporter {
             .mapNotNull { LevelDb.fileNumberOf(it.removePrefix(dbPrefix)) }
             .maxOrNull() ?: 0L
         val newFileNum = maxOf(info.nextFile, maxExisting + 1)
-        // 扫描存活表最大 sequence，避免与已有记录冲突
+        // 扫描存活表最大 sequence，避免与已有记录冲突；
+        // 开预置时顺带找最新 seq 的本地玩家记录（内部键为
+        // userkey 加 8 字节小端 tag，seq 为 tag 右移 8 位，
+        // tag 低字节为类型，1 表示有效值、0 表示删除标记）。
         var maxSeq = info.lastSequence
+        var latestPlayer: ByteArray? = null
+        var latestPlayerSeq = -1L
         for (num in info.liveTables) {
             val tableBytes = entries[dbPrefix + String.format(Locale.US, "%06d.ldb", num)]
                 ?: entries[dbPrefix + String.format(Locale.US, "%06d.sst", num)]
                 ?: continue
-            maxSeq = maxOf(maxSeq, LevelDb.maxSequenceInTable(tableBytes))
+            if (opt.inventoryPreset.enabled) {
+                for ((ikey, value) in LevelDb.readTable(tableBytes)) {
+                    if (ikey.size < 8) continue
+                    var tag = 0L
+                    for (i in 0..7) {
+                        tag = tag or
+                            ((ikey[ikey.size - 8 + i].toLong() and 0xFF) shl (8 * i))
+                    }
+                    val recordSeq = tag ushr 8
+                    if (recordSeq > maxSeq) maxSeq = recordSeq
+                    val isPlayer = ikey.size == LOCAL_PLAYER_KEY.size + 8 &&
+                        LOCAL_PLAYER_KEY.indices.all { ikey[it] == LOCAL_PLAYER_KEY[it] }
+                    if (isPlayer && (tag and 0xFF) == 1L &&
+                        recordSeq > latestPlayerSeq
+                    ) {
+                        latestPlayerSeq = recordSeq
+                        latestPlayer = value
+                    }
+                }
+            } else {
+                maxSeq = maxOf(maxSeq, LevelDb.maxSequenceInTable(tableBytes))
+            }
         }
         onProgress(0.62f, "扫描原存档数据库…")
         checkCancelled()
         val key = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
+        val records = ArrayList<Pair<ByteArray, ByteArray>>()
+        records.add(key to template)
+        if (opt.inventoryPreset.enabled) {
+            // 有玩家记录就字节级保留未知字段只换背包格；没有就合成默认玩家。
+            // 解析失败（例如 scriptData 跳读对不上）放弃预置，
+            // 不让导出失败，继续原注入。
+            val playerRecord = try {
+                val existing = latestPlayer
+                if (existing == null) {
+                    buildDefaultPlayer(song, opt)
+                } else {
+                    patchPlayerInventory(existing, song, opt)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (playerRecord != null) {
+                records.add(LOCAL_PLAYER_KEY to playerRecord)
+            }
+        }
         val seq = maxSeq + 1
         onProgress(0.66f, "打包数据库…")
-        val table = LevelDb.buildTable(listOf(key to template), seqStart = seq) { f ->
+        val table = LevelDb.buildTable(records, seqStart = seq) { f ->
             onProgress(0.66f + 0.16f * f, "打包数据库…")
         }
         val edit = LevelDb.buildVersionEdit(
             nextFile = newFileNum + 1,
-            lastSequence = seq,
+            // buildTable 按排序从 seq 起逐条递增，末条 seq 为此值
+            //（关闭预置或放弃预置时只有模板一条，等于 seq，字节不变）。
+            lastSequence = seq + records.size - 1,
             fileNum = newFileNum,
             fileSize = table.bytes.size.toLong(),
             smallest = table.smallest,
