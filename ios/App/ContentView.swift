@@ -1,0 +1,1237 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// MC音乐工坊 iOS 主界面：Win11 风骨架（标题栏/菜单栏/三栏卡片/状态栏）
+/// + iOS 原生控件。iPad 横屏三栏，竖屏/窄屏曲库与导出收进抽屉（sheet）。
+struct ContentView: View {
+    @StateObject private var model = AppModel()
+    @AppStorage("theme_mode") private var themeModeRaw: Int = ThemeMode.system.rawValue
+
+    private var themeMode: ThemeMode {
+        ThemeMode(rawValue: themeModeRaw) ?? .system
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let isWide = width >= 840
+            let isVeryWide = width >= 1100
+            let isCompact = width < 600
+            VStack(spacing: 0) {
+                titleBar
+                menuBar(isWide: isWide, isVeryWide: isVeryWide)
+                Divider()
+                if model.isParsing {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                }
+                toolBar(isWide: isWide, isVeryWide: isVeryWide)
+                mainColumns(isWide: isWide, isVeryWide: isVeryWide,
+                            isCompact: isCompact)
+                Divider()
+                statusBar(isCompact: isCompact)
+            }
+            .background(Color(.systemGroupedBackground))
+        }
+        .preferredColorScheme(themeMode.colorScheme)
+        .onOpenURL { url in
+            model.openExternal(url: url)
+        }
+        .sheet(item: $model.activeFileDialog) { dialog in
+            WinFileDialog(
+                request: dialog.request,
+                onExternalImport: { completion in
+                    model.externalImportForDialog(
+                        types: model.externalImportTypes(for: dialog.action),
+                        completion: completion
+                    )
+                },
+                onConfirm: { files in model.fileDialogConfirm(files) },
+                onDismiss: { model.activeFileDialog = nil }
+            )
+            .presentationDetents([.large])
+            .fileImporter(
+                isPresented: $model.showDialogDocumentPicker,
+                allowedContentTypes: model.documentPickerTypes,
+                allowsMultipleSelection: model.documentPickerMulti
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    model.documentPickerFinished(urls)
+                case .failure:
+                    model.documentPickerFinished([])
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $model.showDocumentPicker,
+            allowedContentTypes: model.documentPickerTypes,
+            allowsMultipleSelection: model.documentPickerMulti
+        ) { result in
+            switch result {
+            case .success(let urls):
+                model.documentPickerFinished(urls)
+            case .failure:
+                model.documentPickerFinished([])
+            }
+        }
+        .sheet(isPresented: $model.showLibrarySheet) {
+            NavigationStack {
+                libraryColumn
+                    .navigationTitle("曲库")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { model.showLibrarySheet = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $model.showExportSheet) {
+            NavigationStack {
+                exportPanel
+                    .navigationTitle("导出设置")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { model.showExportSheet = false }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+        }
+        .alert("清空曲库？", isPresented: $model.showClearLibraryConfirm) {
+            Button("清空", role: .destructive) { model.clearLibrary() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除曲库里 \(model.libraryEntries.count) 首导入副本，原文件不受影响。")
+        }
+        .alert("使用说明", isPresented: $model.showHelp) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(helpText)
+        }
+        .alert("关于 MC音乐工坊", isPresented: $model.showAbout) {
+            Button("关闭", role: .cancel) {}
+        } message: {
+            Text(aboutText)
+        }
+        .overlay {
+            if let label = model.exportingLabel {
+                exportOverlay(label: label)
+            }
+        }
+        .onChange(of: model.layoutKind) { _, _ in model.refreshAutoSide() }
+        .onChange(of: model.effectiveMuted) { _, _ in model.refreshAutoSide() }
+    }
+
+    private var helpText: String {
+        """
+        1. 点「导入」用 Windows 文件对话框选择 .mid/.midi（可多选批量），对话框里点「从外部导入…」可从文件 App 选文件并归档进应用区；导入过的在曲库里，点一下重新打开。也可以在其他 App 里把 .mid 文件分享/打开到本应用。
+        2. 每行是一个 MIDI 通道：换音色、M 静音、S 独奏、拖音量；试听和导出都按当前设置。
+        3. 中间是音轨图：点按或拖动定位，工具栏 −/＋ 缩放，「适应」铺满宽度。
+        4. 导出格式可选：国际版 .mcworld 塔已生成在出生点旁、按按钮即播；网易版平坦地图 zip 导入后用结构方块加载 mystructure:音乐；.mcstructure 是结构文件；注入存档导出新副本、原存档不动。保存也走 Windows 对话框，扩展名精确不被改，产物在应用区「导出」文件夹（文件 App 可见，也可点分享按钮发出去）。
+        5. 移调/变速在导出面板，试听同步生效。音色默认内置 CC0 采样，也可导入自己的音色包（zip 或 harp.wav/bass.wav 等文件；ogg 因 iOS 系统不支持会回退内置）。
+        6. 菜单栏每项都是真功能，视图菜单可切主题与显隐栏位。
+        """
+    }
+
+    private var aboutText: String {
+        "把 MIDI 转成《我的世界》命令方块音乐 v0.1.0：Windows 11 风" +
+        "窗口骨架 + iOS 原生控件，沙盒 Windows 文件对话框" +
+        "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
+        "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
+        "音色映射到音符盒。试听内置 CC0 采样（VCSL/VSCO2 CE），" +
+        "可导入自己的音色包。全部在本机离线完成。"
+    }
+
+    // MARK: - 标题栏 / 菜单栏
+
+    private var titleBar: some View {
+        HStack(spacing: 8) {
+            CommandBlockGlyph()
+                .frame(width: 20, height: 20)
+            Text("MC音乐工坊 — \(model.song?.fileName ?? "未命名工程")")
+                .font(.callout)
+                .lineLimit(1)
+            Spacer()
+            Text(themeMode.label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(.secondarySystemGroupedBackground))
+    }
+
+    private func menuBar(isWide: Bool, isVeryWide: Bool) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                Menu("文件") {
+                    Button("导入 MIDI…") { model.openImportDialog() }
+                    Button("批量导入 MIDI…") { model.openImportDialog() }
+                    Button("从文件 App 导入…") {
+                        model.presentDocumentPicker(
+                            types: AppModel.midiTypes, multi: true
+                        ) { urls in
+                            let archived = urls.compactMap {
+                                AppFiles.archiveCopy(of: $0, into: AppFiles.importDir)
+                            }
+                            model.importMidiFiles(archived)
+                        }
+                    }
+                    Button("打开曲库") { model.showLibrarySheet = true }
+                        .disabled(isVeryWide && model.showLibraryPane)
+                    if model.recentExports.isEmpty {
+                        Button("最近导出（暂无）") {}.disabled(true)
+                    } else {
+                        ForEach(Array(model.recentExports.prefix(5).enumerated()),
+                                id: \.offset) { _, record in
+                            Button("最近导出：\(record.fileName)") {
+                                model.status =
+                                    "最近导出：\(record.fileName)（\(record.kindLabel)）"
+                            }
+                        }
+                    }
+                }
+                Menu("编辑") {
+                    Button("全部取消静音") { model.unmuteAll() }
+                        .disabled(model.mutedChannels.isEmpty)
+                    Button("全部静音") { model.muteAll() }
+                        .disabled(model.channels.isEmpty ||
+                                  model.mutedChannels.count >= model.channels.count)
+                    Button("清除独奏") { model.clearSolo() }
+                        .disabled(model.soloChannels.isEmpty)
+                    Button("恢复默认音色") { model.resetSounds() }
+                        .disabled(model.soundOverrides.isEmpty)
+                    Button("重置轨道音量") { model.resetVolumes() }
+                        .disabled(model.channelVolumes.isEmpty)
+                    Button("重置移调与变速") { model.resetTransposeSpeed() }
+                        .disabled(model.transpose == 0 && model.speed == 1.0)
+                }
+                Menu("导入") {
+                    Button("MIDI 文件（可多选）…") { model.openImportDialog() }
+                    Button("音色包…") { model.openSoundPackDialog() }
+                    Button("解密存档（注入导出）…") {
+                        model.launchExport(kind: .injectSave)
+                    }
+                    .disabled(model.song == nil)
+                }
+                Menu("导出") {
+                    ForEach(ExportKind.allCases) { kind in
+                        Button {
+                            model.launchExport(kind: kind)
+                        } label: {
+                            if model.exportFormat == kind {
+                                Label(kind.label + "…", systemImage: "checkmark")
+                            } else {
+                                Text(kind.label + "…")
+                            }
+                        }
+                        .disabled(model.song == nil || model.exportingLabel != nil)
+                    }
+                    Divider()
+                    Button("生成并导出（当前格式）") {
+                        model.launchExport(kind: model.exportFormat)
+                    }
+                    .disabled(model.song == nil || model.exportingLabel != nil)
+                }
+                Menu("视图") {
+                    ForEach(ThemeMode.allCases) { mode in
+                        Button {
+                            themeModeRaw = mode.rawValue
+                        } label: {
+                            if themeMode == mode {
+                                Label("主题：" + mode.label, systemImage: "checkmark")
+                            } else {
+                                Text("主题：" + mode.label)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button(model.showLibraryPane ? "隐藏曲库栏" : "显示曲库栏") {
+                        model.showLibraryPane.toggle()
+                    }
+                    .disabled(!isVeryWide)
+                    Button(model.showExportPane ? "隐藏导出栏" : "显示导出栏") {
+                        model.showExportPane.toggle()
+                    }
+                    .disabled(!isWide)
+                    Divider()
+                    Button("适应宽度") { model.zoomToFit() }
+                        .disabled(model.song == nil)
+                    Button("放大时间轴") { model.zoomBy(1.3) }
+                    Button("缩小时间轴") { model.zoomBy(1 / 1.3) }
+                }
+                Menu("工具") {
+                    Button(model.isPlaying ? "停止试听" : "播放试听") {
+                        if model.isPlaying {
+                            model.stopPlayback()
+                        } else {
+                            model.startPlayback()
+                        }
+                    }
+                    .disabled(model.song == nil)
+                    Button("切回内置 CC0 音色") { model.useBuiltinPack() }
+                    Button("恢复自动占地") { model.sideManual = false }
+                        .disabled(!model.sideManual)
+                    Button("清空曲库") { model.showClearLibraryConfirm = true }
+                        .disabled(model.libraryEntries.isEmpty)
+                }
+                Menu("帮助") {
+                    Button("使用说明") { model.showHelp = true }
+                    Button("关于 MC音乐工坊") { model.showAbout = true }
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+        .background(Color(.secondarySystemGroupedBackground))
+    }
+
+    // MARK: - 工具栏
+
+    private func toolBar(isWide: Bool, isVeryWide: Bool) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Button("导入") { model.openImportDialog() }
+                    .buttonStyle(.borderedProminent)
+                Button("批量导入") { model.openImportDialog() }
+                    .buttonStyle(.bordered)
+                Button("导出") { model.launchExport(kind: model.exportFormat) }
+                    .buttonStyle(.bordered)
+                    .disabled(model.song == nil || model.exportingLabel != nil)
+                Button("音色包") { model.openSoundPackDialog() }
+                    .buttonStyle(.bordered)
+                if !isVeryWide {
+                    Button("曲库") { model.showLibrarySheet = true }
+                        .buttonStyle(.bordered)
+                }
+                if !isWide {
+                    Button("导出设置") { model.showExportSheet = true }
+                        .buttonStyle(.bordered)
+                }
+                Divider().frame(height: 20)
+                Button {
+                    if model.isPlaying {
+                        model.stopPlayback()
+                    } else {
+                        model.startPlayback()
+                    }
+                } label: {
+                    Label(model.isPlaying ? "停止" : "播放",
+                          systemImage: model.isPlaying ? "stop.fill" : "play.fill")
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.song == nil)
+                Button("−") { model.zoomBy(1 / 1.3) }
+                    .buttonStyle(.bordered)
+                Text("\(Int((model.pxPerTick * 50).rounded()))%")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44)
+                Button("＋") { model.zoomBy(1.3) }
+                    .buttonStyle(.bordered)
+                Button("适应") { model.zoomToFit() }
+                    .buttonStyle(.bordered)
+                    .disabled(model.song == nil)
+                if let exported = model.lastExportedURL {
+                    ShareLink(item: exported) {
+                        Label("分享导出文件", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+    }
+
+    // MARK: - 三栏
+
+    private func mainColumns(isWide: Bool, isVeryWide: Bool,
+                             isCompact: Bool) -> some View {
+        HStack(spacing: 10) {
+            if isVeryWide && model.showLibraryPane {
+                card { libraryColumn }
+                    .frame(width: 264)
+            }
+            card { centerColumn(isCompact: isCompact) }
+                .frame(maxWidth: .infinity)
+            if isWide && model.showExportPane {
+                card { exportPanel }
+                    .frame(width: 340)
+            }
+        }
+        .padding(10)
+        .frame(maxHeight: .infinity)
+    }
+
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxHeight: .infinity)
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .shadow(color: Color.black.opacity(0.06), radius: 4, y: 1)
+    }
+
+    // MARK: - 中栏：走带 + 信息 + 轨道时间线
+
+    private func centerColumn(isCompact: Bool) -> some View {
+        VStack(spacing: 0) {
+            transportBar
+            songInfoBar
+            Divider()
+            if model.song == nil {
+                emptyState
+            } else if model.channels.isEmpty {
+                Text("这个文件里没有可用的音符通道")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                trackArea(isCompact: isCompact)
+            }
+        }
+    }
+
+    private var transportBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                model.startPlayback()
+            } label: {
+                Label("播放", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.song == nil || model.isPlaying)
+            Button {
+                model.stopPlayback()
+            } label: {
+                Label("停止", systemImage: "stop.fill")
+            }
+            .buttonStyle(.bordered)
+            .disabled(model.song == nil || !model.isPlaying)
+            Text(formatTickTime(model.playbackTick))
+                .font(.callout)
+                .monospacedDigit()
+            Slider(
+                value: Binding(
+                    get: { Double(min(model.playbackTick, model.totalTicks)) },
+                    set: { model.playbackTick = Int($0.rounded()) }
+                ),
+                in: 0...Double(max(model.totalTicks, 1)),
+                onEditingChanged: { editing in
+                    if !editing { model.seek(toTick: model.playbackTick) }
+                }
+            )
+            .disabled(model.song == nil)
+            Text(formatTickTime(model.totalTicks))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            Button("适应") { model.zoomToFit() }
+                .buttonStyle(.bordered)
+                .disabled(model.song == nil)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var songInfoBar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let song = model.song {
+                Text("\(song.fileName) · \(song.channels.count) 通道 · \(song.notes.count) 音符 · 时长 \(formatSeconds(song.durationSec)) · \(song.trackCount) 轨")
+                    .font(.callout)
+                    .lineLimit(1)
+                let named = song.trackNames.filter {
+                    !$0.trimmingCharacters(in: .whitespaces).isEmpty
+                }
+                if !named.isEmpty {
+                    Text("轨道名：" + named.joined(separator: " / "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else {
+                Text("导入 MIDI 后，这里显示文件信息；左侧调音色与静音/独奏，右侧导出。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 2)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Text("把 MIDI 变成命令方块音乐")
+                .font(.title3)
+                .bold()
+            Text("导入 .mid/.midi 后按通道调音色、试听，再导出平坦地图、结构文件，或注入解密存档副本。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                Button(model.isParsing ? "正在解析…" : "导入 .mid 文件") {
+                    model.openImportDialog()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isParsing)
+                Button("批量导入") { model.openImportDialog() }
+                    .buttonStyle(.bordered)
+                    .disabled(model.isParsing)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func trackArea(isCompact: Bool) -> some View {
+        let headWidth: CGFloat = isCompact ? 196 : 292
+        let rowHeight: CGFloat = 84
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("  轨道（M 静音 / S 独奏）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: headWidth, alignment: .leading)
+                RulerCanvas(model: model)
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(height: 32)
+            .background(Color(.tertiarySystemGroupedBackground))
+            Divider()
+            ScrollView(.vertical) {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(model.channels, id: \.channel) { info in
+                            TrackHeadRow(model: model, info: info,
+                                         compact: isCompact)
+                                .frame(width: headWidth, height: rowHeight)
+                            Divider()
+                        }
+                    }
+                    LaneCanvas(model: model, rowHeight: rowHeight)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: rowHeight * CGFloat(model.channels.count))
+                }
+            }
+        }
+    }
+
+    // MARK: - 左栏：曲库
+
+    private var libraryColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("曲库")
+                .font(.headline)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+            HStack(spacing: 8) {
+                Button("导入 MIDI") { model.openImportDialog() }
+                    .buttonStyle(.borderedProminent)
+                Button("批量导入") { model.openImportDialog() }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            if model.libraryEntries.isEmpty {
+                Text("导入过的 MIDI 会存在这里，点一下重新打开。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+            } else {
+                List {
+                    ForEach(model.libraryEntries) { entry in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.displayName)
+                                .font(.callout)
+                                .lineLimit(1)
+                                .bold(model.song?.fileName == entry.displayName)
+                            Text("\(entry.channelCount) 通道 · \(entry.noteCount) 音符 · \(formatSeconds(entry.durationSec))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("打开") { model.openLibraryEntry(entry) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                Button("删除", role: .destructive) {
+                                    model.removeLibraryEntry(entry)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                .listStyle(.plain)
+            }
+            if !model.recentExports.isEmpty {
+                Divider()
+                Text("最近导出")
+                    .font(.subheadline)
+                    .bold()
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                ForEach(Array(model.recentExports.prefix(5).enumerated()),
+                        id: \.offset) { _, record in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(record.fileName)
+                            .font(.caption)
+                            .lineLimit(1)
+                        Text(record.kindLabel)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 3)
+                }
+                Spacer(minLength: 8)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - 右栏：导出面板
+
+    private var exportPanel: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("导出设置")
+                    .font(.headline)
+
+                sectionLabel("导出格式")
+                Menu {
+                    ForEach(ExportKind.allCases) { kind in
+                        Button {
+                            model.exportFormat = kind
+                        } label: {
+                            if model.exportFormat == kind {
+                                Label(kind.label, systemImage: "checkmark")
+                            } else {
+                                Text(kind.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(model.exportFormat.label)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color(.tertiarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                Text(model.exportFormat.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                sectionLabel("歌曲")
+                TextField("歌名", text: $model.title)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                TextField("结构名", text: $model.structureName)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("移调 \(model.transpose > 0 ? "+" : "")\(model.transpose) 半音")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Slider(
+                        value: Binding(
+                            get: { Double(model.transpose) },
+                            set: { model.transpose = Int($0.rounded()) }
+                        ),
+                        in: -12...12,
+                        step: 1,
+                        onEditingChanged: { editing in
+                            if !editing { model.setTranspose(model.transpose) }
+                        }
+                    )
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("变速 \(String(format: "%.2f", model.speed))×")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Slider(
+                        value: Binding(
+                            get: { model.speed },
+                            set: { model.speed = ($0 * 20).rounded() / 20 }
+                        ),
+                        in: 0.5...2.0,
+                        onEditingChanged: { editing in
+                            if !editing { model.setSpeed(model.speed) }
+                        }
+                    )
+                }
+
+                sectionLabel("摆放")
+                Picker("摆放", selection: $model.layoutKind) {
+                    Text("紧凑满铺").tag(LayoutKind.dense)
+                    Text("螺旋").tag(LayoutKind.spiral)
+                }
+                .pickerStyle(.segmented)
+                Text(model.layoutKind == .dense
+                    ? "每层填满、层末升格反向，占地小、塔更矮。"
+                    : "螺旋上升塔，占地更大、外观好看，适合短歌。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("占地边长 \(model.side)×\(model.side)\(model.sideManual ? "（手动）" : "（自动）")")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("自动")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("自动", isOn: Binding(
+                            get: { !model.sideManual },
+                            set: { autoOn in
+                                if autoOn {
+                                    model.sideManual = false
+                                    model.refreshAutoSide()
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(model.side) },
+                            set: { newValue in
+                                model.side = min(32, max(8,
+                                    Int((newValue / 2).rounded()) * 2))
+                                model.sideManual = true
+                            }
+                        ),
+                        in: 8...32,
+                        step: 2
+                    )
+                }
+
+                sectionLabel("结构预览")
+                StructurePreview(
+                    estimate: model.estimate,
+                    layoutKind: model.layoutKind,
+                    side: model.side
+                )
+
+                sectionLabel("试听音色")
+                Text("当前：\(model.soundPackLabel)")
+                    .font(.callout)
+                HStack(spacing: 8) {
+                    Button("导入音色包") { model.openSoundPackDialog() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                    Button("切回内置") { model.useBuiltinPack() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+                Text("音色包：zip 或多个 wav/mp3，文件名 harp/bass/guitar/bell/flute/bd/snare/hat 自动对应乐器。内置为 CC0 采样。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("实时估算")
+                        .font(.callout)
+                        .bold()
+                    if let estimate = model.estimate {
+                        Text("命令方块约 \(estimate.blocks) 个 · 事件 \(estimate.events) 个")
+                            .font(.callout)
+                        Text("尺寸 \(estimate.sizeX)×\(estimate.sizeY)×\(estimate.sizeZ)（塔高 \(estimate.sizeY) 格）")
+                            .font(.callout)
+                    } else {
+                        Text(model.song != nil ? "估算不可用" : "导入 MIDI 后显示方块数与尺寸")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color(.tertiarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                Button("生成并导出") {
+                    model.launchExport(kind: model.exportFormat)
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+                .disabled(model.song == nil || model.exportingLabel != nil)
+                Text("静音/独奏、音色覆盖、轨道音量、移调、变速对试听和导出都生效；重复叠音自动合并。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .bold()
+            .foregroundStyle(Color.accentColor)
+    }
+
+    // MARK: - 状态栏 / 导出遮罩
+
+    private func statusBar(isCompact: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(model.status)
+                .font(.caption)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !isCompact, let estimate = model.estimate {
+                Text("约 \(estimate.blocks) 方块 · \(estimate.sizeX)×\(estimate.sizeY)×\(estimate.sizeZ)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(model.isPlaying ? "● 播放中" : "○ 已停止")
+                .font(.caption)
+                .foregroundStyle(model.isPlaying ? Color.accentColor : Color.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(.secondarySystemGroupedBackground))
+    }
+
+    private func exportOverlay(label: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+            VStack(spacing: 12) {
+                Text(label)
+                    .font(.headline)
+                ProgressView(value: Double(model.exportProgress), total: 1.0)
+                    .progressViewStyle(.linear)
+                    .frame(width: 280)
+                Text("\(model.exportStage) \(Int((model.exportProgress * 100).rounded()))%")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("取消导出", role: .destructive) {
+                    model.cancelExport()
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(24)
+            .background(Color(.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .shadow(radius: 12)
+        }
+    }
+}
+
+// MARK: - 命令方块小图标（与应用图标同源配色，程序绘制）
+
+struct CommandBlockGlyph: View {
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: x / 108 * w, y: y / 108 * h)
+            }
+            func polygon(_ points: [(CGFloat, CGFloat)], _ color: Color) {
+                var path = Path()
+                path.move(to: point(points[0].0, points[0].1))
+                for p in points.dropFirst() { path.addLine(to: point(p.0, p.1)) }
+                path.closeSubpath()
+                context.fill(path, with: .color(color))
+            }
+            polygon([(54, 18), (88, 36), (54, 54), (20, 36)],
+                    Color(red: 0.949, green: 0.635, blue: 0.294))
+            polygon([(20, 36), (54, 54), (54, 92), (20, 74)],
+                    Color(red: 0.788, green: 0.416, blue: 0.141))
+            polygon([(54, 54), (88, 36), (88, 74), (54, 92)],
+                    Color(red: 0.878, green: 0.498, blue: 0.180))
+            polygon([(46, 40), (70, 54), (46, 68)], .white)
+        }
+    }
+}
+
+// MARK: - 轨道头一行
+
+struct TrackHeadRow: View {
+    @ObservedObject var model: AppModel
+    let info: ChannelInfo
+    let compact: Bool
+
+    private var sound: Sound {
+        model.soundOverrides[info.channel] ?? info.defaultSound
+    }
+    private var muted: Bool { model.mutedChannels.contains(info.channel) }
+    private var solo: Bool { model.soloChannels.contains(info.channel) }
+    private var volume: Double { model.channelVolumes[info.channel] ?? 1.0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Ch\(info.channel + 1)")
+                    .font(.callout)
+                    .bold()
+                Text(info.isDrums ? "鼓轨" : gmFamilyName(info.program))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !compact {
+                    Text("\(info.noteCount) 音符 · \(info.minMidi)–\(info.maxMidi)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                toggleChip("M", active: muted, color: .red) {
+                    model.toggleMute(info.channel)
+                }
+                toggleChip("S", active: solo, color: .orange) {
+                    model.toggleSolo(info.channel)
+                }
+            }
+            Menu {
+                ForEach(Sound.allCases, id: \.id) { candidate in
+                    Button {
+                        model.changeSound(info: info, newSound: candidate)
+                    } label: {
+                        let label = candidate == .drums
+                            ? "\(candidate.label)（\(candidate.id)）"
+                            : "\(candidate.label)（\(candidate.id)，基准 \(candidate.base)）"
+                        if candidate == sound {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            } label: {
+                HStack {
+                    Text("音色：\(sound.label)（\(sound.id)）")
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color(.tertiarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            HStack(spacing: 6) {
+                Text("音量")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { volume },
+                        set: { model.setChannelVolume(info.channel, $0) }
+                    ),
+                    in: 0...1,
+                    onEditingChanged: { editing in
+                        if !editing { model.commitChannelVolume() }
+                    }
+                )
+                Text("\(Int((volume * 100).rounded()))%")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, alignment: .trailing)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .opacity(model.effectiveMuted.contains(info.channel) ? 0.55 : 1)
+    }
+
+    private func toggleChip(
+        _ label: String, active: Bool, color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption)
+                .bold()
+                .frame(width: 26, height: 22)
+                .background(active ? color : Color(.tertiarySystemGroupedBackground))
+                .foregroundStyle(active ? Color.white : Color.secondary)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 标尺与音轨画布
+
+struct RulerCanvas: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Canvas { context, size in
+            let pxPerTick = model.pxPerTick
+            let offset = model.timelineOffsetPx
+            let rulerTicks = 2 * AppModel.ticksPerSecond // 每 2 秒一格
+            let startTick = max(0, Int(offset / pxPerTick))
+            let endTick = Int((offset + Double(size.width)) / pxPerTick) + 1
+            var tick = (startTick / rulerTicks) * rulerTicks
+            while tick <= endTick {
+                let x = CGFloat(Double(tick) * pxPerTick - offset)
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: size.height - 8))
+                line.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(line, with: .color(.secondary), lineWidth: 1)
+                context.draw(
+                    Text(formatTickTime(tick))
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary),
+                    at: CGPoint(x: x + 3, y: 9),
+                    anchor: .leading
+                )
+                tick += rulerTicks
+            }
+            // 播放头
+            let playX = CGFloat(Double(model.playbackTick) * pxPerTick - offset)
+            if playX >= 0 && playX <= size.width {
+                var line = Path()
+                line.move(to: CGPoint(x: playX, y: 0))
+                line.addLine(to: CGPoint(x: playX, y: size.height))
+                context.stroke(line, with: .color(.red), lineWidth: 1.5)
+            }
+        }
+        .gesture(seekGesture)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            model.laneWidthPx = Double(width)
+        }
+    }
+
+    private var seekGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let tick = Int(((Double(value.location.x) +
+                    model.timelineOffsetPx) / model.pxPerTick).rounded())
+                model.playbackTick = min(max(tick, 0), model.totalTicks)
+            }
+            .onEnded { _ in
+                model.seek(toTick: model.playbackTick)
+            }
+    }
+}
+
+struct LaneCanvas: View {
+    @ObservedObject var model: AppModel
+    let rowHeight: CGFloat
+
+    private static let channelColors: [Color] = [
+        .orange, .blue, .green, .purple, .pink, .teal,
+        .indigo, .brown, .cyan, .mint, .red, .yellow,
+        .orange, .blue, .green, .gray,
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            guard let song = model.song else { return }
+            let pxPerTick = model.pxPerTick
+            let offset = model.timelineOffsetPx
+            let startTick = Int(offset / pxPerTick) - 1
+            let endTick = Int((offset + Double(size.width)) / pxPerTick) + 1
+            let channels = model.channels
+            let rowIndex: [Int: Int] = Dictionary(
+                uniqueKeysWithValues: channels.enumerated().map { ($0.element.channel, $0.offset) }
+            )
+            let infoByChannel: [Int: ChannelInfo] = Dictionary(
+                uniqueKeysWithValues: channels.map { ($0.channel, $0) }
+            )
+            // 行分隔线
+            for row in 0...channels.count {
+                let y = CGFloat(row) * rowHeight
+                var line = Path()
+                line.move(to: CGPoint(x: 0, y: y))
+                line.addLine(to: CGPoint(x: size.width, y: y))
+                context.stroke(line, with: .color(Color.secondary.opacity(0.25)),
+                               lineWidth: 0.5)
+            }
+            // 可见音符：二分定位起始下标，只遍历窗口内音符
+            let notes = song.notes
+            var lo = 0
+            var hi = notes.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if notes[mid].gameTick < startTick {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            var index = lo
+            let noteWidth = max(CGFloat(pxPerTick * 2), 3)
+            while index < notes.count && notes[index].gameTick <= endTick {
+                let note = notes[index]
+                index += 1
+                guard let row = rowIndex[note.channel],
+                      let info = infoByChannel[note.channel] else { continue }
+                let x = CGFloat(Double(note.gameTick) * pxPerTick - offset)
+                // 音高在行内映射：通道音域内高音在上、低音在下
+                let range = max(info.maxMidi - info.minMidi, 1)
+                let ratio = Double(note.midi - info.minMidi) / Double(range)
+                let y = CGFloat(row) * rowHeight +
+                    CGFloat(1 - ratio) * (rowHeight - 14) + 4
+                let dimmed = model.effectiveMuted.contains(note.channel)
+                let color = Self.channelColors[note.channel % Self.channelColors.count]
+                    .opacity(dimmed ? 0.25 : 0.9)
+                let rect = CGRect(x: x, y: y, width: noteWidth, height: 6)
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: 2),
+                    with: .color(color)
+                )
+            }
+            // 播放头
+            let playX = CGFloat(Double(model.playbackTick) * pxPerTick - offset)
+            if playX >= 0 && playX <= size.width {
+                var line = Path()
+                line.move(to: CGPoint(x: playX, y: 0))
+                line.addLine(to: CGPoint(x: playX, y: size.height))
+                context.stroke(line, with: .color(.red), lineWidth: 1.5)
+            }
+        }
+        .background(Color(.systemBackground).opacity(0.5))
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let tick = Int(((Double(value.location.x) +
+                        model.timelineOffsetPx) / model.pxPerTick).rounded())
+                    model.playbackTick = min(max(tick, 0), model.totalTicks)
+                }
+                .onEnded { _ in
+                    model.seek(toTick: model.playbackTick)
+                }
+        )
+    }
+}
+
+// MARK: - 结构预览（等距三面明暗塔，与安卓 StructurePreview 同算法）
+
+struct StructurePreview: View {
+    let estimate: Estimate?
+    let layoutKind: LayoutKind
+    let side: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Canvas { context, size in
+                let sizeX = estimate?.sizeX ?? side
+                let sizeY = estimate?.sizeY ?? 8
+                let sizeZ = estimate?.sizeZ ?? side
+                func stepFor(_ n: Int) -> Int { max(1, (n + 13) / 14) }
+                let stepX = stepFor(sizeX)
+                let stepY = stepFor(sizeY)
+                let stepZ = stepFor(sizeZ)
+                let drawX = (sizeX + stepX - 1) / stepX
+                let drawY = (sizeY + stepY - 1) / stepY
+                let drawZ = (sizeZ + stepZ - 1) / stepZ
+                let unitW = size.width / (CGFloat(drawX + drawZ) * 0.87 + 2)
+                let unitH = size.height /
+                    (CGFloat(drawY) * 1.35 + CGFloat(drawX + drawZ) * 0.5 + 2)
+                let u = max(min(unitW, unitH), 2)
+                let originX = size.width / 2
+                let groundY = size.height - u * 1.6
+                func project(_ gx: Int, _ gy: Int, _ gz: Int) -> CGPoint {
+                    CGPoint(
+                        x: originX + CGFloat(gx - gz) * u * 0.87,
+                        y: groundY - CGFloat(gx + gz) * u * 0.5 -
+                            CGFloat(gy) * u * 1.35
+                    )
+                }
+                func cube(_ gx: Int, _ gy: Int, _ gz: Int,
+                          top: Color, left: Color, right: Color) {
+                    let c = project(gx, gy, gz)
+                    let hw = u * 0.87
+                    let hh = u * 0.5
+                    let vh = u * 1.35
+                    var topPath = Path()
+                    topPath.move(to: CGPoint(x: c.x, y: c.y - vh))
+                    topPath.addLine(to: CGPoint(x: c.x + hw, y: c.y - vh + hh))
+                    topPath.addLine(to: CGPoint(x: c.x, y: c.y - vh + 2 * hh))
+                    topPath.addLine(to: CGPoint(x: c.x - hw, y: c.y - vh + hh))
+                    topPath.closeSubpath()
+                    var leftPath = Path()
+                    leftPath.move(to: CGPoint(x: c.x - hw, y: c.y - vh + hh))
+                    leftPath.addLine(to: CGPoint(x: c.x, y: c.y - vh + 2 * hh))
+                    leftPath.addLine(to: CGPoint(x: c.x, y: c.y + 2 * hh - u * 0.35))
+                    leftPath.addLine(to: CGPoint(x: c.x - hw, y: c.y + hh - u * 0.35))
+                    leftPath.closeSubpath()
+                    var rightPath = Path()
+                    rightPath.move(to: CGPoint(x: c.x + hw, y: c.y - vh + hh))
+                    rightPath.addLine(to: CGPoint(x: c.x, y: c.y - vh + 2 * hh))
+                    rightPath.addLine(to: CGPoint(x: c.x, y: c.y + 2 * hh - u * 0.35))
+                    rightPath.addLine(to: CGPoint(x: c.x + hw, y: c.y + hh - u * 0.35))
+                    rightPath.closeSubpath()
+                    context.fill(leftPath, with: .color(left))
+                    context.fill(rightPath, with: .color(right))
+                    context.fill(topPath, with: .color(top))
+                }
+                let topColor = Color(red: 0.878, green: 0.541, blue: 0.235)
+                let leftColor = Color(red: 0.725, green: 0.416, blue: 0.157)
+                let rightColor = Color(red: 0.561, green: 0.310, blue: 0.106)
+                let topAlt = Color(red: 0.788, green: 0.463, blue: 0.184)
+                for gy in 0..<drawY {
+                    for gz in stride(from: drawZ - 1, through: 0, by: -1) {
+                        for gx in 0..<drawX {
+                            let onShell = gx == 0 || gz == 0 ||
+                                gx == drawX - 1 || gz == drawZ - 1 ||
+                                gy == drawY - 1
+                            let filled = layoutKind == .dense
+                                ? onShell
+                                : (gx == 0 || gz == 0 ||
+                                   gx == drawX - 1 || gz == drawZ - 1)
+                            if !filled { continue }
+                            let alt = (gx + gz + gy) % 3 == 0
+                            cube(gx, gy, gz,
+                                 top: alt ? topAlt : topColor,
+                                 left: leftColor, right: rightColor)
+                        }
+                    }
+                }
+                // 按钮标记：紧凑布局在塔底北面，螺旋在塔底上方
+                let buttonPos = layoutKind == .dense
+                    ? project(0, 0, -1)
+                    : project(0, 1, drawZ - 1)
+                let radius = max(u * 0.42, 4)
+                let center = CGPoint(x: buttonPos.x, y: buttonPos.y - u * 0.4)
+                let circle = Path(ellipseIn: CGRect(
+                    x: center.x - radius, y: center.y - radius,
+                    width: radius * 2, height: radius * 2
+                ))
+                context.fill(circle, with: .color(Color(red: 0.961, green: 0.961, blue: 0.961)))
+                context.stroke(circle,
+                               with: .color(Color(red: 0.259, green: 0.259, blue: 0.259)),
+                               lineWidth: 2)
+            }
+            .frame(height: 190)
+            .background(Color(.tertiarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(estimate == nil
+                ? "导入 MIDI 后显示塔形预览（占地 \(side)×\(side)）"
+                : "\(layoutKind == .dense ? "紧凑满铺" : "螺旋") · 尺寸 \(estimate!.sizeX)×\(estimate!.sizeY)×\(estimate!.sizeZ) · \(estimate!.blocks) 个命令方块 · 白点为按钮位置")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}

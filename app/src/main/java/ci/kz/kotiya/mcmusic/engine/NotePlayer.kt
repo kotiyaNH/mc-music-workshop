@@ -23,6 +23,13 @@ class NotePlayer {
     @Volatile
     private var stopRequested = false
 
+    /**
+     * 播放代次：快速连点播放/拖滑杆重启时，旧线程可能来不及停下；
+     * 旧代次的收尾不许把新播放的 isPlaying/onDone 误复位。
+     */
+    @Volatile
+    private var generation = 0
+
     private var worker: Thread? = null
     private var track: AudioTrack? = null
 
@@ -44,6 +51,7 @@ class NotePlayer {
         }
         stopRequested = false
         isPlaying = true
+        val myGeneration = ++generation
         val sorted = events.sortedBy { it.gameTick }
         worker = thread(name = "note-player", isDaemon = true) {
             val sampleRate = 44100
@@ -182,14 +190,17 @@ class NotePlayer {
                 }
                 audioTrack.release()
                 if (track === audioTrack) track = null
-                isPlaying = false
-                if (!stopRequested) onDone()
+                if (myGeneration == generation) {
+                    isPlaying = false
+                    if (!stopRequested) onDone()
+                }
             }
         }
     }
 
     fun stop() {
         stopRequested = true
+        generation++
         try {
             track?.pause()
             track?.flush()

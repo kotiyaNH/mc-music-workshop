@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -65,6 +67,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +79,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -103,6 +107,24 @@ data class WinDialogRequest(
 private enum class WinSortKey { NAME, DATE, TYPE, SIZE }
 
 private data class WinNavEntry(val label: String, val dir: File)
+
+/**
+ * 列表行数据：isDirectory/大小/修改时间在 IO 线程预读，
+ * 主线程组合时不再逐行 stat 文件（大目录滚动不卡）。
+ */
+private data class WinFileEntry(
+    val file: File,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val modifiedAt: Long,
+)
+
+/** 目录读取结果：区分「空目录」与「读不了」（已删除/无权限）。 */
+private data class WinListing(
+    val entries: List<WinFileEntry>,
+    val rawCount: Int,
+    val unreadable: Boolean,
+)
 
 /** 是否已拿到「所有文件访问」权限（Android 11 以下靠旧存储权限模型，视为可用）。 */
 fun hasAllFilesAccess(): Boolean =
@@ -134,7 +156,21 @@ fun WinFileDialog(
     onConfirm: (List<File>) -> Unit,
 ) {
     val context = LocalContext.current
-    val granted = hasAllFilesAccess()
+    val configuration = LocalConfiguration.current
+    // 分屏/窄窗/矮窗（横屏分屏）时对话框进入紧凑排布：
+    // 藏次要标签、缩短按钮文案，把高度留给文件列表。
+    val compactDialog = configuration.screenWidthDp < 560 ||
+        configuration.screenHeightDp < 520
+    // 授权状态要能刷新：用户去系统设置开了开关再回来，对话框还开着，
+    // 只在组合时读一次的话横幅与导航永远停在未授权状态。轮询检测变化。
+    var granted by remember { mutableStateOf(hasAllFilesAccess()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(800)
+            val now = hasAllFilesAccess()
+            if (now != granted) granted = now
+        }
+    }
 
     // 首次打开且未授权：自动跳一次授权开关页（只跳一次，之后靠横幅按钮）。
     LaunchedEffect(Unit) {
@@ -148,17 +184,51 @@ fun WinFileDialog(
     }
 
     val navEntries = remember(granted) { buildNavEntries(context, granted) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fileNameText by remember { mutableStateOf(request.initialFileName) }
+    var searchQuery by remember { mutableStateOf("") }
     var currentDir by remember {
-        mutableStateOf(defaultStartDir(context, granted, request.mode))
+        mutableStateOf(
+            lastDialogDir(context, granted) ?: defaultStartDir(context, granted, request.mode),
+        )
+    }
+    // 刚拿到授权且还停在应用目录时，自动切到下载目录（用户授权就是为了看公共文件夹）。
+    var wasGranted by remember { mutableStateOf(granted) }
+    LaunchedEffect(granted) {
+        if (granted && !wasGranted &&
+            currentDir.absolutePath.startsWith(context.filesDir.absolutePath)
+        ) {
+            currentDir = defaultStartDir(context, granted = true, request.mode)
+            selectedPaths = emptySet()
+        }
+        wasGranted = granted
     }
     var backStack by remember { mutableStateOf<List<File>>(emptyList()) }
     var forwardStack by remember { mutableStateOf<List<File>>(emptyList()) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortKey by remember { mutableStateOf(WinSortKey.NAME) }
-    var sortAscending by remember { mutableStateOf(true) }
+    // 排序方式跨次打开记住（进程被杀后重开对话框也不重置）。
+    var sortKey by remember {
+        mutableStateOf(
+            WinSortKey.values().firstOrNull {
+                it.name == context.getSharedPreferences(
+                    "mc_music_workshop", Context.MODE_PRIVATE,
+                ).getString("win_dialog_sort_key", WinSortKey.NAME.name)
+            } ?: WinSortKey.NAME,
+        )
+    }
+    var sortAscending by remember {
+        mutableStateOf(
+            context.getSharedPreferences("mc_music_workshop", Context.MODE_PRIVATE)
+                .getBoolean("win_dialog_sort_asc", true),
+        )
+    }
+    LaunchedEffect(sortKey, sortAscending) {
+        context.getSharedPreferences("mc_music_workshop", Context.MODE_PRIVATE)
+            .edit()
+            .putString("win_dialog_sort_key", sortKey.name)
+            .putBoolean("win_dialog_sort_asc", sortAscending)
+            .apply()
+    }
     var typeIndex by remember { mutableIntStateOf(0) }
-    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var fileNameText by remember { mutableStateOf(request.initialFileName) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var pendingOverwrite by remember { mutableStateOf<File?>(null) }
@@ -170,49 +240,81 @@ fun WinFileDialog(
         forwardStack = emptyList()
         currentDir = dir
         selectedPaths = emptySet()
+        // 搜索只针对当前文件夹：换目录不清掉的话新目录会莫名显示为空。
+        searchQuery = ""
         errorText = null
+        saveLastDialogDir(context, dir)
+    }
+
+    /** 后退/前进/上一级共用的目录切换（同样清搜索与选择）。 */
+    fun jumpTo(dir: File) {
+        currentDir = dir
+        selectedPaths = emptySet()
+        searchQuery = ""
+        errorText = null
+        saveLastDialogDir(context, dir)
     }
 
     val selectedType = request.types.getOrElse(typeIndex) { request.types.first() }
 
-    // 目录列表在 IO 线程读，大目录不卡界面。
-    val listingState = produceState<List<File>?>(null, currentDir, refreshTick) {
+    // 目录读取+过滤+排序+元数据全部在 IO 线程：大目录不在主线程逐个 stat。
+    val listingState = produceState<WinListing?>(
+        null, currentDir, refreshTick, selectedType, searchQuery, sortKey, sortAscending,
+    ) {
         value = null
         value = withContext(Dispatchers.IO) {
-            try {
-                currentDir.listFiles()?.toList() ?: emptyList()
+            val children = try {
+                if (currentDir.isDirectory) currentDir.listFiles() else null
             } catch (_: Exception) {
-                emptyList()
+                null
+            }
+            if (children == null) {
+                // 目录已删除/无权限/不是目录：与「空目录」明确区分。
+                WinListing(emptyList(), rawCount = 0, unreadable = true)
+            } else {
+                val query = searchQuery.trim()
+                val entries = children.asSequence()
+                    .filter { file -> !file.isHidden }
+                    .filter { file ->
+                        query.isBlank() || file.name.contains(query, ignoreCase = true)
+                    }
+                    .filter { file ->
+                        file.isDirectory || selectedType.extensions.isEmpty() ||
+                            file.extension.lowercase(Locale.US) in selectedType.extensions
+                    }
+                    .map { file ->
+                        val isDir = file.isDirectory
+                        WinFileEntry(
+                            file = file,
+                            isDirectory = isDir,
+                            sizeBytes = if (isDir) 0L else file.length(),
+                            modifiedAt = file.lastModified(),
+                        )
+                    }
+                    .toList()
+                val comparator = when (sortKey) {
+                    WinSortKey.NAME ->
+                        compareBy<WinFileEntry> { it.file.name.lowercase(Locale.US) }
+                    WinSortKey.DATE -> compareBy { it.modifiedAt }
+                    WinSortKey.TYPE -> compareBy {
+                        if (it.isDirectory) "" else it.file.extension.lowercase(Locale.US)
+                    }
+                    WinSortKey.SIZE -> compareBy { if (it.isDirectory) -1L else it.sizeBytes }
+                }
+                val sorted = if (sortAscending) entries.sortedWith(comparator)
+                else entries.sortedWith(comparator.reversed())
+                // 文件夹始终排在文件前面（同 Windows 资源管理器默认观感）。
+                WinListing(
+                    entries = sorted.filter { it.isDirectory } +
+                        sorted.filter { !it.isDirectory },
+                    rawCount = children.size,
+                    unreadable = false,
+                )
             }
         }
     }
-    val rawListing = listingState.value
-    val visibleFiles = remember(rawListing, selectedType, searchQuery, sortKey, sortAscending) {
-        val all = rawListing ?: emptyList()
-        val filtered = all.filter { file ->
-            if (file.isHidden) return@filter false
-            if (searchQuery.isNotBlank() &&
-                !file.name.contains(searchQuery.trim(), ignoreCase = true)
-            ) {
-                return@filter false
-            }
-            if (file.isDirectory) return@filter true
-            selectedType.extensions.isEmpty() ||
-                file.extension.lowercase(Locale.US) in selectedType.extensions
-        }
-        val comparator = when (sortKey) {
-            WinSortKey.NAME -> compareBy<File> { it.name.lowercase(Locale.US) }
-            WinSortKey.DATE -> compareBy { it.lastModified() }
-            WinSortKey.TYPE -> compareBy {
-                if (it.isDirectory) "" else it.extension.lowercase(Locale.US)
-            }
-            WinSortKey.SIZE -> compareBy { if (it.isDirectory) -1L else it.length() }
-        }
-        val sorted = if (sortAscending) filtered.sortedWith(comparator)
-        else filtered.sortedWith(comparator.reversed())
-        // 文件夹始终排在文件前面（同 Windows 资源管理器默认观感）。
-        sorted.filter { it.isDirectory } + sorted.filter { !it.isDirectory }
-    }
+    val listing = listingState.value
+    val visibleFiles = listing?.entries ?: emptyList()
 
     fun selectedFiles(): List<File> =
         selectedPaths.map { path -> File(path) }.filter { it.isFile }
@@ -220,15 +322,31 @@ fun WinFileDialog(
     fun confirmOpen() {
         val chosen = selectedFiles()
         if (chosen.isNotEmpty()) {
+            saveLastDialogDir(context, currentDir)
             onConfirm(if (request.multiSelect) chosen else listOf(chosen.first()))
             return
         }
         // 没点选时，尝试按文件名输入框在当前目录找。
+        // 只接受纯文件名：带 / 或 .. 的输入不能跳出当前目录，
+        // 扩展名也必须符合当前类型过滤（不能绕过过滤打开别的文件）。
         val typed = fileNameText.trim()
         if (typed.isNotEmpty()) {
+            if (typed.contains('/') || typed.contains('\\') ||
+                typed == "." || typed == ".."
+            ) {
+                errorText = "请输入文件名，不要带路径"
+                return
+            }
             val candidate = File(currentDir, typed)
-            if (candidate.isFile) {
+            val extOk = selectedType.extensions.isEmpty() ||
+                candidate.extension.lowercase(Locale.US) in selectedType.extensions
+            if (candidate.isFile && extOk) {
+                saveLastDialogDir(context, currentDir)
                 onConfirm(listOf(candidate))
+                return
+            }
+            if (candidate.isFile && !extOk) {
+                errorText = "「$typed」不符合当前文件类型"
                 return
             }
         }
@@ -241,12 +359,34 @@ fun WinFileDialog(
             errorText = "请输入文件名"
             return
         }
+        val problem = fileNameProblem(typed)
+        if (problem != null) {
+            errorText = problem
+            return
+        }
         val finalName = ensureExtension(typed, selectedType)
+        if (finalName.toByteArray(Charsets.UTF_8).size > 255) {
+            errorText = "文件名太长，请缩短（中文每字占 3 字节，上限 255 字节）"
+            return
+        }
+        if (!currentDir.isDirectory) {
+            errorText = "当前文件夹不存在或已被删除，请换一个位置"
+            return
+        }
+        if (!currentDir.canWrite()) {
+            errorText = "当前文件夹不可写，请换一个位置" +
+                if (!granted) "，或先授予「所有文件访问」" else ""
+            return
+        }
         val destination = File(currentDir, finalName)
-        if (destination.exists()) {
-            pendingOverwrite = destination
-        } else {
-            onConfirm(listOf(destination))
+        when {
+            destination.isDirectory ->
+                errorText = "已存在同名文件夹「$finalName」，请换个文件名"
+            destination.exists() -> pendingOverwrite = destination
+            else -> {
+                saveLastDialogDir(context, currentDir)
+                onConfirm(listOf(destination))
+            }
         }
     }
 
@@ -256,11 +396,26 @@ fun WinFileDialog(
         } else if (request.mode == WinDialogMode.OPEN) {
             selectedPaths = setOf(file.absolutePath)
             fileNameText = file.name
+            saveLastDialogDir(context, currentDir)
             onConfirm(listOf(file))
         } else {
+            // 保存模式双击已有文件：只有扩展名与目标类型一致时才走覆盖确认，
+            // 且覆盖的就是双击的这个文件本身；不一致时只填入文件名，
+            // 避免 ensureExtension 悄悄改名成另一个文件。
             fileNameText = file.name
             selectedPaths = setOf(file.absolutePath)
-            confirmSave()
+            val wanted = selectedType.extensions.firstOrNull()
+            if (wanted == null ||
+                file.extension.lowercase(Locale.US) == wanted
+            ) {
+                if (!currentDir.canWrite()) {
+                    errorText = "当前文件夹不可写，请换一个位置"
+                } else {
+                    pendingOverwrite = file
+                }
+            } else {
+                errorText = "该文件扩展名不是 .$wanted，点「保存」将另存为新文件"
+            }
         }
     }
 
@@ -273,8 +428,10 @@ fun WinFileDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.96f)
+                .widthIn(max = 1120.dp)
                 .fillMaxHeight(0.92f)
-                .heightIn(max = 860.dp),
+                .heightIn(max = 860.dp)
+                .imePadding(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // ---- 标题栏（Windows 骨架，控件原生）----
@@ -335,8 +492,7 @@ fun WinFileDialog(
                             if (target != null) {
                                 backStack = backStack.dropLast(1)
                                 forwardStack = forwardStack + currentDir
-                                currentDir = target
-                                selectedPaths = emptySet()
+                                jumpTo(target)
                             }
                         },
                         enabled = backStack.isNotEmpty(),
@@ -348,8 +504,7 @@ fun WinFileDialog(
                             if (target != null) {
                                 forwardStack = forwardStack.dropLast(1)
                                 backStack = backStack + currentDir
-                                currentDir = target
-                                selectedPaths = emptySet()
+                                jumpTo(target)
                             }
                         },
                         enabled = forwardStack.isNotEmpty(),
@@ -421,7 +576,7 @@ fun WinFileDialog(
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedButton(onClick = { showNewFolder = true }) {
-                        Text("新建文件夹")
+                        Text(if (compactDialog) "新建" else "新建文件夹")
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -429,11 +584,15 @@ fun WinFileDialog(
                 // ---- 左侧导航 + 详细信息列表 ----
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val narrow = maxWidth < 620.dp
+                    // 窄屏/分屏时逐级藏列，保证名称列不被挤到只剩几个字。
+                    val showTypeColumn = maxWidth >= 520.dp
+                    val showSizeColumn = maxWidth >= 440.dp
+                    val navColumnWidth = if (maxWidth >= 1000.dp) 196.dp else 160.dp
                     Row(modifier = Modifier.fillMaxSize()) {
                         if (!narrow) {
                             Column(
                                 modifier = Modifier
-                                    .width(176.dp)
+                                    .width(navColumnWidth)
                                     .fillMaxHeight()
                                     .background(
                                         MaterialTheme.colorScheme.surfaceContainerLow,
@@ -461,6 +620,12 @@ fun WinFileDialog(
                                             Spacer(Modifier.width(8.dp))
                                             Text(
                                                 text = entry.label,
+                                                color = if (isCurrent) {
+                                                    MaterialTheme.colorScheme
+                                                        .onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
@@ -493,7 +658,18 @@ fun WinFileDialog(
                                                 onClick = { navigateTo(entry.dir) },
                                                 contentPadding =
                                                     PaddingValues(horizontal = 12.dp),
-                                            ) { Text(entry.label) }
+                                            ) {
+                                                Text(
+                                                    text = entry.label,
+                                                    color = if (isCurrent) {
+                                                        MaterialTheme.colorScheme
+                                                            .onSecondaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme
+                                                            .onSurface
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -539,7 +715,7 @@ fun WinFileDialog(
                                         }
                                     }
                                 }
-                                SortHeader(
+                                if (showTypeColumn) SortHeader(
                                     label = "类型",
                                     active = sortKey == WinSortKey.TYPE,
                                     ascending = sortAscending,
@@ -552,7 +728,7 @@ fun WinFileDialog(
                                         sortAscending = true
                                     }
                                 }
-                                SortHeader(
+                                if (showSizeColumn) SortHeader(
                                     label = "大小",
                                     active = sortKey == WinSortKey.SIZE,
                                     ascending = sortAscending,
@@ -567,29 +743,62 @@ fun WinFileDialog(
                                 }
                             }
                             HorizontalDivider()
-                            if (rawListing == null) {
+                            if (listing == null) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 Box(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center,
                                 ) { Text("正在读取文件夹…") }
+                            } else if (listing.unreadable) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Text(
+                                        text = "无法读取此文件夹（可能已被删除，或没有权限）",
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { refreshTick++ },
+                                        ) { Text("重试") }
+                                        val parent = currentDir.parentFile
+                                        if (parent != null) {
+                                            Button(
+                                                onClick = { navigateTo(parent) },
+                                            ) { Text("回到上一级") }
+                                        }
+                                    }
+                                }
                             } else if (visibleFiles.isEmpty()) {
                                 Box(
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier.fillMaxSize().padding(20.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = if (searchQuery.isNotBlank()) {
-                                            "没有匹配「$searchQuery」的文件"
-                                        } else {
-                                            "此文件夹为空（或没有符合类型的文件）"
+                                        text = when {
+                                            searchQuery.isNotBlank() ->
+                                                "没有匹配「$searchQuery」的文件"
+                                            listing.rawCount == 0 -> "此文件夹为空"
+                                            else ->
+                                                "此文件夹里没有符合当前类型的文件" +
+                                                    "（可切换下方文件类型为所有文件）"
                                         },
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             } else {
                                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                    items(visibleFiles, key = { it.absolutePath }) { file ->
+                                    items(
+                                        visibleFiles,
+                                        key = { it.file.absolutePath },
+                                    ) { entry ->
+                                        val file = entry.file
                                         val isSelected =
                                             file.absolutePath in selectedPaths
                                         Row(
@@ -605,9 +814,18 @@ fun WinFileDialog(
                                                 )
                                                 .combinedClickable(
                                                     onClick = {
-                                                        if (file.isDirectory) {
-                                                            selectedPaths =
-                                                                setOf(file.absolutePath)
+                                                        if (entry.isDirectory) {
+                                                            // 多选打开时点文件夹不能清空
+                                                            // 已勾选的文件；单选/保存才
+                                                            // 把文件夹设为当前选择。
+                                                            if (!(request.multiSelect &&
+                                                                    request.mode ==
+                                                                    WinDialogMode.OPEN)
+                                                            ) {
+                                                                selectedPaths =
+                                                                    setOf(file.absolutePath)
+                                                                fileNameText = file.name
+                                                            }
                                                         } else if (
                                                             request.multiSelect &&
                                                             request.mode == WinDialogMode.OPEN
@@ -617,9 +835,13 @@ fun WinFileDialog(
                                                             } else {
                                                                 selectedPaths + file.absolutePath
                                                             }
-                                                            fileNameText = selectedFiles()
-                                                                .joinToString("; ") { it.name }
-                                                                .ifBlank { file.name }
+                                                            // 全部取消勾选后文件名框必须清空，
+                                                            // 否则点「打开」会按框里残留的
+                                                            // 名字把刚取消的文件又打开。
+                                                            fileNameText =
+                                                                (selectedPaths
+                                                                    .map { File(it).name })
+                                                                    .joinToString("; ")
                                                         } else {
                                                             selectedPaths =
                                                                 setOf(file.absolutePath)
@@ -636,18 +858,24 @@ fun WinFileDialog(
                                                 request.mode == WinDialogMode.OPEN
                                             ) {
                                                 Checkbox(
-                                                    checked = isSelected && file.isFile,
-                                                    enabled = file.isFile,
+                                                    checked = isSelected &&
+                                                        !entry.isDirectory,
+                                                    enabled = !entry.isDirectory,
                                                     onCheckedChange = { checked ->
                                                         selectedPaths = if (checked) {
                                                             selectedPaths + file.absolutePath
                                                         } else {
                                                             selectedPaths - file.absolutePath
                                                         }
+                                                        fileNameText =
+                                                            (selectedPaths
+                                                                .map { File(it).name })
+                                                                .joinToString("; ")
+                                                        errorText = null
                                                     },
                                                 )
                                             }
-                                            if (file.isDirectory) {
+                                            if (entry.isDirectory) {
                                                 FolderGlyph(modifier = Modifier.size(24.dp))
                                             } else {
                                                 FileGlyph(
@@ -657,41 +885,58 @@ fun WinFileDialog(
                                                 )
                                             }
                                             Spacer(Modifier.width(10.dp))
+                                            // 选中行底色是 secondaryContainer，
+                                            // 文字必须配 onSecondaryContainer，
+                                            // 不能沿用 onSurfaceVariant（深浅色都会糊）。
+                                            val rowMainColor = if (isSelected) {
+                                                MaterialTheme.colorScheme
+                                                    .onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                            val rowSubColor = if (isSelected) {
+                                                MaterialTheme.colorScheme
+                                                    .onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                             Text(
                                                 text = file.name,
+                                                color = rowMainColor,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
                                             if (!narrow) {
                                                 Text(
-                                                    text = formatFileDate(file.lastModified()),
+                                                    text = formatFileDate(entry.modifiedAt),
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme
-                                                        .onSurfaceVariant,
+                                                    color = rowSubColor,
                                                     modifier = Modifier.width(128.dp),
                                                 )
                                             }
-                                            Text(
-                                                text = fileTypeLabel(file),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme
-                                                    .onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.width(96.dp),
-                                            )
-                                            Text(
-                                                text = if (file.isDirectory) {
-                                                    ""
-                                                } else {
-                                                    formatFileSize(file.length())
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme
-                                                    .onSurfaceVariant,
-                                                modifier = Modifier.width(84.dp),
-                                            )
+                                            if (showTypeColumn) {
+                                                Text(
+                                                    text = fileTypeLabel(file),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = rowSubColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.width(96.dp),
+                                                )
+                                            }
+                                            if (showSizeColumn) {
+                                                Text(
+                                                    text = if (entry.isDirectory) {
+                                                        ""
+                                                    } else {
+                                                        formatFileSize(entry.sizeBytes)
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = rowSubColor,
+                                                    modifier = Modifier.width(84.dp),
+                                                )
+                                            }
                                         }
                                         HorizontalDivider(
                                             color = MaterialTheme.colorScheme
@@ -744,10 +989,12 @@ fun WinFileDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "文件类型:",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        if (!compactDialog) {
+                            Text(
+                                text = "文件类型:",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                         var typeExpanded by remember { mutableStateOf(false) }
                         ExposedDropdownMenuBox(
                             expanded = typeExpanded,
@@ -792,6 +1039,12 @@ fun WinFileDialog(
                                             typeIndex = index
                                             typeExpanded = false
                                             selectedPaths = emptySet()
+                                            // 打开模式下清掉旧类型的文件名残留，
+                                            // 防止确认时按旧名字绕过新过滤。
+                                            if (request.mode == WinDialogMode.OPEN) {
+                                                fileNameText = ""
+                                            }
+                                            errorText = null
                                         },
                                         colors = MenuDefaults.itemColors(
                                             textColor = if (isChosen) {
@@ -831,13 +1084,15 @@ fun WinFileDialog(
                             },
                         ) { Text(request.confirmLabel) }
                     }
-                    Text(
-                        text = "位置：" + currentDir.absolutePath,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (configuration.screenHeightDp >= 520) {
+                        Text(
+                            text = "位置：" + currentDir.absolutePath,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -853,6 +1108,7 @@ fun WinFileDialog(
                 Button(
                     onClick = {
                         pendingOverwrite = null
+                        saveLastDialogDir(context, currentDir)
                         onConfirm(listOf(overwriteTarget))
                     },
                 ) { Text("替换") }
@@ -865,31 +1121,60 @@ fun WinFileDialog(
 
     if (showNewFolder) {
         var folderName by remember { mutableStateOf("新建文件夹") }
+        var folderError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showNewFolder = false },
             title = { Text("新建文件夹") },
             text = {
-                OutlinedTextField(
-                    value = folderName,
-                    onValueChange = { newName -> folderName = newName },
-                    label = { Text("文件夹名称") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = folderName,
+                        onValueChange = { newName ->
+                            folderName = newName
+                            folderError = null
+                        },
+                        label = { Text("文件夹名称") },
+                        singleLine = true,
+                        isError = folderError != null,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    val currentFolderError = folderError
+                    if (currentFolderError != null) {
+                        Text(
+                            text = currentFolderError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         val cleanName = folderName.trim()
-                            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                        if (cleanName.isNotBlank()) {
-                            val target = File(currentDir, cleanName)
-                            if (target.exists() || target.mkdirs()) {
-                                refreshTick++
-                                showNewFolder = false
-                            } else {
-                                errorText = "新建文件夹失败（目录不可写）"
-                                showNewFolder = false
+                        val problem = fileNameProblem(cleanName)
+                        when {
+                            cleanName.isBlank() ->
+                                folderError = "请输入文件夹名称"
+                            problem != null -> folderError = problem
+                            cleanName.toByteArray(Charsets.UTF_8).size > 255 ->
+                                folderError = "名称太长，请缩短"
+                            else -> {
+                                val target = File(currentDir, cleanName)
+                                when {
+                                    target.isDirectory ->
+                                        folderError = "已存在同名文件夹「$cleanName」"
+                                    target.exists() ->
+                                        folderError = "已存在同名文件「$cleanName」"
+                                    target.mkdir() -> {
+                                        showNewFolder = false
+                                        refreshTick++
+                                        // 建好直接进入，方便接着保存/导入。
+                                        navigateTo(target)
+                                    }
+                                    else ->
+                                        folderError = "新建文件夹失败（当前目录不可写）"
+                                }
                             }
                         }
                     },
@@ -901,7 +1186,6 @@ fun WinFileDialog(
         )
     }
 }
-
 @Composable
 private fun SortHeader(
     label: String,
@@ -993,7 +1277,7 @@ private fun buildNavEntries(context: Context, granted: Boolean): List<WinNavEntr
     if (granted) {
         @Suppress("DEPRECATION")
         val root = Environment.getExternalStorageDirectory()
-        entries.add(WinNavEntry("快速访问", root))
+        entries.add(WinNavEntry("内部存储", root))
         val publicDirs = listOf(
             "桌面" to File(root, "Desktop"),
             "下载" to Environment.getExternalStoragePublicDirectory(
@@ -1012,7 +1296,6 @@ private fun buildNavEntries(context: Context, granted: Boolean): List<WinNavEntr
         for ((label, dir) in publicDirs) {
             if (dir != null && dir.isDirectory) entries.add(WinNavEntry(label, dir))
         }
-        entries.add(WinNavEntry("内部存储", root))
     }
     entries.add(
         WinNavEntry("曲库", File(context.filesDir, "library").apply { mkdirs() }),
@@ -1042,11 +1325,18 @@ private fun defaultStartDir(context: Context, granted: Boolean, mode: WinDialogM
 }
 
 private fun breadcrumbDirs(dir: File): List<File> {
+    // 面包屑只到内部存储根为止：再往上是 /storage、/ 等不可读系统目录，
+    // 点进去只会看到读不了的空列表。应用目录同理停在 filesDir 上两级内。
+    @Suppress("DEPRECATION")
+    val rootPath = Environment.getExternalStorageDirectory().absolutePath
     val chain = ArrayList<File>()
     var cursor: File? = dir
     while (cursor != null) {
         chain.add(cursor)
+        if (cursor.absolutePath == rootPath) break
         cursor = cursor.parentFile
+        // 非内部存储路径（应用目录）最多显示 4 级，避免一长串包名路径。
+        if (!dir.absolutePath.startsWith(rootPath) && chain.size >= 4) break
     }
     return chain.reversed()
 }
@@ -1067,11 +1357,56 @@ private fun breadcrumbLabel(dir: File): String {
  */
 private fun ensureExtension(typedName: String, type: WinFileType): String {
     val wanted = type.extensions.firstOrNull() ?: return typedName
-    var name = typedName
-    if (wanted != "zip" && name.lowercase(Locale.US).endsWith(".zip")) {
-        name = name.dropLast(4)
+    var name = typedName.trim().trimEnd('.', ' ')
+    // 系统/手误可能叠加多次 .zip（歌名.mcworld.zip.zip），全部剥掉。
+    while (wanted != "zip" && name.lowercase(Locale.US).endsWith(".zip")) {
+        name = name.dropLast(4).trimEnd('.', ' ')
     }
+    if (name.isBlank()) name = "音乐"
     return if (name.lowercase(Locale.US).endsWith(".$wanted")) name else "$name.$wanted"
+}
+
+/**
+ * 保存文件名的合法性检查：返回问题描述，合法返回 null。
+ * 拒绝路径分隔符与 ..（不能跳出所选目录）、Windows 非法字符、
+ * 纯扩展名（.mcworld 这类隐藏文件）、结尾点/空格。
+ */
+private fun fileNameProblem(typed: String): String? {
+    if (typed.contains('/') || typed.contains('\\')) {
+        return "文件名不能包含路径，请先进入目标文件夹再保存"
+    }
+    if (typed == "." || typed == "..") return "文件名不合法"
+    val illegal = typed.firstOrNull { ch ->
+        ch in ":*?\"<>|" || ch.code < 0x20
+    }
+    if (illegal != null) return "文件名不能包含字符「$illegal」"
+    if (typed.startsWith(".")) return "文件名不能以点开头"
+    if (typed.endsWith(".") || typed.endsWith(" ")) {
+        return "文件名不能以点或空格结尾"
+    }
+    return null
+}
+
+/** 上次对话框停留目录（仍存在且可读才恢复；未授权时只恢复应用目录内）。 */
+private fun lastDialogDir(context: Context, granted: Boolean): File? {
+    val path = context.getSharedPreferences("mc_music_workshop", Context.MODE_PRIVATE)
+        .getString("win_dialog_last_dir", null) ?: return null
+    val dir = File(path)
+    if (!dir.isDirectory) return null
+    if (!granted &&
+        !dir.absolutePath.startsWith(context.filesDir.absolutePath) &&
+        context.getExternalFilesDir(null)?.let {
+            !dir.absolutePath.startsWith(it.absolutePath)
+        } != false
+    ) {
+        return null
+    }
+    return dir
+}
+
+private fun saveLastDialogDir(context: Context, dir: File) {
+    context.getSharedPreferences("mc_music_workshop", Context.MODE_PRIVATE)
+        .edit().putString("win_dialog_last_dir", dir.absolutePath).apply()
 }
 
 private fun fileTypeLabel(file: File): String {

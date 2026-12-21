@@ -24,7 +24,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -76,6 +83,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +107,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -116,6 +125,8 @@ import ci.kz.kotiya.mcmusic.engine.NoteEvent
 import ci.kz.kotiya.mcmusic.engine.NotePlayer
 import ci.kz.kotiya.mcmusic.engine.Sound
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.max
@@ -124,6 +135,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -137,6 +149,12 @@ private const val TICKS_PER_SECOND = 20
 private const val RULER_TICKS = 2 * TICKS_PER_SECOND
 
 private const val DEFAULT_STRUCTURE_NAME = "mystructure:音乐"
+
+/** MIDI 文件大小上限：正常 MIDI 在几 MB 内，超限多半选错文件。 */
+private const val MAX_MIDI_BYTES = 64L * 1024 * 1024
+
+/** 音色包单文件上限。 */
+private const val MAX_SOUND_PACK_BYTES = 64L * 1024 * 1024
 
 /** 自动占地边长候选（偶数），选使塔高 <= 20 的最小者。 */
 private val AUTO_SIDE_CANDIDATES = listOf(8, 12, 16, 20, 24, 32)
@@ -202,7 +220,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIncomingIntent(intent)
-        // 不开 edge-to-edge：状态栏独立着色避让，图标明暗跟随主题。
+        // targetSdk 37 在 Android 15+ 强制 edge-to-edge，statusBarColor 已失效：
+        // 明确关掉 decorFits，界面自己用 WindowInsets 避让状态栏/导航栏，
+        // 标题栏与状态栏同色、图标明暗跟随主题（McMusicTheme 里设置）。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             var themeMode by remember {
                 mutableStateOf(loadThemeMode(this@MainActivity))
@@ -316,9 +337,38 @@ private fun McMusicApp(
     val isWide = configuration.screenWidthDp >= 840
     val isVeryWide = configuration.screenWidthDp >= 1100
     val isCompact = configuration.screenWidthDp < 600
+    // 平板/分屏自适应：栏宽随窗口宽度缩放，绝不把中间音轨区挤没。
+    // OPPO Pad Mini 横屏约 1280dp：旧固定 264+344+轨道头 292 只给 lane
+    // 留约 340dp；840dp 刚进双栏时 lane 更是只剩约 170dp。
+    val libraryPaneWidth = when {
+        configuration.screenWidthDp >= 1400 -> 264.dp
+        configuration.screenWidthDp >= 1200 -> 240.dp
+        else -> 216.dp
+    }
+    val exportPaneWidth = when {
+        configuration.screenWidthDp >= 1400 -> 344.dp
+        configuration.screenWidthDp >= 1100 -> 308.dp
+        else -> 288.dp
+    }
+    val centerPaneWidthDp = configuration.screenWidthDp - 20 -
+        (if (isVeryWide) libraryPaneWidth.value.toInt() + 10 else 0) -
+        (if (isWide) exportPaneWidth.value.toInt() + 10 else 0)
+    // 轨道头占中间栏约 38%，夹在 176..292dp；窄时自动进入紧凑文案。
+    val trackHeadWidth = (centerPaneWidthDp * 0.38f).dp
+        .coerceIn(176.dp, 292.dp)
+    val trackHeadCompact = trackHeadWidth < 240.dp
+    // 矮窗（横屏/分屏）：轨道行高压缩，标题/工具栏同步收紧。
+    val compactHeight = configuration.screenHeightDp < 640
+    val trackRowHeight = when {
+        configuration.screenHeightDp < 480 -> 80.dp
+        compactHeight -> 88.dp
+        else -> TRACK_ROW_HEIGHT
+    }
 
     // ---- 歌曲与解析状态 ----
     var song by remember { mutableStateOf<MidiSong?>(null) }
+    /** 当前曲目在曲库中的 id（会话恢复用）。 */
+    var currentLibraryId by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("尚未导入 MIDI 文件") }
     var isParsing by remember { mutableStateOf(false) }
 
@@ -335,7 +385,7 @@ private fun McMusicApp(
     var recentExports by remember { mutableStateOf<List<ExportRecord>>(emptyList()) }
     var soundPackLabel by remember { mutableStateOf("内置 CC0 音色") }
     var sampleBank by remember { mutableStateOf<Map<String, PcmSample>>(emptyMap()) }
-    var showLibrarySheet by remember { mutableStateOf(false) }
+    var showLibrarySheet by rememberSaveable { mutableStateOf(false) }
     var exportFormat by remember { mutableStateOf(ExportKind.MCWORLD) }
 
     // ---- 导出设置 ----
@@ -354,19 +404,21 @@ private fun McMusicApp(
     var injectSourceFile by remember { mutableStateOf<File?>(null) }
 
     // ---- 窗口/对话框状态 ----
-    var showHelp by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
-    var showExportSheet by remember { mutableStateOf(false) }
-    var showLibraryPane by remember { mutableStateOf(true) }
-    var showExportPane by remember { mutableStateOf(true) }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showExportSheet by rememberSaveable { mutableStateOf(false) }
+    var showLibraryPane by rememberSaveable { mutableStateOf(true) }
+    var showExportPane by rememberSaveable { mutableStateOf(true) }
     var isFullscreen by remember { mutableStateOf(false) }
-    var showExitConfirm by remember { mutableStateOf(false) }
-    var showClearLibraryConfirm by remember { mutableStateOf(false) }
+    var showExitConfirm by rememberSaveable { mutableStateOf(false) }
+    var showClearLibraryConfirm by rememberSaveable { mutableStateOf(false) }
     var activeFileDialog by remember { mutableStateOf<ActiveFileDialog?>(null) }
 
     val playback = remember { PlaybackState() }
     val timeline = remember { TimelineState() }
     val trackScrollState = rememberScrollState()
+    // 曲库/导出两个抽屉各用各的状态：共用一个 sheetState 会互相串状态。
+    val librarySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val exportSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val player = remember { NotePlayer() }
     DisposableEffect(player) {
@@ -394,28 +446,39 @@ private fun McMusicApp(
     val audibleChannels = remember(channels, effectiveMuted) {
         channels.map { it.channel }.filter { it !in effectiveMuted }.toSet()
     }
-    val estimate = remember(
+    // 估算要对全部音符去重生成命令字符串（大曲 2.4 万音），
+    // 不能在主线程 remember 里同步算：拖音量/移调滑杆会逐帧卡。
+    // 改后台计算 + 80ms 防抖，计算期间保留上一份估算不闪烁。
+    var estimate by remember { mutableStateOf<Estimate?>(null) }
+    LaunchedEffect(
         song, layoutKind, side, effectiveMuted, soundOverrides,
         transpose, speed, channelVolumes,
     ) {
-        val current = song ?: return@remember null
-        try {
-            MusicExporter.estimate(
-                current,
-                ExportOptions(
-                    title = "preview",
-                    structureName = DEFAULT_STRUCTURE_NAME,
-                    layout = layoutKind,
-                    side = side,
-                    mutedChannels = effectiveMuted,
-                    soundOverrides = soundOverrides,
-                    transpose = transpose,
-                    speed = speed.toDouble(),
-                    channelVolumes = channelVolumes,
-                ),
-            )
-        } catch (_: Exception) {
-            null
+        val current = song
+        if (current == null) {
+            estimate = null
+            return@LaunchedEffect
+        }
+        delay(80)
+        estimate = withContext(Dispatchers.Default) {
+            try {
+                MusicExporter.estimate(
+                    current,
+                    ExportOptions(
+                        title = "preview",
+                        structureName = DEFAULT_STRUCTURE_NAME,
+                        layout = layoutKind,
+                        side = side,
+                        mutedChannels = effectiveMuted,
+                        soundOverrides = soundOverrides,
+                        transpose = transpose,
+                        speed = speed.toDouble(),
+                        channelVolumes = channelVolumes,
+                    ),
+                )
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -457,7 +520,14 @@ private fun McMusicApp(
             return
         }
         status = "试听中（${events.size} 个音符）"
-        val startTick = if (fromTick >= totalTicks) 0 else fromTick.coerceAtLeast(0)
+        // 播到尾后 tick 停在最后一个音符之后，再点播放应从头来，
+        // 而不是从尾巴处立刻结束。
+        val lastEventTick = events.maxOfOrNull { it.gameTick } ?: 0
+        val startTick = if (fromTick >= totalTicks || fromTick > lastEventTick) {
+            0
+        } else {
+            fromTick.coerceAtLeast(0)
+        }
         playback.tick = startTick
         playback.playing = true
         player.play(
@@ -531,36 +601,78 @@ private fun McMusicApp(
         restartIfPlaying(mutedChannels, soloChannels, newOverrides)
     }
 
+    // 播放头跟随：播出可见区右边缘时整页滚动，用户拖动时间轴时不抢
+    // （只在播放头越界时触发，拖动后播放头回到可见区内就不再触发）。
+    LaunchedEffect(playback.tick, playback.playing) {
+        if (!playback.playing || timeline.laneWidthPx <= 0f) return@LaunchedEffect
+        val playheadX = playback.tick * timeline.pxPerTick - timeline.offsetPx
+        if (playheadX > timeline.laneWidthPx - 24f || playheadX < 0f) {
+            timeline.offsetPx = clampTimelineOffset(
+                playback.tick * timeline.pxPerTick - 48f,
+                timeline.pxPerTick, totalTicks, timeline.laneWidthPx,
+            )
+        }
+    }
+
     // ---- 导入 ----
-    suspend fun loadFromBytes(displayName: String, bytes: ByteArray) {
+    suspend fun loadFromBytes(
+        displayName: String,
+        bytes: ByteArray,
+        addToLibrary: Boolean = true,
+        restored: SessionState? = null,
+    ) {
         if (isParsing) return
         isParsing = true
         stopPlayback()
         try {
+            if (bytes.size > MAX_MIDI_BYTES) {
+                status = "文件太大（超过 64MB），不像 MIDI 文件，已跳过"
+                return
+            }
             status = "正在解析 $displayName …"
             val parsed = withContext(Dispatchers.Default) {
                 MidiEngine.parse(bytes, displayName)
             }
-            withContext(Dispatchers.IO) {
-                LibraryStore.add(
-                    context, displayName, bytes,
-                    parsed.notes.size, parsed.channels.size, parsed.durationSec,
-                )
+            if (addToLibrary) {
+                withContext(Dispatchers.IO) {
+                    LibraryStore.add(
+                        context, displayName, bytes,
+                        parsed.notes.size, parsed.channels.size, parsed.durationSec,
+                    )
+                }
             }
             libraryEntries = LibraryStore.entries(context)
+            currentLibraryId = restored?.libraryId
+                ?: libraryEntries.firstOrNull { it.displayName == displayName }?.id
             song = parsed
-            mutedChannels = emptySet()
-            soloChannels = emptySet()
-            soundOverrides = emptyMap()
-            channelVolumes = emptyMap()
-            transpose = 0
-            speed = 1f
-            title = parsed.fileName.substringBeforeLast('.', parsed.fileName)
-            structureName = DEFAULT_STRUCTURE_NAME
-            layoutKind = LayoutKind.DENSE
-            sideManual = false
-            side = 16
-            playback.tick = 0
+            val validChannels = parsed.channels.map { it.channel }.toSet()
+            mutedChannels = restored?.mutedChannels?.intersect(validChannels)
+                ?: emptySet()
+            soloChannels = restored?.soloChannels?.intersect(validChannels)
+                ?: emptySet()
+            soundOverrides = restored?.soundOverrides
+                ?.filterKeys { it in validChannels } ?: emptyMap()
+            channelVolumes = restored?.channelVolumes
+                ?.filterKeys { it in validChannels } ?: emptyMap()
+            transpose = restored?.transpose ?: 0
+            speed = restored?.speed ?: 1f
+            title = restored?.title?.takeIf { it.isNotBlank() }
+                ?: parsed.fileName.substringBeforeLast('.', parsed.fileName)
+            structureName = restored?.structureName?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_STRUCTURE_NAME
+            layoutKind = restored?.layoutKind ?: LayoutKind.DENSE
+            sideManual = restored?.sideManual ?: false
+            side = restored?.side ?: 16
+            if (restored != null) {
+                exportFormat = ExportKind.values()
+                    .firstOrNull { it.name == restored.exportFormatName }
+                    ?: exportFormat
+                showLibraryPane = restored.showLibraryPane
+                showExportPane = restored.showExportPane
+                injectSourceFile = restored.injectSourcePath
+                    ?.let { File(it) }?.takeIf { it.isFile }
+            }
+            playback.tick = restored?.playbackTick ?: 0
             playback.playing = false
             timeline.offsetPx = 0f
             val parsedTotalTicks = max(
@@ -584,12 +696,22 @@ private fun McMusicApp(
     /** 自研对话框选中的 MIDI 文件（可多选）：全部入曲库，第一首打开。 */
     fun importMidiFiles(files: List<File>) {
         if (files.isEmpty()) return
+        if (isParsing) {
+            status = "正在解析上一首，请稍候再导入"
+            return
+        }
+        val uniqueFiles = files.distinctBy { it.absolutePath }
         scope.launch {
             var opened = false
             var added = 0
             var failed = 0
-            for (file in files) {
+            var skippedLarge = 0
+            for (file in uniqueFiles) {
                 try {
+                    if (file.length() > MAX_MIDI_BYTES) {
+                        skippedLarge++
+                        continue
+                    }
                     val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                     val parsed = withContext(Dispatchers.Default) {
                         MidiEngine.parse(bytes, file.name)
@@ -602,7 +724,7 @@ private fun McMusicApp(
                     }
                     added++
                     if (!opened) {
-                        loadFromBytes(file.name, bytes)
+                        loadFromBytes(file.name, bytes, addToLibrary = false)
                         opened = true
                     }
                 } catch (_: Exception) {
@@ -610,11 +732,17 @@ private fun McMusicApp(
                 }
             }
             libraryEntries = LibraryStore.entries(context)
-            status = if (files.size == 1 && added == 1) {
-                status
-            } else {
-                "批量导入完成：$added 首已入曲库" +
-                    if (failed > 0) "，$failed 个文件解析失败已跳过" else ""
+            status = when {
+                uniqueFiles.size == 1 && added == 1 -> status
+                uniqueFiles.size == 1 && skippedLarge == 1 ->
+                    "文件太大（超过 64MB），不像 MIDI 文件，已跳过"
+                uniqueFiles.size == 1 && failed == 1 ->
+                    "解析失败：${uniqueFiles.first().name} 不是有效的 MIDI 文件"
+                else -> buildString {
+                    append("批量导入完成：$added 首已入曲库")
+                    if (failed > 0) append("，$failed 个文件解析失败已跳过")
+                    if (skippedLarge > 0) append("，$skippedLarge 个超大文件已跳过")
+                }
             }
         }
     }
@@ -623,8 +751,13 @@ private fun McMusicApp(
         if (files.isEmpty()) return
         scope.launch {
             try {
+                val usable = files.filter { it.length() in 1..MAX_SOUND_PACK_BYTES }
+                if (usable.isEmpty()) {
+                    status = "音色包文件太大或为空（单个上限 64MB），已跳过"
+                    return@launch
+                }
                 val payload = withContext(Dispatchers.IO) {
-                    files.map { file -> file.name to file.readBytes() }
+                    usable.map { file -> file.name to file.readBytes() }
                 }
                 val mapped = withContext(Dispatchers.IO) {
                     SampleBank.importPack(context, payload)
@@ -635,6 +768,7 @@ private fun McMusicApp(
                     sampleBank = withContext(Dispatchers.IO) { SampleBank.load(context) }
                     soundPackLabel = "我的音色包"
                     status = "音色包已导入：${mapped.joinToString("、")}，试听已切换"
+                    if (playback.playing) startPlayback(playback.tick)
                 }
             } catch (error: Exception) {
                 status = "音色包导入失败：${error.message ?: error.javaClass.simpleName}"
@@ -642,6 +776,9 @@ private fun McMusicApp(
         }
     }
 
+    // 首帧记住是否带外部文件进来：之后 externalUri 会被消费清掉，
+    // 恢复会话的判断不能看那个会被清掉的值。
+    val hadExternalUri = remember { externalUri != null }
     LaunchedEffect(Unit) {
         libraryEntries = LibraryStore.entries(context)
         recentExports = LibraryStore.recentExports(context)
@@ -651,6 +788,63 @@ private fun McMusicApp(
             "内置 CC0 音色"
         }
         sampleBank = withContext(Dispatchers.IO) { SampleBank.load(context) }
+        // 进程被杀/划掉后台后恢复上次曲目与编辑设置；
+        // 外部打开带了新文件时以新文件为准，不恢复旧会话。
+        if (!hadExternalUri && song == null && !isParsing) {
+            val session = SessionStore.load(context)
+            val entry = session?.let { saved ->
+                libraryEntries.firstOrNull { it.id == saved.libraryId }
+            }
+            if (session != null && entry != null) {
+                try {
+                    val bytes = withContext(Dispatchers.IO) {
+                        LibraryStore.fileFor(context, entry.id).readBytes()
+                    }
+                    loadFromBytes(
+                        entry.displayName, bytes,
+                        addToLibrary = false, restored = session,
+                    )
+                    status = "已恢复上次打开的 ${entry.displayName}"
+                } catch (_: Exception) {
+                    // 恢复失败就停在空状态，不崩。
+                }
+            }
+        }
+    }
+
+    // 会话自动保存：设置变化后防抖 500ms 落盘，进程被杀最多丢最后一两下操作。
+    LaunchedEffect(
+        currentLibraryId, song, mutedChannels, soloChannels, soundOverrides,
+        channelVolumes, transpose, speed, title, structureName, layoutKind,
+        side, sideManual, exportFormat, showLibraryPane, showExportPane,
+        injectSourceFile,
+    ) {
+        val libraryId = currentLibraryId ?: return@LaunchedEffect
+        val currentSong = song ?: return@LaunchedEffect
+        delay(500)
+        SessionStore.save(
+            context,
+            SessionState(
+                libraryId = libraryId,
+                displayName = currentSong.fileName,
+                mutedChannels = mutedChannels,
+                soloChannels = soloChannels,
+                soundOverrides = soundOverrides,
+                channelVolumes = channelVolumes,
+                transpose = transpose,
+                speed = speed,
+                title = title,
+                structureName = structureName,
+                layoutKind = layoutKind,
+                side = side,
+                sideManual = sideManual,
+                exportFormatName = exportFormat.name,
+                showLibraryPane = showLibraryPane,
+                showExportPane = showExportPane,
+                injectSourcePath = injectSourceFile?.absolutePath,
+                playbackTick = playback.tick,
+            ),
+        )
     }
 
     // 外部打开（VIEW/SEND）仍走 Uri 读取，与自研对话框互不影响。
@@ -670,8 +864,10 @@ private fun McMusicApp(
         loadFromBytes(displayName, bytes)
     }
 
-    LaunchedEffect(externalUri) {
+    LaunchedEffect(externalUri, isParsing) {
         val uri = externalUri ?: return@LaunchedEffect
+        // 正在解析时先不消费，解析结束后 effect 重跑再打开，不丢文件。
+        if (isParsing) return@LaunchedEffect
         loadFromUri(uri)
         onExternalConsumed()
     }
@@ -714,7 +910,36 @@ private fun McMusicApp(
         exportProgress = 0f
         exportStage = "准备导出…"
         exportJob = scope.launch {
+            // 原子导出：先在目标同目录写临时文件，成功后改名替换。
+            // 取消/失败/进程被杀都不会留下半截文件，
+            // 也不会把已有的同名好文件先截断再写坏。
+            var tempFile: File? = null
             try {
+                withContext(Dispatchers.IO) {
+                    val parent = destination.parentFile
+                        ?: throw IllegalStateException("目标路径不合法")
+                    if (!parent.exists()) parent.mkdirs()
+                    if (!parent.isDirectory || !parent.canWrite()) {
+                        throw IllegalStateException(
+                            "目标文件夹不可写：${parent.absolutePath}",
+                        )
+                    }
+                    if (destination.isDirectory) {
+                        throw IllegalStateException("已存在同名文件夹：${destination.name}")
+                    }
+                    if (kind == ExportKind.INJECT_SAVE && sourceFile != null &&
+                        sourceFile.absolutePath == destination.absolutePath
+                    ) {
+                        throw IllegalStateException(
+                            "注入副本不能覆盖原存档本身，请换一个文件名",
+                        )
+                    }
+                    tempFile = File(
+                        parent,
+                        "." + destination.name + ".tmp-" +
+                            System.currentTimeMillis(),
+                    )
+                }
                 val outputBytes = withContext(Dispatchers.Default) {
                     val job = currentCoroutineContext()[Job]
                     val checkCancelled: () -> Unit = {
@@ -764,11 +989,25 @@ private fun McMusicApp(
                     }
                 }
                 withContext(Dispatchers.IO) {
-                    destination.parentFile?.mkdirs()
-                    destination.writeBytes(outputBytes)
+                    val temp = tempFile
+                        ?: throw IllegalStateException("临时文件创建失败")
+                    temp.writeBytes(outputBytes)
+                    try {
+                        Files.move(
+                            temp.toPath(), destination.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (_: Exception) {
+                        // 个别文件系统不支持原子替换时退回复制+删除。
+                        temp.copyTo(destination, overwrite = true)
+                        temp.delete()
+                    }
+                    tempFile = null
                 }
                 exportProgress = 1f
-                LibraryStore.recordExport(context, destination.name, kind.label)
+                LibraryStore.recordExport(
+                    context, destination.name, kind.label, destination.absolutePath,
+                )
                 recentExports = LibraryStore.recentExports(context)
                 status = when (kind) {
                     ExportKind.MCWORLD ->
@@ -783,10 +1022,16 @@ private fun McMusicApp(
                             "（原存档未改动）"
                 }
             } catch (error: CancellationException) {
-                status = "导出已取消"
+                status = "导出已取消，未留下残留文件"
             } catch (error: Exception) {
                 status = "导出失败：${error.message ?: error.javaClass.simpleName}"
             } finally {
+                // 取消/失败清掉临时文件（成功时 tempFile 已置空）。
+                try {
+                    tempFile?.delete()
+                } catch (_: Exception) {
+                    // 删除失败不掩盖导出结果。
+                }
                 exportingLabel = null
                 exportJob = null
             }
@@ -794,12 +1039,12 @@ private fun McMusicApp(
     }
 
     // ---- 自研 Windows 文件对话框入口（官方选择器全部禁用）----
-    fun openImportDialog() {
+    fun openImportDialog(multiSelect: Boolean = true) {
         activeFileDialog = ActiveFileDialog(
             request = WinDialogRequest(
-                title = "打开 MIDI 文件",
+                title = if (multiSelect) "批量导入 MIDI 文件" else "打开 MIDI 文件",
                 mode = WinDialogMode.OPEN,
-                multiSelect = true,
+                multiSelect = multiSelect,
                 types = listOf(
                     WinFileType("MIDI 文件 (*.mid;*.midi)", listOf("mid", "midi")),
                     WinFileType("所有文件 (*.*)", emptyList()),
@@ -916,6 +1161,23 @@ private fun McMusicApp(
         timeline.offsetPx = 0f
     }
 
+    // 用户滑动恢复系统栏后同步全屏状态，标题栏图标与菜单对勾不说谎。
+    DisposableEffect(activity) {
+        val decorView = activity?.window?.decorView
+        if (decorView != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(decorView) { view, insets ->
+                val barsVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars())
+                if (barsVisible && isFullscreen) isFullscreen = false
+                ViewCompat.onApplyWindowInsets(view, insets)
+            }
+        }
+        onDispose {
+            if (decorView != null) {
+                ViewCompat.setOnApplyWindowInsetsListener(decorView, null)
+            }
+        }
+    }
+
     fun toggleFullscreen() {
         val window = activity?.window ?: return
         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -935,6 +1197,7 @@ private fun McMusicApp(
         soundPackLabel = "内置 CC0 音色"
         scope.launch {
             sampleBank = withContext(Dispatchers.IO) { SampleBank.load(context) }
+            if (playback.playing) startPlayback(playback.tick)
         }
         status = "试听音色已切回内置 CC0"
     }
@@ -960,15 +1223,11 @@ private fun McMusicApp(
             exportFormat = exportFormat,
             onFormatChange = { newFormat -> exportFormat = newFormat },
             transpose = transpose,
-            onTransposeChange = { newTranspose ->
-                transpose = newTranspose
-                restartIfPlaying(newTranspose = newTranspose)
-            },
+            onTransposeChange = { newTranspose -> transpose = newTranspose },
+            onTransposeFinished = { restartIfPlaying() },
             speed = speed,
-            onSpeedChange = { newSpeed ->
-                speed = newSpeed
-                restartIfPlaying(newSpeed = newSpeed)
-            },
+            onSpeedChange = { newSpeed -> speed = newSpeed },
+            onSpeedFinished = { restartIfPlaying() },
             soundPackLabel = soundPackLabel,
             onImportSoundPack = { openSoundPackDialog() },
             onUseBuiltinPack = { useBuiltinPack() },
@@ -986,17 +1245,27 @@ private fun McMusicApp(
             onOpen = { entry ->
                 showLibrarySheet = false
                 scope.launch {
-                    val bytes = withContext(Dispatchers.IO) {
-                        LibraryStore.fileFor(context, entry.id).readBytes()
+                    try {
+                        val bytes = withContext(Dispatchers.IO) {
+                            LibraryStore.fileFor(context, entry.id).readBytes()
+                        }
+                        loadFromBytes(entry.displayName, bytes, addToLibrary = false)
+                        currentLibraryId = entry.id
+                    } catch (error: Exception) {
+                        // 副本被删/损坏不能崩，刷新列表并明说。
+                        libraryEntries = LibraryStore.entries(context)
+                        status = "打开失败：${entry.displayName} 的曲库副本" +
+                            "已损坏或被删除（${error.message ?: "未知错误"}）"
                     }
-                    loadFromBytes(entry.displayName, bytes)
                 }
             },
             onRemove = { entry ->
-                LibraryStore.remove(context, entry.id)
-                libraryEntries = LibraryStore.entries(context)
+                scope.launch {
+                    withContext(Dispatchers.IO) { LibraryStore.remove(context, entry.id) }
+                    libraryEntries = LibraryStore.entries(context)
+                }
             },
-            onImport = { openImportDialog() },
+            onImport = { openImportDialog(multiSelect = false) },
             onBatchImport = { openImportDialog() },
         )
     }
@@ -1006,11 +1275,14 @@ private fun McMusicApp(
         WinMenu(
             label = "文件",
             items = buildList {
-                add(WinMenuItem("导入 MIDI…") { openImportDialog() })
+                add(WinMenuItem("导入 MIDI…") { openImportDialog(multiSelect = false) })
                 add(WinMenuItem("批量导入 MIDI…") { openImportDialog() })
                 add(
-                    WinMenuItem("打开曲库", enabled = !isVeryWide) {
-                        showLibrarySheet = true
+                    WinMenuItem("打开曲库") {
+                        // 三栏时显示常驻栏（之前栏被隐藏时此项是灰的、无路可走），
+                        // 窄屏时打开抽屉。
+                        if (isVeryWide) showLibraryPane = true
+                        else showLibrarySheet = true
                     },
                 )
                 if (recentExports.isEmpty()) {
@@ -1019,7 +1291,11 @@ private fun McMusicApp(
                     recentExports.take(5).forEach { record ->
                         add(
                             WinMenuItem("最近导出：${record.fileName}") {
-                                status = "最近导出：${record.fileName}（${record.kindLabel}）"
+                                status = if (record.path.isNotBlank()) {
+                                    "最近导出：${record.path}（${record.kindLabel}）"
+                                } else {
+                                    "最近导出：${record.fileName}（${record.kindLabel}）"
+                                }
                             },
                         )
                     }
@@ -1074,7 +1350,8 @@ private fun McMusicApp(
         WinMenu(
             label = "导入",
             items = listOf(
-                WinMenuItem("MIDI 文件（可多选）…") { openImportDialog() },
+                WinMenuItem("MIDI 文件（单选）…") { openImportDialog(multiSelect = false) },
+                WinMenuItem("MIDI 文件（可多选批量）…") { openImportDialog() },
                 WinMenuItem("音色包…") { openSoundPackDialog() },
                 WinMenuItem("解密存档（注入导出）…", enabled = song != null) {
                     launchExport(ExportKind.INJECT_SAVE)
@@ -1132,8 +1409,8 @@ private fun McMusicApp(
                     ) { showExportPane = !showExportPane },
                 )
                 add(WinMenuItem("适应宽度", enabled = song != null) { zoomToFit() })
-                add(WinMenuItem("放大时间轴") { zoomBy(1.3f) })
-                add(WinMenuItem("缩小时间轴") { zoomBy(1f / 1.3f) })
+                add(WinMenuItem("放大时间轴", enabled = song != null) { zoomBy(1.3f) })
+                add(WinMenuItem("缩小时间轴", enabled = song != null) { zoomBy(1f / 1.3f) })
             },
         ),
         WinMenu(
@@ -1145,12 +1422,19 @@ private fun McMusicApp(
                 ) {
                     if (playback.playing) stopPlayback() else startPlayback()
                 },
-                WinMenuItem("切回内置 CC0 音色") { useBuiltinPack() },
+                WinMenuItem(
+                    "切回内置 CC0 音色",
+                    enabled = soundPackLabel != "内置 CC0 音色",
+                ) { useBuiltinPack() },
                 WinMenuItem("恢复自动占地", enabled = sideManual) {
                     sideManual = false
                 },
                 WinMenuItem("文件访问授权设置…") {
-                    openAllFilesAccessSettings(context)
+                    if (hasAllFilesAccess()) {
+                        status = "文件访问：已授予「所有文件访问」，无需再设置"
+                    } else {
+                        openAllFilesAccessSettings(context)
+                    }
                 },
                 WinMenuItem("清空曲库", enabled = libraryEntries.isNotEmpty()) {
                     showClearLibraryConfirm = true
@@ -1173,9 +1457,25 @@ private fun McMusicApp(
         ),
     )
 
+    // 旋转/分屏跨过断点后常驻栏出现，抽屉标记必须清掉，
+    // 否则再转回去抽屉会自己弹出来。
+    LaunchedEffect(isVeryWide, isWide) {
+        if (isVeryWide) showLibrarySheet = false
+        if (isWide) showExportSheet = false
+    }
+
     Scaffold(
+        // insets 由标题栏/状态栏自己避让，Scaffold 不再重复加。
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+            Column(
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.surface)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars.only(WindowInsetsSides.Horizontal),
+                    ),
+            ) {
                 WinTitleBar(
                     projectName = song?.fileName ?: "未命名工程",
                     isFullscreen = isFullscreen,
@@ -1188,6 +1488,14 @@ private fun McMusicApp(
             }
         },
         bottomBar = {
+            Box(
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.surface)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars.only(WindowInsetsSides.Horizontal),
+                    ),
+            ) {
             StatusBar(
                 status = status,
                 estimate = estimate,
@@ -1196,6 +1504,7 @@ private fun McMusicApp(
                 rightText = themeMode.label +
                     if (isFullscreen) " · 全屏" else "",
             )
+            }
         },
     ) { scaffoldPadding ->
         Column(
@@ -1226,16 +1535,22 @@ private fun McMusicApp(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Button(onClick = { openImportDialog() }) { Text("导入") }
-                    OutlinedButton(onClick = { openImportDialog() }) {
-                        Text("批量导入")
+                    Button(onClick = { openImportDialog(multiSelect = false) }) {
+                        Text("导入")
+                    }
+                    if (!isCompact) {
+                        OutlinedButton(onClick = { openImportDialog() }) {
+                            Text("批量导入")
+                        }
                     }
                     OutlinedButton(
                         onClick = { launchExport(exportFormat) },
                         enabled = song != null && exportingLabel == null,
                     ) { Text("导出") }
-                    OutlinedButton(onClick = { openSoundPackDialog() }) {
-                        Text("音色包")
+                    if (!isCompact) {
+                        OutlinedButton(onClick = { openSoundPackDialog() }) {
+                            Text("音色包")
+                        }
                     }
                     if (!isVeryWide) {
                         OutlinedButton(onClick = { showLibrarySheet = true }) {
@@ -1284,7 +1599,7 @@ private fun McMusicApp(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.width(264.dp).fillMaxHeight(),
+                        modifier = Modifier.width(libraryPaneWidth).fillMaxHeight(),
                     ) {
                         libraryColumn(Modifier.fillMaxSize())
                     }
@@ -1302,6 +1617,7 @@ private fun McMusicApp(
                             playback = playback,
                             totalTicks = totalTicks,
                             enabled = song != null,
+                            compact = centerPaneWidthDp < 560,
                             onPlay = { startPlayback() },
                             onStop = { stopPlayback() },
                             onSeekFinished = { seekTick ->
@@ -1316,7 +1632,7 @@ private fun McMusicApp(
                         if (currentSong == null) {
                             EmptyState(
                                 isParsing = isParsing,
-                                onImport = { openImportDialog() },
+                                onImport = { openImportDialog(multiSelect = false) },
                                 onBatchImport = { openImportDialog() },
                             )
                         } else if (channels.isEmpty()) {
@@ -1330,7 +1646,6 @@ private fun McMusicApp(
                                 )
                             }
                         } else {
-                            val trackHeadWidth = if (isCompact) 196.dp else 292.dp
                             Row(
                                 modifier = Modifier.fillMaxWidth().height(32.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1379,17 +1694,21 @@ private fun McMusicApp(
                                             muted = info.channel in mutedChannels,
                                             solo = info.channel in soloChannels,
                                             dimmed = info.channel in effectiveMuted,
-                                            compact = isCompact,
+                                            compact = trackHeadCompact,
+                                            rowHeight = trackRowHeight,
                                             onSoundChange = { newSound ->
                                                 changeSound(info, newSound)
                                             },
                                             volume = (channelVolumes[info.channel]
                                                 ?: 1.0).toFloat(),
                                             onVolumeChange = { newVolume ->
-                                                val newVolumes = channelVolumes +
+                                                // 拖动中只更新数值：逐 tick 重启
+                                                // 播放会反复 stop/join 音频线程。
+                                                channelVolumes = channelVolumes +
                                                     (info.channel to newVolume.toDouble())
-                                                channelVolumes = newVolumes
-                                                restartIfPlaying(newVolumes = newVolumes)
+                                            },
+                                            onVolumeChangeFinished = {
+                                                restartIfPlaying()
                                             },
                                             onToggleMute = { toggleMute(info.channel) },
                                             onToggleSolo = { toggleSolo(info.channel) },
@@ -1401,7 +1720,7 @@ private fun McMusicApp(
                                 LaneCanvas(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(TRACK_ROW_HEIGHT * channels.size),
+                                        .height(trackRowHeight * channels.size),
                                     song = currentSong,
                                     channels = channels,
                                     audibleChannels = audibleChannels,
@@ -1425,7 +1744,7 @@ private fun McMusicApp(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.width(344.dp).fillMaxHeight(),
+                        modifier = Modifier.width(exportPaneWidth).fillMaxHeight(),
                     ) {
                         exportPanel(Modifier.fillMaxSize())
                     }
@@ -1437,12 +1756,15 @@ private fun McMusicApp(
     if (!isVeryWide && showLibrarySheet) {
         ModalBottomSheet(
             onDismissRequest = { showLibrarySheet = false },
-            sheetState = exportSheetState,
+            sheetState = librarySheetState,
         ) {
             libraryColumn(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 640.dp),
+                    // 矮窗/横屏时抽屉高度不超过屏高 92%，不顶出屏幕。
+                    .heightIn(
+                        max = minOf(640, (configuration.screenHeightDp * 0.92f).toInt()).dp,
+                    ),
             )
         }
     }
@@ -1455,7 +1777,9 @@ private fun McMusicApp(
             exportPanel(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 640.dp),
+                    .heightIn(
+                        max = minOf(640, (configuration.screenHeightDp * 0.92f).toInt()).dp,
+                    ),
             )
         }
     }
@@ -1528,12 +1852,14 @@ private fun McMusicApp(
             confirmButton = {
                 Button(
                     onClick = {
-                        libraryEntries.forEach { entry ->
-                            LibraryStore.remove(context, entry.id)
-                        }
-                        libraryEntries = LibraryStore.entries(context)
                         showClearLibraryConfirm = false
-                        status = "曲库已清空"
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                LibraryStore.clearAll(context)
+                            }
+                            libraryEntries = LibraryStore.entries(context)
+                            status = "曲库已清空"
+                        }
                     },
                 ) { Text("清空") }
             },
@@ -1580,7 +1906,7 @@ private fun McMusicApp(
             title = { Text("关于 MC音乐工坊") },
             text = {
                 Text(
-                    "把 MIDI 转成《我的世界》命令方块音乐 v0.2.2：Windows 11 风" +
+                    "把 MIDI 转成《我的世界》命令方块音乐 v0.2.3：Windows 11 风" +
                         "窗口骨架 + 安卓 Material 3 原生控件，自研 Windows 文件对话框" +
                         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
                         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
@@ -1627,17 +1953,21 @@ private fun WinTitleBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // 三键高度压进标题栏 44dp 内（默认 TextButton 最小 48dp 会溢出裁切）。
         TextButton(
             onClick = onMinimize,
-            contentPadding = PaddingValues(horizontal = 14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.height(36.dp),
         ) { Text("—") }
         TextButton(
             onClick = onToggleFullscreen,
-            contentPadding = PaddingValues(horizontal = 14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.height(36.dp),
         ) { Text(if (isFullscreen) "❐" else "▢") }
         TextButton(
             onClick = onClose,
-            contentPadding = PaddingValues(horizontal = 14.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.height(36.dp),
         ) {
             Text(text = "✕", color = MaterialTheme.colorScheme.error)
         }
@@ -1788,6 +2118,7 @@ private fun TransportBar(
     playback: PlaybackState,
     totalTicks: Int,
     enabled: Boolean,
+    compact: Boolean = false,
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onSeekFinished: (Int) -> Unit,
@@ -1834,16 +2165,18 @@ private fun TransportBar(
             enabled = enabled,
             modifier = Modifier.weight(1f)
         )
-        Text(
-            text = formatTickTime(totalTicks),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        TextButton(
-            onClick = onZoomFit,
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 8.dp)
-        ) { Text("适应") }
+        if (!compact) {
+            Text(
+                text = formatTickTime(totalTicks),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = onZoomFit,
+                enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) { Text("适应") }
+        }
     }
 }
 
@@ -1905,7 +2238,11 @@ private fun EmptyState(isParsing: Boolean, onImport: () -> Unit, onBatchImport: 
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 窄中间栏（分屏/竖屏）两按钮竖排，不横向溢出。
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Button(onClick = onImport, enabled = !isParsing) {
                     Text(if (isParsing) "正在解析…" else "导入 .mid 文件")
                 }
@@ -1991,22 +2328,28 @@ private fun TrackHeadRow(
     solo: Boolean,
     dimmed: Boolean,
     compact: Boolean,
+    rowHeight: androidx.compose.ui.unit.Dp = TRACK_ROW_HEIGHT,
     volume: Float,
     onVolumeChange: (Float) -> Unit,
+    onVolumeChangeFinished: () -> Unit = {},
     onSoundChange: (Sound) -> Unit,
     onToggleMute: () -> Unit,
     onToggleSolo: () -> Unit
 ) {
-    val contentAlpha = if (dimmed) 0.45f else 1f
+    // 静音行变淡但保持可读：0.45 在浅色下对比度不足，提到 0.62。
+    val contentAlpha = if (dimmed) 0.62f else 1f
+    val dense = rowHeight < TRACK_ROW_HEIGHT
     // 关闭 48dp 最小触控尺寸强制，否则 M/S chip 与音色按钮会把固定行高撑爆、
     // 与 lane 行错位裁切；轨道头是密集 DAW 控件，按设计高度排布。
     CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
+    // 内容总高必须装进行高：旧排布 30+30+24+间距8+内边距12=104dp > 96dp，
+    // 音量行被裁。按行高档位收紧控件高度与间距。
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(TRACK_ROW_HEIGHT)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .height(rowHeight)
+            .padding(horizontal = 8.dp, vertical = if (dense) 3.dp else 5.dp),
+        verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 3.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2040,7 +2383,7 @@ private fun TrackHeadRow(
                     selectedContainerColor = MaterialTheme.colorScheme.error,
                     selectedLabelColor = MaterialTheme.colorScheme.onError
                 ),
-                modifier = Modifier.height(30.dp)
+                modifier = Modifier.height(if (dense) 26.dp else 28.dp)
             )
             FilterChip(
                 selected = solo,
@@ -2050,7 +2393,7 @@ private fun TrackHeadRow(
                     selectedContainerColor = MaterialTheme.colorScheme.tertiary,
                     selectedLabelColor = MaterialTheme.colorScheme.onTertiary
                 ),
-                modifier = Modifier.height(30.dp)
+                modifier = Modifier.height(if (dense) 26.dp else 28.dp)
             )
         }
 
@@ -2064,7 +2407,7 @@ private fun TrackHeadRow(
                 modifier = Modifier
                     .menuAnchor()
                     .fillMaxWidth()
-                    .height(30.dp),
+                    .height(if (dense) 26.dp else 28.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
             ) {
                 Text(
@@ -2136,8 +2479,9 @@ private fun TrackHeadRow(
             Slider(
                 value = volume,
                 onValueChange = onVolumeChange,
+                onValueChangeFinished = onVolumeChangeFinished,
                 valueRange = 0f..1f,
-                modifier = Modifier.weight(1f).height(24.dp)
+                modifier = Modifier.weight(1f).height(if (dense) 20.dp else 22.dp)
             )
             Text(
                 text = "${(volume * 100).roundToInt()}%",
@@ -2271,14 +2615,23 @@ private fun LaneCanvas(
             Sound.BASS to colorScheme.secondary,
             Sound.GUITAR to colorScheme.tertiary,
             Sound.FLUTE to colorScheme.error,
-            Sound.BELL to colorScheme.inversePrimary,
+            // inversePrimary 在浅色是浅紫、深色是深紫，画在 surface 上都看不清；
+            // 铃铛改用 inverseSurface（浅色深、深色浅）保证两色都醒目。
+            Sound.BELL to colorScheme.inverseSurface,
             Sound.DRUMS to colorScheme.onSurfaceVariant
         )
     }
 
     Canvas(
         modifier = modifier
-            .onSizeChanged { newSize -> timeline.laneWidthPx = newSize.width.toFloat() }
+            .onSizeChanged { newSize ->
+                timeline.laneWidthPx = newSize.width.toFloat()
+                // 旋转/分屏改变 lane 宽度后钳制偏移，避免停在空白区。
+                timeline.offsetPx = clampTimelineOffset(
+                    timeline.offsetPx, timeline.pxPerTick, totalTicks,
+                    timeline.laneWidthPx,
+                )
+            }
             .pointerInput(totalTicks) {
                 detectHorizontalDragGestures { change, dragAmount ->
                     change.consume()
@@ -2458,10 +2811,18 @@ private fun LibraryColumn(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    // 当前曲目卡底色 primaryContainer，文字配 onPrimaryContainer；
+                    // 沿用 onSurface/onSurfaceVariant 在动态取色下会糊。
+                    val isCurrent = entry.displayName == currentName
                     Text(
                         text = entry.displayName,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2469,7 +2830,11 @@ private fun LibraryColumn(
                         text = "${entry.channelCount} 通道 · ${entry.noteCount} 音 · " +
                             formatSeconds(entry.durationSec),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
@@ -2507,9 +2872,15 @@ private fun LibraryColumn(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = record.kindLabel,
+                    text = if (record.path.isNotBlank()) {
+                        record.kindLabel + " · " + record.path
+                    } else {
+                        record.kindLabel
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -2664,8 +3035,10 @@ private fun ExportPanel(
     onFormatChange: (ExportKind) -> Unit,
     transpose: Int,
     onTransposeChange: (Int) -> Unit,
+    onTransposeFinished: () -> Unit = {},
     speed: Float,
     onSpeedChange: (Float) -> Unit,
+    onSpeedFinished: () -> Unit = {},
     soundPackLabel: String,
     onImportSoundPack: () -> Unit,
     onUseBuiltinPack: () -> Unit,
@@ -2786,6 +3159,7 @@ private fun ExportPanel(
                 onValueChange = { newValue ->
                     onTransposeChange(newValue.roundToInt().coerceIn(-12, 12))
                 },
+                onValueChangeFinished = onTransposeFinished,
                 valueRange = -12f..12f,
                 steps = 23,
                 modifier = Modifier.fillMaxWidth()
@@ -2802,6 +3176,7 @@ private fun ExportPanel(
                 onValueChange = { newValue ->
                     onSpeedChange((newValue * 20).roundToInt() / 20f)
                 },
+                onValueChangeFinished = onSpeedFinished,
                 valueRange = 0.5f..2f,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -3018,8 +3393,12 @@ private fun formatTickTime(tick: Int): String =
     formatSeconds(tick.coerceAtLeast(0).toDouble() / TICKS_PER_SECOND)
 
 private fun sanitizeFileName(rawName: String, fallback: String): String {
-    val cleaned = rawName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
-    return cleaned.ifBlank { fallback }
+    val cleaned = rawName.trim()
+        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .trim('.', ' ')
+    // 歌名超长时截断到 60 字，避免初始文件名超过文件系统 255 字节上限。
+    val truncated = if (cleaned.length > 60) cleaned.take(60).trim('.', ' ') else cleaned
+    return truncated.ifBlank { fallback }
 }
 
 /** GM program（0 基）所属乐器家族名，仅用于轨道头展示。 */

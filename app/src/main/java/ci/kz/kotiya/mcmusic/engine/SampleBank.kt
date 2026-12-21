@@ -38,6 +38,21 @@ object SampleBank {
 
     val instrumentIds = listOf("harp", "bass", "guitar", "bell", "flute", "bd", "snare", "hat")
 
+    /** 单个采样文件大小上限（内置采样均在 100KB 量级）。 */
+    private const val MAX_SAMPLE_BYTES = 32 * 1024 * 1024
+
+    /** 最多读 cap+1 字节：超限返回超限数组由 accept 拒绝，不整段吞入。 */
+    private fun readCapped(input: java.io.InputStream, cap: Int): ByteArray {
+        val buffer = ByteArray(cap + 1)
+        var total = 0
+        while (total <= cap) {
+            val read = input.read(buffer, total, buffer.size - total)
+            if (read < 0) break
+            total += read
+        }
+        return buffer.copyOf(total)
+    }
+
     private const val PREFS = "mc_music_workshop"
     private const val KEY_PACK = "sound_pack" // "builtin" 或 "custom"
 
@@ -67,6 +82,8 @@ object SampleBank {
             val base = rawName.substringAfterLast('/').substringBeforeLast('.').lowercase()
             val ext = rawName.substringAfterLast('.', "").lowercase()
             if (base !in instrumentIds || ext !in listOf("ogg", "wav", "mp3")) return
+            // 单个采样上限 32MB：超大文件多半选错了，直接跳过防 OOM。
+            if (bytes.isEmpty() || bytes.size > MAX_SAMPLE_BYTES) return
             // 同乐器旧文件先删，避免 ogg/wav 并存歧义
             dir.listFiles()?.filter { it.nameWithoutExtension == base }?.forEach { it.delete() }
             File(dir, "$base.$ext").writeBytes(bytes)
@@ -77,7 +94,19 @@ object SampleBank {
                 ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory) accept(entry.name, zip.readBytes())
+                        if (!entry.isDirectory) {
+                            // 先按文件名判断要不要，再读内容：无关的超大条目
+                            // （zip 炸弹/选错的整包）不能先整段读进内存。
+                            val base = entry.name.substringAfterLast('/')
+                                .substringBeforeLast('.').lowercase()
+                            val ext = entry.name.substringAfterLast('.', "")
+                                .lowercase()
+                            if (base in instrumentIds &&
+                                ext in listOf("ogg", "wav", "mp3")
+                            ) {
+                                accept(entry.name, readCapped(zip, MAX_SAMPLE_BYTES))
+                            }
+                        }
                         entry = zip.nextEntry
                     }
                 }
@@ -147,8 +176,9 @@ object SampleBank {
             val chunkSize = buffer.getInt(pos + 4)
             when (chunkId) {
                 "fmt " -> {
+                    if (chunkSize < 16 || pos + 8 + 16 > bytes.size) return null
                     audioFormat = buffer.getShort(pos + 8).toInt()
-                    channels = buffer.getShort(pos + 10).toInt().coerceAtLeast(1)
+                    channels = buffer.getShort(pos + 10).toInt().coerceIn(1, 8)
                     sampleRate = buffer.getInt(pos + 12)
                     bitsPerSample = buffer.getShort(pos + 22).toInt()
                 }
@@ -160,10 +190,12 @@ object SampleBank {
             if (chunkSize < 0) break
             pos += 8 + chunkSize + (chunkSize % 2)
         }
-        if (dataOffset < 0) return null
+        if (dataOffset < 0 || sampleRate !in 4000..192000) return null
+        if (bitsPerSample !in listOf(8, 16, 24, 32)) return null
         val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
         val frameSize = bytesPerSample * channels
-        val frames = dataLength / frameSize
+        // 截断到 5 秒（内置采样最长 1.8 秒）：长 wav 不整段展开成 FloatArray。
+        val frames = minOf(dataLength / frameSize, sampleRate * 5)
         if (frames <= 0) return null
         val out = FloatArray(frames)
         for (frame in 0 until frames) {
@@ -214,8 +246,16 @@ object SampleBank {
         codec.configure(format, null, null, 0)
         codec.start()
         val pcmChunks = ArrayList<ShortArray>()
-        var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+        var sampleRate = try {
+            format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        } catch (_: Exception) {
+            44100
+        }
+        var channels = try {
+            format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+        } catch (_: Exception) {
+            1
+        }
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
