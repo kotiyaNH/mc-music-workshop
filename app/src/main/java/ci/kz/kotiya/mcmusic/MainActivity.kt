@@ -424,7 +424,8 @@ private fun McMusicApp(
     var trackWindowMaximized by rememberSaveable { mutableStateOf(false) }
     var trackWindowOffsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var trackWindowOffsetY by rememberSaveable { mutableFloatStateOf(0f) }
-    var trackWindowScale by rememberSaveable { mutableFloatStateOf(1f) }
+    var trackWindowWidthFrac by rememberSaveable { mutableFloatStateOf(1f) }
+    var trackWindowHeightFrac by rememberSaveable { mutableFloatStateOf(1f) }
     var trackWindowDragging by remember { mutableStateOf(false) }
     val centerPaneWidthDp = configuration.screenWidthDp - 20 -
         (if (isVeryWide && showLibraryPane && !trackWindowMaximized) {
@@ -1770,8 +1771,7 @@ private fun McMusicApp(
                 Box(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         alpha = windowAnim
-                        val sc = (0.96f + 0.04f * windowAnim) *
-                            if (trackWindowMaximized) 1f else trackWindowScale
+                        val sc = 0.96f + 0.04f * windowAnim
                         scaleX = sc
                         scaleY = sc
                         translationY = (1f - windowAnim) * 24f
@@ -1785,7 +1785,15 @@ private fun McMusicApp(
                     elevation = CardDefaults.cardElevation(
                         defaultElevation = if (trackWindowDragging) 12.dp else 1.dp,
                     ),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth(
+                            if (trackWindowMaximized) 1f
+                            else trackWindowWidthFrac,
+                        )
+                        .fillMaxHeight(
+                            if (trackWindowMaximized) 1f
+                            else trackWindowHeightFrac,
+                        ),
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         // Windows 风格标题栏：最小化/最大化/关闭，点击立即生效
@@ -1981,31 +1989,46 @@ private fun McMusicApp(
                 }
                 }
                 if (trackWindowVisible && !trackWindowMaximized) {
-                    // 四角拖动缩放窗口
-                    listOf(
-                        Alignment.TopStart to -1f,
-                        Alignment.TopEnd to 1f,
-                        Alignment.BottomStart to -1f,
-                        Alignment.BottomEnd to 1f,
-                    ).forEach { (align, sign) ->
-                        Box(
-                            modifier = Modifier.align(align).size(64.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                                    RoundedCornerShape(16.dp),
-                                )
-                                .pointerInput(sign) {
-                                    detectDragGestures { change, drag ->
-                                        change.consume()
-                                        trackWindowScale = (
-                                            trackWindowScale +
-                                                sign * drag.x / 600f +
-                                                drag.y / 1200f
-                                            ).coerceIn(0.65f, 1.05f)
-                                    }
-                                },
-                        )
-                    }
+                    // Windows 式隐形边框手柄：拖边调宽/高，拖角同时调
+                    Box(
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .width(20.dp).fillMaxHeight(0.8f)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, drag ->
+                                    change.consume()
+                                    trackWindowWidthFrac = (
+                                        trackWindowWidthFrac + drag.x / 800f
+                                        ).coerceIn(0.45f, 1f)
+                                }
+                            },
+                    )
+                    Box(
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .height(20.dp).fillMaxWidth(0.8f)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, drag ->
+                                    change.consume()
+                                    trackWindowHeightFrac = (
+                                        trackWindowHeightFrac + drag.y / 800f
+                                        ).coerceIn(0.4f, 1f)
+                                }
+                            },
+                    )
+                    Box(
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                            .size(36.dp)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, drag ->
+                                    change.consume()
+                                    trackWindowWidthFrac = (
+                                        trackWindowWidthFrac + drag.x / 800f
+                                        ).coerceIn(0.45f, 1f)
+                                    trackWindowHeightFrac = (
+                                        trackWindowHeightFrac + drag.y / 800f
+                                        ).coerceIn(0.4f, 1f)
+                                }
+                            },
+                    )
                 }
                 if (!trackWindowVisible) {
                     Button(
