@@ -15,10 +15,9 @@ targets:
           - "Info.plist"
           - "Resources/**"
     resources:
-      - path: App/Resources
-        excludes:
-          - "**/*.b64"
-          - "samples/SAMPLES.md"
+      - path: App/Resources/level.dat
+      - path: App/Resources/samples
+        type: folder
     info:
       path: App/Info.plist
       properties:
