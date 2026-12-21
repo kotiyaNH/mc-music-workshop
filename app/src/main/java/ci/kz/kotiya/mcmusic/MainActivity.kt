@@ -1727,7 +1727,7 @@ private fun McMusicApp(
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier.width(libraryPaneWidth).fillMaxHeight()
-                            .blur(if (trackWindowDragging) 8.dp else 0.dp),
+                            .blur(if (trackWindowDragging || trackWindowMaximized) 12.dp else 0.dp),
                     ) {
                         libraryColumn(Modifier.fillMaxSize())
                     }
@@ -1787,10 +1787,10 @@ private fun McMusicApp(
                                             change.consume()
                                             trackWindowOffsetX =
                                                 (trackWindowOffsetX + drag.x)
-                                                    .coerceIn(-600f, 600f)
+                                                    .coerceIn(-1200f, 1200f)
                                             trackWindowOffsetY =
                                                 (trackWindowOffsetY + drag.y)
-                                                    .coerceIn(-200f, 600f)
+                                                    .coerceIn(-600f, 1200f)
                                         }
                                     }
                                 }
@@ -1972,7 +1972,11 @@ private fun McMusicApp(
                         Alignment.BottomEnd to 1f,
                     ).forEach { (align, sign) ->
                         Box(
-                            modifier = Modifier.align(align).size(40.dp)
+                            modifier = Modifier.align(align).size(64.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                    RoundedCornerShape(16.dp),
+                                )
                                 .pointerInput(sign) {
                                     detectDragGestures { change, drag ->
                                         change.consume()
@@ -2011,7 +2015,7 @@ private fun McMusicApp(
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier.width(exportPaneWidth).fillMaxHeight()
-                            .blur(if (trackWindowDragging) 8.dp else 0.dp),
+                            .blur(if (trackWindowDragging || trackWindowMaximized) 12.dp else 0.dp),
                     ) {
                         exportPanel(Modifier.fillMaxSize())
                     }
