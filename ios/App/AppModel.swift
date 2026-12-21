@@ -83,6 +83,13 @@ final class CancelFlag {
     }
 }
 
+/// 播放走带状态隔离：tick 高频变化只通知订阅它的走带/标尺/lane，
+/// 不带动标题栏/菜单/轨道头整屏重绘。isPlaying 变化频率低，仍留在 AppModel。
+@MainActor
+final class PlaybackState: ObservableObject {
+    @Published var tick: Int = 0
+}
+
 @MainActor
 final class AppModel: ObservableObject {
 
@@ -127,8 +134,12 @@ final class AppModel: ObservableObject {
     private var pendingExportKind: ExportKind? = nil
     private var injectSourceURL: URL? = nil
 
-    // 播放 / 时间轴状态
-    @Published var playbackTick: Int = 0
+    // 播放 / 时间轴状态（tick 隔离在 PlaybackState，见上）
+    let playback = PlaybackState()
+    var playbackTick: Int {
+        get { playback.tick }
+        set { playback.tick = newValue }
+    }
     @Published var isPlaying: Bool = false
     @Published var timelineOffsetPx: Double = 0
     @Published var pxPerTick: Double = 2
@@ -185,6 +196,37 @@ final class AppModel: ObservableObject {
         let value = max(1, Int((Double(raw) / max(speed, 0.1)).rounded()))
         cachedTotalTicksKey = key
         cachedTotalTicks = value
+        return value
+    }
+
+    /// LaneCanvas 用的通道行号/信息索引，缓存避免每 tick 重建字典。
+    struct LaneIndex {
+        var rowIndex: [Int: Int]
+        var infoByChannel: [Int: ChannelInfo]
+    }
+
+    private var cachedLaneIndexKey: String = ""
+    private var cachedLaneIndex: LaneIndex? = nil
+
+    var laneIndex: LaneIndex {
+        let chans = channels
+        let key = "\(song?.fileName ?? "")|\(song?.notes.count ?? 0)|" +
+            chans.map { "\($0.channel):\($0.minMidi)-\($0.maxMidi)" }.joined(separator: ",")
+        if key == cachedLaneIndexKey, let cached = cachedLaneIndex {
+            return cached
+        }
+        let value = LaneIndex(
+            rowIndex: Dictionary(
+                uniqueKeysWithValues: chans.enumerated().map {
+                    ($0.element.channel, $0.offset)
+                }
+            ),
+            infoByChannel: Dictionary(
+                uniqueKeysWithValues: chans.map { ($0.channel, $0) }
+            )
+        )
+        cachedLaneIndexKey = key
+        cachedLaneIndex = value
         return value
     }
 

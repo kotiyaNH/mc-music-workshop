@@ -3,7 +3,7 @@
 原生 SwiftUI App，与安卓版（Kotlin Compose v0.2.2）功能对齐：
 把 MIDI 转成《我的世界》命令方块音乐。
 
-- 最低 iOS 26，包名 `ci.kz.kotiya.mcmusic`，版本 0.1.0，未签名 IPA 需自签名安装。
+- 最低 iOS 26，包名 `ci.kz.kotiya.mcmusic`，版本 0.1.1，未签名 IPA 需自签名安装。
 - 导入 MIDI（文件对话框多选 / 系统文档选择器 / 外部打开 .mid/.midi）、曲库、
   轨道音色/M/S/音量、移调 ±12、变速 0.5–2.0、采样试听（内置 CC0 8 件，
   可导入音色包）、结构等距预览。

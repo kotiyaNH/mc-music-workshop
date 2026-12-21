@@ -18,16 +18,17 @@ struct ContentView: View {
             let isVeryWide = width >= 1100
             let isCompact = width < 600
             VStack(spacing: 0) {
-                titleBar
+                titleBar(isCompact: isCompact)
                 menuBar(isWide: isWide, isVeryWide: isVeryWide)
                 Divider()
                 if model.isParsing {
                     ProgressView()
                         .progressViewStyle(.linear)
                 }
-                toolBar(isWide: isWide, isVeryWide: isVeryWide)
-                mainColumns(isWide: isWide, isVeryWide: isVeryWide,
-                            isCompact: isCompact)
+                toolBar(isWide: isWide, isVeryWide: isVeryWide,
+                        isCompact: isCompact)
+                mainColumns(width: width, isWide: isWide,
+                            isVeryWide: isVeryWide, isCompact: isCompact)
                 Divider()
                 statusBar(isCompact: isCompact)
             }
@@ -138,7 +139,7 @@ struct ContentView: View {
     }
 
     private var aboutText: String {
-        "把 MIDI 转成《我的世界》命令方块音乐 v0.1.0：Windows 11 风" +
+        "把 MIDI 转成《我的世界》命令方块音乐 v0.1.1：Windows 11 风" +
         "窗口骨架 + iOS 原生控件，沙盒 Windows 文件对话框" +
         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
@@ -148,21 +149,35 @@ struct ContentView: View {
 
     // MARK: - 标题栏 / 菜单栏
 
-    private var titleBar: some View {
+    private func titleBar(isCompact: Bool) -> some View {
         HStack(spacing: 8) {
             CommandBlockGlyph()
                 .frame(width: 20, height: 20)
             Text("MC音乐工坊 — \(model.song?.fileName ?? "未命名工程")")
                 .font(.callout)
                 .lineLimit(1)
+                .truncationMode(.middle)
             Spacer()
-            Text(themeMode.label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !isCompact {
+                Text(themeMode.label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(Color(.secondarySystemGroupedBackground))
+    }
+
+    /// 横滑区右侧渐隐提示：暗示右边还有可滑内容，不拦截触摸。
+    private var scrollFadeHint: some View {
+        LinearGradient(
+            colors: [Color(.secondarySystemGroupedBackground).opacity(0),
+                     Color(.secondarySystemGroupedBackground)],
+            startPoint: .leading, endPoint: .trailing
+        )
+        .frame(width: 28)
+        .allowsHitTesting(false)
     }
 
     private func menuBar(isWide: Bool, isVeryWide: Bool) -> some View {
@@ -288,23 +303,32 @@ struct ContentView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
         }
+        .overlay(alignment: .trailing) { scrollFadeHint }
         .background(Color(.secondarySystemGroupedBackground))
     }
 
     // MARK: - 工具栏
 
-    private func toolBar(isWide: Bool, isVeryWide: Bool) -> some View {
+    private func toolBar(isWide: Bool, isVeryWide: Bool,
+                         isCompact: Bool) -> some View {
+        // 播放只保留走带一处（菜单「工具」里也有），工具栏不再重复放播放按钮。
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 Button("导入") { model.openImportDialog() }
                     .buttonStyle(.borderedProminent)
-                Button("批量导入") { model.openImportDialog() }
-                    .buttonStyle(.bordered)
+                    .accessibilityLabel("导入 MIDI")
+                if !isCompact {
+                    Button("批量导入") { model.openImportDialog() }
+                        .buttonStyle(.bordered)
+                }
                 Button("导出") { model.launchExport(kind: model.exportFormat) }
                     .buttonStyle(.bordered)
                     .disabled(model.song == nil || model.exportingLabel != nil)
-                Button("音色包") { model.openSoundPackDialog() }
-                    .buttonStyle(.bordered)
+                    .accessibilityLabel("导出")
+                if !isCompact {
+                    Button("音色包") { model.openSoundPackDialog() }
+                        .buttonStyle(.bordered)
+                }
                 if !isVeryWide {
                     Button("曲库") { model.showLibrarySheet = true }
                         .buttonStyle(.bordered)
@@ -314,39 +338,40 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                 }
                 Divider().frame(height: 20)
-                Button {
-                    if model.isPlaying {
-                        model.stopPlayback()
-                    } else {
-                        model.startPlayback()
-                    }
-                } label: {
-                    Label(model.isPlaying ? "停止" : "播放",
-                          systemImage: model.isPlaying ? "stop.fill" : "play.fill")
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.song == nil)
                 Button("−") { model.zoomBy(1 / 1.3) }
                     .buttonStyle(.bordered)
+                    .accessibilityLabel("缩小时间轴")
                 Text("\(Int((model.pxPerTick * 50).rounded()))%")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 44)
                 Button("＋") { model.zoomBy(1.3) }
                     .buttonStyle(.bordered)
-                Button("适应") { model.zoomToFit() }
-                    .buttonStyle(.bordered)
-                    .disabled(model.song == nil)
+                    .accessibilityLabel("放大时间轴")
+                if !isCompact {
+                    Button("适应") { model.zoomToFit() }
+                        .buttonStyle(.bordered)
+                        .disabled(model.song == nil)
+                }
                 if let exported = model.lastExportedURL {
                     ShareLink(item: exported) {
-                        Label("分享导出文件", systemImage: "square.and.arrow.up")
+                        if isCompact {
+                            Label("分享导出文件",
+                                  systemImage: "square.and.arrow.up")
+                                .labelStyle(.iconOnly)
+                        } else {
+                            Label("分享导出文件",
+                                  systemImage: "square.and.arrow.up")
+                        }
                     }
                     .buttonStyle(.bordered)
+                    .accessibilityLabel("分享导出文件")
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
         }
+        .overlay(alignment: .trailing) { scrollFadeHint }
         .background(
             RoundedRectangle(cornerRadius: 16)
                 .fill(Color(.secondarySystemGroupedBackground))
@@ -357,18 +382,28 @@ struct ContentView: View {
 
     // MARK: - 三栏
 
-    private func mainColumns(isWide: Bool, isVeryWide: Bool,
-                             isCompact: Bool) -> some View {
-        HStack(spacing: 10) {
-            if isVeryWide && model.showLibraryPane {
+    private func mainColumns(width: CGFloat, isWide: Bool,
+                             isVeryWide: Bool, isCompact: Bool) -> some View {
+        // 栏宽随窗宽缩放（同安卓 MainActivity 公式思路），中间 lane 不被挤没。
+        let libraryWidth: CGFloat = width >= 1400 ? 264 : (width >= 1200 ? 240 : 216)
+        let exportWidth: CGFloat = width >= 1400 ? 344 : (width >= 1100 ? 308 : 288)
+        let showLibrary = isVeryWide && model.showLibraryPane
+        let showExport = isWide && model.showExportPane
+        let centerWidth = width - 20
+            - (showLibrary ? libraryWidth + 10 : 0)
+            - (showExport ? exportWidth + 10 : 0)
+        return HStack(spacing: 10) {
+            if showLibrary {
                 card { libraryColumn }
-                    .frame(width: 264)
+                    .frame(width: libraryWidth)
             }
-            card { centerColumn(isCompact: isCompact) }
-                .frame(maxWidth: .infinity)
-            if isWide && model.showExportPane {
+            card {
+                centerColumn(isCompact: isCompact, centerWidth: centerWidth)
+            }
+            .frame(maxWidth: .infinity)
+            if showExport {
                 card { exportPanel }
-                    .frame(width: 340)
+                    .frame(width: exportWidth)
             }
         }
         .padding(10)
@@ -385,9 +420,10 @@ struct ContentView: View {
 
     // MARK: - 中栏：走带 + 信息 + 轨道时间线
 
-    private func centerColumn(isCompact: Bool) -> some View {
+    private func centerColumn(isCompact: Bool,
+                              centerWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
-            transportBar
+            TransportBar(model: model, playback: model.playback)
             songInfoBar
             Divider()
             if model.song == nil {
@@ -397,51 +433,9 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                trackArea(isCompact: isCompact)
+                trackArea(isCompact: isCompact, centerWidth: centerWidth)
             }
         }
-    }
-
-    private var transportBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                model.startPlayback()
-            } label: {
-                Label("播放", systemImage: "play.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(model.song == nil || model.isPlaying)
-            Button {
-                model.stopPlayback()
-            } label: {
-                Label("停止", systemImage: "stop.fill")
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.song == nil || !model.isPlaying)
-            Text(formatTickTime(model.playbackTick))
-                .font(.callout)
-                .monospacedDigit()
-            Slider(
-                value: Binding(
-                    get: { Double(min(model.playbackTick, model.totalTicks)) },
-                    set: { model.playbackTick = Int($0.rounded()) }
-                ),
-                in: 0...Double(max(model.totalTicks, 1)),
-                onEditingChanged: { editing in
-                    if !editing { model.seek(toTick: model.playbackTick) }
-                }
-            )
-            .disabled(model.song == nil)
-            Text(formatTickTime(model.totalTicks))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            Button("适应") { model.zoomToFit() }
-                .buttonStyle(.bordered)
-                .disabled(model.song == nil)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
     }
 
     private var songInfoBar: some View {
@@ -450,6 +444,7 @@ struct ContentView: View {
                 Text("\(song.fileName) · \(song.channels.count) 通道 · \(song.notes.count) 音符 · 时长 \(formatSeconds(song.durationSec)) · \(song.trackCount) 轨")
                     .font(.callout)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 let named = song.trackNames.filter {
                     !$0.trimmingCharacters(in: .whitespaces).isEmpty
                 }
@@ -458,6 +453,7 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             } else {
                 Text("导入 MIDI 后，这里显示文件信息；左侧调音色与静音/独奏，右侧导出。")
@@ -495,16 +491,24 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func trackArea(isCompact: Bool) -> some View {
-        let headWidth: CGFloat = isCompact ? 196 : 292
-        let rowHeight: CGFloat = 84
+    private func trackArea(isCompact: Bool,
+                           centerWidth: CGFloat) -> some View {
+        // iPhone compact 轨道头约 150pt；宽屏占中间栏约 38%（176...292，
+        // 同安卓公式），且 lane 至少留 200pt。
+        let desiredHead: CGFloat = isCompact
+            ? 150
+            : min(292, max(176, centerWidth * 0.38))
+        let headWidth = max(120, min(desiredHead, centerWidth - 200))
+        let headCompact = headWidth < 240
+        let rowHeight: CGFloat = 112
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("  轨道（M 静音 / S 独奏）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .frame(width: headWidth, alignment: .leading)
-                RulerCanvas(model: model)
+                RulerCanvas(model: model, playback: model.playback)
                     .frame(maxWidth: .infinity)
             }
             .frame(height: 32)
@@ -515,12 +519,13 @@ struct ContentView: View {
                     VStack(spacing: 0) {
                         ForEach(model.channels, id: \.channel) { info in
                             TrackHeadRow(model: model, info: info,
-                                         compact: isCompact)
+                                         compact: headCompact)
                                 .frame(width: headWidth, height: rowHeight)
                             Divider()
                         }
                     }
-                    LaneCanvas(model: model, rowHeight: rowHeight)
+                    LaneCanvas(model: model, playback: model.playback,
+                               rowHeight: rowHeight)
                         .frame(maxWidth: .infinity)
                         .frame(height: rowHeight * CGFloat(model.channels.count))
                 }
@@ -539,6 +544,7 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Button("导入 MIDI") { model.openImportDialog() }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("导入 MIDI")
                 Button("批量导入") { model.openImportDialog() }
                     .buttonStyle(.bordered)
             }
@@ -556,6 +562,7 @@ struct ContentView: View {
                             Text(entry.displayName)
                                 .font(.callout)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                                 .bold(model.song?.fileName == entry.displayName)
                             Text("\(entry.channelCount) 通道 · \(entry.noteCount) 音符 · \(formatSeconds(entry.durationSec))")
                                 .font(.caption)
@@ -589,6 +596,7 @@ struct ContentView: View {
                         Text(record.fileName)
                             .font(.caption)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         Text(record.kindLabel)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -738,6 +746,7 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Button("导入音色包") { model.openSoundPackDialog() }
                         .buttonStyle(.bordered)
+                        .accessibilityLabel("导入音色包")
                         .frame(maxWidth: .infinity)
                     Button("切回内置") { model.useBuiltinPack() }
                         .buttonStyle(.bordered)
@@ -771,6 +780,7 @@ struct ContentView: View {
                     model.launchExport(kind: model.exportFormat)
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityLabel("导出")
                 .frame(maxWidth: .infinity)
                 .disabled(model.song == nil || model.exportingLabel != nil)
                 Text("静音/独奏、音色覆盖、轨道音量、移调、变速对试听和导出都生效；重复叠音自动合并。")
@@ -838,6 +848,58 @@ struct ContentView: View {
     }
 }
 
+// MARK: - 走带（单独订阅 PlaybackState，tick 变化只刷新这里与画布）
+
+struct TransportBar: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var playback: PlaybackState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                model.startPlayback()
+            } label: {
+                Label("播放", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.song == nil || model.isPlaying)
+            .accessibilityLabel("播放")
+            Button {
+                model.stopPlayback()
+            } label: {
+                Label("停止", systemImage: "stop.fill")
+            }
+            .buttonStyle(.bordered)
+            .disabled(model.song == nil || !model.isPlaying)
+            .accessibilityLabel("暂停")
+            Text(formatTickTime(playback.tick))
+                .font(.callout)
+                .monospacedDigit()
+            Slider(
+                value: Binding(
+                    get: { Double(min(playback.tick, model.totalTicks)) },
+                    set: { playback.tick = Int($0.rounded()) }
+                ),
+                in: 0...Double(max(model.totalTicks, 1)),
+                onEditingChanged: { editing in
+                    if !editing { model.seek(toTick: playback.tick) }
+                }
+            )
+            .disabled(model.song == nil)
+            .accessibilityLabel("播放进度")
+            Text(formatTickTime(model.totalTicks))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            Button("适应") { model.zoomToFit() }
+                .buttonStyle(.bordered)
+                .disabled(model.song == nil)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+}
+
 // MARK: - 命令方块小图标（与应用图标同源配色，程序绘制）
 
 struct CommandBlockGlyph: View {
@@ -881,26 +943,30 @@ struct TrackHeadRow: View {
     private var volume: Double { model.channelVolumes[info.channel] ?? 1.0 }
 
     var body: some View {
+        // 静音只淡 lane 里的音符，轨道头控件不淡（方便随时取消静音）。
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Text("Ch\(info.channel + 1)")
                     .font(.callout)
                     .bold()
-                Text(info.isDrums ? "鼓轨" : gmFamilyName(info.program))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if !compact {
+                    Text(info.isDrums ? "鼓轨" : gmFamilyName(info.program))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Text("\(info.noteCount) 音符 · \(info.minMidi)–\(info.maxMidi)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Spacer()
-                toggleChip("M", active: muted, color: .red) {
+                Spacer(minLength: 0)
+                toggleChip("M", active: muted, color: .red,
+                           label: "通道\(info.channel + 1) \(muted ? "取消静音" : "静音")") {
                     model.toggleMute(info.channel)
                 }
-                toggleChip("S", active: solo, color: .orange) {
+                toggleChip("S", active: solo, color: .orange,
+                           label: "通道\(info.channel + 1) \(solo ? "取消独奏" : "独奏")") {
                     model.toggleSolo(info.channel)
                 }
             }
@@ -920,24 +986,29 @@ struct TrackHeadRow: View {
                     }
                 }
             } label: {
-                HStack {
-                    Text("音色：\(sound.label)（\(sound.id)）")
+                HStack(spacing: 2) {
+                    Text(compact ? sound.label : "音色：\(sound.label)（\(sound.id)）")
                         .font(.caption)
                         .lineLimit(1)
-                    Spacer()
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2)
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(minHeight: 28)
                 .background(Color(.tertiarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            HStack(spacing: 6) {
-                Text("音量")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            .accessibilityLabel("通道\(info.channel + 1) 音色：\(sound.label)")
+            HStack(spacing: 4) {
+                if !compact {
+                    Text("音量")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Slider(
                     value: Binding(
                         get: { volume },
@@ -948,32 +1019,38 @@ struct TrackHeadRow: View {
                         if !editing { model.commitChannelVolume() }
                     }
                 )
+                // 命中区加高，视觉不变
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+                .accessibilityLabel("通道\(info.channel + 1) 音量")
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: 34, alignment: .trailing)
                     .monospacedDigit()
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .opacity(model.effectiveMuted.contains(info.channel) ? 0.55 : 1)
     }
 
     private func toggleChip(
-        _ label: String, active: Bool, color: Color,
+        _ label: String, active: Bool, color: Color, label a11yLabel: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.caption)
                 .bold()
-                .frame(width: 26, height: 22)
+                // 触控目标约 40pt
+                .frame(width: 40, height: 36)
                 .background(active ? color : Color(.tertiarySystemGroupedBackground))
                 .foregroundStyle(active ? Color.white : Color.secondary)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(a11yLabel)
     }
 }
 
@@ -981,6 +1058,7 @@ struct TrackHeadRow: View {
 
 struct RulerCanvas: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var playback: PlaybackState
 
     var body: some View {
         Canvas { context, size in
@@ -1006,7 +1084,7 @@ struct RulerCanvas: View {
                 tick += rulerTicks
             }
             // 播放头
-            let playX = CGFloat(Double(model.playbackTick) * pxPerTick - offset)
+            let playX = CGFloat(Double(playback.tick) * pxPerTick - offset)
             if playX >= 0 && playX <= size.width {
                 var line = Path()
                 line.move(to: CGPoint(x: playX, y: 0))
@@ -1027,23 +1105,49 @@ struct RulerCanvas: View {
             .onChanged { value in
                 let tick = Int(((Double(value.location.x) +
                     model.timelineOffsetPx) / model.pxPerTick).rounded())
-                model.playbackTick = min(max(tick, 0), model.totalTicks)
+                playback.tick = min(max(tick, 0), model.totalTicks)
             }
             .onEnded { _ in
-                model.seek(toTick: model.playbackTick)
+                model.seek(toTick: playback.tick)
             }
     }
 }
 
 struct LaneCanvas: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var playback: PlaybackState
     let rowHeight: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
 
-    private static let channelColors: [Color] = [
+    // 深色底用亮色；浅色底用深色（不用 yellow/mint/cyan 等浅色，保证对比）。
+    private static let darkChannelColors: [Color] = [
         .orange, .blue, .green, .purple, .pink, .teal,
         .indigo, .brown, .cyan, .mint, .red, .yellow,
         .orange, .blue, .green, .gray,
     ]
+    private static let lightChannelColors: [Color] = [
+        Color(red: 0.85, green: 0.42, blue: 0.05),
+        Color(red: 0.10, green: 0.35, blue: 0.85),
+        Color(red: 0.10, green: 0.55, blue: 0.25),
+        Color(red: 0.45, green: 0.25, blue: 0.75),
+        Color(red: 0.80, green: 0.20, blue: 0.45),
+        Color(red: 0.00, green: 0.50, blue: 0.50),
+        Color(red: 0.25, green: 0.30, blue: 0.80),
+        Color(red: 0.50, green: 0.32, blue: 0.18),
+        Color(red: 0.00, green: 0.45, blue: 0.65),
+        Color(red: 0.05, green: 0.60, blue: 0.40),
+        Color(red: 0.85, green: 0.15, blue: 0.15),
+        Color(red: 0.70, green: 0.52, blue: 0.00),
+        Color(red: 0.85, green: 0.42, blue: 0.05),
+        Color(red: 0.10, green: 0.35, blue: 0.85),
+        Color(red: 0.10, green: 0.55, blue: 0.25),
+        Color(red: 0.40, green: 0.40, blue: 0.42),
+    ]
+
+    private var channelColors: [Color] {
+        colorScheme == .dark
+            ? Self.darkChannelColors : Self.lightChannelColors
+    }
 
     var body: some View {
         Canvas { context, size in
@@ -1053,12 +1157,12 @@ struct LaneCanvas: View {
             let startTick = Int(offset / pxPerTick) - 1
             let endTick = Int((offset + Double(size.width)) / pxPerTick) + 1
             let channels = model.channels
-            let rowIndex: [Int: Int] = Dictionary(
-                uniqueKeysWithValues: channels.enumerated().map { ($0.element.channel, $0.offset) }
-            )
-            let infoByChannel: [Int: ChannelInfo] = Dictionary(
-                uniqueKeysWithValues: channels.map { ($0.channel, $0) }
-            )
+            // 索引走 AppModel 缓存，不在每 tick 重建字典
+            let laneIndex = model.laneIndex
+            let rowIndex = laneIndex.rowIndex
+            let infoByChannel = laneIndex.infoByChannel
+            let muted = model.effectiveMuted
+            let colors = channelColors
             // 行分隔线
             for row in 0...channels.count {
                 let y = CGFloat(row) * rowHeight
@@ -1093,9 +1197,10 @@ struct LaneCanvas: View {
                 let ratio = Double(note.midi - info.minMidi) / Double(range)
                 let y = CGFloat(row) * rowHeight +
                     CGFloat(1 - ratio) * (rowHeight - 14) + 4
-                let dimmed = model.effectiveMuted.contains(note.channel)
-                let color = Self.channelColors[note.channel % Self.channelColors.count]
-                    .opacity(dimmed ? 0.25 : 0.9)
+                // 静音只淡 lane 音符，不淡轨道头控件
+                let dimmed = muted.contains(note.channel)
+                let color = colors[note.channel % colors.count]
+                    .opacity(dimmed ? 0.22 : 0.92)
                 let rect = CGRect(x: x, y: y, width: noteWidth, height: 6)
                 context.fill(
                     Path(roundedRect: rect, cornerRadius: 2),
@@ -1103,7 +1208,7 @@ struct LaneCanvas: View {
                 )
             }
             // 播放头
-            let playX = CGFloat(Double(model.playbackTick) * pxPerTick - offset)
+            let playX = CGFloat(Double(playback.tick) * pxPerTick - offset)
             if playX >= 0 && playX <= size.width {
                 var line = Path()
                 line.move(to: CGPoint(x: playX, y: 0))
@@ -1117,10 +1222,10 @@ struct LaneCanvas: View {
                 .onChanged { value in
                     let tick = Int(((Double(value.location.x) +
                         model.timelineOffsetPx) / model.pxPerTick).rounded())
-                    model.playbackTick = min(max(tick, 0), model.totalTicks)
+                    playback.tick = min(max(tick, 0), model.totalTicks)
                 }
                 .onEnded { _ in
-                    model.seek(toTick: model.playbackTick)
+                    model.seek(toTick: playback.tick)
                 }
         )
     }

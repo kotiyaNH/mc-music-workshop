@@ -114,22 +114,37 @@ struct WinFileDialog: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                toolbarRow
-                Divider()
-                HStack(spacing: 0) {
-                    navColumn
+            GeometryReader { geo in
+                // 窄屏（<600pt，如 iPhone 竖屏）：左导航收成顶部横向胶囊，
+                // 列表只留名称+大小列（藏日期/类型，同安卓藏列思路）。
+                let narrow = geo.size.width < 600
+                VStack(spacing: 0) {
+                    toolbarRow(narrow: narrow)
                     Divider()
-                    VStack(spacing: 0) {
+                    if narrow {
+                        navCapsules
+                        Divider()
                         breadcrumbRow
                         Divider()
-                        sortHeader
+                        sortHeader(narrow: true)
                         Divider()
-                        fileList
+                        fileList(narrow: true)
+                    } else {
+                        HStack(spacing: 0) {
+                            navColumn
+                            Divider()
+                            VStack(spacing: 0) {
+                                breadcrumbRow
+                                Divider()
+                                sortHeader(narrow: false)
+                                Divider()
+                                fileList(narrow: false)
+                            }
+                        }
                     }
+                    Divider()
+                    bottomRow(narrow: narrow)
                 }
-                Divider()
-                bottomRow
             }
             .navigationTitle(request.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -171,19 +186,23 @@ struct WinFileDialog: View {
 
     // MARK: - 顶部工具行（后退/前进/上移/刷新/搜索/外部导入/新建文件夹）
 
-    private var toolbarRow: some View {
+    private func toolbarRow(narrow: Bool) -> some View {
         HStack(spacing: 6) {
             Button { goBack() } label: { Image(systemName: "chevron.left") }
                 .disabled(historyIndex <= 0)
+                .accessibilityLabel("后退")
             Button { goForward() } label: { Image(systemName: "chevron.right") }
                 .disabled(historyIndex >= history.count - 1)
+                .accessibilityLabel("前进")
             Button { goUp() } label: { Image(systemName: "arrow.up") }
                 .disabled(!canGoUp)
+                .accessibilityLabel("上一级")
             Button { reload() } label: { Image(systemName: "arrow.clockwise") }
+                .accessibilityLabel("刷新")
             TextField("搜索当前文件夹", text: $searchText)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
-            Button("从外部导入…") {
+            Button(narrow ? "外部导入…" : "从外部导入…") {
                 onExternalImport { archived in
                     currentDir = AppFiles.importDir
                     pushHistory(currentDir)
@@ -196,7 +215,7 @@ struct WinFileDialog: View {
                 }
             }
             .buttonStyle(.bordered)
-            Button("新建文件夹") {
+            Button(narrow ? "新建" : "新建文件夹") {
                 newFolderName = ""
                 showNewFolder = true
             }
@@ -225,12 +244,13 @@ struct WinFileDialog: View {
                         Spacer()
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .frame(minHeight: 44)
                     .background(
                         currentDir.path == entry.dir.path
                             ? Color.accentColor.opacity(0.15) : Color.clear
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -241,6 +261,40 @@ struct WinFileDialog: View {
                 .padding(10)
         }
         .frame(width: 150)
+    }
+
+    /// 窄屏顶部横向胶囊导航（替代左栏）。
+    private var navCapsules: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(navEntries) { entry in
+                    let selected = currentDir.path == entry.dir.path
+                    Button {
+                        navigate(to: entry.dir)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(.yellow)
+                            Text(entry.label)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(
+                            selected
+                                ? Color.accentColor.opacity(0.18)
+                                : Color(.tertiarySystemGroupedBackground)
+                        )
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("打开\(entry.label)文件夹")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        }
     }
 
     private var breadcrumbRow: some View {
@@ -260,11 +314,13 @@ struct WinFileDialog: View {
         }
     }
 
-    private var sortHeader: some View {
+    private func sortHeader(narrow: Bool) -> some View {
         HStack(spacing: 0) {
             sortButton(.name).frame(maxWidth: .infinity, alignment: .leading)
-            sortButton(.date).frame(width: 130, alignment: .leading)
-            sortButton(.type).frame(width: 90, alignment: .leading)
+            if !narrow {
+                sortButton(.date).frame(width: 130, alignment: .leading)
+                sortButton(.type).frame(width: 90, alignment: .leading)
+            }
             sortButton(.size).frame(width: 80, alignment: .trailing)
         }
         .padding(.horizontal, 10)
@@ -293,7 +349,7 @@ struct WinFileDialog: View {
         .buttonStyle(.plain)
     }
 
-    private var fileList: some View {
+    private func fileList(narrow: Bool) -> some View {
         Group {
             if visibleItems.isEmpty {
                 VStack(spacing: 8) {
@@ -311,7 +367,7 @@ struct WinFileDialog: View {
                 .padding()
             } else {
                 List(visibleItems) { item in
-                    fileRow(item)
+                    fileRow(item, narrow: narrow)
                         .listRowBackground(
                             selection.contains(item.url.path)
                                 ? Color.accentColor.opacity(0.15) : Color.clear
@@ -325,60 +381,101 @@ struct WinFileDialog: View {
         .id(refreshToken)
     }
 
-    private func fileRow(_ item: WinFileItem) -> some View {
+    private func fileRow(_ item: WinFileItem, narrow: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: item.isDirectory ? "folder.fill" : fileIcon(item.ext))
                 .foregroundStyle(item.isDirectory ? Color.yellow : Color.accentColor)
                 .frame(width: 22)
             Text(item.name)
                 .lineLimit(1)
+                .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(formatDate(item.modified))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 130, alignment: .leading)
-            Text(item.isDirectory ? "文件夹" : fileTypeLabel(item))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 90, alignment: .leading)
+            if !narrow {
+                Text(formatDate(item.modified))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 130, alignment: .leading)
+                Text(item.isDirectory ? "文件夹" : fileTypeLabel(item))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 90, alignment: .leading)
+            }
             Text(item.isDirectory ? "" : formatSize(item.size))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(width: 80, alignment: .trailing)
         }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
-    private var bottomRow: some View {
-        HStack(spacing: 8) {
-            if request.mode == .save {
+    private func bottomRow(narrow: Bool) -> some View {
+        Group {
+            if narrow {
+                VStack(alignment: .leading, spacing: 8) {
+                    bottomLeading
+                    HStack(spacing: 8) {
+                        typePicker
+                        Spacer()
+                        cancelButton
+                        confirmButton
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    bottomLeading
+                    if request.mode == .open { Spacer() }
+                    typePicker
+                    cancelButton
+                    confirmButton
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var bottomLeading: some View {
+        if request.mode == .save {
+            HStack(spacing: 8) {
                 Text("文件名:")
                 TextField("文件名", text: $fileNameText)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
-            } else {
-                Text(selectionSummary)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
             }
-            Picker("类型", selection: $typeIndex) {
-                ForEach(Array(request.types.enumerated()), id: \.offset) { index, type in
-                    Text(type.label).tag(index)
-                }
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            Button("取消") { onDismiss() }
-                .buttonStyle(.bordered)
-            Button(request.mode == .save ? "保存" : request.confirmLabel) {
-                confirm()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(request.mode == .open && selection.isEmpty)
+        } else {
+            Text(selectionSummary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+    }
+
+    private var typePicker: some View {
+        Picker("类型", selection: $typeIndex) {
+            ForEach(Array(request.types.enumerated()), id: \.offset) { index, type in
+                Text(type.label).tag(index)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .accessibilityLabel("文件类型")
+    }
+
+    private var cancelButton: some View {
+        Button("取消") { onDismiss() }
+            .buttonStyle(.bordered)
+    }
+
+    private var confirmButton: some View {
+        Button(request.mode == .save ? "保存" : request.confirmLabel) {
+            confirm()
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(request.mode == .open && selection.isEmpty)
+        .accessibilityLabel(request.mode == .save ? "保存" : "打开所选文件")
     }
 
     private var selectionSummary: String {

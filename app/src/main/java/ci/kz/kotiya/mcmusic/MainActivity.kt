@@ -35,6 +35,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -140,7 +143,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 每行轨道高度：左侧轨道头与中间 lane 共用，保证纵向严格对齐。 */
-private val TRACK_ROW_HEIGHT = 96.dp
+private val TRACK_ROW_HEIGHT = 108.dp
 
 /** 游戏刻：20 tick = 1 秒（引擎 NoteEvent.gameTick 的约定）。 */
 private const val TICKS_PER_SECOND = 20
@@ -360,8 +363,8 @@ private fun McMusicApp(
     // 矮窗（横屏/分屏）：轨道行高压缩，标题/工具栏同步收紧。
     val compactHeight = configuration.screenHeightDp < 640
     val trackRowHeight = when {
-        configuration.screenHeightDp < 480 -> 80.dp
-        compactHeight -> 88.dp
+        configuration.screenHeightDp < 480 -> 92.dp
+        compactHeight -> 100.dp
         else -> TRACK_ROW_HEIGHT
     }
 
@@ -1535,30 +1538,58 @@ private fun McMusicApp(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Button(onClick = { openImportDialog(multiSelect = false) }) {
+                    Button(
+                        onClick = { openImportDialog(multiSelect = false) },
+                        modifier = Modifier.semantics {
+                            contentDescription = "导入 MIDI 文件"
+                        },
+                    ) {
                         Text("导入")
                     }
                     if (!isCompact) {
-                        OutlinedButton(onClick = { openImportDialog() }) {
+                        OutlinedButton(
+                            onClick = { openImportDialog() },
+                            modifier = Modifier.semantics {
+                                contentDescription = "批量导入 MIDI 文件"
+                            },
+                        ) {
                             Text("批量导入")
                         }
                     }
                     OutlinedButton(
                         onClick = { launchExport(exportFormat) },
                         enabled = song != null && exportingLabel == null,
+                        modifier = Modifier.semantics {
+                            contentDescription = "导出音乐"
+                        },
                     ) { Text("导出") }
                     if (!isCompact) {
-                        OutlinedButton(onClick = { openSoundPackDialog() }) {
+                        OutlinedButton(
+                            onClick = { openSoundPackDialog() },
+                            modifier = Modifier.semantics {
+                                contentDescription = "导入音色包"
+                            },
+                        ) {
                             Text("音色包")
                         }
                     }
                     if (!isVeryWide) {
-                        OutlinedButton(onClick = { showLibrarySheet = true }) {
+                        OutlinedButton(
+                            onClick = { showLibrarySheet = true },
+                            modifier = Modifier.semantics {
+                                contentDescription = "打开曲库"
+                            },
+                        ) {
                             Text("曲库")
                         }
                     }
                     if (!isWide) {
-                        OutlinedButton(onClick = { showExportSheet = true }) {
+                        OutlinedButton(
+                            onClick = { showExportSheet = true },
+                            modifier = Modifier.semantics {
+                                contentDescription = "打开导出设置"
+                            },
+                        ) {
                             Text("导出设置")
                         }
                     }
@@ -1572,13 +1603,25 @@ private fun McMusicApp(
                     TextButton(
                         onClick = { zoomBy(1f / 1.3f) },
                         contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.size(40.dp).semantics {
+                            contentDescription = "缩小时间轴"
+                        },
                     ) { Text("−") }
                     ZoomLabel(timeline = timeline)
                     TextButton(
                         onClick = { zoomBy(1.3f) },
                         contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.size(40.dp).semantics {
+                            contentDescription = "放大时间轴"
+                        },
                     ) { Text("＋") }
-                    TextButton(onClick = { zoomToFit() }, enabled = song != null) {
+                    TextButton(
+                        onClick = { zoomToFit() },
+                        enabled = song != null,
+                        modifier = Modifier.semantics {
+                            contentDescription = "时间轴适应宽度"
+                        },
+                    ) {
                         Text("适应")
                     }
                 }
@@ -1626,7 +1669,7 @@ private fun McMusicApp(
                             },
                             onZoomFit = { zoomToFit() },
                         )
-                        SongInfoBar(song = song)
+                        SongInfoBar(song = song, compact = isCompact || compactHeight)
                         HorizontalDivider()
                         val currentSong = song
                         if (currentSong == null) {
@@ -1906,7 +1949,7 @@ private fun McMusicApp(
             title = { Text("关于 MC音乐工坊") },
             text = {
                 Text(
-                    "把 MIDI 转成《我的世界》命令方块音乐 v0.2.3：Windows 11 风" +
+                    "把 MIDI 转成《我的世界》命令方块音乐 v0.2.4：Windows 11 风" +
                         "窗口骨架 + 安卓 Material 3 原生控件，自研 Windows 文件对话框" +
                         "导入导出（扩展名精确 .mcworld/.zip/.mcstructure）。" +
                         "网易版旧语法 / 国际版基岩语法双导出，连锁命令方块链，" +
@@ -1933,7 +1976,7 @@ private fun WinTitleBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(48.dp)
             .padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1950,24 +1993,27 @@ private fun WinTitleBar(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            overflow = TextOverflow.MiddleEllipsis,
             modifier = Modifier.weight(1f),
         )
-        // 三键高度压进标题栏 44dp 内（默认 TextButton 最小 48dp 会溢出裁切）。
+        // 三键命中区 48x44dp（视觉字形不变），装进标题栏 48dp 内。
         TextButton(
             onClick = onMinimize,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            modifier = Modifier.height(36.dp),
+            modifier = Modifier.height(44.dp).widthIn(min = 48.dp)
+                .semantics { contentDescription = "最小化窗口" },
         ) { Text("—") }
         TextButton(
             onClick = onToggleFullscreen,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            modifier = Modifier.height(36.dp),
+            modifier = Modifier.height(44.dp).widthIn(min = 48.dp)
+                .semantics { contentDescription = "切换全屏" },
         ) { Text(if (isFullscreen) "❐" else "▢") }
         TextButton(
             onClick = onClose,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            modifier = Modifier.height(36.dp),
+            modifier = Modifier.height(44.dp).widthIn(min = 48.dp)
+                .semantics { contentDescription = "关闭窗口" },
         ) {
             Text(text = "✕", color = MaterialTheme.colorScheme.error)
         }
@@ -2031,6 +2077,8 @@ private fun WinMenuBar(menus: List<WinMenu>) {
                 TextButton(
                     onClick = { expanded = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)
+                        .semantics { contentDescription = "菜单：${menu.label}" },
                 ) {
                     Text(
                         text = menu.label,
@@ -2074,7 +2122,10 @@ private fun WinMenuBar(menus: List<WinMenu>) {
                                     Color.Transparent
                                 },
                                 RoundedCornerShape(12.dp),
-                            ),
+                            ).semantics {
+                                contentDescription = item.label +
+                                    if (item.checked) "（已选中）" else ""
+                            },
                         )
                     }
                 }
@@ -2093,7 +2144,10 @@ private fun PlayStopTopButton(
     TextButton(
         onClick = { if (playback.playing) onStop() else onPlay() },
         enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 8.dp)
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.heightIn(min = 40.dp).semantics {
+            contentDescription = if (playback.playing) "停止播放" else "播放试听"
+        }
     ) {
         Text(if (playback.playing) "■ 停止" else "▶ 播放")
     }
@@ -2137,12 +2191,14 @@ private fun TransportBar(
         Button(
             onClick = onPlay,
             enabled = enabled && !playback.playing,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.semantics { contentDescription = "播放试听" }
         ) { Text("▶ 播放") }
         OutlinedButton(
             onClick = onStop,
             enabled = enabled && playback.playing,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.semantics { contentDescription = "停止播放" }
         ) { Text("■ 停止") }
         Text(
             text = formatTickTime(shownTick),
@@ -2163,7 +2219,8 @@ private fun TransportBar(
             },
             valueRange = 0f..totalTicks.toFloat(),
             enabled = enabled,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                .semantics { contentDescription = "播放进度" }
         )
         if (!compact) {
             Text(
@@ -2182,7 +2239,7 @@ private fun TransportBar(
 
 /** 解析报告信息条：文件名、通道数、音符数、时长、轨道名。 */
 @Composable
-private fun SongInfoBar(song: MidiSong?) {
+private fun SongInfoBar(song: MidiSong?, compact: Boolean = false) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2198,15 +2255,22 @@ private fun SongInfoBar(song: MidiSong?) {
             )
         } else {
             Text(
-                text = "${song.fileName} · ${song.channels.size} 通道 · ${song.notes.size} 音符 · " +
-                    "时长 ${formatSeconds(song.durationSec)} · ${song.trackCount} 轨",
+                text = if (compact) {
+                    "${song.fileName} · ${song.notes.size} 音符 · " +
+                        formatSeconds(song.durationSec)
+                } else {
+                    "${song.fileName} · ${song.channels.size} 通道 · " +
+                        "${song.notes.size} 音符 · 时长 " +
+                        "${formatSeconds(song.durationSec)} · ${song.trackCount} 轨"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.MiddleEllipsis
             )
             val namedTracks = song.trackNames.filter { trackName -> trackName.isNotBlank() }
-            if (namedTracks.isNotEmpty()) {
+            // compact 收一层：轨道名次要行隐藏，信息合并进单行。
+            if (!compact && namedTracks.isNotEmpty()) {
                 Text(
                     text = "轨道名：" + namedTracks.joinToString(" / "),
                     style = MaterialTheme.typography.bodySmall,
@@ -2336,20 +2400,32 @@ private fun TrackHeadRow(
     onToggleMute: () -> Unit,
     onToggleSolo: () -> Unit
 ) {
-    // 静音行变淡但保持可读：0.45 在浅色下对比度不足，提到 0.62。
-    val contentAlpha = if (dimmed) 0.62f else 1f
+    // 静音只淡文字不淡控件：文字 alpha 提到 0.8 保对比度，
+    // M/S、音色、滑杆控件本身不降 alpha（lane 变淡在画布侧）。
+    val contentAlpha = if (dimmed) 0.8f else 1f
     val dense = rowHeight < TRACK_ROW_HEIGHT
+    val veryDense = rowHeight < 100.dp
+    val msHitHeight = when {
+        veryDense -> 34.dp
+        dense -> 36.dp
+        else -> 40.dp
+    }
+    val controlHeight = when {
+        veryDense -> 24.dp
+        dense -> 26.dp
+        else -> 28.dp
+    }
     // 关闭 48dp 最小触控尺寸强制，否则 M/S chip 与音色按钮会把固定行高撑爆、
     // 与 lane 行错位裁切；轨道头是密集 DAW 控件，按设计高度排布。
     CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
-    // 内容总高必须装进行高：旧排布 30+30+24+间距8+内边距12=104dp > 96dp，
-    // 音量行被裁。按行高档位收紧控件高度与间距。
+    // 内容总高必须装进行高（92/100/108 三档）：
+    // M/S 命中盒 + 音色 + 音量滑杆 + 间距 + 内边距逐档核算。
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(rowHeight)
-            .padding(horizontal = 8.dp, vertical = if (dense) 3.dp else 5.dp),
-        verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 3.dp)
+            .padding(horizontal = 8.dp, vertical = if (veryDense) 2.dp else 3.dp),
+        verticalArrangement = Arrangement.spacedBy(if (veryDense) 1.dp else 2.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2375,26 +2451,49 @@ private fun TrackHeadRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            FilterChip(
-                selected = muted,
-                onClick = onToggleMute,
-                label = { Text("M") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.error,
-                    selectedLabelColor = MaterialTheme.colorScheme.onError
-                ),
-                modifier = Modifier.height(if (dense) 26.dp else 28.dp)
-            )
-            FilterChip(
-                selected = solo,
-                onClick = onToggleSolo,
-                label = { Text("S") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.tertiary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onTertiary
-                ),
-                modifier = Modifier.height(if (dense) 26.dp else 28.dp)
-            )
+            // 命中盒约 40x40dp，chip 视觉高度不变、居中。
+            Box(
+                modifier = Modifier.size(width = 40.dp, height = msHitHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                FilterChip(
+                    selected = muted,
+                    onClick = onToggleMute,
+                    label = { Text("M") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.error,
+                        selectedLabelColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.height(controlHeight + 4.dp)
+                        .widthIn(min = 40.dp)
+                        .semantics {
+                            contentDescription =
+                                "通道 ${info.channel + 1} 静音" +
+                                    if (muted) "（已静音）" else ""
+                        }
+                )
+            }
+            Box(
+                modifier = Modifier.size(width = 40.dp, height = msHitHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                FilterChip(
+                    selected = solo,
+                    onClick = onToggleSolo,
+                    label = { Text("S") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.tertiary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onTertiary
+                    ),
+                    modifier = Modifier.height(controlHeight + 4.dp)
+                        .widthIn(min = 40.dp)
+                        .semantics {
+                            contentDescription =
+                                "通道 ${info.channel + 1} 独奏" +
+                                    if (solo) "（已独奏）" else ""
+                        }
+                )
+            }
         }
 
         var dropdownExpanded by remember(info.channel) { mutableStateOf(false) }
@@ -2407,7 +2506,11 @@ private fun TrackHeadRow(
                 modifier = Modifier
                     .menuAnchor()
                     .fillMaxWidth()
-                    .height(if (dense) 26.dp else 28.dp),
+                    .height(controlHeight + 6.dp)
+                    .semantics {
+                        contentDescription =
+                            "通道 ${info.channel + 1} 音色，当前 ${sound.label}"
+                    },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
             ) {
                 Text(
@@ -2481,7 +2584,11 @@ private fun TrackHeadRow(
                 onValueChange = onVolumeChange,
                 onValueChangeFinished = onVolumeChangeFinished,
                 valueRange = 0f..1f,
-                modifier = Modifier.weight(1f).height(if (dense) 20.dp else 22.dp)
+                modifier = Modifier.weight(1f).height(controlHeight + 4.dp)
+                    .semantics {
+                        contentDescription =
+                            "通道 ${info.channel + 1} 音量 ${(volume * 100).roundToInt()}%"
+                    }
             )
             Text(
                 text = "${(volume * 100).roundToInt()}%",
@@ -2824,7 +2931,7 @@ private fun LibraryColumn(
                             MaterialTheme.colorScheme.onSurface
                         },
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.MiddleEllipsis
                     )
                     Text(
                         text = "${entry.channelCount} 通道 · ${entry.noteCount} 音 · " +
@@ -2839,11 +2946,17 @@ private fun LibraryColumn(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             onClick = { onOpen(entry) },
-                            contentPadding = PaddingValues(horizontal = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.heightIn(min = 40.dp).semantics {
+                                contentDescription = "打开曲目 ${entry.displayName}"
+                            }
                         ) { Text("打开") }
                         TextButton(
                             onClick = { onRemove(entry) },
-                            contentPadding = PaddingValues(horizontal = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.heightIn(min = 40.dp).semantics {
+                                contentDescription = "删除曲目 ${entry.displayName}"
+                            }
                         ) { Text("删除") }
                     }
                 }
