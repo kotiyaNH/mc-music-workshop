@@ -101,7 +101,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.graphics.Path
@@ -1726,8 +1725,7 @@ private fun McMusicApp(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.width(libraryPaneWidth).fillMaxHeight()
-                            .blur(if (trackWindowDragging || trackWindowMaximized) 12.dp else 0.dp),
+                        modifier = Modifier.width(libraryPaneWidth).fillMaxHeight(),
                     ) {
                         libraryColumn(Modifier.fillMaxSize())
                     }
@@ -2014,8 +2012,7 @@ private fun McMusicApp(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.width(exportPaneWidth).fillMaxHeight()
-                            .blur(if (trackWindowDragging || trackWindowMaximized) 12.dp else 0.dp),
+                        modifier = Modifier.width(exportPaneWidth).fillMaxHeight(),
                     ) {
                         exportPanel(Modifier.fillMaxSize())
                     }
