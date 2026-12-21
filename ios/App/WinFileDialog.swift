@@ -367,13 +367,14 @@ struct WinFileDialog: View {
                 .padding()
             } else {
                 List(visibleItems) { item in
-                    fileRow(item, narrow: narrow)
-                        .listRowBackground(
-                            selection.contains(item.url.path)
-                                ? Color.accentColor.opacity(0.15) : Color.clear
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture { tap(item) }
+                    Button { tap(item) } label: {
+                        fileRow(item, narrow: narrow)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(
+                        selection.contains(item.url.path)
+                            ? Color.accentColor.opacity(0.15) : Color.clear
+                    )
                 }
                 .listStyle(.plain)
             }
@@ -588,7 +589,9 @@ struct WinFileDialog: View {
                 selection.insert(item.url.path)
             }
         } else {
+            // 单选模式点文件直接打开，不用再点确认
             selection = [item.url.path]
+            onConfirm([item.url])
         }
     }
 
