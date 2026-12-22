@@ -44,6 +44,11 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/McMusicWorkshop.app Payload/
+          cp App/Resources/level.dat Payload/McMusicWorkshop.app/
+          mkdir -p Payload/McMusicWorkshop.app/samples
+          cp App/Resources/samples/*.wav Payload/McMusicWorkshop.app/samples/
+          test -f Payload/McMusicWorkshop.app/level.dat
+          ls Payload/McMusicWorkshop.app/samples/*.wav
           zip -r mc-music-workshop-ios-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
