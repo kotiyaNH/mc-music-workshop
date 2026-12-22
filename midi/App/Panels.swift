@@ -113,10 +113,8 @@ struct LibraryView: View {
                        value: filtered.map(\.id))
             .animation(reduceMotion ? nil : .snappy(duration: 0.3),
                        value: ui.libraryFavoritesOnly)
-            .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
-            .background(scheme == .dark ? pal.windowBG : Color.clear)
+            .scrollContentBackground(.hidden)
         }
-        .background(scheme == .dark ? pal.windowBG : Color.clear)
         .keyboardDoneBar()
     }
 
@@ -368,7 +366,6 @@ struct SoundFontView: View {
                        value: soundFonts.selectedID)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(scheme == .dark ? pal.windowBG : Color.clear)
     }
 
     // MARK: - 02 音色库行（随包 / 按需下载 / 自定义）

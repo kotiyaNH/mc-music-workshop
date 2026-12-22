@@ -3,6 +3,7 @@ package ci.kz.kotiya.midiplayer
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,7 +40,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -421,7 +425,7 @@ internal fun WorkshopPanel(
                         ) {
                             Text(
                                 item.title,
-                                color = if (isSel) WsGreen else WsText,
+                                color = WsText,
                                 fontWeight = if (isSel) {
                                     FontWeight.Bold
                                 } else {
@@ -480,7 +484,7 @@ internal fun WorkshopPanel(
                             color = if (
                                 soundOverrides.containsKey(ch.channel)
                             ) {
-                                WsGreen
+                                WsText
                             } else {
                                 WsText
                             },
@@ -711,13 +715,24 @@ internal fun WorkshopPanel(
                         " · 命令块 ${est.blocks} 个 · " +
                         "占地 ${est.sizeX}×${est.sizeY}×${est.sizeZ}（边长 $side）"
                 },
-                color = if (est == null) WsDim else WsGreen,
+                color = if (est == null) WsDim else WsText,
                 fontSize = 13.sp,
             )
         }
     }
+
+    val sectionPreview: @Composable () -> Unit = {
+        WsSection("06", "结构预览", 5) {
+            WsTowerPreview(
+                estimate = estimate,
+                side = side,
+                layout = layout,
+                layerEnabled = layerEnabled,
+            )
+        }
+    }
     val section06: @Composable () -> Unit = {
-        WsSection("06", "导出", 5) {
+        WsSection("07", "导出", 6) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (kind in WsExportKind.entries) {
                     WsExportButton(
@@ -753,7 +768,7 @@ internal fun WorkshopPanel(
                     )
                     Text(
                         "${(progress * 100).roundToInt()}%",
-                        color = WsGreen,
+                        color = WsText,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -768,7 +783,7 @@ internal fun WorkshopPanel(
                     color = when {
                         it.startsWith("导出失败") -> WsDanger
                         it.startsWith("导出已取消") -> WsDim
-                        else -> WsGreen
+                        else -> WsText
                     },
                     fontSize = 12.sp,
                 )
@@ -796,6 +811,7 @@ internal fun WorkshopPanel(
                 ) {
                     section04()
                     section05()
+                    sectionPreview()
                     section06()
                 }
             }
@@ -806,6 +822,7 @@ internal fun WorkshopPanel(
                 section03()
                 section04()
                 section05()
+                sectionPreview()
                 section06()
             }
         }
@@ -847,7 +864,7 @@ private fun WsChip(
             .background(if (selected) WsGreenSoft else WsPanelHigh)
             .border(
                 1.dp,
-                if (selected) WsGreen.copy(alpha = 0.55f) else WsBorder,
+                WsBorder,
                 RoundedCornerShape(50),
             )
             .clickable(
@@ -859,7 +876,7 @@ private fun WsChip(
     ) {
         Text(
             label,
-            color = if (!enabled) WsDim else if (selected) WsGreen else WsText,
+            color = if (!enabled) WsDim else WsText,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             fontSize = 13.sp,
         )
@@ -902,7 +919,7 @@ private fun WsExportButton(
         ) {
             Box(
                 Modifier.size(6.dp).background(
-                    if (enabled) WsGreen else WsDim.copy(alpha = 0.4f),
+                    if (enabled) WsText else WsDim.copy(alpha = 0.4f),
                     CircleShape,
                 ),
             )
@@ -914,5 +931,154 @@ private fun WsExportButton(
                 maxLines = 1,
             )
         }
+    }
+}
+
+/**
+ * 结构实时预览（26.3.8）：等距命令方块塔，随估算参数
+ * （塔高/占地/命令数/叠加/布局）实时刷新，数值变化平滑过渡。
+ * 量身尺寸：画布固定 168dp 高，统计行一排四格。
+ */
+@Composable
+private fun WsTowerPreview(
+    estimate: Estimate?,
+    side: Int,
+    layout: LayoutKind,
+    layerEnabled: Boolean,
+) {
+    val layers = estimate?.sizeY ?: 0
+    val fill = if (estimate == null || estimate.sizeY <= 0) {
+        0f
+    } else {
+        (estimate.blocks.toFloat() /
+            (estimate.sizeX * estimate.sizeY * estimate.sizeZ)
+                .coerceAtLeast(1))
+            .coerceIn(0f, 1f)
+    }
+    val animLayers by animateFloatAsState(
+        layers.toFloat(), spring(stiffness = 220f), label = "towerH",
+    )
+    val animFill by animateFloatAsState(
+        fill, spring(stiffness = 220f), label = "towerFill",
+    )
+    val accent = Win.Accent
+    val dim = Win.TextDim
+    val grid = Win.Border
+    Box(
+        Modifier.fillMaxWidth().height(168.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Win.GlassFill)
+            .border(1.dp, Win.Border, RoundedCornerShape(18.dp)),
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val baseY = size.height - 26f
+            val foot = minOf(size.width * 0.62f, 300f)
+            val tileW = foot / maxOf(4, side)
+            val tileH = tileW / 2f
+            val layerH = if (animLayers > 0f) {
+                minOf(14f, (size.height - 64f) / animLayers)
+            } else {
+                0f
+            }
+            // 地面菱形网格（占地 side×side，抽稀绘制防糊）
+            val step = maxOf(1, side / 8)
+            for (i in 0..side step step) {
+                val t = i.toFloat() / side
+                drawLine(
+                    grid,
+                    Offset(cx - foot / 2 + foot * t / 2, baseY - foot / 4 * t),
+                    Offset(cx + foot * t / 2, baseY - foot / 4 - foot / 4 * t + foot / 4),
+                    strokeWidth = 1f,
+                )
+                drawLine(
+                    grid,
+                    Offset(cx + foot / 2 - foot * t / 2, baseY - foot / 4 * t),
+                    Offset(cx - foot * t / 2, baseY - foot / 4 + foot / 4 * t),
+                    strokeWidth = 1f,
+                )
+            }
+            if (animLayers > 0.05f) {
+                // 塔身：逐层菱形板，填充率决定不透明度，
+                // 叠加开启时顶层染绿点缀
+                val whole = animLayers.toInt()
+                for (layer in 0..whole) {
+                    val frac = if (layer == whole) {
+                        animLayers - whole
+                    } else {
+                        1f
+                    }
+                    if (frac <= 0.01f) continue
+                    val y = baseY - layerH * (layer + frac)
+                    val shrink = 1f - 0.16f * (layer / maxOf(1f, animLayers))
+                    val w = foot * shrink
+                    val top = layer == whole
+                    val path = Path().apply {
+                        moveTo(cx, y - w / 4)
+                        lineTo(cx + w / 2, y)
+                        lineTo(cx, y + w / 4)
+                        lineTo(cx - w / 2, y)
+                        close()
+                    }
+                    drawPath(
+                        path,
+                        color = if (top && layerEnabled) {
+                            Win.Accent.copy(alpha = 0.55f)
+                        } else {
+                            accent.copy(
+                                alpha = 0.10f + 0.30f * animFill,
+                            )
+                        },
+                    )
+                    drawPath(
+                        path,
+                        color = dim.copy(alpha = 0.55f),
+                        style = Stroke(width = 1f),
+                    )
+                }
+                // 四角竖边
+                val topY = baseY - layerH * animLayers
+                for (dx in listOf(-foot / 2, foot / 2)) {
+                    drawLine(
+                        dim.copy(alpha = 0.7f),
+                        Offset(cx + dx * 0.84f, topY),
+                        Offset(cx + dx, baseY),
+                        strokeWidth = 1.2f,
+                    )
+                }
+            }
+        }
+        if (estimate == null) {
+            Text(
+                "选曲解析后显示塔形预览",
+                color = WsDim, fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            "塔高 ${estimate?.sizeY ?: 0} 层",
+            color = WsText, fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "占地 ${estimate?.sizeX ?: side}×${estimate?.sizeZ ?: side}",
+            color = WsDim, fontSize = 12.sp,
+        )
+        Text(
+            "命令 ${estimate?.events ?: 0}",
+            color = WsDim, fontSize = 12.sp,
+        )
+        Text(
+            (if (layout == LayoutKind.SPIRAL) "螺旋" else "紧凑") +
+                if (layerEnabled) " · 叠加开" else " · 叠加关",
+            color = if (layerEnabled) WsText else WsDim,
+            fontSize = 12.sp,
+        )
     }
 }

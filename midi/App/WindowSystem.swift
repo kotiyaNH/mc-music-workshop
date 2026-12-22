@@ -565,9 +565,16 @@ struct WindowChrome: View {
             WindowContentView(kind: kind, isDark: scheme == .dark)
                 .frame(width: max(0, contentSize.width),
                        height: max(0, contentSize.height - titleHeight))
-                .background(pal.windowBG)
         }
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+        .background {
+            // 40% 不透明 + 模糊（26.3.8）：material 先模糊下层，
+            // 再叠 40% 深/浅底，叠窗不糊字
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                pal.windowGlass
+            }
+        }
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: corner))
         .overlay {
@@ -766,7 +773,7 @@ struct WindowChrome: View {
         // （双击无位移，拖动提交同框 + moved<4 不吸附）。
         .background {
             ZStack {
-                focused ? pal.titleFocused : pal.titleUnfocused
+                focused ? pal.cardFill : pal.windowGlass
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {

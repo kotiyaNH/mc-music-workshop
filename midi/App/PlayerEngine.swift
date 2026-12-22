@@ -176,8 +176,15 @@ final class PlayerEngine: ObservableObject {
         // 练习提速会产生 0.55 这类非档位倍速，恢复时按区间接受
         if savedRate >= 0.5, savedRate <= 1.5 { rate = savedRate }
         practiceSpeedUp = defaults.bool(forKey: "practiceSpeedUp")
-        masterVolume = min(1, max(0,
-            (defaults.object(forKey: "masterVolume") as? Float) ?? 1))
+        // 主音量自愈（26.3.8 同步安卓）：持久化为 0/非有限时
+        // 双模式全静音，启动恢复 80%；会话内静音不跨重启保留
+        let savedVolume = (defaults.object(forKey: "masterVolume")
+            as? Float) ?? 1
+        masterVolume = (!savedVolume.isFinite || savedVolume <= 0.001)
+            ? 0.8 : min(1, max(0, savedVolume))
+        if masterVolume != savedVolume {
+            defaults.set(masterVolume, forKey: "masterVolume")
+        }
         showLyrics = defaults.object(forKey: "showLyrics") as? Bool ?? true
         configureAudioSession()
         configureRemoteCommands()

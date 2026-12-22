@@ -1,6 +1,6 @@
 # MC音乐工坊
 
-把 MIDI 歌曲变成《我的世界》基岩版命令方块音乐的双端 App，自带专业级 MIDI 播放器。安卓（Kotlin + Compose）与 iOS（SwiftUI，最低 iOS 26）双端同步发版，当前正式版 **v26.3.7**。
+把 MIDI 歌曲变成《我的世界》基岩版命令方块音乐的双端 App，自带专业级 MIDI 播放器。安卓（Kotlin + Compose）与 iOS（SwiftUI，最低 iOS 26）双端同步发版，当前正式版 **v26.3.8**（安卓先行，iOS 同步攒版）。
 
 ## 功能
 

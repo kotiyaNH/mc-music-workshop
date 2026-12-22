@@ -83,7 +83,7 @@ internal fun Win11SettingsPanel(
     var selected by remember {
         mutableStateOf<SettingsCategory?>(SettingsCategory.APPEARANCE)
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Win.Panel)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 560.dp
         if (wide) {
             Row(Modifier.fillMaxSize()) {
@@ -251,7 +251,7 @@ private fun SettingsCard(
         Column(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
-                .background(Win.GlassFill)
+                .background(Win.CardFill)
                 .border(
                     1.dp,
                     Brush.verticalGradient(
@@ -725,7 +725,7 @@ private fun FileSettings(
             fontSize = 11.sp, color = Win.TextDisabled)
         status?.let {
             Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                color = Win.Green)
+                color = Win.TextMain)
         }
     }
 

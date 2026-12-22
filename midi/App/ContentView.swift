@@ -113,7 +113,12 @@ struct ContentView: View {
             WindowContentView(kind: ui.phoneTab, isDark: scheme == .dark)
                 .id(ui.phoneTab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(pal.windowBG)
+                .background {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        pal.windowGlass
+                    }
+                }
                 .transition(.opacity.combined(
                     with: .scale(scale: 0.985)))
                 .animation(reduceMotion ? nil : .snappy(duration: 0.22),
@@ -194,7 +199,7 @@ struct ContentView: View {
             }
             .padding(.vertical, 10)
             .frame(width: 46)
-            .background(pal.chrome)
+            .background(pal.cardFill)
             Divider()
             // 中间窗口列表
             VStack(alignment: .leading, spacing: 4) {
@@ -279,9 +284,8 @@ struct ContentView: View {
             // 开始菜单玻璃背景（26.3.7）：12% 模糊默认，
             // 强度跟随设置-外观-背景模糊
             ZStack {
-                pal.windowBG.opacity(0.88)
                 Rectangle().fill(.ultraThinMaterial)
-                    .opacity(desktop.config.blurPercent / 100.0 * 2.2)
+                pal.windowGlass
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))

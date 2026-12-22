@@ -692,7 +692,6 @@ struct MixerView: View {
                     .padding(6)
                 }
                 }
-                .background(pal.windowBG)
             }
         } else {
             EmptySongView()

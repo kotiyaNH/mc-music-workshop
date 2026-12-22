@@ -212,7 +212,7 @@ private struct DesktopIconView: View {
                 .font(.system(size: 21, weight: .medium))
                 .foregroundStyle(pal.text)
                 .frame(width: 52, height: 52)
-                .background(pal.glassFill,
+                .background(pal.cardFill,
                             in: RoundedRectangle(cornerRadius: 15))
                 .overlay(RoundedRectangle(cornerRadius: 15).stroke(
                     selected ? pal.borderStrong : pal.glassHighlight,
@@ -316,8 +316,16 @@ struct NowPlayingWidgetView: View {
             }
         }
         .padding(13)
-        .background(pal.glassFill,
-                    in: RoundedRectangle(cornerRadius: 20))
+        .background {
+            // 小部件同窗口毛玻璃（26.3.8）：40% 不透明 + 模糊，
+            // 空状态也不发白
+            ZStack {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(pal.windowGlass)
+            }
+        }
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(
             LinearGradient(colors: [pal.glassHighlight, .clear],
                            startPoint: .top, endPoint: .bottom),

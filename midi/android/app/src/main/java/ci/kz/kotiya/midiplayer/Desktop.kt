@@ -1,7 +1,13 @@
 package ci.kz.kotiya.midiplayer
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -47,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -326,6 +333,21 @@ private fun DesktopIcon(
     var dragX by remember(shortcut.id) { mutableStateOf(0f) }
     var dragY by remember(shortcut.id) { mutableStateOf(0f) }
     val density = LocalDensity.current
+    // 图标悬停/按压动画（26.3.8）：hover 微放大、按压缩小回弹
+    val iconInteraction = remember(shortcut.id) {
+        MutableInteractionSource()
+    }
+    val iconHovered by iconInteraction.collectIsHoveredAsState()
+    val iconPressed by iconInteraction.collectIsPressedAsState()
+    val iconScale by animateFloatAsState(
+        when {
+            iconPressed -> 0.92f
+            iconHovered -> 1.07f
+            else -> 1f
+        },
+        spring(dampingRatio = 0.6f, stiffness = 500f),
+        label = "desktopIconScale",
+    )
     Box(modifier) {
         Column(
             Modifier.width(76.dp)
@@ -363,8 +385,13 @@ private fun DesktopIcon(
         ) {
             Box(
                 Modifier.size(52.dp)
+                    .hoverable(iconInteraction)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
                     .clip(RoundedCornerShape(15.dp))
-                    .background(Win.GlassFill)
+                    .background(Win.CardFill)
                     .border(
                         1.dp,
                         if (selected) Win.ButtonBorder else Win.GlassHighlight,
@@ -418,7 +445,7 @@ private fun NowPlayingWidget(
         modifier
             .shadow(12.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
-            .background(Win.Panel.copy(alpha = 0.82f))
+            .background(Win.WindowGlass)
             .border(1.dp, Win.GlassHighlight, RoundedCornerShape(20.dp))
             .padding(13.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

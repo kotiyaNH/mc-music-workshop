@@ -588,7 +588,6 @@ struct WorkshopView: View {
         }
         }
         }
-        .background(pal.windowBG)
         .keyboardDoneBar()
         .onAppear { store.load(song: effectiveSong) }
         .onChange(of: effectiveSong?.id) { _, _ in

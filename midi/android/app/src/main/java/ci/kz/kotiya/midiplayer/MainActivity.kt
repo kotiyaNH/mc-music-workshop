@@ -257,7 +257,7 @@ private val WinDarkPalette = WinPalette(
     playhead = Color(0xFFE8A09A),
     // 绿色点缀（v2.0.12 模块化）：只给状态点/选中/已覆盖，无绿框无光晕
     green = Color(0xFF3DDC84),
-    greenSoft = Color(0xFF3DDC84).copy(alpha = 0.14f),
+    greenSoft = Color.White.copy(alpha = 0.16f), // 选中浅灰（26.3.8 黑白灰，绿只作状态点）
 )
 
 private val WinLightPalette = WinPalette(
@@ -293,7 +293,7 @@ private val WinLightPalette = WinPalette(
     keyLabel = Color(0xFF777777),
     playhead = Color(0xFFC65B5B),
     green = Color(0xFF1E9E57),
-    greenSoft = Color(0xFF1E9E57).copy(alpha = 0.12f),
+    greenSoft = Color.Black.copy(alpha = 0.10f),
 )
 
 internal object Win {
@@ -337,6 +337,17 @@ internal object Win {
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
                 else Color.Black.copy(alpha = 0.10f)
+    /** 窗口毛玻璃（26.3.8，用户定）：40% 不透明深/浅底。
+     *  安卓 Compose 无 backdrop blur，靠 40% 底 + 模块卡 60%
+     *  填充近似模糊可读性，叠窗下层被压暗不糊字。 */
+    val WindowGlass: Color
+        get() = if (isDark) Color(0xFF0B0B0D).copy(alpha = 0.40f)
+                else Color.White.copy(alpha = 0.40f)
+    /** 模块卡填充（26.3.8）：60% 不透明，与窗口底叠加约 76%
+     *  覆盖，卡内文字对比保持可读。 */
+    val CardFill: Color
+        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.60f)
+                else Color.White.copy(alpha = 0.60f)
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
     val OnAccent: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
@@ -437,7 +448,7 @@ internal fun ModuleCard(
                 if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             )
                 .clip(RoundedCornerShape(26.dp))
-                .background(Win.GlassFill)
+                .background(Win.CardFill)
                 .border(
                     1.dp,
                     Brush.verticalGradient(
@@ -445,10 +456,10 @@ internal fun ModuleCard(
                     ),
                     RoundedCornerShape(26.dp),
                 )
-                .padding(14.dp),
+                .padding(12.dp),
         ) {
             ModuleHeader(number, title)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             content()
         }
     }
@@ -462,14 +473,14 @@ internal fun StatTiles(tiles: List<Pair<String, String>>, enterIndex: Int = 0) {
             tiles.forEach { (value, label) ->
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                        .background(Win.GlassFill)
+                        .background(Win.CardFill)
                         .border(1.dp, Brush.verticalGradient(
                             listOf(Win.GlassHighlight, Color.Transparent)),
                             RoundedCornerShape(18.dp))
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(value, color = Win.TextMain, fontSize = 20.sp,
+                    Text(value, color = Win.TextMain, fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold, maxLines = 1)
                     Text(label, color = Win.TextDim, fontSize = 11.sp,
                         letterSpacing = 1.5.sp, maxLines = 1)
@@ -483,7 +494,7 @@ internal fun StatTiles(tiles: List<Pair<String, String>>, enterIndex: Int = 0) {
 @Composable
 internal fun WindowBigTitle(title: String, subtitle: String) {
     Column {
-        Text(title, color = Win.TextMain, fontSize = 28.sp,
+        Text(title, color = Win.TextMain, fontSize = 21.sp,
             fontWeight = FontWeight.ExtraBold, maxLines = 1)
         Text(subtitle, color = Win.TextDim, fontSize = 11.sp,
             letterSpacing = 3.sp, maxLines = 1)
@@ -767,10 +778,10 @@ private fun defaultLayout(wide: Boolean): Map<WinId, WinState> =
             WinId.ROLL to WinState(0f, 0.385f, 1f, 0.295f, z = 3),
             WinId.MIXER to WinState(0f, 0.685f, 1f, 0.315f, z = 4),
             WinId.SCORE to WinState(0.08f, 0.10f, 0.84f, 0.78f, open = false, z = 5),
-            WinId.LIBRARY to WinState(0.30f, 0.16f, 0.40f, 0.62f, open = false, z = 6),
-            WinId.SOUND to WinState(0.30f, 0.16f, 0.40f, 0.62f, open = false, z = 7),
+            WinId.LIBRARY to WinState(0.31f, 0.14f, 0.38f, 0.58f, open = false, z = 6),
+            WinId.SOUND to WinState(0.30f, 0.13f, 0.40f, 0.60f, open = false, z = 7),
             WinId.SETTINGS to WinState(0.24f, 0.12f, 0.52f, 0.70f, open = false, z = 8),
-            WinId.ABOUT to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 9),
+            WinId.ABOUT to WinState(0.32f, 0.18f, 0.36f, 0.50f, open = false, z = 9),
             WinId.LICENSE to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 10),
             WinId.WORKSHOP to WinState(0.14f, 0.08f, 0.72f, 0.84f, open = false, z = 11),
         )
@@ -2622,9 +2633,9 @@ internal fun TitleBarButton(
 internal fun winTitleBarBrush(focused: Boolean): Brush =
     Brush.horizontalGradient(
         if (focused) {
-            listOf(Win.PanelHigh, Win.MenuBar)
+            listOf(Win.CardFill, Win.WindowGlass)
         } else {
-            listOf(Win.PanelHigh.copy(alpha = 0.55f), Win.MenuBar)
+            listOf(Win.WindowGlass, Win.WindowGlass)
         },
     )
 
@@ -2709,7 +2720,7 @@ internal fun WinGradientProgress(
             Modifier.fillMaxWidth(animated)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(50))
-                .background(Win.Green),
+                .background(Win.Accent),
         )
     }
 }
@@ -3180,7 +3191,7 @@ private fun TransportGroup(
                 )
                 Text(
                     number,
-                    color = Win.Green,
+                    color = Win.TextMain,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -3307,7 +3318,7 @@ private fun TransportPanel(
         )
         Text(
             if (state.transpose > 0) "+${state.transpose}" else "${state.transpose}",
-            color = if (state.transpose != 0) Win.Green else Win.TextDim,
+            color = if (state.transpose != 0) Win.TextMain else Win.TextDim,
             fontFamily = FontFamily.Monospace,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
@@ -3505,7 +3516,7 @@ private fun WinToolButton(
         !enabled -> Win.TextDisabled
         // 主操作：深色近白底配近黑字、浅色近黑底配白字
         primary -> Win.OnAccent
-        selected -> Win.Green
+        selected -> Win.TextMain
         else -> Win.TextMain
     }
     // 播放键呼吸（26.3.1）：圆形主按钮缓慢缩放，减弱动态时停
@@ -3539,7 +3550,8 @@ private fun WinToolButton(
                 1.dp,
                 when {
                     circular && enabled -> Color.Transparent
-                    selected -> Win.Green.copy(alpha = 0.55f)
+                    transparentBg -> Color.Transparent
+                    selected -> Win.ButtonBorder
                     else -> Win.ButtonBorder
                 },
                 shape,
@@ -3643,10 +3655,9 @@ private fun LibraryPanel(
             .forEach { add("all" to it) }
     }
     Column(
-        Modifier.fillMaxSize().padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        WindowBigTitle("曲库", "LIBRARY")
         StatTiles(
             listOf(
                 "${songs.size}" to "曲目",
@@ -3672,7 +3683,7 @@ private fun LibraryPanel(
                     focusedTextColor = Win.TextMain,
                     unfocusedTextColor = Win.TextMain,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).height(46.dp),
             )
             Spacer(Modifier.width(10.dp))
             WinToolButton(
@@ -3744,7 +3755,7 @@ private fun LibraryPanel(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
-                            color = Win.Green,
+                            color = Win.TextMain,
                             modifier = Modifier.padding(
                                 horizontal = 14.dp, vertical = 8.dp,
                             ),
@@ -3803,7 +3814,7 @@ private fun LibraryPanel(
                                     },
                                     null,
                                     tint = if (selected) {
-                                        Win.Green
+                                        Win.TextMain
                                     } else {
                                         Win.TextMain
                                     },
@@ -3827,7 +3838,7 @@ private fun LibraryPanel(
                                             "收藏"
                                         },
                                         tint = if (song.id in favorites) {
-                                            Win.Green
+                                            Win.TextMain
                                         } else {
                                             Win.TextDim
                                         },
@@ -3891,7 +3902,7 @@ private fun TimbreTag(text: String, highlighted: Boolean) {
             .background(if (highlighted) Win.GreenSoft else Win.ButtonBg)
             .border(
                 1.dp,
-                if (highlighted) Win.Green.copy(alpha = 0.55f)
+                if (highlighted) Win.ButtonBorder
                 else Win.ButtonBorder,
                 RoundedCornerShape(50),
             )
@@ -3899,7 +3910,7 @@ private fun TimbreTag(text: String, highlighted: Boolean) {
     ) {
         Text(
             text,
-            color = if (highlighted) Win.Green else Win.TextDim,
+            color = if (highlighted) Win.TextMain else Win.TextDim,
             fontSize = 10.sp,
             fontWeight = if (highlighted) {
                 FontWeight.Bold
@@ -4136,7 +4147,7 @@ private fun SoundPanel(
         }
         if (state.transpose != 0) {
             TextButton(onClick = { PlayerEngine.setTranspose(0) }) {
-                Text("恢复原调", color = Win.Green)
+                Text("恢复原调", color = Win.TextMain)
             }
         }
         }
@@ -4174,7 +4185,7 @@ private fun SoundPanel(
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().height(8.dp)
                         .clip(RoundedCornerShape(50)),
-                    color = Win.Green,
+                    color = Win.TextMain,
                     trackColor = Win.ButtonBg,
                 )
             }
@@ -4218,7 +4229,7 @@ private fun SoundPanel(
                                 FontWeight.Normal
                             },
                             color = if (state.soundFontId == entry.id) {
-                                Win.Green
+                                Win.TextMain
                             } else {
                                 Win.TextMain
                             },
@@ -4276,7 +4287,7 @@ private fun SoundPanel(
                                     LinearProgressIndicator(
                                         Modifier.fillMaxWidth().height(8.dp)
                                             .clip(RoundedCornerShape(50)),
-                                        color = Win.Green,
+                                        color = Win.TextMain,
                                         trackColor = Win.ButtonBg,
                                     )
                                 }
@@ -4633,8 +4644,8 @@ private fun ProgressSlider(
         valueRange = 0f..duration.toFloat(),
         enabled = enabled,
         colors = SliderDefaults.colors(
-            thumbColor = Win.Green,
-            activeTrackColor = Win.Green,
+            thumbColor = Win.Accent,
+            activeTrackColor = Win.Accent,
             inactiveTrackColor = Win.ButtonBorder,
             disabledThumbColor = Win.TextDisabled,
             disabledActiveTrackColor = Win.ButtonBorder,
@@ -4643,7 +4654,7 @@ private fun ProgressSlider(
         thumb = {
             Box(
                 Modifier.size(12.dp).background(
-                    if (enabled) Win.Green else Win.TextDisabled,
+                    if (enabled) Win.Accent else Win.TextDisabled,
                     CircleShape,
                 ),
             )
@@ -4665,7 +4676,7 @@ private fun ProgressSlider(
                 Box(
                     Modifier.fillMaxWidth(fraction).fillMaxHeight()
                         .background(
-                            if (enabled) Win.Green else Win.ButtonBorder,
+                            if (enabled) Win.Accent else Win.ButtonBorder,
                         ),
                 )
             }
@@ -4845,7 +4856,7 @@ private fun TracksArea(
                     )
                     Text(
                         "01",
-                        color = Win.Green,
+                        color = Win.TextMain,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -5209,7 +5220,7 @@ private fun TrackRow(
                                 fontFamily = FontFamily.Monospace,
                                 letterSpacing = 1.sp,
                                 color = if (selected) {
-                                    Win.Green
+                                    Win.TextMain
                                 } else {
                                     Win.TextDisabled
                                 },
@@ -5271,7 +5282,7 @@ private fun TrackRow(
                         label = "S",
                         selected = solo,
                         selectedBg = Win.GreenSoft,
-                        selectedFg = Win.Green,
+                        selectedFg = Win.TextMain,
                         onClick = { PlayerEngine.setSolo(channel, !solo) },
                     )
                 }
@@ -5402,7 +5413,7 @@ private fun PianoRollEditor(
             )
             Text(
                 "01",
-                color = Win.Green,
+                color = Win.TextMain,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
@@ -6282,8 +6293,8 @@ private fun MeterCanvas(
                 seg >= lit -> Win.GridLine.copy(alpha = 0.35f)
                 !audible -> Win.TextDim
                 fraction > 0.85f -> Color(0xFFE08A8A)
-                fraction > 0.65f -> Win.Green
-                else -> Win.Green.copy(alpha = 0.55f)
+                fraction > 0.65f -> Win.Accent
+                else -> Win.Accent.copy(alpha = 0.55f)
             }
             if (vertical) {
                 val segH = size.height / segments
@@ -6400,7 +6411,7 @@ private fun MixerPanel(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = when {
-                                channel == selectedChannel -> Win.Green
+                                channel == selectedChannel -> Win.TextMain
                                 audible -> Win.TextMain
                                 else -> Win.TextDim
                             },
@@ -6457,7 +6468,7 @@ private fun MixerPanel(
                             label = "S",
                             selected = solo,
                             selectedBg = Win.GreenSoft,
-                            selectedFg = Win.Green,
+                            selectedFg = Win.TextMain,
                             onClick = {
                                 PlayerEngine.setSolo(channel, !solo)
                             },
@@ -7146,7 +7157,7 @@ private fun FloatingWindow(
                 ambientColor = Color.Black.copy(alpha = 0.35f),
                 spotColor = Color.Black.copy(alpha = 0.35f),
             )
-            .background(Win.Panel, shape)
+            .background(Win.WindowGlass, shape)
             .border(
                 width = when {
                     dragActive -> 2.dp
@@ -7566,7 +7577,7 @@ private fun WinStartMenu(
         properties = PopupProperties(focusable = true),
     ) {
         Surface(
-            color = Win.Panel,
+            color = Win.WindowGlass,
             contentColor = Win.TextMain,
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             shadowElevation = 12.dp,
@@ -7587,7 +7598,7 @@ private fun WinStartMenu(
                 // 左侧窄图标栏
                 Column(
                     Modifier.width(52.dp).fillMaxHeight()
-                        .background(Win.MenuBar)
+                        .background(Win.CardFill)
                         .padding(vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -7638,7 +7649,7 @@ private fun WinStartMenu(
                                         if (focusedWin == id && isOpen) {
                                             Win.GreenSoft
                                         } else {
-                                            Win.PanelHigh
+                                            Win.CardFill
                                         },
                                     )
                                     .clickable { act { onOpenWindow(id) } }
@@ -7648,7 +7659,7 @@ private fun WinStartMenu(
                             ) {
                                 WinVectorIcon(
                                     winIcon(id),
-                                    tint = if (isOpen) Win.Green else Win.TextDim,
+                                    tint = if (isOpen) Win.TextMain else Win.TextDim,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Text(
@@ -7738,7 +7749,7 @@ private fun WinStartMenu(
                                     Box(
                                         Modifier.fillMaxSize()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Win.PanelHigh)
+                                            .background(Win.CardFill)
                                             .clickable { act(action) },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -7801,7 +7812,7 @@ private fun StartRailButton(
     ) {
         WinVectorIcon(
             icon,
-            tint = if (selected) Win.Green else Win.TextDim,
+            tint = if (selected) Win.TextMain else Win.TextDim,
             modifier = Modifier.size(22.dp),
         )
     }
@@ -7932,6 +7943,8 @@ private fun WinTaskBar(
             fontSize = 11.sp,
             color = Win.TextDim,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 280.dp),
         )
     }
 }
@@ -7971,7 +7984,7 @@ private fun ScoreWindowContent(
             )
             Text(
                 "01",
-                color = Win.Green,
+                color = Win.TextMain,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,

@@ -159,6 +159,14 @@ struct Palette {
                                   : Color.black.opacity(0.045) }
     var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
                                        : Color.black.opacity(0.10) }
+    /// 窗口毛玻璃（26.3.8，用户定）：40% 不透明底 + material 模糊，
+    /// 叠窗下层被模糊压暗，内容可读。浅色为白玻璃。
+    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.40)
+                                    : Color.white.opacity(0.40) }
+    /// 模块卡填充（26.3.8）：60% 不透明，与窗口底叠加约 76%
+    /// 覆盖，卡内文字对比保持可读。
+    var cardFill: Color { isDark ? hex(0x17171B).opacity(0.60)
+                                 : Color.white.opacity(0.60) }
     var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
     var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
     var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
@@ -471,7 +479,7 @@ struct ModuleCard<Content: View, Trailing: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(pal.glassFill,
+        .background(pal.cardFill,
                     in: RoundedRectangle(cornerRadius: 26,
                                          style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -533,7 +541,7 @@ struct StatTiles: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
-                .background(pal.glassFill,
+                .background(pal.cardFill,
                             in: RoundedRectangle(cornerRadius: 18,
                                                  style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 18,

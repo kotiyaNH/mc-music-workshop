@@ -505,7 +505,21 @@ object PlayerEngine {
                 SoundMode.NOTEBLOCK
             }
             transpose = prefs.getInt(PREF_TRANSPOSE, 0).coerceIn(-12, 12)
-            masterVolume = prefs.getFloat(PREF_MASTER_VOLUME, 1f).coerceIn(0f, 1f)
+            // 主音量自愈（26.3.8 真机无声）：持久化被写成 0/NaN 时
+            // 双模式全静音且重启不恢复，启动时恢复 80% 并落盘；
+            // 本次会话内拖到 0 静音不受影响，只是不跨重启保留
+            val savedVolume = prefs.getFloat(PREF_MASTER_VOLUME, 1f)
+            masterVolume = if (!savedVolume.isFinite() ||
+                savedVolume <= 0.001f
+            ) {
+                0.8f
+            } else {
+                savedVolume.coerceIn(0f, 1f)
+            }
+            if (masterVolume != savedVolume) {
+                prefs.edit().putFloat(PREF_MASTER_VOLUME, masterVolume)
+                    .apply()
+            }
             repeatMode = try {
                 RepeatMode.valueOf(
                     prefs.getString(PREF_REPEAT_MODE, RepeatMode.LIST.name)
@@ -1166,6 +1180,7 @@ object PlayerEngine {
 
     /** 主音量 0..1：真实乐器缩放 CC7 立即生效，音符盒作用于新触发的音。 */
     fun setMasterVolume(volume: Float) {
+        if (!volume.isFinite()) return
         val clamped = volume.coerceIn(0f, 1f)
         masterVolume = clamped
         _state.update { it.copy(masterVolume = clamped) }

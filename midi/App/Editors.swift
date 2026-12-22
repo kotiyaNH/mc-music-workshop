@@ -77,7 +77,6 @@ struct EmptySongView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 28)
         .padding(.horizontal, 16)
-        .background(pal.windowBG)
     }
 }
 
@@ -279,8 +278,7 @@ struct ProjectView: View {
                     .moduleEntrance(1)
                 }
             }
-            .background(pal.windowBG)
-            .sheet(isPresented: Binding(
+                .sheet(isPresented: Binding(
                 get: { contextChannel != nil },
                 set: { if !$0 { contextChannel = nil } })) {
                 if let channel = contextChannel,
@@ -520,7 +518,7 @@ struct ProjectView: View {
         .padding(.horizontal, Layout.page + 4)
         .padding(.top, 14)
         .padding(.bottom, 10)
-        .background(pal.windowBG)
+        .background(pal.cardFill)
     }
 
     private func toolbar(pal: Palette, parsed: ParsedMIDI) -> some View {
@@ -850,7 +848,6 @@ struct TrackContextSheet: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(pal.windowBG)
         .presentationDetents([.fraction(0.68), .large])
         .presentationDragIndicator(.visible)
     }
@@ -1245,8 +1242,7 @@ struct PianoRollView: View {
                 }
                 .moduleEntrance(1)
             }
-            .background(pal.windowBG)
-        } else {
+            } else {
             EmptySongView()
         }
     }

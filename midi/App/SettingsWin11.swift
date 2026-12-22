@@ -77,7 +77,6 @@ struct Win11SettingsView: View {
                 categoryList(pal: pal)
             }
         }
-        .background(pal.windowBG)
     }
 
     private func categoryList(pal: Palette) -> some View {
@@ -154,7 +153,7 @@ struct SettingsCard<Content: View>: View {
             VStack(alignment: .leading, spacing: 12) { content() }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(pal.glassFill,
+                .background(pal.cardFill,
                             in: RoundedRectangle(cornerRadius: 18))
                 .overlay(RoundedRectangle(cornerRadius: 18).stroke(
                     LinearGradient(
