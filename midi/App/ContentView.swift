@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
+    @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var desktopSize: CGSize = .zero
@@ -201,7 +202,9 @@ struct ContentView: View {
                     .padding(.horizontal, 8).padding(.top, 10)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 2) {
-                        ForEach(Array(WindowKind.allCases.enumerated()),
+                        ForEach(Array(WindowKind.allCases.filter {
+                            !desktop.isHidden($0)
+                        }.enumerated()),
                                 id: \.element.id) { index, kind in
                             startWindowRow(kind)
                                 .moduleEntrance(index)
@@ -272,7 +275,15 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
         }
         .frame(width: width, height: height)
-        .background(pal.windowBG)
+        .background {
+            // 开始菜单玻璃背景（26.3.7）：12% 模糊默认，
+            // 强度跟随设置-外观-背景模糊
+            ZStack {
+                pal.windowBG.opacity(0.88)
+                Rectangle().fill(.ultraThinMaterial)
+                    .opacity(desktop.config.blurPercent / 100.0 * 2.2)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16)
             .stroke(pal.borderStrong, lineWidth: 1))
@@ -535,6 +546,7 @@ struct MenuBarView: View {
     @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
+    @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
 
@@ -802,7 +814,9 @@ struct MenuBarView: View {
 
     private var viewMenu: some View {
         Menu {
-            ForEach(WindowKind.allCases) { kind in
+            ForEach(WindowKind.allCases.filter {
+                !desktop.isHidden($0)
+            }) { kind in
                 Button {
                     windows.openWindow(kind)
                 } label: {
@@ -1103,13 +1117,15 @@ struct PhoneTopBarView: View {
 /// 手机底部导航：纯文字（选中近白/近黑、未选灰），单窗口切换。
 struct PhoneBottomNavView: View {
     @EnvironmentObject private var ui: UIState
+    @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
-    private let tabs: [WindowKind] = [
-        .project, .roll, .mixer, .library, .workshop, .settings,
-    ]
+    private var tabs: [WindowKind] {
+        [.project, .roll, .mixer, .library, .workshop, .settings]
+            .filter { !desktop.isHidden($0) }
+    }
     @Namespace private var navNS
 
     var body: some View {
@@ -1151,6 +1167,10 @@ struct PhoneBottomNavView: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
         .background(pal.chrome)
+        .onChange(of: desktop.config.hiddenKinds) { _, _ in
+            // 当前页模块被删除时回退音轨，不留空白页
+            if desktop.isHidden(ui.phoneTab) { ui.phoneTab = .project }
+        }
         .overlay(alignment: .top) {
             Rectangle().fill(pal.border).frame(height: 1)
         }
@@ -1172,6 +1192,8 @@ struct DesktopView: View {
             ZStack {
                 LinearGradient(colors: [pal.desktopTop, pal.desktopBottom],
                                startPoint: .top, endPoint: .bottom)
+                // 桌面图标 + 小部件层（26.3.7，窗口之下）
+                DesktopLayerView(size: geo.size)
                 ForEach(WindowKind.allCases) { kind in
                     // 关闭/最小化动画播完前保持渲染（isRendered）
                     if windows.isRendered(kind) {

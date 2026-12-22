@@ -42,7 +42,7 @@ enum WindowKind: String, CaseIterable, Codable, Identifiable {
         case .mixer: return CGSize(width: 280, height: 190)
         case .library: return CGSize(width: 270, height: 220)
         case .soundFont: return CGSize(width: 270, height: 220)
-        case .settings: return CGSize(width: 270, height: 220)
+        case .settings: return CGSize(width: 340, height: 300)
         case .workshop: return CGSize(width: 300, height: 360)
         }
     }
@@ -446,9 +446,9 @@ final class WindowManager: ObservableObject {
                 .roll: make(0, 0.435, 1, 0.27, open: true, z: 3),
                 .mixer: make(0, 0.71, 1, 0.29, open: true, z: 2),
                 .score: make(0.34, 0.16, 0.64, 0.72, open: false, z: 1),
-                .library: make(0.30, 0.14, 0.40, 0.72, open: false, z: 0),
-                .soundFont: make(0.32, 0.16, 0.36, 0.68, open: false, z: 0),
-                .settings: make(0.34, 0.14, 0.34, 0.72, open: false, z: 0),
+                .library: make(0.32, 0.16, 0.36, 0.62, open: false, z: 0),
+                .soundFont: make(0.32, 0.16, 0.36, 0.62, open: false, z: 0),
+                .settings: make(0.26, 0.12, 0.48, 0.70, open: false, z: 0),
                 .workshop: make(0.28, 0.10, 0.40, 0.80, open: false, z: 0),
             ]
         } else if size.width >= 700 {
@@ -657,8 +657,8 @@ struct WindowChrome: View {
         let expected = newPhase
         DispatchQueue.main.async {
             guard windows.phase(kind) == expected else { return }
-            if reduceMotion {
-                // 减弱动态效果（v2.0.5）：不缩放/不位移，只短淡入淡出
+            if reduceMotion || !DesktopStore.shared.config.elegantMotion {
+                // 减弱动态效果（v2.0.5）/ 设置关优雅动画（26.3.7）：不缩放/不位移，只短淡入淡出
                 animScale = 1
                 animOffsetY = 0
                 withAnimation(.easeInOut(duration: 0.15)) {
@@ -781,7 +781,7 @@ struct WindowChrome: View {
                 .frame(height: 1)
         }
         .contentShape(Rectangle())
-        .gesture(
+        .highPriorityGesture(
             // 必须用全局坐标系：本地坐标系下窗口移动会反噬 translation 导致跳变/振荡
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
@@ -858,31 +858,38 @@ struct WindowChrome: View {
         .help(label)
     }
 
-    /// 缩放手柄（26.3.1）：四边 24pt、四角 36pt 好抓；
-    /// 左上角下移标题栏下方避开红黄绿圆点，上边左侧避开圆点区。
-    /// 上边手柄叠双击最大化，防双击被手柄吞掉。
+    /// 缩放手柄（26.3.1 四边 24pt/四角 36pt；26.3.7 修标题栏
+    /// 误触发 resize）：标题栏区域只拖动不 resize——上边只留
+    /// 顶部 8pt 窄条、左右上角都下移标题栏下方、左右边从标题栏
+    /// 下方起。标题栏拖动另挂 highPriorityGesture 双保险。
     private func resizeHandles(rect: CGRect) -> some View {
         let edge: CGFloat = 24
         let corner: CGFloat = 36
         let dotZone: CGFloat = 112
         let topWidth = max(1, rect.width - dotZone - corner)
         return ZStack {
-            handle(width: topWidth, height: edge,
-                   x: dotZone + topWidth / 2, y: edge / 2,
+            handle(width: topWidth, height: 8,
+                   x: dotZone + topWidth / 2, y: 4,
                    edges: [.top])
             handle(width: rect.width - corner * 2, height: edge,
                    x: rect.width / 2, y: rect.height - edge / 2,
                    edges: [.bottom])
-            handle(width: edge, height: rect.height - corner * 2,
-                   x: edge / 2, y: rect.height / 2, edges: [.leading])
-            handle(width: edge, height: rect.height - corner * 2,
-                   x: rect.width - edge / 2, y: rect.height / 2,
+            handle(width: edge,
+                   height: rect.height - titleHeight - corner,
+                   x: edge / 2,
+                   y: titleHeight + (rect.height - titleHeight) / 2,
+                   edges: [.leading])
+            handle(width: edge,
+                   height: rect.height - titleHeight - corner,
+                   x: rect.width - edge / 2,
+                   y: titleHeight + (rect.height - titleHeight) / 2,
                    edges: [.trailing])
             handle(width: corner, height: corner, x: corner / 2,
                    y: titleHeight + corner / 2,
                    edges: [.top, .leading])
             handle(width: corner, height: corner,
-                   x: rect.width - corner / 2, y: corner / 2,
+                   x: rect.width - corner / 2,
+                   y: titleHeight + corner / 2,
                    edges: [.top, .trailing])
             handle(width: corner, height: corner, x: corner / 2,
                    y: rect.height - corner / 2,

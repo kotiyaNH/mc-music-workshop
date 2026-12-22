@@ -242,6 +242,26 @@ class LibraryStore(private val appContext: Context) {
             reload()
         }
     }
+
+    /** 重命名曲目文件（26.3.7 文件管理）：清洗非法字符、
+     *  同名自动加序号、收藏/最近/断点记忆迁移。失败返回 null。 */
+    fun rename(song: Song, newTitle: String): Song? {
+        val file = song.file ?: return null
+        val cleaned = newTitle.replace(Regex("[/\\\\:*?\"<>|]"), " ")
+            .trim()
+        if (cleaned.isEmpty() || cleaned == song.title) return song
+        val ext = file.extension.ifBlank { "mid" }
+        var dest = File(directory, "$cleaned.$ext")
+        var counter = 2
+        while (dest.exists()) {
+            dest = File(directory, "$cleaned $counter.$ext")
+            counter++
+        }
+        if (!file.renameTo(dest)) return null
+        PlaybackMemory.migrate(song.id, dest.absolutePath)
+        reload()
+        return _songs.value.firstOrNull { it.id == dest.absolutePath }
+    }
 }
 
 /** 播放顺序：列表循环 / 单曲循环 / 随机播放。 */

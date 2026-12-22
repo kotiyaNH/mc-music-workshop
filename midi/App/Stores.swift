@@ -88,6 +88,19 @@ final class PlaybackMemory: ObservableObject {
         return pos
     }
 
+    /// 重命名后记忆迁移（收藏/最近/断点跟新路径走）
+    func migrate(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        if favorites.remove(oldID) != nil { favorites.insert(newID) }
+        if let v = lastPlayed.removeValue(forKey: oldID) {
+            lastPlayed[newID] = v
+        }
+        if let v = resume.removeValue(forKey: oldID) {
+            resume[newID] = v
+        }
+        save()
+    }
+
     func clear(id: String) {
         favorites.remove(id)
         lastPlayed.removeValue(forKey: id)
@@ -265,6 +278,40 @@ final class LibraryStore: ObservableObject {
         try? FileManager.default.removeItem(at: song.url)
         PlaybackMemory.shared.clear(id: song.id)
         reload()
+    }
+
+    /// 重命名曲目文件（26.3.7 文件管理）：清洗非法字符、
+    /// 同名自动加序号、收藏/最近/断点记忆迁移到新 id。
+    /// 失败返回 nil 不动原文件。
+    @discardableResult
+    func rename(song: Song, newTitle: String) -> Song? {
+        let cleaned = newTitle
+            .components(separatedBy: CharacterSet(
+                charactersIn: "/\\:*?\"<>|"))
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard !cleaned.isEmpty, cleaned != song.title else {
+            return song
+        }
+        let ext = song.url.pathExtension.isEmpty
+            ? "mid" : song.url.pathExtension
+        var dest = directory.appendingPathComponent(
+            "\(cleaned).\(ext)")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = directory.appendingPathComponent(
+                "\(cleaned) \(counter).\(ext)")
+            counter += 1
+        }
+        do {
+            try FileManager.default.moveItem(at: song.url, to: dest)
+        } catch {
+            return nil
+        }
+        PlaybackMemory.shared.migrate(from: song.id, to: dest.path)
+        songCache.removeValue(forKey: song.url.path)
+        reload()
+        return songs.first { $0.id == dest.path }
     }
 
     private static func contentHash(_ data: Data) -> String {

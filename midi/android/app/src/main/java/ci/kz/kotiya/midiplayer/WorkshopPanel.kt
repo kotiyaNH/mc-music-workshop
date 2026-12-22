@@ -110,8 +110,16 @@ internal fun WorkshopPanel(
     val picked = songs.firstOrNull { it.id == pickedId }
     val song = picked ?: currentSong
 
+    // 默认语法跟随设置-工坊（command_style），逐曲仍可改
     var syntaxName by rememberSaveable {
-        mutableStateOf(CommandSyntax.NETEASE.name)
+        mutableStateOf(
+            when (context.getSharedPreferences(
+                "midi_player", android.content.Context.MODE_PRIVATE,
+            ).getString("command_style", null)) {
+                "INTERNATIONAL" -> CommandSyntax.INTERNATIONAL.name
+                else -> CommandSyntax.NETEASE.name
+            },
+        )
     }
     val syntax = CommandSyntax.entries.firstOrNull { it.name == syntaxName }
         ?: CommandSyntax.NETEASE

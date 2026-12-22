@@ -497,7 +497,7 @@ internal enum class WinIconKind {
     SEARCH, WORKSHOP,
 }
 
-private fun winIcon(id: WinId): WinIconKind = when (id) {
+internal fun winIcon(id: WinId): WinIconKind = when (id) {
     WinId.TRANSPORT -> WinIconKind.PLAY
     WinId.PROJECT -> WinIconKind.TRACKS
     WinId.ROLL -> WinIconKind.PIANO
@@ -702,7 +702,7 @@ private fun trackColor(channel: Int): Color {
 
 /** 浮动窗口种类（v0.1.9 专业 DAW：走带/音轨/卷帘/混音台/五线谱/曲库
  *  全部可拖可缩放，默认按预览 v2 平铺；五线谱默认关闭、视图菜单打开）。 */
-private enum class WinId(val title: String) {
+internal enum class WinId(val title: String) {
     TRANSPORT("走带"),
     PROJECT("音轨"),
     ROLL("钢琴卷帘"),
@@ -767,9 +767,9 @@ private fun defaultLayout(wide: Boolean): Map<WinId, WinState> =
             WinId.ROLL to WinState(0f, 0.385f, 1f, 0.295f, z = 3),
             WinId.MIXER to WinState(0f, 0.685f, 1f, 0.315f, z = 4),
             WinId.SCORE to WinState(0.08f, 0.10f, 0.84f, 0.78f, open = false, z = 5),
-            WinId.LIBRARY to WinState(0.22f, 0.12f, 0.56f, 0.72f, open = false, z = 6),
-            WinId.SOUND to WinState(0.26f, 0.10f, 0.48f, 0.76f, open = false, z = 7),
-            WinId.SETTINGS to WinState(0.28f, 0.12f, 0.44f, 0.70f, open = false, z = 8),
+            WinId.LIBRARY to WinState(0.30f, 0.16f, 0.40f, 0.62f, open = false, z = 6),
+            WinId.SOUND to WinState(0.30f, 0.16f, 0.40f, 0.62f, open = false, z = 7),
+            WinId.SETTINGS to WinState(0.24f, 0.12f, 0.52f, 0.70f, open = false, z = 8),
             WinId.ABOUT to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 9),
             WinId.LICENSE to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 10),
             WinId.WORKSHOP to WinState(0.14f, 0.08f, 0.72f, 0.84f, open = false, z = 11),
@@ -1105,6 +1105,7 @@ private fun MidiPlayerApp(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    remember { DesktopStore.init(context.applicationContext) }
     val library = remember { LibraryStore(context.applicationContext) }
     val songs by library.songs.collectAsState()
     val state by PlayerEngine.state.collectAsState()
@@ -1740,25 +1741,24 @@ private fun MidiPlayerApp(
                     deleteFontCandidate = it
                 },
             )
-            WinId.SETTINGS -> SettingsPanel(
+            WinId.SETTINGS -> Win11SettingsPanel(
                 state = state,
                 themeMode = themeMode,
-                onThemeModeChange =
-                    onThemeModeChange,
+                onThemeModeChange = onThemeModeChange,
                 followPlayhead = followPlayhead,
                 fullscreen = fullscreen,
-                onToggleFollow = {
-                    followPlayhead = !followPlayhead
-                },
-                onToggleFullscreen = {
-                    toggleFullscreen()
-                },
-                // 重置后重开设置窗，免得点完
-                // 窗口消失找不到（与 iOS 一致）
+                onToggleFollow = { followPlayhead = !followPlayhead },
+                onToggleFullscreen = { toggleFullscreen() },
+                // 重置后重开设置窗，免得点完窗口消失找不到
                 onResetLayout = {
                     resetLayout()
                     openWindow(WinId.SETTINGS)
                 },
+                songs = songs,
+                library = library,
+                soundFonts = soundFonts,
+                onOpenWindow = { openWindow(it) },
+                onCloseWindow = { requestCloseWindow(it) },
             )
             WinId.ABOUT -> AboutPanel()
             WinId.LICENSE -> LicensePanel()
@@ -2025,7 +2025,7 @@ private fun MidiPlayerApp(
                                 "工坊" to WinId.WORKSHOP,
                                 "曲库" to WinId.LIBRARY,
                                 "设置" to WinId.SETTINGS,
-                            )
+                            ).filter { !DesktopStore.isHidden(it.second) }
                             for ((label, target) in navItems) {
                                 val selected = when (target) {
                                     WinId.PROJECT -> phoneWin in trackGroup
@@ -2169,8 +2169,12 @@ private fun MidiPlayerApp(
                                 }
                             }
                             val wins = windows ?: defaultLayout(isWide)
-                            // 桌面壁纸式提示（无窗口时）
-                            if (wins.values.none { it.open && !it.minimized }) {
+                            // 桌面图标 + 小部件层（26.3.7，窗口之下）
+                            DesktopLayer(onOpenWindow = { openWindow(it) })
+                            // 桌面壁纸式提示（无窗口且图标关时）
+                            if (!DesktopStore.config.showIcons &&
+                                wins.values.none { it.open && !it.minimized }
+                            ) {
                                 Box(
                                     Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center,
@@ -3205,12 +3209,15 @@ private fun TransportPanel(
     onOpenWindow: (WinId) -> Unit,
 ) {
     val hasSong = state.currentSong != null
-    Row(
+    // 26.3.7：模块组自适应换行（FlowRow），窗口再窄也不横向
+    // 截断右侧模块（真机截图 06 组被切）；高度不够时竖滚。
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxSize().background(Win.ToolBar)
-            .horizontalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TransportGroup("01", "播放", 0) {
         WinToolButton(
@@ -4409,205 +4416,6 @@ private fun SoundPanel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsPanel(
-    state: PlayerState,
-    themeMode: ThemeMode,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    followPlayhead: Boolean,
-    fullscreen: Boolean,
-    onToggleFollow: () -> Unit,
-    onToggleFullscreen: () -> Unit,
-    onResetLayout: () -> Unit,
-) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        ModuleCard("01", "外观与窗口", enterIndex = 0) {
-        Text(
-            "主题（Windows 11 深/浅）",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = Win.TextDim,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
-        run {
-            val modes = listOf(
-                ThemeMode.SYSTEM to "跟随系统",
-                ThemeMode.LIGHT to "浅色",
-                ThemeMode.DARK to "深色",
-            )
-            WinCapsuleTabs(
-                labels = modes.map { it.second },
-                selectedIndex = modes.indexOfFirst { it.first == themeMode }
-                    .coerceAtLeast(0),
-                modifier = Modifier.fillMaxWidth(),
-            ) { index -> onThemeModeChange(modes[index].first) }
-        }
-        Spacer(Modifier.height(8.dp))
-        SettingRow(
-            title = "跟随播放头",
-            subtitle = "工程区自动翻页跟上播放位置",
-            checked = followPlayhead,
-            onToggle = onToggleFollow,
-        )
-        ListItem(
-            headlineContent = { Text("窗口布局", color = Win.TextMain) },
-            supportingContent = {
-                Text(
-                    "窗口可拖标题栏移动、拖边缘缩放、最小化到任务栏；" +
-                        "布局自动保存",
-                    color = Win.TextDim,
-                )
-            },
-            trailingContent = {
-                Button(
-                    onClick = onResetLayout,
-                    shape = RoundedCornerShape(50),
-                ) { Text("重置布局") }
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
-        ListItem(
-            headlineContent = { Text("恢复默认设置", color = Win.TextMain) },
-            supportingContent = {
-                Text(
-                    "窗口布局 + 主题跟随系统 + 倍速 1.0×，立即生效；" +
-                        "曲库/收藏/播放记忆不受影响",
-                    color = Win.TextDim,
-                )
-            },
-            trailingContent = {
-                Button(
-                    onClick = {
-                        onResetLayout()
-                        onThemeModeChange(ThemeMode.SYSTEM)
-                        PlayerEngine.setSpeed(1.0f)
-                    },
-                    shape = RoundedCornerShape(50),
-                ) { Text("恢复默认") }
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
-        SettingRow(
-            title = "全屏",
-            subtitle = "隐藏系统栏（标题栏 ▢ 同效）",
-            checked = fullscreen,
-            onToggle = onToggleFullscreen,
-        )
-        }
-        ModuleCard("02", "播放", enterIndex = 1) {
-        Text(
-            "播放顺序",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = Win.TextDim,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
-        run {
-            val modes = listOf(
-                RepeatMode.LIST to "列表循环",
-                RepeatMode.ONE to "单曲循环",
-                RepeatMode.SHUFFLE to "随机播放",
-            )
-            WinCapsuleTabs(
-                labels = modes.map { it.second },
-                selectedIndex = modes.indexOfFirst {
-                    it.first == state.repeatMode
-                }.coerceAtLeast(0),
-                modifier = Modifier.fillMaxWidth(),
-            ) { index -> PlayerEngine.setRepeatMode(modes[index].first) }
-        }
-        Spacer(Modifier.height(8.dp))
-        SettingRow(
-            title = "练习提速",
-            subtitle = "AB 循环每跳一圈倍速 +0.05×，上限 1.5×",
-            checked = state.practiceSpeedUp,
-            onToggle = { PlayerEngine.setPracticeSpeedUp(!state.practiceSpeedUp) },
-        )
-        }
-        ModuleCard("03", "定时与权限", enterIndex = 2) {
-        Text(
-            "睡眠定时",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = Win.TextDim,
-            modifier = Modifier.padding(vertical = 4.dp),
-        )
-        run {
-            val options = listOf<Int?>(null, 15, 30, 45, 60)
-            WinCapsuleTabs(
-                labels = options.map { if (it == null) "关闭" else "${it}分" },
-                selectedIndex = options.indexOf(state.sleepMinutes)
-                    .coerceAtLeast(0),
-                modifier = Modifier.fillMaxWidth(),
-            ) { index -> PlayerEngine.setSleepTimer(options[index]) }
-        }
-        Spacer(Modifier.height(8.dp))
-        val settingsContext = LocalContext.current
-        // 从系统设置页返回后刷新权限文案（否则一直显示旧的「未授权」）
-        var permissionTick by remember { mutableIntStateOf(0) }
-        DisposableEffect(settingsContext) {
-            val lifecycle = (settingsContext as? ComponentActivity)?.lifecycle
-            if (lifecycle == null) {
-                onDispose { }
-            } else {
-                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                        permissionTick += 1
-                    }
-                }
-                lifecycle.addObserver(observer)
-                onDispose { lifecycle.removeObserver(observer) }
-            }
-        }
-        @Suppress("UNUSED_EXPRESSION") permissionTick
-        ListItem(
-            headlineContent = { Text("全部文件访问权限", color = Win.TextMain) },
-            supportingContent = {
-                Text(
-                    if (hasAllFilesAccess(settingsContext)) {
-                        "已授权，文件选择器可浏览全部目录"
-                    } else {
-                        "未授权：点右侧按钮，在系统页打开开关后返回"
-                    },
-                    color = Win.TextDim,
-                )
-            },
-            trailingContent = {
-                Button(
-                    onClick = { openAllFilesAccessSettings(settingsContext) },
-                    shape = RoundedCornerShape(50),
-                ) { Text("申请全部文件访问") }
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onToggle: () -> Unit,
-) {
-    ListItem(
-        headlineContent = { Text(title, color = Win.TextMain) },
-        supportingContent = { Text(subtitle, color = Win.TextDim) },
-        trailingContent = {
-            Switch(
-                checked = checked,
-                onCheckedChange = { onToggle() },
-            )
-        },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
-}
-
-@Composable
 private fun AboutPanel() {
     val context = LocalContext.current
     val versionName = remember(context) {
@@ -5156,7 +4964,11 @@ private fun TrackContextMenu(
         properties = PopupProperties(focusable = true),
     ) {
         Surface(
-            color = Win.Panel,
+            // 开始菜单玻璃底（26.3.7）：半透明 + 模糊强度设置
+            color = Win.Panel.copy(
+                alpha = 1f - (DesktopStore.config.blurPercent / 100f)
+                    .coerceIn(0f, 0.3f),
+            ),
             contentColor = Win.TextMain,
             shape = RoundedCornerShape(16.dp),
             shadowElevation = 12.dp,
@@ -7017,7 +6829,9 @@ private fun FloatingWindow(
     // 首次组合即按 enterKind 给初值，第一帧就是缩小/透明状态。
     val minimizeOffsetDp = (deskHeightDp * 0.22f).coerceIn(48f, 180f)
     // 减弱动态效果（v2.0.5）：窗口不缩放/不位移，只短淡入淡出
-    val reduceMotion = rememberReduceMotion()
+    // 设置关优雅动画（26.3.7）与减弱动态同效：只短淡入淡出
+    val reduceMotion = rememberReduceMotion() ||
+        !DesktopStore.config.elegantMotion
     val openSpec = if (reduceMotion) tween<Float>(120) else WinOpenSpec
     val closeSpec = if (reduceMotion) tween<Float>(120) else WinCloseSpec
     val minSpec = if (reduceMotion) tween<Float>(120) else WinMinimizeSpec
@@ -7487,9 +7301,9 @@ private fun FloatingWindow(
                         )
                         .then(
                             when {
-                                // 左上角下移标题栏下方，不盖红黄绿
-                                // 圆点；其余角 36dp 好抓（26.3.1）
-                                edge[0] > 0 && edge[1] > 0 ->
+                                // 26.3.7：上角都下移标题栏下方，
+                                // 标题栏只拖动不 resize（真机误触发）
+                                edge[1] > 0 && isCorner ->
                                     Modifier.padding(top = 42.dp)
                                         .size(36.dp)
                                 isCorner -> Modifier.size(36.dp)
@@ -7498,10 +7312,11 @@ private fun FloatingWindow(
                                         top = 42.dp, bottom = 36.dp,
                                     ).width(24.dp).fillMaxHeight()
                                 edge[1] > 0 ->
-                                    // 上边左侧避开圆点区，右侧全通
+                                    // 上边只留顶部 8dp 窄条，标题栏
+                                    // 主体只拖动不 resize（26.3.7）
                                     Modifier.padding(
                                         start = 112.dp, end = 36.dp,
-                                    ).fillMaxWidth().height(24.dp)
+                                    ).fillMaxWidth().height(8.dp)
                                 else ->
                                     Modifier.padding(horizontal = 36.dp)
                                         .fillMaxWidth().height(24.dp)
@@ -7806,7 +7621,8 @@ private fun WinStartMenu(
                             WinId.TRANSPORT, WinId.PROJECT, WinId.ROLL,
                             WinId.MIXER, WinId.SCORE, WinId.LIBRARY,
                             WinId.SOUND, WinId.SETTINGS, WinId.WORKSHOP,
-                        ).withIndex()) {
+                        ).filter { !DesktopStore.isHidden(it) }
+                            .withIndex()) {
                             val st = windows[id]
                             val isOpen = st?.open == true && !st.minimized
                             ModuleEnter(

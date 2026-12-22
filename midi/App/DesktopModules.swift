@@ -1,0 +1,332 @@
+import SwiftUI
+
+// MARK: - 桌面模块系统（26.3.7）
+//
+// App 内 Windows 桌面：桌面图标快捷方式 + 正在播放小部件 +
+// 模块管理（内置模块可删除/恢复、用户模块增删改）。
+// 全部状态一份 Codable 存 UserDefaults，损坏/旧版本自动回默认，
+// 不让坏数据锁死桌面。设置窗永不允许隐藏（恢复入口防锁死）。
+
+struct DesktopShortcut: Codable, Identifiable, Equatable {
+    var id = UUID()
+    /// 目标窗口 rawValue；用户模块同样指向一个窗口
+    var kindRaw: String
+    var title: String
+    /// 桌面占比坐标（图标中心），旋转/分屏按比例适配
+    var relX: Double
+    var relY: Double
+    var isUserModule: Bool = false
+    var note: String = ""
+
+    var kind: WindowKind? { WindowKind(rawValue: kindRaw) }
+}
+
+struct DesktopConfig: Codable {
+    var shortcuts: [DesktopShortcut] = DesktopConfig.defaultShortcuts
+    /// 被删除（隐藏）的内置模块 kind rawValue 集合
+    var hiddenKinds: [String] = []
+    var showIcons: Bool = true
+    var showWidget: Bool = true
+    /// 背景模糊强度（%），默认 12（用户定）
+    var blurPercent: Double = 12
+    /// 优雅动画开关（关 = 直接切换，减弱动态效果时强制关）
+    var elegantMotion: Bool = true
+
+    static let defaultShortcuts: [DesktopShortcut] = [
+        DesktopShortcut(kindRaw: WindowKind.library.rawValue,
+                        title: "曲库", relX: 0.055, relY: 0.10),
+        DesktopShortcut(kindRaw: WindowKind.workshop.rawValue,
+                        title: "MC 工坊", relX: 0.055, relY: 0.30),
+        DesktopShortcut(kindRaw: WindowKind.soundFont.rawValue,
+                        title: "音色", relX: 0.055, relY: 0.50),
+        DesktopShortcut(kindRaw: WindowKind.settings.rawValue,
+                        title: "设置", relX: 0.055, relY: 0.70),
+    ]
+}
+
+@MainActor
+final class DesktopStore: ObservableObject {
+    static let shared = DesktopStore()
+    @Published private(set) var config: DesktopConfig {
+        didSet { save() }
+    }
+    private let key = "desktopConfigV1"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode(
+               DesktopConfig.self, from: data) {
+            config = Self.sanitized(decoded)
+        } else {
+            config = DesktopConfig()
+        }
+    }
+
+    /// 坏数据清洗：坐标钳制、目标窗口不存在的快捷方式丢弃、
+    /// 设置永不隐藏、模糊强度钳制。
+    private static func sanitized(_ c: DesktopConfig) -> DesktopConfig {
+        var c = c
+        c.shortcuts = c.shortcuts.compactMap { s in
+            guard s.kind != nil else { return nil }
+            var s = s
+            s.relX = min(0.97, max(0.03, s.relX.isFinite ? s.relX : 0.055))
+            s.relY = min(0.95, max(0.05, s.relY.isFinite ? s.relY : 0.10))
+            s.title = String(s.title.prefix(24))
+            s.note = String(s.note.prefix(80))
+            return s
+        }
+        c.hiddenKinds = Array(Set(c.hiddenKinds.filter {
+            $0 != WindowKind.settings.rawValue
+                && WindowKind(rawValue: $0) != nil
+        }))
+        c.blurPercent = min(30, max(0,
+            c.blurPercent.isFinite ? c.blurPercent : 12))
+        return c
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    func isHidden(_ kind: WindowKind) -> Bool {
+        config.hiddenKinds.contains(kind.rawValue)
+    }
+
+    /// 删除内置模块 = 隐藏（可恢复）；设置拒绝隐藏防锁死。
+    func setHidden(_ kind: WindowKind, hidden: Bool) {
+        guard kind != .settings else { return }
+        var kinds = Set(config.hiddenKinds)
+        if hidden { kinds.insert(kind.rawValue) }
+        else { kinds.remove(kind.rawValue) }
+        config.hiddenKinds = Array(kinds)
+    }
+
+    func addShortcut(kind: WindowKind, title: String,
+                     userModule: Bool, note: String = "") {
+        let n = config.shortcuts.count
+        config.shortcuts.append(DesktopShortcut(
+            kindRaw: kind.rawValue,
+            title: title.isEmpty ? kind.title : String(title.prefix(24)),
+            relX: 0.055 + Double(n % 3) * 0.09,
+            relY: 0.10 + Double((n / 3) % 4) * 0.20,
+            isUserModule: userModule,
+            note: String(note.prefix(80))))
+    }
+
+    func updateShortcut(_ shortcut: DesktopShortcut) {
+        guard let i = config.shortcuts.firstIndex(
+            where: { $0.id == shortcut.id }) else { return }
+        config.shortcuts[i] = Self.sanitized(
+            DesktopConfig(shortcuts: [shortcut])).shortcuts.first
+            ?? shortcut
+    }
+
+    func removeShortcut(id: UUID) {
+        config.shortcuts.removeAll { $0.id == id }
+    }
+
+    func moveShortcut(id: UUID, relX: Double, relY: Double) {
+        guard let i = config.shortcuts.firstIndex(
+            where: { $0.id == id }) else { return }
+        config.shortcuts[i].relX = min(0.97, max(0.03, relX))
+        config.shortcuts[i].relY = min(0.95, max(0.05, relY))
+    }
+
+    func resetDesktop() { config = DesktopConfig() }
+
+    func setShowIcons(_ v: Bool) { config.showIcons = v }
+    func setShowWidget(_ v: Bool) { config.showWidget = v }
+    func setBlurPercent(_ v: Double) {
+        config.blurPercent = min(30, max(0, v))
+    }
+    func setElegantMotion(_ v: Bool) { config.elegantMotion = v }
+}
+
+// MARK: - 桌面层（图标 + 小部件，窗口之下）
+
+struct DesktopLayerView: View {
+    let size: CGSize
+    @EnvironmentObject private var desktop: DesktopStore
+    @EnvironmentObject private var windows: WindowManager
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        ZStack {
+            // 背景 12% 模糊：环境光渐变之上叠一层毛玻璃，
+            // 强度由设置控制（0 = 关闭）。
+            if desktop.config.blurPercent > 0 {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(desktop.config.blurPercent / 100.0 * 2.2)
+                    .allowsHitTesting(false)
+            }
+            if desktop.config.showIcons {
+                ForEach(desktop.config.shortcuts) { shortcut in
+                    if let kind = shortcut.kind,
+                       !desktop.isHidden(kind) {
+                        DesktopIconView(shortcut: shortcut, pal: pal,
+                                    desktopSize: size) {
+                            windows.openWindow(kind)
+                        }
+                        .position(
+                            x: shortcut.relX * size.width,
+                            y: shortcut.relY * size.height)
+                    }
+                }
+            }
+            if desktop.config.showWidget {
+                NowPlayingWidgetView(pal: pal)
+                    .frame(width: min(320, max(230, size.width * 0.34)))
+                    .position(x: size.width - min(320, max(230,
+                        size.width * 0.34)) / 2 - 14,
+                              y: 64)
+                    .transition(.opacity.combined(
+                        with: .scale(scale: 0.96)))
+            }
+        }
+        .animation(reduceMotion || !desktop.config.elegantMotion
+                   ? nil : .spring(response: 0.38, dampingFraction: 0.86),
+                   value: desktop.config.showWidget)
+        .animation(reduceMotion || !desktop.config.elegantMotion
+                   ? nil : .spring(response: 0.38, dampingFraction: 0.86),
+                   value: desktop.config.showIcons)
+    }
+}
+
+private struct DesktopIconView: View {
+    let shortcut: DesktopShortcut
+    let pal: Palette
+    let desktopSize: CGSize
+    let onOpen: () -> Void
+    @EnvironmentObject private var desktop: DesktopStore
+    @State private var dragOffset: CGSize = .zero
+    @State private var selected = false
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: shortcut.kind?.icon ?? "square.grid.2x2")
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(pal.text)
+                .frame(width: 52, height: 52)
+                .background(pal.glassFill,
+                            in: RoundedRectangle(cornerRadius: 15))
+                .overlay(RoundedRectangle(cornerRadius: 15).stroke(
+                    selected ? pal.borderStrong : pal.glassHighlight,
+                    lineWidth: 1))
+            Text(shortcut.title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(pal.text)
+                .lineLimit(1)
+                .frame(maxWidth: 76)
+                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+        }
+        .offset(dragOffset)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { onOpen() }
+        .onTapGesture { selected.toggle() }
+        .gesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { dragOffset = $0.translation }
+                .onEnded { value in
+                    // 松手落位并记忆（占比坐标，store 钳制防跑屏）
+                    desktop.moveShortcut(
+                        id: shortcut.id,
+                        relX: shortcut.relX + Double(
+                            value.translation.width
+                                / max(1, desktopSize.width)),
+                        relY: shortcut.relY + Double(
+                            value.translation.height
+                                / max(1, desktopSize.height)))
+                    dragOffset = .zero
+                })
+        .contextMenu {
+            Button { onOpen() } label: {
+                Label("打开", systemImage: "arrow.up.forward.app")
+            }
+            Button(role: .destructive) {
+                desktop.removeShortcut(id: shortcut.id)
+            } label: {
+                Label("删除快捷方式", systemImage: "trash")
+            }
+        }
+        .accessibilityLabel("桌面图标 \(shortcut.title)，双击打开")
+    }
+}
+
+/// 正在播放小部件：曲名/进度/播放暂停，空状态给导入提示。
+struct NowPlayingWidgetView: View {
+    let pal: Palette
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var windows: WindowManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(engine.isPlaying ? pal.green : pal.faint)
+                    .frame(width: 6, height: 6)
+                Text("正在播放")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(2)
+                    .foregroundStyle(pal.faint)
+                Spacer()
+                Text("\(formatTime(engine.position)) / "
+                     + formatTime(engine.duration))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(pal.faint)
+            }
+            Text(engine.currentSong?.title ?? "未打开曲目")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(pal.text)
+                .lineLimit(1)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(pal.glassFill)
+                    Capsule().fill(pal.accent)
+                        .frame(width: geo.size.width * progress)
+                }
+            }
+            .frame(height: 4)
+            HStack(spacing: 10) {
+                Button {
+                    engine.togglePlay()
+                } label: {
+                    Image(systemName: engine.isPlaying
+                          ? "pause.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(pal.onAccent)
+                        .frame(width: 38, height: 38)
+                        .background(pal.accent, in: Circle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(engine.currentSong == nil)
+                .opacity(engine.currentSong == nil ? 0.4 : 1)
+                Button {
+                    windows.openWindow(.transport)
+                } label: {
+                    Text("打开走带")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(pal.secondary)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+        }
+        .padding(13)
+        .background(pal.glassFill,
+                    in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(
+            LinearGradient(colors: [pal.glassHighlight, .clear],
+                           startPoint: .top, endPoint: .bottom),
+            lineWidth: 1))
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+    }
+
+    private var progress: Double {
+        guard engine.duration > 0 else { return 0 }
+        return min(1, max(0, engine.position / engine.duration))
+    }
+}

@@ -8,6 +8,7 @@ struct MIDIPlayerApp: App {
     @StateObject private var windows = WindowManager()
     @StateObject private var ui = UIState()
     @StateObject private var memory = PlaybackMemory.shared
+    @StateObject private var desktop = DesktopStore.shared
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
 
     var body: some Scene {
@@ -19,6 +20,7 @@ struct MIDIPlayerApp: App {
                 .environmentObject(windows)
                 .environmentObject(ui)
                 .environmentObject(memory)
+                .environmentObject(desktop)
                 // 默认 themeModeV3=system → nil 跟随系统实时切换；
                 // 手动选浅/深才固定。旧 key themeModeV2 的 dark
                 // 不再读取，不会锁死。

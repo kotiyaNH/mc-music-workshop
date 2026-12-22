@@ -1,0 +1,746 @@
+import SwiftUI
+
+// MARK: - 设置（26.3.7 Windows 11 样式）
+//
+// 左分类导航 + 右详情卡片；宽屏双栏、窄屏（手机竖屏/小窗）
+// 单栏下钻。分类细化：外观/播放/音色/窗口与模块/文件与存储/
+// 工坊/关于。每分类独立编号模块，量身排版不浪费空间。
+
+enum SettingsCategory: String, CaseIterable, Identifiable {
+    case appearance, playback, sound, modules, files, workshop, about
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .appearance: return "外观"
+        case .playback: return "播放"
+        case .sound: return "音色"
+        case .modules: return "窗口与模块"
+        case .files: return "文件与存储"
+        case .workshop: return "工坊"
+        case .about: return "关于"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .appearance: return "paintpalette"
+        case .playback: return "play.circle"
+        case .sound: return "waveform"
+        case .modules: return "square.grid.2x2"
+        case .files: return "folder"
+        case .workshop: return "cube.box"
+        case .about: return "info.circle"
+        }
+    }
+    var number: String {
+        String(format: "%02d",
+               (Self.allCases.firstIndex(of: self) ?? 0) + 1)
+    }
+}
+
+struct Win11SettingsView: View {
+    @Environment(\.colorScheme) private var scheme
+    @State private var selected: SettingsCategory? = .appearance
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        GeometryReader { geo in
+            if geo.size.width >= 560 {
+                HStack(spacing: 0) {
+                    categoryList(pal: pal)
+                        .frame(width: 176)
+                    Divider()
+                    detail(pal: pal)
+                        .frame(maxWidth: .infinity)
+                }
+            } else if let selected {
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Button {
+                            self.selected = nil
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(pal.text)
+                                .frame(width: 34, height: 34)
+                                .background(pal.glassFill, in: Circle())
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                        Text(selected.title)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(pal.text)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).padding(.top, 10)
+                    detail(pal: pal)
+                }
+            } else {
+                categoryList(pal: pal)
+            }
+        }
+        .background(pal.windowBG)
+    }
+
+    private func categoryList(pal: Palette) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("设置")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(pal.text)
+                    .padding(.horizontal, 10).padding(.top, 14)
+                    .padding(.bottom, 8)
+                ForEach(SettingsCategory.allCases) { cat in
+                    Button {
+                        selected = cat
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: cat.icon)
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 22)
+                            Text(cat.title)
+                                .font(.system(size: 13.5,
+                                              weight: selected == cat
+                                                  ? .semibold : .regular))
+                            Spacer()
+                            if selected == cat {
+                                Circle().fill(pal.green)
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        .foregroundStyle(pal.text)
+                        .padding(.horizontal, 10)
+                        .frame(height: 40)
+                        .background(selected == cat
+                                    ? pal.glassFill : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8).padding(.bottom, 14)
+        }
+    }
+
+    @ViewBuilder
+    private func detail(pal: Palette) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                switch selected ?? .appearance {
+                case .appearance: AppearanceSettings(pal: pal)
+                case .playback: PlaybackSettings(pal: pal)
+                case .sound: SoundSettings(pal: pal)
+                case .modules: ModuleSettings(pal: pal)
+                case .files: FileSettings(pal: pal)
+                case .workshop: WorkshopSettings(pal: pal)
+                case .about: AboutSettings(pal: pal)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// 详情卡片：编号模块头 + 玻璃卡内容。
+struct SettingsCard<Content: View>: View {
+    let number: String
+    let title: String
+    let pal: Palette
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ModuleHeader(number: number, title: title, pal: pal)
+            VStack(alignment: .leading, spacing: 12) { content() }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(pal.glassFill,
+                            in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(
+                    LinearGradient(
+                        colors: [pal.glassHighlight, .clear],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1))
+        }
+    }
+}
+
+struct SettingsToggleRow: View {
+    let title: String
+    let subtitle: String
+    @Binding var isOn: Bool
+    let pal: Palette
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(pal.text)
+                Text(subtitle).font(.system(size: 11))
+                    .foregroundStyle(pal.faint)
+            }
+            Spacer()
+            Toggle("", isOn: $isOn).labelsHidden()
+        }
+    }
+}
+
+// MARK: - 外观
+
+private struct AppearanceSettings: View {
+    let pal: Palette
+    @EnvironmentObject private var desktop: DesktopStore
+    @EnvironmentObject private var windows: WindowManager
+    @AppStorage("themeModeV3") private var themeModeRaw =
+        ThemeMode.system.rawValue
+
+    var body: some View {
+        SettingsCard(number: "01", title: "主题", pal: pal) {
+            CapsuleTabs(
+                options: ThemeMode.allCases.map { ($0.rawValue, $0.label) },
+                selection: $themeModeRaw, pal: pal)
+        }
+        SettingsCard(number: "02", title: "桌面", pal: pal) {
+            SettingsToggleRow(
+                title: "桌面图标快捷方式",
+                subtitle: "双击打开窗口，长按删除，拖动记忆位置",
+                isOn: Binding(get: { desktop.config.showIcons },
+                              set: { desktop.setShowIcons($0) }),
+                pal: pal)
+            SettingsToggleRow(
+                title: "正在播放小部件",
+                subtitle: "桌面右上显示曲名、进度与播放控制",
+                isOn: Binding(get: { desktop.config.showWidget },
+                              set: { desktop.setShowWidget($0) }),
+                pal: pal)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("背景模糊").font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(pal.text)
+                    Spacer()
+                    Text("\(Int(desktop.config.blurPercent))%")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(pal.secondary)
+                }
+                Slider(value: Binding(
+                    get: { desktop.config.blurPercent },
+                    set: { desktop.setBlurPercent($0) }),
+                       in: 0...30, step: 1)
+                Text("桌面与开始菜单玻璃背景模糊强度，默认 12%")
+                    .font(.system(size: 11)).foregroundStyle(pal.faint)
+            }
+            SettingsToggleRow(
+                title: "优雅动画",
+                subtitle: "窗口开/关/最小化/最大化平滑过渡",
+                isOn: Binding(get: { desktop.config.elegantMotion },
+                              set: { desktop.setElegantMotion($0) }),
+                pal: pal)
+        }
+        SettingsCard(number: "03", title: "布局", pal: pal) {
+            Button {
+                windows.resetLayout(for: windows.lastDesktopSize)
+                windows.openWindow(.settings)
+            } label: {
+                Label("重置窗口布局", systemImage: "rectangle.3.group")
+                    .font(.system(size: 13.5, weight: .medium))
+            }
+            .buttonStyle(.plain).foregroundStyle(pal.text)
+            Button {
+                desktop.resetDesktop()
+            } label: {
+                Label("恢复默认桌面（图标/小部件/模块）",
+                      systemImage: "arrow.counterclockwise")
+                    .font(.system(size: 13.5, weight: .medium))
+            }
+            .buttonStyle(.plain).foregroundStyle(pal.text)
+        }
+    }
+}
+
+// MARK: - 播放
+
+private struct PlaybackSettings: View {
+    let pal: Palette
+    @EnvironmentObject private var engine: PlayerEngine
+
+    var body: some View {
+        SettingsCard(number: "01", title: "播放顺序与倍速", pal: pal) {
+            Picker("循环模式", selection: $engine.loopMode) {
+                ForEach(LoopMode.allCases) { mode in
+                    Label(mode.label, systemImage: mode.icon).tag(mode)
+                }
+            }
+            .pickerStyle(.menu).tint(pal.text)
+            CapsuleTabs(
+                options: PlayerEngine.speeds.map {
+                    ($0, String(format: "%.2g×", $0))
+                },
+                selection: Binding(get: { engine.rate },
+                                   set: { engine.setRate($0) }),
+                pal: pal)
+            Stepper("移调：\(engine.transpose > 0 ? "+" : "")"
+                    + "\(engine.transpose) 半音（鼓不移）",
+                    value: Binding(get: { engine.transpose },
+                                   set: { engine.setTranspose($0) }),
+                    in: -12...12)
+                .font(.system(size: 13.5))
+            HStack(spacing: 10) {
+                Text("主音量").font(.system(size: 13.5))
+                Slider(value: Binding(
+                    get: { Double(engine.masterVolume) },
+                    set: { engine.setMasterVolume(Float($0),
+                                                  commit: false) }),
+                       in: 0...1, onEditingChanged: { editing in
+                    if !editing {
+                        engine.setMasterVolume(engine.masterVolume,
+                                               commit: true)
+                    }
+                })
+                Text("\(Int(engine.masterVolume * 100))%")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+                    .frame(width: 40, alignment: .trailing)
+            }
+        }
+        SettingsCard(number: "02", title: "后台与定时", pal: pal) {
+            Toggle("显示歌词", isOn: $engine.showLyrics)
+                .font(.system(size: 13.5))
+            Toggle("练习提速（AB 循环每圈 +0.05×）",
+                   isOn: $engine.practiceSpeedUp)
+                .font(.system(size: 13.5))
+            Picker("睡眠定时", selection: Binding(
+                get: { engine.sleepRemaining
+                    .map { Int(($0 / 60).rounded(.up)) } ?? 0 },
+                set: { engine.setSleepTimer(
+                    minutes: $0 == 0 ? nil : $0) })) {
+                Text("关闭").tag(0)
+                ForEach([15, 30, 45, 60], id: \.self) { m in
+                    Text("\(m) 分钟").tag(m)
+                }
+            }
+            .pickerStyle(.menu).tint(pal.text)
+            Text("后台播放与锁屏、控制中心控制可用；切到后台不中断。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+        }
+    }
+}
+
+// MARK: - 音色
+
+private struct SoundSettings: View {
+    let pal: Palette
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var windows: WindowManager
+
+    var body: some View {
+        SettingsCard(number: "01", title: "默认音色库", pal: pal) {
+            ForEach(soundFonts.items) { item in
+                HStack(spacing: 9) {
+                    Image(systemName: item.isDownloadable
+                          && !item.isDownloaded
+                          ? "arrow.down.circle" : "music.note")
+                        .foregroundStyle(pal.secondary)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.shortName)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(pal.text).lineLimit(1)
+                        Text(item.isDownloadable && !item.isDownloaded
+                             ? "未下载 · \(item.sizeText)"
+                             : item.sizeText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.faint)
+                    }
+                    Spacer()
+                    if soundFonts.selectedID == item.id {
+                        Text("默认")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(pal.onAccent)
+                            .padding(.horizontal, 9).padding(.vertical, 3)
+                            .background(pal.accent, in: Capsule())
+                    }
+                    if item.isDownloaded {
+                        Button(role: .destructive) {
+                            soundFonts.deleteDownloaded(item)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(pal.danger)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除已下载的 \(item.shortName)")
+                    }
+                }
+            }
+            Button {
+                windows.openWindow(.soundFont)
+            } label: {
+                Label("打开音色窗口（下载/导入/每轨音色）",
+                      systemImage: "waveform")
+                    .font(.system(size: 13.5, weight: .medium))
+            }
+            .buttonStyle(.plain).foregroundStyle(pal.text)
+            Text("基础包只带 TimGM6mb；大库按需下载、SHA-256 校验、本地缓存离线可用。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+        }
+    }
+}
+
+// MARK: - 窗口与模块
+
+private struct ModuleSettings: View {
+    let pal: Palette
+    @EnvironmentObject private var desktop: DesktopStore
+    @EnvironmentObject private var windows: WindowManager
+    @State private var newTitle = ""
+    @State private var newNote = ""
+    @State private var newKind: WindowKind = .library
+    @State private var editing: DesktopShortcut?
+
+    var body: some View {
+        SettingsCard(number: "01", title: "内置模块", pal: pal) {
+            Text("删除 = 从桌面、开始菜单与视图菜单隐藏，可随时恢复；设置不可删除，防锁死。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+            ForEach(WindowKind.allCases) { kind in
+                HStack(spacing: 9) {
+                    Image(systemName: kind.icon)
+                        .foregroundStyle(pal.secondary).frame(width: 22)
+                    Text(kind.title)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(pal.text)
+                    if desktop.isHidden(kind) {
+                        Text("已删除")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.faint)
+                    }
+                    Spacer()
+                    if kind != .settings {
+                        Button(desktop.isHidden(kind) ? "恢复" : "删除") {
+                            let hide = !desktop.isHidden(kind)
+                            desktop.setHidden(kind, hidden: hide)
+                            if hide { windows.close(kind) }
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(desktop.isHidden(kind)
+                                         ? pal.text : pal.danger)
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        SettingsCard(number: "02", title: "桌面快捷方式与用户模块",
+                     pal: pal) {
+            if desktop.config.shortcuts.isEmpty {
+                Text("桌面没有快捷方式，在下方添加。")
+                    .font(.system(size: 12)).foregroundStyle(pal.faint)
+            }
+            ForEach(desktop.config.shortcuts) { shortcut in
+                HStack(spacing: 9) {
+                    Image(systemName: shortcut.kind?.icon
+                          ?? "square.grid.2x2")
+                        .foregroundStyle(pal.secondary).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(shortcut.title)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(pal.text).lineLimit(1)
+                        Text((shortcut.isUserModule ? "用户模块 · " : "")
+                             + (shortcut.kind?.title ?? "")
+                             + (shortcut.note.isEmpty
+                                ? "" : " · \(shortcut.note)"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.faint).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("编辑") { editing = shortcut }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(pal.text).buttonStyle(.plain)
+                    Button(role: .destructive) {
+                        desktop.removeShortcut(id: shortcut.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .foregroundStyle(pal.danger)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除 \(shortcut.title)")
+                }
+            }
+            Divider()
+            TextField("新模块名称（留空用窗口名）", text: $newTitle)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13))
+            TextField("备注（可选）", text: $newNote)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13))
+            HStack(spacing: 10) {
+                Picker("打开窗口", selection: $newKind) {
+                    ForEach(WindowKind.allCases.filter {
+                        !desktop.isHidden($0)
+                    }) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .pickerStyle(.menu).tint(pal.text)
+                Spacer()
+                Button("添加模块") {
+                    desktop.addShortcut(kind: newKind, title: newTitle,
+                                        userModule: true, note: newNote)
+                    newTitle = ""; newNote = ""
+                }
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(pal.onAccent)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(pal.accent, in: Capsule())
+                .buttonStyle(PressScaleButtonStyle())
+            }
+        }
+        .sheet(item: $editing) { shortcut in
+            ShortcutEditor(shortcut: shortcut, pal: pal)
+        }
+    }
+}
+
+private struct ShortcutEditor: View {
+    @State var shortcut: DesktopShortcut
+    let pal: Palette
+    @EnvironmentObject private var desktop: DesktopStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("名称", text: $shortcut.title)
+                TextField("备注", text: $shortcut.note)
+                Picker("打开窗口", selection: $shortcut.kindRaw) {
+                    ForEach(WindowKind.allCases) { kind in
+                        Text(kind.title).tag(kind.rawValue)
+                    }
+                }
+            }
+            .navigationTitle("编辑模块")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        desktop.updateShortcut(shortcut)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - 文件与存储
+
+private struct FileSettings: View {
+    let pal: Palette
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var engine: PlayerEngine
+    @State private var renameTarget: Song?
+    @State private var renameText = ""
+    @State private var deleteTarget: Song?
+    @State private var statusText: String?
+
+    private var exportRecords: [WorkshopExportRecord] {
+        guard let data = UserDefaults.standard.data(
+                forKey: "workshopExportRecords"),
+              let records = try? JSONDecoder().decode(
+                [WorkshopExportRecord].self, from: data)
+        else { return [] }
+        return records
+    }
+
+    var body: some View {
+        SettingsCard(number: "01", title: "曲库文件", pal: pal) {
+            if library.songs.isEmpty {
+                Text("曲库是空的，导入 MIDI 后在这里管理。")
+                    .font(.system(size: 12)).foregroundStyle(pal.faint)
+            }
+            ForEach(library.songs) { song in
+                HStack(spacing: 9) {
+                    Image(systemName: "music.note")
+                        .foregroundStyle(pal.secondary).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(song.title)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(pal.text).lineLimit(1)
+                        Text(song.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.faint)
+                    }
+                    Spacer()
+                    Button("重命名") {
+                        renameTarget = song
+                        renameText = song.title
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(pal.text).buttonStyle(.plain)
+                    Button(role: .destructive) {
+                        deleteTarget = song
+                    } label: {
+                        Image(systemName: "trash")
+                            .foregroundStyle(pal.danger)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除 \(song.title)")
+                }
+            }
+        }
+        SettingsCard(number: "02", title: "导出记录", pal: pal) {
+            if exportRecords.isEmpty {
+                Text("还没有导出记录。")
+                    .font(.system(size: 12)).foregroundStyle(pal.faint)
+            } else {
+                ForEach(exportRecords) { record in
+                    HStack(spacing: 9) {
+                        Image(systemName: "cube.box")
+                            .foregroundStyle(pal.secondary).frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(record.fileName)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(pal.text).lineLimit(1)
+                            Text(record.kindLabel)
+                                .font(.system(size: 11))
+                                .foregroundStyle(pal.faint)
+                        }
+                        Spacer()
+                    }
+                }
+                Button(role: .destructive) {
+                    UserDefaults.standard.removeObject(
+                        forKey: "workshopExportRecords")
+                    statusText = "导出记录已清空"
+                } label: {
+                    Text("清空导出记录")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(pal.danger)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        SettingsCard(number: "03", title: "缓存", pal: pal) {
+            Button {
+                var removed = 0
+                for item in soundFonts.items where item.isDownloaded {
+                    soundFonts.deleteDownloaded(item)
+                    removed += 1
+                }
+                let tmp = FileManager.default.temporaryDirectory
+                if let files = try? FileManager.default
+                    .contentsOfDirectory(atPath: tmp.path) {
+                    for name in files {
+                        try? FileManager.default.removeItem(
+                            at: tmp.appendingPathComponent(name))
+                    }
+                }
+                statusText = removed > 0
+                    ? "已清理 \(removed) 个已下载音色库与临时文件"
+                    : "临时文件已清理（无已下载音色库）"
+            } label: {
+                Label("清理缓存（已下载音色库 + 临时文件）",
+                      systemImage: "trash")
+                    .font(.system(size: 13.5, weight: .medium))
+            }
+            .buttonStyle(.plain).foregroundStyle(pal.text)
+            Text("清理后大音色库需重新下载；曲库与收藏不受影响。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+            if let statusText {
+                Text(statusText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.green)
+            }
+        }
+        .alert("重命名曲目", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })) {
+            TextField("新名称", text: $renameText)
+            Button("取消", role: .cancel) { renameTarget = nil }
+            Button("保存") {
+                if let song = renameTarget {
+                    let wasCurrent = engine.currentSong?.id == song.id
+                    if let renamed = library.rename(
+                        song: song, newTitle: renameText), wasCurrent {
+                        engine.load(song: renamed,
+                                    autoplay: engine.isPlaying)
+                    }
+                }
+                renameTarget = nil
+            }
+        }
+        .confirmationDialog("删除这首曲目？", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let song = deleteTarget { library.delete(song: song) }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text(deleteTarget.map { "「\($0.title)」将从曲库删除。" } ?? "")
+        }
+    }
+}
+
+// MARK: - 工坊
+
+private struct WorkshopSettings: View {
+    let pal: Palette
+    @AppStorage("commandStyle") private var commandStyleRaw =
+        CommandStyle.follow.rawValue
+    @EnvironmentObject private var windows: WindowManager
+
+    var body: some View {
+        SettingsCard(number: "01", title: "默认命令语法", pal: pal) {
+            CapsuleTabs(
+                options: CommandStyle.allCases.map {
+                    ($0.rawValue, $0.label)
+                },
+                selection: $commandStyleRaw, pal: pal)
+            Text((CommandStyle(rawValue: commandStyleRaw) ?? .follow)
+                .detail)
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+            Button {
+                windows.openWindow(.workshop)
+            } label: {
+                Label("打开 MC 工坊", systemImage: "cube.box")
+                    .font(.system(size: 13.5, weight: .medium))
+            }
+            .buttonStyle(.plain).foregroundStyle(pal.text)
+            Text("导出格式、塔布局与叠加音色在工坊窗口内逐曲调整；这里定的是默认语法。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+        }
+    }
+}
+
+// MARK: - 关于
+
+private struct AboutSettings: View {
+    let pal: Palette
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var ui: UIState
+
+    var body: some View {
+        SettingsCard(number: "01", title: "MC音乐工坊", pal: pal) {
+            LabeledContent("版本", value: AppInfo.version)
+                .font(.system(size: 13.5))
+            LabeledContent("曲库", value: "\(library.songs.count) 首")
+                .font(.system(size: 13.5))
+            Button {
+                ui.showHelp = true
+            } label: {
+                Label("使用说明与快捷键",
+                      systemImage: "questionmark.circle")
+                    .font(.system(size: 13.5, weight: .medium))
+            }
+            .buttonStyle(.plain).foregroundStyle(pal.text)
+        }
+        SettingsCard(number: "02", title: "许可证", pal: pal) {
+            Text("音色库 TimGM6mb 随包附带；GeneralUser GS（S. Christian Collins）、FluidR3 Mono 按需下载并校验 SHA-256，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
+                .font(.system(size: 11.5)).foregroundStyle(pal.secondary)
+        }
+    }
+}

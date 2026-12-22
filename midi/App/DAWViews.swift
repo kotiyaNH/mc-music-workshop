@@ -132,7 +132,10 @@ struct TransportView: View {
             // 播放键+LCD+主题 / 进度 / 循环·AB·音色；
             // 窄且矮（小桌面窗口）两行，只留播放+进度+主题，
             // 次级功能走菜单/设置，不硬塞。
-            let narrow = geo.size.width < 640
+            // 26.3.7：宽屏一行实测需约 980pt，640 阈值会把
+            // 右侧模块挤出截断；不足改两行（播放+LCD / 循环+
+            // 音色+演奏），任何宽度不横向截断。
+            let narrow = geo.size.width < 980
             let tall = geo.size.height >= 100
             VStack(spacing: narrow ? 4 : 0) {
                 HStack(spacing: narrow ? 6 : 8) {
@@ -162,6 +165,9 @@ struct TransportView: View {
                 if narrow && tall {
                     HStack(spacing: 6) {
                         loopAB(pal: pal)
+                        if geo.size.width >= 560 {
+                            speedTranspose(pal: pal)
+                        }
                         Spacer(minLength: 2)
                         soundSwitch(pal: pal, narrow: true)
                     }

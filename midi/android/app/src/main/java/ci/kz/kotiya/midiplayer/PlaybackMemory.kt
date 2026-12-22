@@ -124,6 +124,22 @@ object PlaybackMemory {
         }
     }
 
+    /** 重命名后记忆迁移（收藏/最近/断点跟新路径走） */
+    @Synchronized
+    fun migrate(fromId: String, toId: String) {
+        if (fromId == toId) return
+        if (fromId in _favorites.value) {
+            _favorites.value = _favorites.value - fromId + toId
+        }
+        _lastPlayed.value[fromId]?.let {
+            _lastPlayed.value = _lastPlayed.value - fromId + (toId to it)
+        }
+        _resume.value[fromId]?.let {
+            _resume.value = _resume.value - fromId + (toId to it)
+        }
+        save()
+    }
+
     @Synchronized
     fun clear(id: String) {
         _favorites.value = _favorites.value - id

@@ -1,0 +1,871 @@
+package ci.kz.kotiya.midiplayer
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.workshop.CommandStyle
+import java.io.File
+
+// MARK: - 设置（26.3.7 Windows 11 样式，与 iOS 同分类）
+//
+// 左分类导航 + 右详情卡片；宽屏双栏、窄屏单栏下钻。
+// 分类细化：外观/播放/音色/窗口与模块/文件与存储/工坊/关于。
+
+internal enum class SettingsCategory(val title: String, val icon: WinIconKind) {
+    APPEARANCE("外观", WinIconKind.START),
+    PLAYBACK("播放", WinIconKind.PLAY),
+    SOUND("音色", WinIconKind.SOUND),
+    MODULES("窗口与模块", WinIconKind.TRACKS),
+    FILES("文件与存储", WinIconKind.LIBRARY),
+    WORKSHOP("工坊", WinIconKind.WORKSHOP),
+    ABOUT("关于", WinIconKind.INFO),
+}
+
+@Composable
+internal fun Win11SettingsPanel(
+    state: PlayerState,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    followPlayhead: Boolean,
+    fullscreen: Boolean,
+    onToggleFollow: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onResetLayout: () -> Unit,
+    songs: List<Song>,
+    library: LibraryStore,
+    soundFonts: List<SoundFontEntry>,
+    onOpenWindow: (WinId) -> Unit,
+    onCloseWindow: (WinId) -> Unit,
+) {
+    var selected by remember {
+        mutableStateOf<SettingsCategory?>(SettingsCategory.APPEARANCE)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Win.Panel)) {
+        val wide = maxWidth >= 560.dp
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                CategoryList(selected) { selected = it }
+                Box(
+                    Modifier.width(1.dp).fillMaxHeight()
+                        .background(Win.Border),
+                )
+                SettingsDetail(
+                    selected ?: SettingsCategory.APPEARANCE,
+                    state, themeMode, onThemeModeChange, followPlayhead,
+                    fullscreen, onToggleFollow, onToggleFullscreen,
+                    onResetLayout, songs, library, soundFonts,
+                    onOpenWindow, onCloseWindow,
+                    Modifier.weight(1f),
+                )
+            }
+        } else if (selected != null) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "‹",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Win.TextMain,
+                        modifier = Modifier.size(34.dp)
+                            .clip(CircleShape).background(Win.GlassFill)
+                            .clickable { selected = null }
+                            .padding(start = 12.dp, top = 2.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        selected!!.title,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Win.TextMain,
+                    )
+                }
+                SettingsDetail(
+                    selected!!,
+                    state, themeMode, onThemeModeChange, followPlayhead,
+                    fullscreen, onToggleFollow, onToggleFullscreen,
+                    onResetLayout, songs, library, soundFonts,
+                    onOpenWindow, onCloseWindow,
+                    Modifier.weight(1f),
+                )
+            }
+        } else {
+            CategoryList(selected, fillWidth = true) { selected = it }
+        }
+    }
+}
+
+@Composable
+private fun CategoryList(
+    selected: SettingsCategory?,
+    fillWidth: Boolean = false,
+    onSelect: (SettingsCategory) -> Unit,
+) {
+    Column(
+        (if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(188.dp))
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            "设置",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = Win.TextMain,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        for (cat in SettingsCategory.entries) {
+            val isSelected = selected == cat
+            Row(
+                Modifier.fillMaxWidth().height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (isSelected) Win.GlassFill else Color.Transparent,
+                    )
+                    .clickable { onSelect(cat) }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WinVectorIcon(cat.icon, Win.TextDim, Modifier.size(17.dp))
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    cat.title,
+                    fontSize = 13.sp,
+                    fontWeight = if (isSelected) {
+                        FontWeight.SemiBold
+                    } else {
+                        FontWeight.Normal
+                    },
+                    color = Win.TextMain,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.weight(1f))
+                if (isSelected) {
+                    Box(
+                        Modifier.size(6.dp)
+                            .background(Win.Green, CircleShape),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDetail(
+    category: SettingsCategory,
+    state: PlayerState,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    followPlayhead: Boolean,
+    fullscreen: Boolean,
+    onToggleFollow: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onResetLayout: () -> Unit,
+    songs: List<Song>,
+    library: LibraryStore,
+    soundFonts: List<SoundFontEntry>,
+    onOpenWindow: (WinId) -> Unit,
+    onCloseWindow: (WinId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        when (category) {
+            SettingsCategory.APPEARANCE -> AppearanceSettings(
+                themeMode, onThemeModeChange, followPlayhead, fullscreen,
+                onToggleFollow, onToggleFullscreen, onResetLayout,
+            )
+            SettingsCategory.PLAYBACK -> PlaybackSettings(state)
+            SettingsCategory.SOUND -> SoundSettings(
+                state, soundFonts, onOpenWindow,
+            )
+            SettingsCategory.MODULES -> ModuleSettings(onCloseWindow)
+            SettingsCategory.FILES -> FileSettings(
+                state, songs, library, soundFonts,
+            )
+            SettingsCategory.WORKSHOP -> WorkshopSettings(onOpenWindow)
+            SettingsCategory.ABOUT -> AboutSettings(songs)
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    number: String,
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ModuleHeader(number, title)
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Win.GlassFill)
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(Win.GlassHighlight, Color.Transparent),
+                    ),
+                    RoundedCornerShape(18.dp),
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                color = Win.TextMain)
+            Text(subtitle, fontSize = 11.sp, color = Win.TextDisabled)
+        }
+        Switch(checked = checked, onCheckedChange = onToggle)
+    }
+}
+
+@Composable
+private fun AppearanceSettings(
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    followPlayhead: Boolean,
+    fullscreen: Boolean,
+    onToggleFollow: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onResetLayout: () -> Unit,
+) {
+    val config = DesktopStore.config
+    SettingsCard("01", "主题") {
+        val modes = listOf(
+            ThemeMode.SYSTEM to "跟随系统",
+            ThemeMode.LIGHT to "浅色",
+            ThemeMode.DARK to "深色",
+        )
+        WinCapsuleTabs(
+            labels = modes.map { it.second },
+            selectedIndex = modes.indexOfFirst { it.first == themeMode }
+                .coerceAtLeast(0),
+            modifier = Modifier.fillMaxWidth(),
+        ) { onThemeModeChange(modes[it].first) }
+        ToggleRow("全屏", "隐藏系统栏", fullscreen) { onToggleFullscreen() }
+        ToggleRow("跟随播放头", "工程区自动翻页跟上播放位置",
+            followPlayhead) { onToggleFollow() }
+    }
+    SettingsCard("02", "桌面") {
+        ToggleRow("桌面图标快捷方式", "双击打开窗口，长按删除，拖动记忆位置",
+            config.showIcons) { DesktopStore.setShowIcons(it) }
+        ToggleRow("正在播放小部件", "桌面右上显示曲名、进度与播放控制",
+            config.showWidget) { DesktopStore.setShowWidget(it) }
+        Column {
+            Row {
+                Text("背景模糊", fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, color = Win.TextMain)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${config.blurPercent.toInt()}%",
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = Win.TextDim,
+                )
+            }
+            Slider(
+                value = config.blurPercent,
+                onValueChange = { DesktopStore.setBlurPercent(it) },
+                valueRange = 0f..30f,
+                steps = 29,
+            )
+            Text("桌面与开始菜单玻璃背景模糊强度，默认 12%",
+                fontSize = 11.sp, color = Win.TextDisabled)
+        }
+        ToggleRow("优雅动画", "窗口开/关/最小化/最大化平滑过渡",
+            config.elegantMotion) { DesktopStore.setElegantMotion(it) }
+    }
+    SettingsCard("03", "布局") {
+        TextButton(onClick = onResetLayout) { Text("重置窗口布局") }
+        TextButton(onClick = { DesktopStore.resetDesktop() }) {
+            Text("恢复默认桌面（图标/小部件/模块）")
+        }
+        TextButton(onClick = {
+            onResetLayout()
+            onThemeModeChange(ThemeMode.SYSTEM)
+            PlayerEngine.setSpeed(1.0f)
+        }) { Text("恢复默认设置（布局+主题+倍速）") }
+    }
+}
+
+@Composable
+private fun PlaybackSettings(state: PlayerState) {
+    SettingsCard("01", "播放顺序与倍速") {
+        val modes = listOf(
+            RepeatMode.LIST to "列表循环",
+            RepeatMode.ONE to "单曲循环",
+            RepeatMode.SHUFFLE to "随机播放",
+        )
+        WinCapsuleTabs(
+            labels = modes.map { it.second },
+            selectedIndex = modes.indexOfFirst { it.first == state.repeatMode }
+                .coerceAtLeast(0),
+            modifier = Modifier.fillMaxWidth(),
+        ) { PlayerEngine.setRepeatMode(modes[it].first) }
+        WinCapsuleTabs(
+            labels = PlayerEngine.speeds.map {
+                String.format(java.util.Locale.US, "%.2g×", it)
+            },
+            selectedIndex = PlayerEngine.speeds.indexOf(state.rate)
+                .coerceAtLeast(0),
+            modifier = Modifier.fillMaxWidth(),
+        ) { PlayerEngine.setSpeed(PlayerEngine.speeds[it]) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("移调 ${if (state.transpose > 0) "+" else ""}" +
+                "${state.transpose} 半音（鼓不移）",
+                fontSize = 13.sp, color = Win.TextMain,
+                modifier = Modifier.weight(1f))
+            TextButton(
+                onClick = {
+                    PlayerEngine.setTranspose(state.transpose - 1)
+                },
+                enabled = state.transpose > -12,
+            ) { Text("−") }
+            TextButton(
+                onClick = {
+                    PlayerEngine.setTranspose(state.transpose + 1)
+                },
+                enabled = state.transpose < 12,
+            ) { Text("+") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("主音量", fontSize = 13.sp, color = Win.TextMain)
+            Slider(
+                value = state.masterVolume,
+                onValueChange = { PlayerEngine.setMasterVolume(it) },
+                valueRange = 0f..1f,
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+            )
+            Text("${(state.masterVolume * 100).toInt()}%",
+                fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                color = Win.TextDim)
+        }
+    }
+    SettingsCard("02", "后台与定时") {
+        ToggleRow("练习提速", "AB 循环每跳一圈倍速 +0.05×，上限 1.5×",
+            state.practiceSpeedUp) {
+            PlayerEngine.setPracticeSpeedUp(it)
+        }
+        val options = listOf<Int?>(null, 15, 30, 45, 60)
+        WinCapsuleTabs(
+            labels = options.map { if (it == null) "关闭" else "${it}分" },
+            selectedIndex = options.indexOf(state.sleepMinutes)
+                .coerceAtLeast(0),
+            modifier = Modifier.fillMaxWidth(),
+        ) { PlayerEngine.setSleepTimer(options[it]) }
+        Text("睡眠定时（分钟）；后台播放与通知栏控制可用，切到后台不中断。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+    }
+}
+
+@Composable
+private fun SoundSettings(
+    state: PlayerState,
+    soundFonts: List<SoundFontEntry>,
+    onOpenWindow: (WinId) -> Unit,
+) {
+    SettingsCard("01", "默认音色库") {
+        if (soundFonts.isEmpty()) {
+            Text("音色库加载中…", fontSize = 12.sp, color = Win.TextDisabled)
+        }
+        for (entry in soundFonts) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(entry.shortName, fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, color = Win.TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (entry.isDownloadable && !entry.isDownloaded) {
+                            "未下载 · ${entry.sizeLabel}"
+                        } else {
+                            entry.sizeLabel
+                        },
+                        fontSize = 11.sp, color = Win.TextDisabled,
+                    )
+                }
+                if (state.soundFontId == entry.id) {
+                    Text(
+                        "默认",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Win.OnAccent,
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(Win.Accent)
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                if (entry.isDownloaded) {
+                    TextButton(onClick = {
+                        PlayerEngine.soundFonts().deleteDownloaded(entry)
+                    }) { Text("删下载", color = Win.Danger) }
+                }
+            }
+        }
+        TextButton(onClick = { onOpenWindow(WinId.SOUND) }) {
+            Text("打开音色窗口（下载/导入/每轨音色）")
+        }
+        Text("基础包只带 TimGM6mb；大库按需下载、SHA-256 校验、本地缓存离线可用。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+    }
+}
+
+@Composable
+private fun ModuleSettings(onCloseWindow: (WinId) -> Unit) {
+    val config = DesktopStore.config
+    var newTitle by remember { mutableStateOf("") }
+    var newNote by remember { mutableStateOf("") }
+    var newKind by remember { mutableStateOf(WinId.LIBRARY) }
+    var kindMenu by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<DesktopShortcut?>(null) }
+
+    SettingsCard("01", "内置模块") {
+        Text("删除 = 从桌面、开始菜单与视图菜单隐藏，可随时恢复；设置不可删除，防锁死。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+        for (kind in WinId.entries) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WinVectorIcon(winIcon(kind), Win.TextDim,
+                    Modifier.size(18.dp))
+                Spacer(Modifier.width(9.dp))
+                Text(kind.title, fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, color = Win.TextMain)
+                if (DesktopStore.isHidden(kind)) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("已删除", fontSize = 11.sp,
+                        color = Win.TextDisabled)
+                }
+                Spacer(Modifier.weight(1f))
+                if (kind != WinId.SETTINGS) {
+                    TextButton(onClick = {
+                        val hide = !DesktopStore.isHidden(kind)
+                        DesktopStore.setHidden(kind, hide)
+                        if (hide) onCloseWindow(kind)
+                    }) {
+                        Text(
+                            if (DesktopStore.isHidden(kind)) "恢复" else "删除",
+                            color = if (DesktopStore.isHidden(kind)) {
+                                Win.TextMain
+                            } else {
+                                Win.Danger
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    SettingsCard("02", "桌面快捷方式与用户模块") {
+        if (config.shortcuts.isEmpty()) {
+            Text("桌面没有快捷方式，在下方添加。",
+                fontSize = 12.sp, color = Win.TextDisabled)
+        }
+        for (shortcut in config.shortcuts) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WinVectorIcon(
+                    winIcon(shortcut.kind ?: WinId.LIBRARY), Win.TextDim,
+                    Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(shortcut.title, fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, color = Win.TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        (if (shortcut.isUserModule) "用户模块 · " else "") +
+                            (shortcut.kind?.title ?: "") +
+                            if (shortcut.note.isEmpty()) {
+                                ""
+                            } else {
+                                " · ${shortcut.note}"
+                            },
+                        fontSize = 11.sp, color = Win.TextDisabled,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(onClick = { editing = shortcut }) {
+                    Text("编辑")
+                }
+                TextButton(onClick = {
+                    DesktopStore.removeShortcut(shortcut.id)
+                }) { Text("删除", color = Win.Danger) }
+            }
+        }
+        OutlinedTextField(
+            value = newTitle,
+            onValueChange = { newTitle = it },
+            label = { Text("新模块名称（留空用窗口名）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = newNote,
+            onValueChange = { newNote = it },
+            label = { Text("备注（可选）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                TextButton(onClick = { kindMenu = true }) {
+                    Text("打开窗口：${newKind.title}")
+                }
+                DropdownMenu(expanded = kindMenu,
+                    onDismissRequest = { kindMenu = false }) {
+                    for (kind in WinId.entries.filter {
+                        !DesktopStore.isHidden(it)
+                    }) {
+                        DropdownMenuItem(
+                            text = { Text(kind.title) },
+                            onClick = { newKind = kind; kindMenu = false },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Button(onClick = {
+                DesktopStore.addShortcut(newKind, newTitle, true, newNote)
+                newTitle = ""; newNote = ""
+            }) { Text("添加模块") }
+        }
+    }
+
+    editing?.let { shortcut ->
+        var title by remember(shortcut.id) { mutableStateOf(shortcut.title) }
+        var note by remember(shortcut.id) { mutableStateOf(shortcut.note) }
+        var kind by remember(shortcut.id) {
+            mutableStateOf(shortcut.kind ?: WinId.LIBRARY)
+        }
+        var menu by remember(shortcut.id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("编辑模块") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(title, { title = it },
+                        label = { Text("名称") }, singleLine = true)
+                    OutlinedTextField(note, { note = it },
+                        label = { Text("备注") }, singleLine = true)
+                    Box {
+                        TextButton(onClick = { menu = true }) {
+                            Text("打开窗口：${kind.title}")
+                        }
+                        DropdownMenu(expanded = menu,
+                            onDismissRequest = { menu = false }) {
+                            for (k in WinId.entries) {
+                                DropdownMenuItem(
+                                    text = { Text(k.title) },
+                                    onClick = { kind = k; menu = false },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    DesktopStore.updateShortcut(
+                        shortcut.copy(
+                            kindName = kind.name, title = title, note = note,
+                        ),
+                    )
+                    editing = null
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FileSettings(
+    state: PlayerState,
+    songs: List<Song>,
+    library: LibraryStore,
+    soundFonts: List<SoundFontEntry>,
+) {
+    val context = LocalContext.current
+    var renameTarget by remember { mutableStateOf<Song?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<Song?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var recordsTick by remember { mutableStateOf(0) }
+    val exportRecords = remember(recordsTick) {
+        WorkshopRecords.load(context)
+    }
+
+    SettingsCard("01", "曲库文件") {
+        if (songs.isEmpty()) {
+            Text("曲库是空的，导入 MIDI 后在这里管理。",
+                fontSize = 12.sp, color = Win.TextDisabled)
+        }
+        for (song in songs) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(song.title, fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, color = Win.TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.subtitle, fontSize = 11.sp,
+                        color = Win.TextDisabled)
+                }
+                TextButton(onClick = {
+                    renameTarget = song; renameText = song.title
+                }) { Text("重命名") }
+                TextButton(onClick = { deleteTarget = song }) {
+                    Text("删除", color = Win.Danger)
+                }
+            }
+        }
+    }
+    SettingsCard("02", "导出记录") {
+        if (exportRecords.isEmpty()) {
+            Text("还没有导出记录。", fontSize = 12.sp,
+                color = Win.TextDisabled)
+        } else {
+            for (record in exportRecords) {
+                Column {
+                    Text(record.first, fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium, color = Win.TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(record.second, fontSize = 11.sp,
+                        color = Win.TextDisabled)
+                }
+            }
+            TextButton(onClick = {
+                WorkshopRecords.clear(context)
+                recordsTick++
+                status = "导出记录已清空"
+            }) { Text("清空导出记录", color = Win.Danger) }
+        }
+    }
+    SettingsCard("03", "缓存") {
+        TextButton(onClick = {
+            var removed = 0
+            for (entry in soundFonts) {
+                if (entry.isDownloaded) {
+                    PlayerEngine.soundFonts().deleteDownloaded(entry)
+                    removed++
+                }
+            }
+            context.cacheDir.listFiles()?.forEach {
+                it.deleteRecursively()
+            }
+            status = if (removed > 0) {
+                "已清理 $removed 个已下载音色库与临时文件"
+            } else {
+                "临时文件已清理（无已下载音色库）"
+            }
+        }) { Text("清理缓存（已下载音色库 + 临时文件）") }
+        Text("清理后大音色库需重新下载；曲库与收藏不受影响。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+        status?.let {
+            Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                color = Win.Green)
+        }
+    }
+
+    renameTarget?.let { song ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名曲目") },
+            text = {
+                OutlinedTextField(renameText, { renameText = it },
+                    label = { Text("新名称") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val wasCurrent = state.currentSong?.id == song.id
+                    val renamed = library.rename(song, renameText)
+                    if (renamed != null && wasCurrent) {
+                        PlayerEngine.load(renamed, state.isPlaying)
+                    }
+                    renameTarget = null
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+    deleteTarget?.let { song ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除这首曲目？") },
+            text = { Text("「${song.title}」将从曲库删除。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    library.delete(song)
+                    deleteTarget = null
+                }) { Text("删除", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WorkshopSettings(onOpenWindow: (WinId) -> Unit) {
+    val context = LocalContext.current
+    var styleName by remember {
+        mutableStateOf(
+            context.getSharedPreferences("midi_player", Context.MODE_PRIVATE)
+                .getString("command_style", CommandStyle.FOLLOW.name)
+                ?: CommandStyle.FOLLOW.name,
+        )
+    }
+    SettingsCard("01", "默认命令语法") {
+        val styles = listOf(
+            CommandStyle.FOLLOW to "跟随导出格式",
+            CommandStyle.NETEASE to "网易旧语法",
+            CommandStyle.INTERNATIONAL to "国际新语法",
+        )
+        WinCapsuleTabs(
+            labels = styles.map { it.second },
+            selectedIndex = styles.indexOfFirst { it.first.name == styleName }
+                .coerceAtLeast(0),
+            modifier = Modifier.fillMaxWidth(),
+        ) { index ->
+            styleName = styles[index].first.name
+            context.getSharedPreferences("midi_player", Context.MODE_PRIVATE)
+                .edit().putString("command_style", styleName).apply()
+        }
+        Text(
+            when (styleName) {
+                CommandStyle.NETEASE.name ->
+                    "网易版及同内核版本选这个，真机已验证能响。"
+                CommandStyle.INTERNATIONAL.name ->
+                    "仅真正的新版国际版选这个，同内核版本会语法错误没声音。"
+                else -> "国际版存档用新语法，其余格式用网易旧语法。"
+            },
+            fontSize = 11.sp, color = Win.TextDisabled,
+        )
+        TextButton(onClick = { onOpenWindow(WinId.WORKSHOP) }) {
+            Text("打开 MC 工坊")
+        }
+        Text("导出格式、塔布局与叠加音色在工坊窗口内逐曲调整；这里定的是默认语法。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+    }
+}
+
+@Composable
+private fun AboutSettings(songs: List<Song>) {
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: ""
+    }
+    SettingsCard("01", "MC音乐工坊") {
+        Row {
+            Text("版本", fontSize = 13.sp, color = Win.TextMain,
+                modifier = Modifier.weight(1f))
+            Text("v$versionName", fontSize = 13.sp, color = Win.TextDim)
+        }
+        Row {
+            Text("曲库", fontSize = 13.sp, color = Win.TextMain,
+                modifier = Modifier.weight(1f))
+            Text("${songs.size} 首", fontSize = 13.sp, color = Win.TextDim)
+        }
+    }
+    SettingsCard("02", "许可证") {
+        Text("音色库 TimGM6mb 随包附带；GeneralUser GS（S. Christian Collins）、FluidR3 Mono 按需下载并校验 SHA-256，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。",
+            fontSize = 11.sp, color = Win.TextDim)
+    }
+}
+
+/** 工坊导出记录（与工坊窗口共用 SharedPreferences 键）。 */
+internal object WorkshopRecords {
+    private const val KEY = "export_history"
+
+    fun load(context: Context): List<Pair<String, String>> {
+        val raw = context.getSharedPreferences(
+            "midi_player", Context.MODE_PRIVATE,
+        ).getString(KEY, null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                o.optString("name") to o.optString("kind")
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences("midi_player", Context.MODE_PRIVATE)
+            .edit().remove(KEY).apply()
+    }
+}
