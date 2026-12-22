@@ -383,6 +383,15 @@ internal object Win {
  */
 internal object WinBackdrop {
     var layer: GraphicsLayer? = null
+    /** 桌面层内容变化标记（图标/小部件/主题）：按需重录，
+     *  静态桌面不每帧重录。snapshot state，draw 阶段读它
+     *  即可在变化时自动失效重绘。 */
+    val dirty = androidx.compose.runtime.mutableStateOf(true)
+    /** 桌面层录制版本：窗口模糊缓存按版本失效（桌面先画
+     *  清 dirty，窗口靠版本号感知内容已换）。 */
+    var version = 0
+    var recordedW = 0
+    var recordedH = 0
 }
 
 @Composable
@@ -393,12 +402,16 @@ internal fun Modifier.winBackdropBlur(
 ): Modifier {
     if (android.os.Build.VERSION.SDK_INT < 31) return this
     val blurLayer = rememberGraphicsLayer()
+    // blurLayer 缓存：几何/半径没变且桌面没变就不重录，
+    // 只重绘已录图层（拖动时几何变才重录）
+    val cache = remember { FloatArray(6) { Float.NaN } }
     return this.drawBehind {
         val source = WinBackdrop.layer ?: return@drawBehind
-        val radius = maxOf(
-            18f,
-            DesktopStore.config.blurPercent * 2.2f,
-        ) * density
+        // 半径封顶 40px：再大只糊不增质感且费 GPU
+        val radius = minOf(
+            40f,
+            maxOf(18f, DesktopStore.config.blurPercent * 2.2f) * density,
+        )
         blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
         val path = Path().apply {
             addRoundRect(
@@ -409,17 +422,31 @@ internal fun Modifier.winBackdropBlur(
             )
         }
         clipPath(path) {
-            blurLayer.record {
-                withTransform({
-                    translate(
-                        -offsetXDp() * density,
-                        -offsetYDp() * density,
-                    )
-                }) {
-                    drawLayer(source)
+            val ox = offsetXDp() * density
+            val oy = offsetYDp() * density
+            val stale = cache[5] != WinBackdrop.version.toFloat() ||
+                kotlin.math.abs(cache[0] - ox) > 1f ||
+                kotlin.math.abs(cache[1] - oy) > 1f ||
+                cache[2] != size.width || cache[3] != size.height ||
+                cache[4] != radius
+            if (stale) {
+                cache[0] = ox; cache[1] = oy
+                cache[2] = size.width; cache[3] = size.height
+                cache[4] = radius
+                cache[5] = WinBackdrop.version.toFloat()
+                // 0.5 降采样录制：模糊结果无损感知，录制像素减 3/4
+                blurLayer.record {
+                    withTransform({
+                        scale(0.5f, 0.5f, Offset.Zero)
+                        translate(-ox, -oy)
+                    }) {
+                        drawLayer(source)
+                    }
                 }
             }
-            drawLayer(blurLayer)
+            withTransform({ scale(2f, 2f, Offset.Zero) }) {
+                drawLayer(blurLayer)
+            }
         }
     }
 }
@@ -2273,12 +2300,24 @@ private fun MidiPlayerApp(
                                         ),
                                     )
                                     .drawWithContent {
-                                    backdropLayer.record {
-                                        this@drawWithContent.drawContent()
+                                    val needRecord = WinBackdrop.dirty.value ||
+                                        WinBackdrop.recordedW != size.width.toInt() ||
+                                        WinBackdrop.recordedH != size.height.toInt()
+                                    if (needRecord) {
+                                        backdropLayer.record {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                        WinBackdrop.recordedW =
+                                            size.width.toInt()
+                                        WinBackdrop.recordedH =
+                                            size.height.toInt()
+                                        WinBackdrop.dirty.value = false
+                                        WinBackdrop.version++
                                     }
                                     drawLayer(backdropLayer)
                                 },
                             ) {
+                                SideEffect { WinBackdrop.dirty.value = true }
                                 DesktopLayer(
                                     onOpenWindow = { openWindow(it) },
                                 )
@@ -7280,6 +7319,18 @@ private fun FloatingWindow(
                 shape = shape,
             )
             .clip(shape)
+            .drawWithContent {
+                drawContent()
+                if (!focused) {
+                    drawRect(
+                        if (Win.isDark) {
+                            Color.Black.copy(alpha = 0.22f)
+                        } else {
+                            Color.White.copy(alpha = 0.28f)
+                        },
+                    )
+                }
+            }
             .pointerInput(Unit) {
                 // 观察按下置顶，不消费事件，内部滚动/seek 不受影响
                 awaitPointerEventScope {
@@ -7694,6 +7745,14 @@ private fun WinStartMenu(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             shadowElevation = 12.dp,
             modifier = Modifier.width(menuWidth).height(menuHeight)
+                .winBackdropBlur(
+                    offsetXDp = { 0f },
+                    offsetYDp = {
+                        (config.screenHeightDp - 54 -
+                            menuHeight.value).coerceAtLeast(0f)
+                    },
+                    cornerDp = 16f,
+                )
                 .graphicsLayer {
                     alpha = menuEnter.value
                     translationY = (1f - menuEnter.value) * 36f

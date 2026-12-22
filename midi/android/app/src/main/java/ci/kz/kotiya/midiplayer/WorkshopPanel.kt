@@ -85,13 +85,9 @@ private enum class WsExportKind(
     val ext: String,
     val desc: String,
 ) {
-    MCWORLD(
-        "国际版世界 .mcworld", "mcworld",
-        "国际基岩直接导入，塔已预生成；固定国际新语法",
-    ),
     FLAT_ZIP(
-        "平坦地图 zip", "zip",
-        "网易版/同内核导入存档用；语法跟随上方选择",
+        "网易版世界 zip（推荐）", "zip",
+        "网易版导入存档，塔已预生成按按钮即播；固定网易旧语法",
     ),
     STRUCTURE(
         "结构文件 .mcstructure", "mcstructure",
@@ -100,6 +96,10 @@ private enum class WsExportKind(
     INJECT_SAVE(
         "注入存档副本…", "zip",
         "选解密存档 zip 生成注入副本，原存档不动；语法跟随上方选择",
+    ),
+    MCWORLD(
+        "国际版世界 .mcworld", "mcworld",
+        "仅国际基岩；网易版导入会无声。固定国际新语法",
     ),
 }
 
@@ -139,22 +139,22 @@ internal fun WorkshopPanel(
     }
     var syntaxName by rememberSaveable {
         mutableStateOf(
+            // 默认网易旧语法（26.3.1 正常版口径）：不被设置页
+            // command_style 带偏，网易导入国际语法会全无声
             wsPrefs.getString("workshop_syntax", null)
-                ?: when (wsPrefs.getString("command_style", null)) {
-                    "INTERNATIONAL" -> CommandSyntax.INTERNATIONAL.name
-                    else -> CommandSyntax.NETEASE.name
-                },
+                ?: CommandSyntax.NETEASE.name,
         )
     }
     fun setSyntax(next: CommandSyntax) {
         syntaxName = next.name
-        wsPrefs.edit().putString("workshop_syntax", next.name).apply()
+        wsPrefs.edit().putString("workshop_syntax", next.name)
+            .putString("command_style", next.name).apply()
     }
     val syntax = CommandSyntax.entries.firstOrNull { it.name == syntaxName }
         ?: CommandSyntax.NETEASE
-    var layoutName by rememberSaveable { mutableStateOf(LayoutKind.DENSE.name) }
+    var layoutName by rememberSaveable { mutableStateOf(LayoutKind.SPIRAL.name) }
     val layout = LayoutKind.entries.firstOrNull { it.name == layoutName }
-        ?: LayoutKind.DENSE
+        ?: LayoutKind.SPIRAL
     // 音色覆盖（通道 -> 音色），换曲清空；背包预置设置持久化。
     var soundOverrides by remember {
         mutableStateOf<Map<Int, Sound>>(emptyMap())
@@ -183,8 +183,15 @@ internal fun WorkshopPanel(
     var stage by remember { mutableStateOf("") }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
-    // 是否把混音台静音/独奏/音量/移调带入导出（默认带入，与 iOS 一致）
-    var applyMixer by rememberSaveable { mutableStateOf(true) }
+    // 是否把混音台静音/独奏/音量/移调带入导出。默认关：
+    // 静音/通道音量 0 静默带入是导出无声的 P1 根因之一，
+    // 要带入须用户在 04 模块显式打开并看清带入清单。
+    var applyMixer by rememberSaveable { mutableStateOf(false) }
+    var mixerConfirmed by remember { mutableStateOf(false) }
+    var showAllExports by rememberSaveable { mutableStateOf(false) }
+    var lastExport by remember {
+        mutableStateOf<Pair<ByteArray, String>?>(null)
+    }
     val mixerApplies = applyMixer && song != null &&
         currentSong != null && song.id == currentSong.id
 
@@ -288,6 +295,20 @@ internal fun WorkshopPanel(
     fun startExport(kind: WsExportKind, saveFile: java.io.File? = null) {
         val current = parsed ?: return
         if (exporting) return
+        // 混音台异常拦截：带入且有静音/独奏/通道音量归零时，
+        // 第一次点导出只警告不导出，再点一次才确认
+        val zeroVol = channelUserVolumes.count { it.value <= 0.01f }
+        if (mixerApplies && !mixerConfirmed &&
+            (mutedChannels.isNotEmpty() || soloChannels.isNotEmpty() ||
+                zeroVol > 0)
+        ) {
+            mixerConfirmed = true
+            status = "警告：混音台带入中（静音 ${mutedChannels.size} 轨、" +
+                "独奏 ${soloChannels.size} 轨、音量归零 $zeroVol 轨），" +
+                "导出的音乐会缺声部甚至无声。再点一次导出确认，" +
+                "或到 04 模块关掉带入。"
+            return
+        }
         val title = (song?.title?.ifBlank { "音乐" } ?: "音乐")
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
         val syntaxTag = if (syntax == CommandSyntax.INTERNATIONAL) {
@@ -297,7 +318,7 @@ internal fun WorkshopPanel(
         }
         val fileName = when (kind) {
             WsExportKind.MCWORLD -> "$title-国际版.mcworld"
-            WsExportKind.FLAT_ZIP -> "$title-$syntaxTag-平坦地图.zip"
+            WsExportKind.FLAT_ZIP -> "$title-网易旧语法-平坦地图.zip"
             WsExportKind.STRUCTURE -> "$title-$syntaxTag.mcstructure"
             WsExportKind.INJECT_SAVE ->
                 (saveFile?.nameWithoutExtension ?: title) +
@@ -312,11 +333,19 @@ internal fun WorkshopPanel(
                 "上方语法选择保持网易旧语法不变"
         }
         val options = optionsFor(side).let {
-            if (kind == WsExportKind.MCWORLD) {
-                it.copy(syntax = CommandSyntax.INTERNATIONAL)
-            } else {
-                it
+            when (kind) {
+                WsExportKind.MCWORLD ->
+                    it.copy(syntax = CommandSyntax.INTERNATIONAL)
+                WsExportKind.FLAT_ZIP ->
+                    it.copy(syntax = CommandSyntax.NETEASE)
+                else -> it
             }
+        }
+        if (kind == WsExportKind.FLAT_ZIP &&
+            syntax != CommandSyntax.NETEASE
+        ) {
+            status = "本次网易版世界用网易旧语法导出，" +
+                "上方语法选择保持国际新语法不变"
         }
         exporting = true
         progress = 0f
@@ -400,6 +429,7 @@ internal fun WorkshopPanel(
                     wsPrefs.edit()
                         .putString("export_history", out.toString()).apply()
                 }
+                lastExport = bytes to fileName
                 onExport(bytes, fileName)
             } catch (e: CancellationException) {
                 status = "导出已取消"
@@ -557,6 +587,10 @@ internal fun WorkshopPanel(
                     color = WsText, fontSize = 13.sp,
                 )
                 Spacer(Modifier.height(6.dp))
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 168.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                 for (ch in current.channels) {
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -608,6 +642,7 @@ internal fun WorkshopPanel(
                         )
                     }
                 }
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "点音色名可循环切换该声部音色（绿色 ●已覆盖 为已覆盖）。" +
@@ -625,9 +660,12 @@ internal fun WorkshopPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WsChip(
-                    if (applyMixer) "带入：开" else "带入：关",
+                    if (applyMixer) "带入：开（点此关）" else "带入：关",
                     applyMixer, !exporting,
-                ) { applyMixer = !applyMixer }
+                ) {
+                    applyMixer = !applyMixer
+                    mixerConfirmed = false
+                }
                 Text(
                     when {
                         song == null -> "选曲后可带入混音台设置。"
@@ -665,6 +703,19 @@ internal fun WorkshopPanel(
                     },
                     color = WsDim, fontSize = 12.sp,
                     modifier = Modifier.weight(1f),
+                )
+            }
+            val zeroVolCount = channelUserVolumes.count { it.value <= 0.01f }
+            if (mixerApplies && (mutedChannels.isNotEmpty() ||
+                    soloChannels.isNotEmpty() || zeroVolCount > 0)
+            ) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "⚠ 带入会让导出缺声部：静音 ${mutedChannels.size} 轨 · " +
+                        "独奏 ${soloChannels.size} 轨 · " +
+                        "音量归零 $zeroVolCount 轨。不要就点上方关掉。",
+                    color = WsDanger, fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
@@ -717,13 +768,22 @@ internal fun WorkshopPanel(
             Text("命令块布局", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WsChip("紧凑", layout == LayoutKind.DENSE, !exporting) {
-                    layoutName = LayoutKind.DENSE.name
-                }
-                WsChip("螺旋", layout == LayoutKind.SPIRAL, !exporting) {
+                WsChip("螺旋（推荐）", layout == LayoutKind.SPIRAL, !exporting) {
                     layoutName = LayoutKind.SPIRAL.name
                 }
+                WsChip("紧凑满铺", layout == LayoutKind.DENSE, !exporting) {
+                    layoutName = LayoutKind.DENSE.name
+                }
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (layout == LayoutKind.SPIRAL) {
+                    "螺旋：8×8 占地沿边盘旋上升，结构清晰好找按钮。"
+                } else {
+                    "紧凑满铺：整层实心铺满，矮但占地大、结构糊。"
+                },
+                color = WsDim, fontSize = 11.sp,
+            )
             Spacer(Modifier.height(10.dp))
             Text("背包预置方块", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
@@ -844,12 +904,35 @@ internal fun WorkshopPanel(
     }
     val section06: @Composable () -> Unit = {
         WsSection("08", "导出", 7) {
+            val primaryKind = if (syntax == CommandSyntax.NETEASE) {
+                WsExportKind.FLAT_ZIP
+            } else {
+                WsExportKind.MCWORLD
+            }
+            Text(
+                if (syntax == CommandSyntax.NETEASE) {
+                    "当前网易旧语法：主推网易版世界 zip，导入网易版按按钮即播。"
+                } else {
+                    "当前国际新语法：主推国际版 .mcworld；" +
+                        "网易版导入国际语法会无声，别导错。"
+                },
+                color = WsText, fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (kind in WsExportKind.entries) {
+                val visibleKinds = if (showAllExports) {
+                    listOf(primaryKind) +
+                        WsExportKind.entries.filter { it != primaryKind }
+                } else {
+                    listOf(primaryKind)
+                }
+                for (kind in visibleKinds) {
                     WsExportButton(
                         label = kind.label,
                         desc = kind.desc,
-                        enabled = parsed != null && !exporting,
+                        enabled = parsed != null && !exporting &&
+                            (estimate?.events ?: 0) > 0,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (kind == WsExportKind.INJECT_SAVE) {
@@ -860,7 +943,60 @@ internal fun WorkshopPanel(
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WsChip(
+                    if (showAllExports) "收起其他格式" else "其他导出格式…",
+                    showAllExports, !exporting,
+                ) { showAllExports = !showAllExports }
+                val last = lastExport
+                if (last != null) {
+                    WsChip("分享刚导出的文件", false, !exporting) {
+                        runCatching {
+                            val dir = java.io.File(
+                                context.cacheDir, "exports",
+                            ).apply { mkdirs() }
+                            val file = java.io.File(dir, last.second)
+                            file.writeBytes(last.first)
+                            val uri =
+                                androidx.core.content.FileProvider
+                                    .getUriForFile(
+                                        context,
+                                        "ci.kz.kotiya.midiplayer.fileprovider",
+                                        file,
+                                    )
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_SEND,
+                            ).apply {
+                                type = "application/octet-stream"
+                                putExtra(
+                                    android.content.Intent.EXTRA_STREAM,
+                                    uri,
+                                )
+                                addFlags(
+                                    android.content.Intent
+                                        .FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            }
+                            context.startActivity(
+                                android.content.Intent.createChooser(
+                                    intent, "分享导出文件",
+                                ),
+                            )
+                        }.onFailure {
+                            status = "分享失败：${it.message ?: "未知错误"}"
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
+            if (parsed != null && (estimate?.events ?: 0) == 0) {
+                Text(
+                    "当前没有可导出的命令：检查混音台静音/独奏是否把声部全关了。",
+                    color = WsDanger, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             Text(
                 "导出后在系统保存框选位置；记录在设置「文件与存储」可查。",
                 color = WsDim, fontSize = 11.sp,
@@ -914,29 +1050,29 @@ internal fun WorkshopPanel(
                 ) {
                     section01()
                     sectionSyntax()
-                    section02()
+                    section06()
                     section03()
                 }
                 Column(
                     Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    section04()
-                    section05()
                     sectionPreview()
-                    section06()
+                    section05()
+                    section02()
+                    section04()
                 }
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 section01()
                 sectionSyntax()
+                section06()
+                sectionPreview()
+                section05()
                 section02()
                 section03()
                 section04()
-                section05()
-                sectionPreview()
-                section06()
             }
         }
     }
@@ -1133,88 +1269,149 @@ private fun WsTowerPreview(
     val dim = Win.TextDim
     val grid = Win.Border
     Box(
-        Modifier.fillMaxWidth().height(168.dp)
+        Modifier.fillMaxWidth()
+            .height(if (estimate == null) 96.dp else 168.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(Win.GlassFill)
             .border(1.dp, Win.Border, RoundedCornerShape(18.dp)),
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val cx = size.width / 2f
-            val baseY = size.height - 26f
-            val foot = minOf(size.width * 0.62f, 300f)
-            val tileW = foot / maxOf(4, side)
-            val tileH = tileW / 2f
-            val layerH = if (animLayers > 0f) {
-                minOf(14f, (size.height - 64f) / animLayers)
-            } else {
-                0f
-            }
-            // 地面菱形网格（占地 side×side，抽稀绘制防糊）
-            val step = maxOf(1, side / 8)
-            for (i in 0..side step step) {
-                val t = i.toFloat() / side
-                drawLine(
-                    grid,
-                    Offset(cx - foot / 2 + foot * t / 2, baseY - foot / 4 * t),
-                    Offset(cx + foot * t / 2, baseY - foot / 4 - foot / 4 * t + foot / 4),
-                    strokeWidth = 1f,
-                )
-                drawLine(
-                    grid,
-                    Offset(cx + foot / 2 - foot * t / 2, baseY - foot / 4 * t),
-                    Offset(cx - foot * t / 2, baseY - foot / 4 + foot / 4 * t),
-                    strokeWidth = 1f,
+            val baseY = size.height - 30f
+            val foot = minOf(size.width * 0.58f, 280f)
+            // 等距投影：格坐标 (x,z,y) -> 屏幕
+            val cell = foot / maxOf(4, side)
+            fun iso(x: Float, z: Float, y: Float): Offset {
+                val gx = x - side / 2f
+                val gz = z - side / 2f
+                return Offset(
+                    cx + (gx - gz) * cell * 0.86f,
+                    baseY + (gx + gz) * cell * 0.5f -
+                        y * cell * 0.92f,
                 )
             }
-            if (animLayers > 0.05f) {
-                // 塔身：逐层菱形板，填充率决定不透明度，
-                // 叠加开启时顶层染绿点缀
-                val whole = animLayers.toInt()
-                for (layer in 0..whole) {
-                    val frac = if (layer == whole) {
-                        animLayers - whole
-                    } else {
-                        1f
-                    }
-                    if (frac <= 0.01f) continue
-                    val y = baseY - layerH * (layer + frac)
-                    val shrink = 1f - 0.16f * (layer / maxOf(1f, animLayers))
-                    val w = foot * shrink
-                    val top = layer == whole
-                    val path = Path().apply {
-                        moveTo(cx, y - w / 4)
-                        lineTo(cx + w / 2, y)
-                        lineTo(cx, y + w / 4)
-                        lineTo(cx - w / 2, y)
-                        close()
-                    }
-                    drawPath(
-                        path,
-                        color = if (top && layerEnabled) {
-                            Win.Accent.copy(alpha = 0.55f)
-                        } else {
-                            accent.copy(
-                                alpha = 0.10f + 0.30f * animFill,
+            // 地面占地菱形（真实 sizeX×sizeZ 比例）
+            val sx = (estimate?.sizeX ?: side).toFloat()
+            val sz = (estimate?.sizeZ ?: side).toFloat()
+            val ground = Path().apply {
+                val a = iso(0f, 0f, 0f); moveTo(a.x, a.y)
+                val b = iso(sx, 0f, 0f); lineTo(b.x, b.y)
+                val c = iso(sx, sz, 0f); lineTo(c.x, c.y)
+                val d = iso(0f, sz, 0f); lineTo(d.x, d.y)
+                close()
+            }
+            drawPath(ground, grid.copy(alpha = 0.35f))
+            drawPath(ground, dim.copy(alpha = 0.6f), style = Stroke(1f))
+            if (animLayers > 0.05f && estimate != null) {
+                val layersInt = estimate.sizeY
+                if (layout == LayoutKind.SPIRAL) {
+                    // 螺旋真形：沿 8×8 周边盘旋的命令块路径，
+                    // 每边升 1 格，与导出 layoutPositions 一致
+                    val pts = mutableListOf<Offset>()
+                    var px = 0; var pz = side - 1; var py = 0
+                    pts += iso(px + 0.5f, pz + 0.5f, py.toFloat())
+                    val dirs = listOf(1 to 0, 0 to -1, -1 to 0, 0 to 1)
+                    var run = 0
+                    val total = estimate.blocks
+                    var placed = 1
+                    while (placed < total && py <= layersInt + 1) {
+                        val (dx, dz) = dirs[run % 4]
+                        var step = 0
+                        while (step < side - 1 && placed < total) {
+                            px += dx; pz += dz; placed++; step++
+                            pts += iso(
+                                px + 0.5f, pz + 0.5f, py.toFloat(),
                             )
-                        },
+                        }
+                        if (placed >= total) break
+                        py++; placed++
+                        pts += iso(px + 0.5f, pz + 0.5f, py.toFloat())
+                        run++
+                    }
+                    // 抽稀绘制防糊：最多画约 220 个块点
+                    val stride = maxOf(1, pts.size / 220)
+                    var i = 0
+                    while (i < pts.size) {
+                        val pt = pts[i]
+                        val t = i.toFloat() / maxOf(1, pts.size)
+                        drawCircle(
+                            color = accent.copy(
+                                alpha = 0.35f + 0.6f * t,
+                            ),
+                            radius = maxOf(2.2f, cell * 0.34f),
+                            center = pt,
+                        )
+                        i += stride
+                    }
+                    // 按钮：首块上方一格，红点标记
+                    val btn = iso(0.5f, side - 0.5f, 1f)
+                    drawCircle(
+                        Win.Danger, maxOf(3.5f, cell * 0.42f), btn,
                     )
-                    drawPath(
-                        path,
-                        color = dim.copy(alpha = 0.55f),
-                        style = Stroke(width = 1f),
-                    )
-                }
-                // 四角竖边
-                val topY = baseY - layerH * animLayers
-                for (dx in listOf(-foot / 2, foot / 2)) {
-                    drawLine(
-                        dim.copy(alpha = 0.7f),
-                        Offset(cx + dx * 0.84f, topY),
-                        Offset(cx + dx, baseY),
-                        strokeWidth = 1.2f,
+                } else {
+                    // 紧凑真形：整层实心板逐层堆叠（顶层按填充率收窄）
+                    val layerPx = cell * 0.92f
+                    val whole = animLayers.toInt()
+                    for (layer in 0..whole) {
+                        val frac = if (layer == whole) {
+                            animLayers - whole
+                        } else {
+                            1f
+                        }
+                        if (frac <= 0.01f) continue
+                        val top = layer == whole
+                        val shrink = if (top) {
+                            0.35f + 0.65f * animFill
+                        } else {
+                            1f
+                        }
+                        val y = (layer + frac)
+                        val path = Path().apply {
+                            val a = iso(0f, 1f, y); moveTo(a.x, a.y)
+                            val b = iso(sx * shrink, 1f, y)
+                            lineTo(b.x, b.y)
+                            val c = iso(sx * shrink, sz, y)
+                            lineTo(c.x, c.y)
+                            val d = iso(0f, sz, y); lineTo(d.x, d.y)
+                            close()
+                        }
+                        drawPath(
+                            path,
+                            accent.copy(
+                                alpha = if (top && layerEnabled) {
+                                    0.55f
+                                } else {
+                                    0.16f + 0.26f * animFill
+                                },
+                            ),
+                        )
+                        drawPath(
+                            path, dim.copy(alpha = 0.5f),
+                            style = Stroke(1f),
+                        )
+                        if (layerPx < 3f) break
+                    }
+                    // 按钮：北面侧挂（0,0,0）
+                    val btn = iso(0.5f, 0.5f, 0f)
+                    drawCircle(
+                        Win.Danger, maxOf(3.5f, cell * 0.42f), btn,
                     )
                 }
             }
+        }
+        if (estimate != null) {
+            Text(
+                "占地 ${estimate.sizeX}×${estimate.sizeZ}",
+                color = WsDim, fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.BottomStart)
+                    .padding(8.dp),
+            )
+            Text(
+                "高 ${estimate.sizeY} 层 · 红点=按钮",
+                color = WsDim, fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.TopEnd)
+                    .padding(8.dp),
+            )
         }
         if (estimate == null) {
             Text(

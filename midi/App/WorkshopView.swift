@@ -2,73 +2,78 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// MC 工坊窗口：把曲库/当前播放的 MIDI 导出为命令方块音乐
-/// （国际版 .mcworld / 网易版平坦地图 zip / .mcstructure /
-/// 注入解密存档副本）。
+/// （网易版世界 zip / .mcstructure / 注入解密存档副本 /
+/// 国际版 .mcworld）。
 /// 引擎为 ios/App 复制过来的 MidiEngine + MusicExporter 等 5 文件，
 /// 导出语义与旧 MC 工坊（及安卓版）一致；混音台的静音/独奏、
 /// 通道音量、移调在选中曲即当前播放曲时带入导出。
 
 private enum WorkshopExportKind: String, CaseIterable, Identifiable {
-    case mcworld, flatWorld, structure, injectSave
+    // 顺序与安卓一致：网易版第一（推荐）、.mcworld 最后，
+    // 避免网易用户误导国际版导入无声。
+    case flatWorld, structure, injectSave, mcworld
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .mcworld: return "国际版 .mcworld（塔预生成）"
-        case .flatWorld: return "网易版平坦地图 zip"
-        case .structure: return ".mcstructure 结构文件"
+        case .flatWorld: return "网易版世界 zip（推荐）"
+        case .structure: return "结构文件 .mcstructure"
         case .injectSave: return "注入存档副本…"
+        case .mcworld: return "国际版世界 .mcworld"
         }
     }
-    /// 一句话用途 + 本次实际用的语法。显式选了网易/国际就按选择
-    /// 导出、绝不静默改，代价写在按钮上；只有「跟随格式」才按
-    /// 格式自动定（.mcworld 国际、其余网易），同样明说。
+    /// 一句话用途 + 本次实际用的语法。两种世界格式各固定语法
+    /// （网易世界固定网易旧语法、.mcworld 固定国际新语法，
+    /// 与安卓一致），与上方选择不同时明说、不改选择；
+    /// .mcstructure / 注入存档跟随上方选择。
     func detail(style: CommandStyle) -> String {
-        let syntax = style.resolve(isMcWorld: self == .mcworld)
-        let syntaxNote: String
-        switch (self, style) {
-        case (.mcworld, .netease):
-            syntaxNote = "注意：你选了网易旧语法，本次按你的选择导出、"
-                + "不自动改，国际新版可能无声。"
-        case (.mcworld, .follow):
-            syntaxNote = "跟随格式：本次用国际新语法。"
-        case (_, .international) where self != .mcworld:
-            syntaxNote = "注意：你选了国际新语法，本次按你的选择导出、"
-                + "不自动改，网易版可能无声。"
-        case (_, .follow):
-            syntaxNote = "跟随格式：本次用网易旧语法。"
-        default:
-            syntaxNote = "本次用\(syntax.label)。"
-        }
         switch self {
-        case .mcworld:
-            return "国际版存档，塔已预生成在出生点旁，进游戏按按钮即播。"
-                + syntaxNote
         case .flatWorld:
-            return "网易版平坦地图，导入后用结构方块加载结构名。"
-                + syntaxNote
+            var text = "网易版导入存档，塔已预生成按按钮即播；"
+                + "固定网易旧语法。"
+            if style == .international {
+                text += "上方语法选择保持国际新语法不变。"
+            }
+            return text
         case .structure:
-            return "单个结构文件，放进已有存档后用结构方块按结构名加载。"
-                + syntaxNote
+            return "放进已有存档用结构方块加载；语法跟随上方选择"
+                + "（本次\(style.resolve(isMcWorld: false).label)）。"
         case .injectSave:
-            return "选解密存档 zip，把音乐注入生成副本，原存档不动。"
-                + syntaxNote
+            return "选解密存档 zip 生成注入副本，原存档不动；"
+                + "语法跟随上方选择"
+                + "（本次\(style.resolve(isMcWorld: false).label)）。"
+        case .mcworld:
+            var text = "仅国际基岩；网易版导入会无声。"
+                + "塔已预生成，固定国际新语法。"
+            if style != .international {
+                text += "上方语法选择保持不变。"
+            }
+            return text
+        }
+    }
+    /// 本次导出实际语法：世界格式固定，结构/注入跟随选择。
+    func syntax(style: CommandStyle) -> CommandSyntax {
+        switch self {
+        case .flatWorld: return .netease
+        case .mcworld: return .international
+        case .structure, .injectSave:
+            return style.resolve(isMcWorld: false)
         }
     }
     var icon: String {
         switch self {
-        case .mcworld: return "globe"
         case .flatWorld: return "map"
         case .structure: return "cube.box"
         case .injectSave: return "archivebox"
+        case .mcworld: return "globe"
         }
     }
-    /// 文件名 = 曲名 + 实际语法 + 格式，下载一堆也不混。
+    /// 文件名 = 曲名 + 实际语法/格式，下载一堆也不混（同安卓）。
     func fileName(base: String, syntax: CommandSyntax) -> String {
         switch self {
-        case .mcworld: return "\(base)-\(syntax.label).mcworld"
-        case .flatWorld: return "\(base)-\(syntax.label)-平坦地图.zip"
+        case .flatWorld: return "\(base)-网易旧语法-平坦地图.zip"
         case .structure: return "\(base)-\(syntax.label).mcstructure"
         case .injectSave: return "\(base)-注入音乐-\(syntax.label).zip"
+        case .mcworld: return "\(base)-国际版.mcworld"
         }
     }
 }
@@ -105,19 +110,26 @@ final class WorkshopStore: ObservableObject {
     static let defaultStructureName = "mystructure:音乐"
     static let autoSideCandidates = [8, 12, 16, 20, 24, 32]
 
-    // 导出设置（命令样式与设置页共用同一持久化 key）。
-    // 无持久化时默认明确选「网易旧语法」，不默认跟随；
-    // 已存的跟随/国际选择照旧尊重，切换即落盘。
+    // 命令语法：工坊内选择落 workshopCommandStyle，无记录时
+    // 默认网易旧语法，不读设置页 commandStyle 旧值（设置页
+    // 默认跟随/国际会把网易用户带偏成导入无声，同安卓口径）；
+    // 工坊已存选择照旧尊重。切换时同步写 commandStyle，
+    // 让设置页显示与工坊一致。
     @Published var commandStyle: CommandStyle =
         CommandStyle(rawValue: UserDefaults.standard.string(
-            forKey: "commandStyle") ?? "") ?? .netease {
+            forKey: "workshopCommandStyle") ?? "") ?? .netease {
         didSet {
+            UserDefaults.standard.set(commandStyle.rawValue,
+                                      forKey: "workshopCommandStyle")
             UserDefaults.standard.set(commandStyle.rawValue,
                                       forKey: "commandStyle")
         }
     }
+    // 默认螺旋（同安卓：紧凑满铺实心结构糊）；已存选择尊重
     @Published var layoutKind: LayoutKind =
-        UserDefaults.standard.bool(forKey: "workshopLayoutSpiral")
+        UserDefaults.standard.object(forKey: "workshopLayoutSpiral")
+            == nil || UserDefaults.standard.bool(
+                forKey: "workshopLayoutSpiral")
             ? .spiral : .dense {
         didSet {
             UserDefaults.standard.set(layoutKind == .spiral,
@@ -348,6 +360,13 @@ final class WorkshopStore: ObservableObject {
             return
         }
         if exportingLabel != nil { return }
+        // 估算 0 条命令（声部全静音/独奏关完等）不导出空塔，
+        // 界面按钮已禁用，这里再兜一层防注入选文件竞态。
+        if let estimate, estimate.events == 0 {
+            status = "当前没有可导出的命令：检查混音台静音/独奏"
+                + "是否把声部全关了。"
+            return
+        }
         let fallbackTitle = songTitle.isEmpty ? "音乐" : songTitle
         let options = ExportOptions(
             title: title.isEmpty ? fallbackTitle : title,
@@ -360,7 +379,7 @@ final class WorkshopStore: ObservableObject {
             transpose: transpose,
             speed: 1.0,
             channelVolumes: volumes,
-            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld),
+            syntax: kind.syntax(style: commandStyle),
             inventoryPreset: InventoryPreset(
                 enabled: presetEnabled,
                 blockId: presetBlockId,
@@ -380,7 +399,16 @@ final class WorkshopStore: ObservableObject {
         exportingLabel = "正在生成\(kind.label)…"
         exportProgress = 0
         exportStage = "准备导出…"
-        status = nil
+        // 世界格式固定语法与上方选择不同时明说，不改选择（同安卓）。
+        if kind == .mcworld, commandStyle != .international {
+            status = "本次 .mcworld 用国际新语法导出，"
+                + "上方语法选择保持不变；网易版导入会无声。"
+        } else if kind == .flatWorld, commandStyle == .international {
+            status = "本次网易版世界用网易旧语法导出，"
+                + "上方语法选择保持国际新语法不变。"
+        } else {
+            status = nil
+        }
         let flag = WorkshopCancelFlag()
         exportCancelFlag = flag
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -844,8 +872,8 @@ struct WorkshopView: View {
         }
     }
 
-    // MARK: - 命令语法（独立模块：新旧二选一醒目，切换即落盘，
-    // 预览/估算/导出全跟随；显式选择不被导出格式静默覆盖）
+    // MARK: - 命令语法（独立模块：新旧二选一醒目，切换即落盘；
+    // 决定结构/注入与样例，两种世界格式各固定语法、08 明说）
 
     private var syntaxSection: some View {
         ModuleCard(number: "02", title: "命令语法", pal: pal,
@@ -877,7 +905,7 @@ struct WorkshopView: View {
                         Text("跟随格式（自动）")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(pal.text)
-                        Text(".mcworld 用国际新语法，其余格式用网易旧语法")
+                        Text("结构/注入用网易旧语法；网易世界固定网易、.mcworld 固定国际")
                             .font(.system(size: 11))
                             .foregroundStyle(pal.secondary)
                     }
@@ -1161,7 +1189,7 @@ struct WorkshopView: View {
                     }
                 }
                 Text(store.commandStyle == .follow
-                     ? "样例按网易旧语法显示；导 .mcworld 时将用国际新语法（02 已明说，不静默改）。"
+                     ? "样例按网易旧语法显示；导 .mcworld 时固定用国际新语法（08 已明说，不静默改）。"
                      : "与实际导出同一生成函数，切换语法/音色/叠加后实时刷新。")
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
@@ -1276,18 +1304,18 @@ struct WorkshopView: View {
                         HStack(spacing: 10) {
                             Image(systemName: kind.icon)
                                 .font(.system(size: 18))
-                                .foregroundStyle(kind == .mcworld
+                                .foregroundStyle(kind == .flatWorld
                                                  ? pal.onAccent : pal.accent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(kind.label)
                                     .font(.system(size: 13, weight: .semibold))
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.85)
-                                    .foregroundStyle(kind == .mcworld
+                                    .foregroundStyle(kind == .flatWorld
                                                      ? pal.onAccent : pal.text)
                                 Text(kind.detail(style: store.commandStyle))
                                     .font(.system(size: 11))
-                                    .foregroundStyle(kind == .mcworld
+                                    .foregroundStyle(kind == .flatWorld
                                                      ? pal.onAccent
                                                          .opacity(0.8)
                                                      : pal.secondary)
@@ -1298,14 +1326,25 @@ struct WorkshopView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            kind == .mcworld ? pal.playGreen : pal.glassFill,
+                            kind == .flatWorld ? pal.playGreen : pal.glassFill,
                             in: RoundedRectangle(cornerRadius: 22,
                                                 style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
-                    .disabled(store.parsed == nil)
-                    .opacity(store.parsed == nil ? 0.5 : 1)
+                    // 未解析或估算 0 条命令时禁用导出（同安卓）。
+                    .disabled(store.parsed == nil
+                              || (store.estimate?.events ?? 0) == 0)
+                    .opacity(store.parsed == nil
+                             || (store.estimate?.events ?? 0) == 0
+                             ? 0.5 : 1)
+                }
+                if store.parsed != nil,
+                   let estimate = store.estimate, estimate.events == 0 {
+                    Text("当前没有可导出的命令：检查混音台静音/独奏"
+                         + "是否把声部全关了。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.danger)
                 }
             }
         }

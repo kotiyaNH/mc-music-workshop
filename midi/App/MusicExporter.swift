@@ -21,8 +21,11 @@ enum CommandSyntax {
     }
 }
 
-/// 命令样式三档：跟随导出格式 / 强制网易旧语法 / 强制国际版新语法。
-/// 工坊无持久化时默认明确选网易旧语法；显式选择不被格式覆盖。
+/// 命令样式三档：跟随导出格式 / 网易旧语法 / 国际版新语法。
+/// 工坊无持久化时默认明确选网易旧语法（不被设置页旧值带偏）；
+/// 两种世界格式各固定语法（网易世界 zip 固定网易旧语法、
+/// .mcworld 固定国际新语法，与安卓一致），此选择只决定
+/// .mcstructure / 注入存档与命令样例。
 enum CommandStyle: String, CaseIterable, Identifiable {
     case follow
     case netease
@@ -32,7 +35,7 @@ enum CommandStyle: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .follow: return "跟随导出格式（默认）"
+        case .follow: return "跟随导出格式"
         case .netease: return "网易旧语法"
         case .international: return "国际版新语法"
         }
@@ -41,15 +44,18 @@ enum CommandStyle: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .follow:
-            return "跟随格式：.mcworld 用国际新语法，平坦地图 / "
-                + ".mcstructure / 注入存档用网易旧语法。"
+            return "跟随格式：.mcstructure / 注入存档用网易旧语法；"
+                + "网易世界 zip 固定网易旧语法、.mcworld 固定国际"
+                + "新语法（网易版导入 .mcworld 会无声）。"
         case .netease:
             return "网易版及同内核版本选这个（execute @a ~~~ playsound），"
-                + "真机已验证能响。所有导出（含 .mcworld）都按此语法，"
-                + "不会自动改；.mcworld 在国际新版可能无声。"
+                + "真机已验证能响。.mcstructure / 注入存档按此语法；"
+                + "网易世界 zip 本就固定此语法，.mcworld 固定国际"
+                + "新语法、网易版导入会无声。"
         case .international:
-            return "仅真正的新版国际版选这个。所有导出都按此语法，"
-                + "不会自动改；网易版及同内核版本会语法错误没声音。"
+            return "仅真正的新版国际版选这个。.mcstructure / 注入存档"
+                + "按此语法，网易版会语法错误没声音；网易世界 zip "
+                + "仍固定网易旧语法，.mcworld 固定国际新语法。"
         }
     }
 
@@ -130,7 +136,8 @@ struct Estimate {
 }
 
 /// 命令方块音乐导出：去重 -> 命令链 -> 布局 -> .mcstructure NBT；
-/// 平坦地图 zip、国际版 .mcworld（塔预生成进区块）、注入解密存档副本。
+/// 网易平坦世界 zip / 国际版 .mcworld（塔均预生成进区块）、
+/// 注入解密存档副本。
 /// 移植自安卓 engine/MusicExporter.kt，语义与常量逐项一致。
 enum MusicExporter {
 
@@ -1045,6 +1052,11 @@ enum MusicExporter {
 
     // MARK: - 平坦地图 zip（网易版）
 
+    /// 网易版平坦世界：塔直接预生成在区块里（与 .mcworld 同一
+    /// 区块生成，含按钮与结构模板兜底），level.dat 用网易模板
+    /// 不走国际 patch、命令用网易旧语法（opt.syntax 应为
+    /// .netease，调用方保证），进游戏按按钮即播。
+    /// 旧版只放结构模板记录、世界里没塔没按钮，导入像没导出。
     static func buildFlatWorldZip(
         song: MidiSong,
         opt: ExportOptions,
@@ -1052,42 +1064,10 @@ enum MusicExporter {
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
-        let template = try buildStructure(song: song, opt: opt, onProgress: { p, stage in
-            onProgress(p * 0.65, stage)
-        }, checkCancelled: checkCancelled)
-        let worldName = String("音乐演示-\(opt.title)".prefix(32))
-        let levelDat = try patchLevelDat(levelDatTemplate, worldName: worldName)
-        let key = Data("structuretemplate_\(opt.structureName)".utf8)
-        var records: [(Data, Data)] = [(key, template)]
-        if opt.inventoryPreset.enabled {
-            records.append((localPlayerKey, defaultPlayerNbt(
-                opt: opt, size: presetSize(song, opt)
-            )))
-        }
-        onProgress(0.68, "打包数据库…")
-        let table = try LevelDb.buildTable(
-            records: records, seqStart: 1
-        ) { f in
-            onProgress(0.68 + 0.17 * f, "打包数据库…")
-        }
-        try checkCancelled()
-        let manifest = LevelDb.buildFreshManifest(
-            table, lastSequence: Int64(records.count)
-        )
-        onProgress(0.87, "压缩存档 zip…")
-        let zip = ZipArchive.write(entries: [
-            .init(name: "level.dat", data: levelDat),
-            .init(name: "level.dat_old", data: levelDat),
-            .init(name: "levelname.txt", data: Data(worldName.utf8)),
-            .init(name: "db/000003.ldb", data: table.bytes),
-            .init(name: "db/MANIFEST-000001", data: manifest),
-            .init(name: "db/CURRENT", data: Data("MANIFEST-000001\n".utf8)),
-            .init(name: "db/000002.log", data: Data()),
-            .init(name: "db/LOCK", data: Data()),
-            .init(name: "db/presets.json", data: Data("{}".utf8)),
-        ])
-        onProgress(1, "导出完成")
-        return zip
+        try buildWorldZip(
+            song: song, opt: opt, levelDatTemplate: levelDatTemplate,
+            international: false, onProgress: onProgress,
+            checkCancelled: checkCancelled)
     }
 
     /// 改 level.dat 的 LevelName（模板其余字段已是平坦/创造/出生点配置）。
@@ -1138,6 +1118,22 @@ enum MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: Data,
+        onProgress: @escaping ExportProgress,
+        checkCancelled: () throws -> Void = {}
+    ) throws -> Data {
+        try buildWorldZip(
+            song: song, opt: opt, levelDatTemplate: levelDatTemplate,
+            international: true, onProgress: onProgress,
+            checkCancelled: checkCancelled)
+    }
+
+    /// 世界 zip 共用生成（网易平坦 / 国际 .mcworld 唯一差别：
+    /// level.dat 走网易模板还是国际 patch、网易版多 db/presets.json）。
+    private static func buildWorldZip(
+        song: MidiSong,
+        opt: ExportOptions,
+        levelDatTemplate: Data,
+        international: Bool,
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
@@ -1268,7 +1264,11 @@ enum MusicExporter {
         }
         try checkCancelled()
         let worldName = String("音乐演示-\(opt.title)".prefix(32))
-        let levelDat = try patchLevelDatIntl(levelDatTemplate, worldName: worldName)
+        // 网易版 level.dat 只改名、保留网易字段，不走国际 patch
+        // （清网易字段/草方块新名会让网易版导入异常）。
+        let levelDat = international
+            ? try patchLevelDatIntl(levelDatTemplate, worldName: worldName)
+            : try patchLevelDat(levelDatTemplate, worldName: worldName)
         onProgress(0.74, "打包数据库…")
         let table = try LevelDb.buildTable(records: records, seqStart: 1) { f in
             onProgress(0.74 + 0.14 * f, "打包数据库…")
@@ -1278,7 +1278,7 @@ enum MusicExporter {
             table, lastSequence: Int64(records.count)
         )
         onProgress(0.9, "压缩存档 zip…")
-        let zip = ZipArchive.write(entries: [
+        var entries: [ZipArchive.Entry] = [
             .init(name: "level.dat", data: levelDat),
             .init(name: "level.dat_old", data: levelDat),
             .init(name: "levelname.txt", data: Data(worldName.utf8)),
@@ -1287,7 +1287,12 @@ enum MusicExporter {
             .init(name: "db/CURRENT", data: Data("MANIFEST-000001\n".utf8)),
             .init(name: "db/000002.log", data: Data()),
             .init(name: "db/LOCK", data: Data()),
-        ])
+        ]
+        if !international {
+            entries.append(.init(name: "db/presets.json",
+                                 data: Data("{}".utf8)))
+        }
+        let zip = ZipArchive.write(entries: entries)
         onProgress(1, "导出完成")
         return zip
     }

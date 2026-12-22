@@ -1044,58 +1044,23 @@ object MusicExporter {
         return null
     }
 
-    // ---------- 平坦地图 zip ----------
+    // ---------- 平坦地图 zip（网易版） ----------
+    /**
+     * 网易版平坦世界：塔直接预生成在区块里（与 .mcworld 同一
+     * 区块生成），level.dat 用网易模板、命令用网易旧语法
+     * （opt.syntax 应为 NETEASE，调用方保证），进游戏按按钮即播。
+     * 旧版只放结构模板记录、世界里没塔没按钮，导入像没导出。
+     */
     fun buildFlatWorldZip(
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: ByteArray,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
-    ): ByteArray {
-        val template = buildStructure(song, opt, { p, stage ->
-            onProgress(p * 0.65f, stage)
-        }, checkCancelled)
-        val worldName = "音乐演示-${opt.title}".take(32)
-        val levelDat = patchLevelDat(levelDatTemplate, worldName)
-        val key = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
-        val records = ArrayList<Pair<ByteArray, ByteArray>>()
-        records.add(key to template)
-        if (opt.inventoryPreset.enabled) {
-            records.add(LOCAL_PLAYER_KEY to buildDefaultPlayer(song, opt))
-        }
-        onProgress(0.68f, "打包数据库…")
-        val table = LevelDb.buildTable(records, seqStart = 1) { f ->
-            onProgress(0.68f + 0.17f * f, "打包数据库…")
-        }
-        checkCancelled()
-        // seq 从 1 起按排序逐条递增，lastSequence 等于记录条数
-        //（关闭预置时为 1，与旧版默认参数一致，字节不变）。
-        val manifest = LevelDb.buildFreshManifest(
-            table,
-            lastSequence = records.size.toLong(),
-        )
-        onProgress(0.87f, "压缩存档 zip…")
-        val out = ByteArrayOutputStream()
-        ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
-            fun entry(name: String, data: ByteArray) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(data)
-                zip.closeEntry()
-            }
-            entry("level.dat", levelDat)
-            entry("level.dat_old", levelDat)
-            entry("levelname.txt", worldName.toByteArray(Charsets.UTF_8))
-            zip.putNextEntry(ZipEntry("db/")); zip.closeEntry()
-            entry("db/000003.ldb", table.bytes)
-            entry("db/MANIFEST-000001", manifest)
-            entry("db/CURRENT", "MANIFEST-000001\n".toByteArray(Charsets.UTF_8))
-            entry("db/000002.log", ByteArray(0))
-            entry("db/LOCK", ByteArray(0))
-            entry("db/presets.json", "{}".toByteArray(Charsets.UTF_8))
-        }
-        onProgress(1f, "导出完成")
-        return out.toByteArray()
-    }
+    ): ByteArray = buildWorldZip(
+        song, opt, levelDatTemplate, international = false,
+        onProgress, checkCancelled,
+    )
 
     /** 改 level.dat 的 LevelName（模板其余字段已是平坦/创造/出生点配置）。 */
     private fun patchLevelDat(template: ByteArray, worldName: String): ByteArray {
@@ -1139,6 +1104,18 @@ object MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
         levelDatTemplate: ByteArray,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit = {},
+    ): ByteArray = buildWorldZip(
+        song, opt, levelDatTemplate, international = true,
+        onProgress, checkCancelled,
+    )
+
+    private fun buildWorldZip(
+        song: MidiSong,
+        opt: ExportOptions,
+        levelDatTemplate: ByteArray,
+        international: Boolean,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
@@ -1269,7 +1246,11 @@ object MusicExporter {
         }
         checkCancelled()
         val worldName = "音乐演示-${opt.title}".take(32)
-        val levelDat = patchLevelDatIntl(levelDatTemplate, worldName)
+        val levelDat = if (international) {
+            patchLevelDatIntl(levelDatTemplate, worldName)
+        } else {
+            patchLevelDat(levelDatTemplate, worldName)
+        }
         onProgress(0.74f, "打包数据库…")
         val table = LevelDb.buildTable(records, seqStart = 1) { f ->
             onProgress(0.74f + 0.14f * f, "打包数据库…")
@@ -1293,6 +1274,9 @@ object MusicExporter {
             entry("db/CURRENT", "MANIFEST-000001\n".toByteArray(Charsets.UTF_8))
             entry("db/000002.log", ByteArray(0))
             entry("db/LOCK", ByteArray(0))
+            if (!international) {
+                entry("db/presets.json", "{}".toByteArray(Charsets.UTF_8))
+            }
         }
         onProgress(1f, "导出完成")
         return out.toByteArray()
