@@ -1,0 +1,138 @@
+# 双 CI 竞速: 与 GitHub Actions 同代码竞速, 谁先出包用谁, 另一边取消。
+# 无 triggering 段 = 只能手动/API 触发, 日常 push 不烧 Codemagic 免费分钟。
+# 构建步骤与 .github/workflows 的 iOS workflow 逐项对齐, 改那边记得同步这边。
+workflows:
+  ios-race:
+    name: MC音乐工坊 iOS 未签名 (竞速)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: latest
+    scripts:
+    - name: Select Xcode 26
+      script: |
+        cd ios
+        xcodebuild -version
+    - name: Restore binary resources from base64
+      script: |
+        cd ios
+        base64 -D -i App/Resources/level.dat.b64 -o App/Resources/level.dat
+        for f in App/Resources/samples/*.wav.b64; do
+          base64 -D -i "$f" -o "${f%.b64}"
+        done
+        ls -l App/Resources/level.dat App/Resources/samples/*.wav
+    - name: Install XcodeGen
+      script: |
+        cd ios
+        command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+    - name: Generate icon and project
+      script: |
+        cd ios
+        python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
+        python3 scripts/make_icon.py App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+        xcodegen generate
+    - name: Build (unsigned)
+      script: |
+        cd ios
+        xcodebuild -project McMusicWorkshop.xcodeproj -scheme McMusicWorkshop \
+          -configuration Release -sdk iphoneos \
+          -derivedDataPath build \
+          CODE_SIGNING_ALLOWED=NO build
+    - name: Package IPA
+      script: |
+        cd ios
+        mkdir -p Payload
+        cp -R build/Build/Products/Release-iphoneos/McMusicWorkshop.app Payload/
+        cp App/Resources/level.dat Payload/McMusicWorkshop.app/
+        mkdir -p Payload/McMusicWorkshop.app/samples
+        cp App/Resources/samples/*.wav Payload/McMusicWorkshop.app/samples/
+        test -f Payload/McMusicWorkshop.app/level.dat
+        ls Payload/McMusicWorkshop.app/samples/*.wav
+        zip -r mc-music-workshop-ios-unsigned.ipa Payload
+    artifacts:
+    - ios/mc-music-workshop-ios-unsigned.ipa
+  midi-ios-race:
+    name: MIDI播放器 iOS 未签名 (竞速)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: latest
+    scripts:
+    - name: Select Xcode 26
+      script: |
+        cd midi
+        xcodebuild -version
+    - name: Fetch bundled soundfont
+      script: |
+        cd midi
+        bash scripts/fetch_soundfonts.sh App
+        cp GeneralUser-GS-LICENSE.txt FluidR3Mono-LICENSE.txt TimGM6mb-LICENSE.txt App/
+    - name: Generate icon and project
+      script: |
+        cd midi
+        command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+        python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
+        python3 scripts/make_icon.py App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+        xcodegen generate
+    - name: Build (unsigned)
+      script: |
+        cd midi
+        xcodebuild -project MIDIPlayer.xcodeproj -scheme MIDIPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+    - name: Verify bundle contents
+      script: |
+        cd midi
+        APP=build/Build/Products/Release-iphoneos/MIDIPlayer.app
+        test ! -f "$APP/GeneralUser-GS.sf2"
+        test ! -f "$APP/FluidR3Mono_GM.sf2"
+        test -f "$APP/TimGM6mb.sf2"
+        test -f "$APP/GeneralUser-GS-LICENSE.txt"
+        test -f "$APP/FluidR3Mono-LICENSE.txt"
+        test -f "$APP/TimGM6mb-LICENSE.txt"
+    - name: Package IPA
+      script: |
+        cd midi
+        mkdir -p Payload
+        cp -R build/Build/Products/Release-iphoneos/MIDIPlayer.app Payload/
+        zip -r midi-player-ios-unsigned.ipa Payload
+    artifacts:
+    - midi/midi-player-ios-unsigned.ipa
+  midi-android:
+    name: MC音乐工坊 安卓 (Codemagic)
+    instance_type: linux_x2
+    max_build_duration: 15
+    environment:
+      java: 17
+      vars:
+        KEYSTORE_PASSWORD: midiplayer-debug
+        KEY_ALIAS: midiplayer
+        KEY_PASSWORD: midiplayer-debug
+    scripts:
+    - name: Restore Gradle wrapper
+      script: |
+        cd midi/android
+        chmod +x ./gradlew
+        curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.6.0/gradle/wrapper/gradle-wrapper.jar
+    - name: Fetch bundled soundfont
+      script: |
+        cd midi/android
+        bash ../scripts/fetch_soundfonts.sh app/src/main/assets
+    - name: Fetch TinySoundFont header
+      script: |
+        cd midi/android
+        curl -L --fail -o app/src/main/cpp/tsf.h https://raw.githubusercontent.com/schellingb/TinySoundFont/a3621a19c6504885cd9583e6e26c35bc954fc8ec/tsf.h
+        echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  app/src/main/cpp/tsf.h" | sha256sum -c -
+        if [ -f scripts/patch_tsf_mmap.py ]; then python3 scripts/patch_tsf_mmap.py app/src/main/cpp/tsf.h; fi
+    - name: Build debug APK
+      script: |
+        cd midi/android
+        export KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
+        ./gradlew assembleDebug --no-daemon
+    - name: Verify APK contents
+      script: |
+        cd midi/android
+        APK=app/build/outputs/apk/debug/app-debug.apk
+        ls -lh "$APK"
+        unzip -l "$APK" | grep -E "assets/TimGM6mb.sf2|lib/arm64-v8a/libmidisynth.so"
+        ! unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|assets/FluidR3Mono_GM.sf2"
+    artifacts:
+    - midi/android/app/build/outputs/apk/debug/app-debug.apk
