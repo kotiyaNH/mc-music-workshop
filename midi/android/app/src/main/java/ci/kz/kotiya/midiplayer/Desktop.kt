@@ -275,10 +275,9 @@ internal fun DesktopLayer(onOpenWindow: (WinId) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val deskW = maxWidth
         val deskH = maxHeight
-        // 背景 12% 模糊：环境光之上叠毛玻璃感渐变层，
-        // 强度由设置控制（0 = 关闭）。Compose 无系统级背景
-        // 模糊（需 RenderEffect 且只模糊自身），用半透明
-        // 玻璃层 + 光晕模拟，与 iOS 观感对齐。
+        // 环境光光晕层（真模糊在窗口背景层做，见 WinBackdrop：
+        // 本层被录入 GraphicsLayer 后由窗口 BlurEffect 模糊）。
+        // blurPercent 控制窗口模糊半径（设置-外观）。
         if (config.blurPercent > 0f) {
             val alpha = (config.blurPercent / 100f * 0.55f)
                 .coerceIn(0f, 0.3f)

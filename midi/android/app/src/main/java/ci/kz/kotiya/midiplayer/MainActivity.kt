@@ -131,7 +131,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.GraphicsLayer
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
@@ -337,12 +347,19 @@ internal object Win {
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
                 else Color.Black.copy(alpha = 0.10f)
-    /** 窗口毛玻璃（26.3.8，用户定）：40% 不透明深/浅底。
-     *  安卓 Compose 无 backdrop blur，靠 40% 底 + 模块卡 60%
-     *  填充近似模糊可读性，叠窗下层被压暗不糊字。 */
+    /** 窗口毛玻璃（26.3.9 真模糊）：40% 不透明深/浅底 +
+     *  RenderEffect 背景模糊（API 31+，见 WinBackdrop）；
+     *  API <31 无 RenderEffect，底色加深到 72% 保可读。 */
     val WindowGlass: Color
-        get() = if (isDark) Color(0xFF0B0B0D).copy(alpha = 0.40f)
-                else Color.White.copy(alpha = 0.40f)
+        get() {
+            val a = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                0.40f
+            } else {
+                0.72f
+            }
+            return if (isDark) Color(0xFF0B0B0D).copy(alpha = a)
+            else Color.White.copy(alpha = a)
+        }
     /** 模块卡填充（26.3.8）：60% 不透明，与窗口底叠加约 76%
      *  覆盖，卡内文字对比保持可读。 */
     val CardFill: Color
@@ -355,6 +372,57 @@ internal object Win {
 }
 
 
+
+/**
+ * 真背景模糊（26.3.9）：桌面层（环境光背景 + 图标 + 小部件）
+ * 每帧录入 GraphicsLayer；窗口背景把该层按窗口位置偏移后
+ * 以 BlurEffect（RenderEffect，API 31+）绘制，再叠 40% 底色。
+ * 下层窗口文字由 40% 底 + 模块卡 60% 填充压住保可读。
+ * API <31（minSdk 26）无 RenderEffect：不画模糊层，底色自动
+ * 加深到 72%（见 Win.WindowGlass）。
+ */
+internal object WinBackdrop {
+    var layer: GraphicsLayer? = null
+}
+
+@Composable
+internal fun Modifier.winBackdropBlur(
+    offsetXDp: () -> Float,
+    offsetYDp: () -> Float,
+    cornerDp: Float,
+): Modifier {
+    if (android.os.Build.VERSION.SDK_INT < 31) return this
+    val blurLayer = rememberGraphicsLayer()
+    return this.drawBehind {
+        val source = WinBackdrop.layer ?: return@drawBehind
+        val radius = maxOf(
+            18f,
+            DesktopStore.config.blurPercent * 2.2f,
+        ) * density
+        blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+        val path = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    0f, 0f, size.width, size.height,
+                    CornerRadius(cornerDp * density, cornerDp * density),
+                ),
+            )
+        }
+        clipPath(path) {
+            blurLayer.record {
+                withTransform({
+                    translate(
+                        -offsetXDp() * density,
+                        -offsetYDp() * density,
+                    )
+                }) {
+                    drawLayer(source)
+                }
+            }
+            drawLayer(blurLayer)
+        }
+    }
+}
 
 /**
  * 模块化设计语言（v2.0.12）：每页/窗口由编号模块卡组成——
@@ -2181,8 +2249,40 @@ private fun MidiPlayerApp(
                                 }
                             }
                             val wins = windows ?: defaultLayout(isWide)
-                            // 桌面图标 + 小部件层（26.3.7，窗口之下）
-                            DesktopLayer(onOpenWindow = { openWindow(it) })
+                            // 桌面图标 + 小部件层（26.3.7，窗口之下）；
+                            // 26.3.9 录入 GraphicsLayer 供窗口真模糊
+                            val backdropLayer = rememberGraphicsLayer()
+                            SideEffect { WinBackdrop.layer = backdropLayer }
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = if (Win.isDark) {
+                                                listOf(
+                                                    Color(0xFF2B2B30),
+                                                    Color(0xFF0A0A0B),
+                                                )
+                                            } else {
+                                                listOf(
+                                                    Color(0xFFFFFFFF),
+                                                    Color(0xFFE8E8EC),
+                                                )
+                                            },
+                                            center = Offset(0f, 0f),
+                                            radius = 1400f,
+                                        ),
+                                    )
+                                    .drawWithContent {
+                                    backdropLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(backdropLayer)
+                                },
+                            ) {
+                                DesktopLayer(
+                                    onOpenWindow = { openWindow(it) },
+                                )
+                            }
                             // 桌面壁纸式提示（无窗口且图标关时）
                             if (!DesktopStore.config.showIcons &&
                                 wins.values.none { it.open && !it.minimized }
@@ -7163,6 +7263,11 @@ private fun FloatingWindow(
                 clip = false,
                 ambientColor = Color.Black.copy(alpha = 0.35f),
                 spotColor = Color.Black.copy(alpha = 0.35f),
+            )
+            .winBackdropBlur(
+                offsetXDp = { displayedGeom()[0] },
+                offsetYDp = { displayedGeom()[1] },
+                cornerDp = if (winState.maximized) 0f else 16f,
             )
             .background(Win.WindowGlass, shape)
             .border(
