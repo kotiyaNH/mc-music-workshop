@@ -164,6 +164,24 @@ struct Palette {
     /// 叠窗下层被模糊压暗，内容可读。浅色为白玻璃。
     var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.40)
                                     : Color.white.opacity(0.40) }
+    /// 模糊设置（0~30%）生效：0% 去 material 且底色升不透明；
+    /// 12% 默认保持旧观感（40% 底 + ultraThin）；越高 material
+    /// 越厚、底色越透。返回值 nil = 不叠 material。
+    func blurMaterial(blurPercent: Double) -> Material? {
+        switch blurPercent {
+        case ..<0.5: return nil
+        case ..<16: return .ultraThinMaterial
+        case ..<24: return .thinMaterial
+        default: return .regularMaterial
+        }
+    }
+    func windowGlass(blurPercent: Double) -> Color {
+        let opacity = blurPercent < 0.5
+            ? 1.0
+            : max(0.28, 1.0 - blurPercent / 12.0 * 0.6)
+        return isDark ? hex(0x0B0B0D).opacity(opacity)
+                      : Color.white.opacity(opacity)
+    }
     /// 模块卡填充（26.3.8）：60% 不透明，与窗口底叠加约 76%
     /// 覆盖，卡内文字对比保持可读。
     var cardFill: Color { isDark ? hex(0x17171B).opacity(0.60)

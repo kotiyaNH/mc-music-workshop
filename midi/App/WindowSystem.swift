@@ -60,6 +60,32 @@ struct WindowState: Codable {
     var z: Int
 }
 
+extension WindowState {
+    private enum CodingKeys: String, CodingKey {
+        case relX, relY, relW, relH, open, minimized, maximized, z
+    }
+    /// 逐字段容错：缺/坏字段只回该字段默认，不整份布局重置
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        relX = ((try? c.decodeIfPresent(Double.self, forKey: .relX))
+                ?? nil) ?? 0.1
+        relY = ((try? c.decodeIfPresent(Double.self, forKey: .relY))
+                ?? nil) ?? 0.1
+        relW = ((try? c.decodeIfPresent(Double.self, forKey: .relW))
+                ?? nil) ?? 0.5
+        relH = ((try? c.decodeIfPresent(Double.self, forKey: .relH))
+                ?? nil) ?? 0.5
+        open = ((try? c.decodeIfPresent(Bool.self, forKey: .open))
+                ?? nil) ?? false
+        minimized = ((try? c.decodeIfPresent(Bool.self,
+                      forKey: .minimized)) ?? nil) ?? false
+        maximized = ((try? c.decodeIfPresent(Bool.self,
+                      forKey: .maximized)) ?? nil) ?? false
+        z = ((try? c.decodeIfPresent(Int.self, forKey: .z))
+             ?? nil) ?? 0
+    }
+}
+
 /// Microsoft Motion 规范：Win11 窗口动画一一对齐。
 /// - 打开 Direct Entrance：缩放 0.92→1 + 淡入，250ms，cubic-bezier(0,0,0,1)
 /// - 关闭 Direct Exit：缩放 1→0.94 + 淡出，167ms，同曲线（先播完再真正关闭）
@@ -515,6 +541,7 @@ struct WindowChrome: View {
     let desktopSize: CGSize
     let phase: WindowPhase
     @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -577,8 +604,12 @@ struct WindowChrome: View {
             // 40% 不透明 + 模糊（26.3.8）：material 先模糊下层，
             // 再叠 40% 深/浅底，叠窗不糊字
             ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                pal.windowGlass
+                if let material = pal.blurMaterial(
+                    blurPercent: desktop.config.blurPercent) {
+                    Rectangle().fill(material)
+                }
+                pal.windowGlass(
+                    blurPercent: desktop.config.blurPercent)
             }
         }
         .clipped()
@@ -871,13 +902,13 @@ struct WindowChrome: View {
         .help(label)
     }
 
-    /// 缩放手柄（26.3.1 四边 24pt/四角 36pt；26.3.7 修标题栏
+    /// 缩放手柄（边 14pt/角 28pt，收窄防误触内容；26.3.7 修标题栏
     /// 误触发 resize）：标题栏区域只拖动不 resize——上边只留
     /// 顶部 8pt 窄条、左右上角都下移标题栏下方、左右边从标题栏
     /// 下方起。标题栏拖动另挂 highPriorityGesture 双保险。
     private func resizeHandles(rect: CGRect) -> some View {
-        let edge: CGFloat = 24
-        let corner: CGFloat = 36
+        let edge: CGFloat = 14
+        let corner: CGFloat = 28
         let dotZone: CGFloat = 112
         let topWidth = max(1, rect.width - dotZone - corner)
         return ZStack {

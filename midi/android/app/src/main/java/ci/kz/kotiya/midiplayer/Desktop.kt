@@ -46,6 +46,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -270,7 +271,11 @@ internal object DesktopStore {
         }))
     }
 
-    fun resetDesktop() = update(DesktopConfig())
+    // 恢复默认桌面只重置图标/小部件/隐藏，保留模糊与动画偏好
+    fun resetDesktop() = update(DesktopConfig(
+        blurPercent = config.blurPercent,
+        elegantMotion = config.elegantMotion,
+    ))
     fun setShowIcons(v: Boolean) = update(config.copy(showIcons = v))
     fun setShowWidget(v: Boolean) = update(config.copy(showWidget = v))
     fun setBlurPercent(v: Float) =
@@ -349,6 +354,9 @@ private fun DesktopIcon(
 ) {
     var selected by remember(shortcut.id) { mutableStateOf(false) }
     var menuOpen by remember(shortcut.id) { mutableStateOf(false) }
+    // pointerInput 以 id 为键不重启，闭包里的 shortcut 会过期：
+    // 第二次拖动若用旧 relX 落位会跳回第一次拖动前的位置
+    val currentShortcut by rememberUpdatedState(shortcut)
     var dragX by remember(shortcut.id) { mutableStateOf(0f) }
     var dragY by remember(shortcut.id) { mutableStateOf(0f) }
     val density = LocalDensity.current
@@ -383,11 +391,11 @@ private fun DesktopIcon(
                         onDragEnd = {
                             // 松手落位并记忆（占比坐标，store 钳制）
                             DesktopStore.moveShortcut(
-                                shortcut.id,
-                                shortcut.relX +
+                                currentShortcut.id,
+                                currentShortcut.relX +
                                     dragX / density.density /
                                     maxOf(1f, deskWidthDp),
-                                shortcut.relY +
+                                currentShortcut.relY +
                                     dragY / density.density /
                                     maxOf(1f, deskHeightDp),
                             )

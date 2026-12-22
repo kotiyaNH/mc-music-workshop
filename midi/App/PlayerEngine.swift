@@ -74,13 +74,17 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var transpose: Int = 0 {
         didSet { UserDefaults.standard.set(transpose, forKey: "transpose") }
     }
+    /// 音量下限统一口径（同步安卓 MIN_VOLUME）：推子/引擎钳制/
+    /// 落盘全部最低 0.05，真静音走 M 静音键，不靠推子归零。
+    static let minVolume: Float = 0.05
+
     @Published private(set) var masterVolume: Float = 1 {
         didSet {
-            // 落盘下限（同步安卓自愈口径）：会话内可拖到 0 静音，
-            // 但不把 0/非有限写进持久化，重启恢复 80% 而非全静音
+            // 落盘下限（同步安卓自愈口径）：0/非有限不写进
+            // 持久化，重启恢复 80% 而非全静音；其余钳到 0.05
             let persisted = (!masterVolume.isFinite
                              || masterVolume <= 0.001)
-                ? Float(0.8) : min(1, max(0, masterVolume))
+                ? Float(0.8) : min(1, max(Self.minVolume, masterVolume))
             UserDefaults.standard.set(persisted, forKey: "masterVolume")
         }
     }
@@ -188,7 +192,7 @@ final class PlayerEngine: ObservableObject {
         let savedVolume = (defaults.object(forKey: "masterVolume")
             as? Float) ?? 1
         masterVolume = (!savedVolume.isFinite || savedVolume <= 0.001)
-            ? 0.8 : min(1, max(0, savedVolume))
+            ? 0.8 : min(1, max(Self.minVolume, savedVolume))
         if masterVolume != savedVolume {
             defaults.set(masterVolume, forKey: "masterVolume")
         }
@@ -474,7 +478,7 @@ final class PlayerEngine: ObservableObject {
         soundingChannelTimbres = channelTimbres
         soundingGlobalTimbreID = globalTimbreID()
         lastAppliedGlobalTimbreID = soundingGlobalTimbreID
-        resetNoteBlockScheduler(at: start)
+        resetNoteBlockScheduler(at: start, retriggerSpanning: true)
         anchorPosition = start
         anchorTime = CACurrentMediaTime()
         playbackStarted = true
@@ -879,7 +883,14 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - 音符盒调度
 
-    private func resetNoteBlockScheduler(at start: Double) {
+    /// 重置音符盒调度器到 start：状态 chase（program/CC）后，
+    /// retriggerSpanning 时补触发跨越 start 的长音
+    /// （note.start < start < note.end、未静音、音符盒组），
+    /// 按剩余时长发声——seek/恢复/重建不丢正在响的长音
+    /// （SF2 组 renderData 已有同口径 chase）。暂停态准备
+    /// （preparePaused）不补触发，避免暂停时误响。
+    private func resetNoteBlockScheduler(at start: Double,
+                                         retriggerSpanning: Bool = false) {
         guard let parsed else { return }
         synth.stopAll()
         var lo = 0
@@ -913,6 +924,56 @@ final class PlayerEngine: ObservableObject {
             nbCCGain[info.channel] = Float(nbCC7[info.channel] ?? 100) / 127
                 * Float(nbCC11[info.channel] ?? 127) / 127
         }
+        guard retriggerSpanning else { return }
+        // 跨越音符的 start 必在 (start - maxNoteDuration, start)，
+        // 二分定位下界，避免长曲每次 seek 全表扫描
+        let earliest = start - parsed.maxNoteDuration
+        var spanLo = 0
+        var spanHi = nextNoteIndex
+        while spanLo < spanHi {
+            let mid = (spanLo + spanHi) / 2
+            if parsed.notes[mid].start <= earliest {
+                spanLo = mid + 1
+            } else {
+                spanHi = mid
+            }
+        }
+        let muted = effectiveMuted
+        for index in spanLo..<nextNoteIndex {
+            let note = parsed.notes[index]
+            guard note.start < start, start < note.end,
+                  !muted.contains(note.channel) else { continue }
+            playNoteBlock(note, duration: (note.end - start) / Double(rate))
+        }
+    }
+
+    /// 触发一个音符盒音（调度与长音补触发共用）：静音由调用方
+    /// 过滤；此处过滤非音符盒组与移调越界（越界直接丢弃，
+    /// 不钳到边界音高，同安卓口径）。
+    private func playNoteBlock(_ note: MIDINote, duration: Double) {
+        let isDrums = note.channel == 9
+        let pitch = isDrums ? note.pitch : note.pitch + transpose
+        guard (0...127).contains(pitch) else { return }
+        if effectiveTimbre(for: note.channel,
+                           timbres: soundingChannelTimbres,
+                           global: soundingGlobalTimbreID)
+            != Self.noteBlockTimbreID {
+            return
+        }
+        let instrument = isDrums
+            ? NBInstrument.forDrumPitch(note.pitch)
+            : NBInstrument.forProgram(nbProgram[note.channel] ?? 0)
+        // gain 只含力度×CC；通道用户音量/主音量走合成器缩放，
+        // 拖动滑杆时正在响的声部实时跟随
+        let gain = Float(note.velocity) / 127
+            * (nbCCGain[note.channel] ?? 0.79)
+        synth.play(instrument: instrument, pitch: pitch,
+                   velocity: note.velocity, gain: gain,
+                   channel: note.channel,
+                   pan: channelPan(note.channel),
+                   channelVolume: channelVolume(note.channel),
+                   masterVolume: masterVolume,
+                   noteDuration: duration)
     }
 
     private func scheduleNoteBlockNotes(upTo now: Double) {
@@ -936,9 +997,9 @@ final class PlayerEngine: ObservableObject {
             nextControlIndex += 1
         }
         let muted = effectiveMuted
-        // 按发声快照调度：双缓冲重建期间旧组继续响，
-        // 新指定在新后端切换后才生效，不叠声不断声
-        let global = soundingGlobalTimbreID
+        // 按发声快照调度（playNoteBlock 内读 sounding 快照）：
+        // 双缓冲重建期间旧组继续响，新指定在新后端切换后才
+        // 生效，不叠声不断声
         while nextNoteIndex < parsed.notes.count,
               parsed.notes[nextNoteIndex].start <= now {
             let note = parsed.notes[nextNoteIndex]
@@ -946,29 +1007,8 @@ final class PlayerEngine: ObservableObject {
             // 主线程卡顿后过期的音符不补播，避免一串音符同时爆响
             if note.start < now - 0.25 { continue }
             if muted.contains(note.channel) { continue }
-            // 只播音符盒组通道，SF2 组通道由各自 AVMIDIPlayer 发声
-            if effectiveTimbre(for: note.channel,
-                               timbres: soundingChannelTimbres,
-                               global: global) != Self.noteBlockTimbreID {
-                continue
-            }
-            let isDrums = note.channel == 9
-            let pitch = isDrums ? note.pitch : note.pitch + transpose
-            guard (0...127).contains(pitch) else { continue }
-            let instrument = isDrums
-                ? NBInstrument.forDrumPitch(note.pitch)
-                : NBInstrument.forProgram(nbProgram[note.channel] ?? 0)
-            // gain 只含力度×CC；通道用户音量/主音量走合成器缩放，
-            // 拖动滑杆时正在响的声部实时跟随（拉到 0 也能恢复）
-            let gain = Float(note.velocity) / 127
-                * (nbCCGain[note.channel] ?? 0.79)
-            synth.play(instrument: instrument, pitch: pitch,
-                       velocity: note.velocity, gain: gain, channel: note.channel,
-                       pan: channelPan(note.channel),
-                       channelVolume: channelVolume(note.channel),
-                       masterVolume: masterVolume,
-                       noteDuration: (note.end - note.start)
-                           / Double(rate))
+            playNoteBlock(note, duration: (note.end - note.start)
+                              / Double(rate))
         }
     }
 
@@ -1315,7 +1355,7 @@ final class PlayerEngine: ObservableObject {
 
     func setMasterVolume(_ value: Float, commit: Bool) {
         guard value.isFinite else { return }
-        masterVolume = min(1, max(0, value))
+        masterVolume = min(1, max(Self.minVolume, value))
         // 音符盒组实时跟随；有 SF2 组时松手（commit）统一重建
         synth.setMasterVolumeScale(masterVolume)
         if commit, hasRealGroup {
@@ -1329,7 +1369,7 @@ final class PlayerEngine: ObservableObject {
     /// 混合模式下只看本轨有效音色，不误伤其他组。
     func setChannelVolume(_ channel: Int, _ value: Float, commit: Bool) {
         guard (0...15).contains(channel), value.isFinite else { return }
-        channelVolumes[channel] = min(1, max(0, value))
+        channelVolumes[channel] = min(1, max(Self.minVolume, value))
         synth.setChannelVolumeScale(channel, channelVolume(channel))
         if commit, effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
             rebuildPreservingState()
@@ -1454,7 +1494,8 @@ final class PlayerEngine: ObservableObject {
             auditionPlayer?.stop()
             let data = Self.auditionData(
                 pitch: shifted, channel: channel,
-                program: parsed?.channels.first { $0.channel == channel }?.program ?? 0)
+                program: parsed?.channels.first { $0.channel == channel }?.program ?? 0,
+                velocity: UInt8(clamping: Int((100 * masterVolume).rounded())))
             guard let soundBank = soundFontURL(forID: timbre) else {
                 let name = soundFontNameProvider?(timbre) ?? timbre
                 errorMessage = isAwaitingDownload(timbre)
@@ -1465,7 +1506,6 @@ final class PlayerEngine: ObservableObject {
             do {
                 auditionPlayer = try AVMIDIPlayer(
                     data: data, soundBankURL: soundBank)
-                auditionPlayer?.volume = masterVolume
                 auditionPlayer?.prepareToPlay()
                 auditionPlayer?.play(nil)
             } catch {
@@ -1475,11 +1515,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     private static func auditionData(pitch: Int, channel: Int,
-                                     program: Int) -> Data {
+                                     program: Int,
+                                     velocity: UInt8 = 100) -> Data {
         let ch = UInt8(channel & 0x0F)
         var body: [UInt8] = []
         body += ParsedMIDI.vlq(0) + [0xC0 | ch, UInt8(clamping: program)]
-        body += ParsedMIDI.vlq(0) + [0x90 | ch, UInt8(clamping: pitch), 100]
+        body += ParsedMIDI.vlq(0) + [0x90 | ch, UInt8(clamping: pitch), max(1, velocity)]
         body += ParsedMIDI.vlq(480) + [0x80 | ch, UInt8(clamping: pitch), 0]
         body += ParsedMIDI.vlq(0) + [0xFF, 0x2F, 0x00]
         var out: [UInt8] = []

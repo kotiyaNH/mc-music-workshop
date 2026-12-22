@@ -539,8 +539,13 @@ internal fun Modifier.winBackdropBlur(
                 cache[5] = WinBackdrop.version.value.toFloat()
                 cache[6] = recordScale
                 // BlurEffect 只在半径真变时新建，不逐帧分配
-                blurLayer.renderEffect =
-                    BlurEffect(radius, radius, TileMode.Clamp)
+                // 图层按 recordScale 降采样录制、绘制时放大
+                // 1/recordScale，半径须先乘 recordScale，
+                // 否则实际模糊被放大 2~4 倍
+                val scaledRadius = radius * recordScale
+                blurLayer.renderEffect = BlurEffect(
+                    scaledRadius, scaledRadius, TileMode.Clamp,
+                )
                 blurLayer.record {
                     withTransform({
                         scale(recordScale, recordScale, Offset.Zero)
@@ -2658,6 +2663,7 @@ private fun MidiPlayerApp(
                                 }
                                 key(id) {
                                 FloatingWindow(
+                                    kind = id,
                                     title = id.title,
                                     icon = winIcon(id),
                                     subtitle = if (id == WinId.TRANSPORT) {
@@ -7235,6 +7241,7 @@ private class WindowDragState {
  */
 @Composable
 private fun FloatingWindow(
+    kind: WinId,
     title: String,
     icon: WinIconKind,
     subtitle: String? = null,
@@ -7264,13 +7271,23 @@ private fun FloatingWindow(
     val scope = rememberCoroutineScope()
     // 分屏窄宽时桌面可能小于最小窗口：coerceIn(min>max) 会直接抛
     // IllegalArgumentException 崩溃，最小尺寸先钳到桌面尺寸
-    val minWDp = min(220f, deskWidthDp)
-    val minHDp = min(96f, deskHeightDp)
-    fun clampX(x: Float, w: Float): Float {
-        val lo = -w + 120f
-        val hi = deskWidthDp - 80f
-        return if (lo <= hi) x.coerceIn(lo, hi) else hi
+    // per-kind 最小尺寸对齐 iOS WindowKind.minSize（关于/许可证
+    // iOS 无对应窗，保留通用下限），再钳到桌面防 coerceIn 崩溃
+    val (kindMinW, kindMinH) = when (kind) {
+        WinId.TRANSPORT -> 320f to 104f
+        WinId.PROJECT -> 300f to 160f
+        WinId.ROLL -> 300f to 170f
+        WinId.SCORE, WinId.MIXER -> 280f to 190f
+        WinId.LIBRARY, WinId.SOUND -> 270f to 220f
+        WinId.SETTINGS -> 340f to 300f
+        WinId.WORKSHOP -> 300f to 360f
+        WinId.ABOUT, WinId.LICENSE -> 220f to 96f
     }
+    val minWDp = min(kindMinW, deskWidthDp)
+    val minHDp = min(kindMinH, deskHeightDp)
+    // 出屏钳制：整窗留在桌面内（旧版允许大半拖出屏外）
+    fun clampX(x: Float, w: Float): Float =
+        x.coerceIn(0f, max(0f, deskWidthDp - w))
     // 出屏钳制（26.4.0）：底边不许超桌面（旧版只钳标题栏
     // 位置，窗口下半截可拖出屏外）；高度超桌面时顶边贴 0
     fun clampY(y: Float, h: Float): Float {
@@ -7907,8 +7924,11 @@ private fun FloatingWindow(
                                 }
                                 if (edge[0] > 0) {
                                     val right = start[0] + start[2]
+                                    // 左缩宽度不许超过右锚边，
+                                    // 否则 nx<0 出屏
                                     nw = (start[2] - dxDp)
-                                        .coerceIn(minWDp, deskWidthDp)
+                                        .coerceIn(minWDp,
+                                            max(minWDp, right))
                                     nx = right - nw
                                     val clampedX = clampX(nx, nw)
                                     if (clampedX != nx) {
@@ -7920,8 +7940,11 @@ private fun FloatingWindow(
                                 }
                                 if (edge[1] > 0) {
                                     val bottom = start[1] + start[3]
+                                    // 上缩高度不许超过下锚边，
+                                    // 否则 ny<0 出屏
                                     nh = (start[3] - dyDp)
-                                        .coerceIn(minHDp, deskHeightDp)
+                                        .coerceIn(minHDp,
+                                            max(minHDp, bottom))
                                     ny = bottom - nh
                                     if (ny < 0f) {
                                         ny = 0f

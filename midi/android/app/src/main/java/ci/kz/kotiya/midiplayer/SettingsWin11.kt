@@ -1032,9 +1032,11 @@ private fun WorkshopSettings(onOpenWindow: (WinId) -> Unit) {
     val context = LocalContext.current
     var styleName by remember {
         mutableStateOf(
+            // 未设置时与 DataStores 有效语法/iOS 默认一致：网易。
+            // 只改显示默认值，不落盘，已存 FOLLOW 等值原样保留
             context.getSharedPreferences("midi_player", Context.MODE_PRIVATE)
-                .getString("command_style", CommandStyle.FOLLOW.name)
-                ?: CommandStyle.FOLLOW.name,
+                .getString("command_style", CommandStyle.NETEASE.name)
+                ?: CommandStyle.NETEASE.name,
         )
     }
     SettingsCard("01", "默认命令语法") {

@@ -518,6 +518,33 @@ object PlayerEngine {
     // 试听代际：开播/停渲染/焦点丢失时递增，试听渲染逐块自检放弃
     private val previewGeneration =
         java.util.concurrent.atomic.AtomicInteger(0)
+    // 非播放试听任务句柄：开播前必须等它清理完，否则试听线程与
+    // 渲染线程并发进 native，且其 finally 的 soundsOff/状态恢复
+    // 会误杀新曲同通道声部、覆盖新曲通道跟踪状态
+    @Volatile private var previewFuture: java.util.concurrent.Future<*>? =
+        null
+
+    /**
+     * 作废试听并等试听线程退出（control 线程调用）。
+     * 返回 false = 超时未退，调用方不得启渲染与它并发进 native。
+     */
+    private fun cancelPreviewAndWait(): Boolean {
+        previewGeneration.incrementAndGet()
+        val future = previewFuture ?: return true
+        if (future.isDone) return true
+        return try {
+            future.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            true
+        } catch (_: java.util.concurrent.TimeoutException) {
+            false
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (_: Exception) {
+            // 试听任务自身已处理异常，finally 清理已跑完
+            true
+        }
+    }
     // 音色库加载专用线程：大库解析在 control 线程会冻住暂停/切歌；
     // 代际作废过期加载（连选两库/加载中删库/切模式时旧结果不生效）
     private val fontLoadExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -1207,6 +1234,9 @@ object PlayerEngine {
                         val spare = (15 downTo 0).firstOrNull {
                             it != 9 && it !in used
                         } ?: ch
+                        // 600ms 后释放时校验代际：期间切歌/暂停/重播
+                        // 已 reset 合成器，旧释放不许误杀新曲同通道
+                        val previewGenAtOn = previewGeneration.get()
                         if (fontHandle != 0L) {
                             val savedProgram = channelPrograms[spare]
                             val savedVolume = channelVolumes[spare]
@@ -1222,9 +1252,20 @@ object PlayerEngine {
                                 NativeSynth.control(fontHandle, spare, 11, 127)
                             }
                             val onPitch = shiftedPitch(spare, notePitch)
-                            NativeSynth.noteOn(fontHandle, spare, onPitch, 100)
+                            if (onPitch != null) {
+                                NativeSynth.noteOn(
+                                    fontHandle, spare, onPitch, 100,
+                                )
+                            }
                             schedulePreviewNoteOff {
-                                if (fontHandles[timbre] == fontHandle) {
+                                if (previewGenAtOn !=
+                                    previewGeneration.get()
+                                ) {
+                                    return@schedulePreviewNoteOff
+                                }
+                                if (onPitch != null &&
+                                    fontHandles[timbre] == fontHandle
+                                ) {
                                     NativeSynth.noteOff(
                                         fontHandle, spare, onPitch,
                                     )
@@ -1270,7 +1311,14 @@ object PlayerEngine {
                             noteBlockNoteOn(spare, notePitch, 100)
                             val handle = noteBlockHandle
                             schedulePreviewNoteOff {
-                                if (noteBlockHandle == handle && handle != 0L) {
+                                if (previewGenAtOn !=
+                                    previewGeneration.get()
+                                ) {
+                                    return@schedulePreviewNoteOff
+                                }
+                                if (onPitch != null &&
+                                    noteBlockHandle == handle && handle != 0L
+                                ) {
                                     NoteBlockSynth.noteOff(
                                         handle, spare, onPitch,
                                     )
@@ -1293,11 +1341,6 @@ object PlayerEngine {
                 val spare = (15 downTo 0).firstOrNull {
                     it != 9 && it !in used
                 } ?: ch
-                val savedProgram = channelPrograms[spare]
-                val savedVolume = channelVolumes[spare]
-                val savedExpression = channelExpressions[spare]
-                val savedPan = channelPans[spare]
-                val savedBend = channelBends[spare]
                 if (!requestAudioFocus()) {
                     reportError("音频焦点被占用（如通话中），试听已取消")
                     return@execute
@@ -1305,7 +1348,20 @@ object PlayerEngine {
                 val previewGen = previewGeneration.incrementAndGet()
                 // 渲染移到试听线程：control 队列不被阻塞写拖住，
                 // 用户中途点播放/切歌时靠代际逐块放弃并清理
-                previewExecutor.execute {
+                previewFuture = previewExecutor.submit(Runnable {
+                    // 已被开播/新试听作废且还没开跑：不碰 native 与
+                    // 通道状态直接退出（开跑后由开播方等本任务清理完）
+                    if (previewGen != previewGeneration.get()) {
+                        return@Runnable
+                    }
+                    // saved 在试听线程内捕获：单线程池保证上一试听
+                    // 清理恢复完才跑本任务，控制线程提前捕获会把
+                    // 上一试听改过的通道状态当原值恢复、污染跟踪
+                    val savedProgram = channelPrograms[spare]
+                    val savedVolume = channelVolumes[spare]
+                    val savedExpression = channelExpressions[spare]
+                    val savedPan = channelPans[spare]
+                    val savedBend = channelBends[spare]
                     try {
                         if (fontHandle != 0L) {
                             NativeSynth.setPreset(
@@ -1367,9 +1423,11 @@ object PlayerEngine {
                                 .order(ByteOrder.nativeOrder())
                             val onPitch = shiftedPitch(spare, notePitch)
                             if (fontHandle != 0L) {
-                                NativeSynth.noteOn(
-                                    fontHandle, spare, onPitch, 100,
-                                )
+                                if (onPitch != null) {
+                                    NativeSynth.noteOn(
+                                        fontHandle, spare, onPitch, 100,
+                                    )
+                                }
                             } else {
                                 noteBlockNoteOn(spare, notePitch, 100)
                             }
@@ -1382,7 +1440,9 @@ object PlayerEngine {
                                 if (chunk == 12) {
                                     // 两模式都要 noteOff：音符盒长音
                                     // 不释放会一直保持 sustain
-                                    if (fontHandle != 0L) {
+                                    if (onPitch == null) {
+                                        // 移调越界未触发，无需释放
+                                    } else if (fontHandle != 0L) {
                                         NativeSynth.noteOff(
                                             fontHandle, spare, onPitch,
                                         )
@@ -1451,7 +1511,7 @@ object PlayerEngine {
                         channelPans[spare] = savedPan
                         channelBends[spare] = savedBend
                     }
-                }
+                })
             } catch (e: Exception) {
                 reportError("试听失败：${e.message ?: "未知错误"}")
             }
@@ -1512,11 +1572,13 @@ object PlayerEngine {
                     } else {
                         val handle = fontHandleForChannel(note.channel)
                         if (handle != 0L) {
-                            NativeSynth.noteOn(
-                                handle, note.channel,
-                                shiftedPitch(note.channel, note.pitch),
-                                note.velocity,
-                            )
+                            shiftedPitch(note.channel, note.pitch)
+                                ?.let { shifted ->
+                                    NativeSynth.noteOn(
+                                        handle, note.channel, shifted,
+                                        note.velocity,
+                                    )
+                                }
                         }
                     }
                 }
@@ -1568,9 +1630,15 @@ object PlayerEngine {
         _state.update { it.copy(abStart = null, abEnd = null) }
     }
 
-    /** 移调后的音高（鼓轨原样），钳到 0..127。 */
-    private fun shiftedPitch(channel: Int, pitch: Int): Int =
-        if (channel == 9) pitch else (pitch + transpose).coerceIn(0, 127)
+    /**
+     * 移调后的音高（鼓轨原样）；越界返回 null 表示丢弃该音，
+     * 不钳到 0/127——钳制会把多个高音叠成同一极端音高且
+     * noteOff 互相误关。调用方对 null 一律不触发/不释放。
+     */
+    private fun shiftedPitch(channel: Int, pitch: Int): Int? {
+        if (channel == 9) return pitch.takeIf { it in 0..127 }
+        return (pitch + transpose).takeIf { it in 0..127 }
+    }
 
     /** M 静音开关（与 solo 统一走 isAudible，不两套状态）。 */
     fun setChannel(channel: Int, enabled: Boolean) {
@@ -1735,6 +1803,12 @@ object PlayerEngine {
         val parsed = _state.value.parsed ?: return
         if (isNoteBlockChannel(channel)) {
             if (noteBlockHandle == 0L) return
+            // 静音期间踏板事件只更新跟踪未转发合成器，补音前先
+            // 同步踏板，否则补触发的长音延音状态与曲目不一致
+            // （增益/声像/弯音由 noteBlockNoteOn 逐音同步）
+            NoteBlockSynth.setPedal(
+                noteBlockHandle, channel, channelPedals[channel],
+            )
             for (note in parsed.activeNotesAt(position)) {
                 if (note.channel == channel) {
                     noteBlockNoteOn(
@@ -1751,10 +1825,11 @@ object PlayerEngine {
             )
             for (note in parsed.activeNotesAt(position)) {
                 if (note.channel == channel) {
-                    NativeSynth.noteOn(
-                        handle, channel,
-                        shiftedPitch(channel, note.pitch), note.velocity,
-                    )
+                    shiftedPitch(channel, note.pitch)?.let { shifted ->
+                        NativeSynth.noteOn(
+                            handle, channel, shifted, note.velocity,
+                        )
+                    }
                 }
             }
         }
@@ -2016,6 +2091,18 @@ object PlayerEngine {
         // 全程 control 串行队列：旧版在调用线程先剥引用/删 .part，
         // 与播放/切库并发时顺序会乱，且删文件可能撞上正在用的句柄
         controlExecutor.execute {
+            // 下载中明确拒绝且不动任何路由/落盘引用：旧版先剥
+            // 引用再删，deleteDownloaded 因下载中静默不删，留下
+            // 路由已改、文件还在、下载完又冒出来的不一致状态
+            if (soundFontStore.downloadStates.value[entry.id]
+                    ?.downloading == true
+            ) {
+                reportError(
+                    "「${entry.shortName}」正在下载中，" +
+                        "下载完成或失败后再删除"
+                )
+                return@execute
+            }
             // 作废进行中的字体加载：加载完不许把已删库切回来
             fontLoadToken.incrementAndGet()
             _state.update { it.copy(soundFontLoading = false) }
@@ -2036,7 +2123,12 @@ object PlayerEngine {
                         return@execute
                     }
                 }
-                soundFontStore.deleteDownloaded(entry)
+                if (!soundFontStore.deleteDownloaded(entry)) {
+                    reportError(
+                        "「${entry.shortName}」正在下载中，" +
+                            "下载完成或失败后再删除"
+                    )
+                }
                 return@execute
             }
             val wasGlobal = entry.id == selectedFont?.id
@@ -2177,7 +2269,14 @@ object PlayerEngine {
     // MARK: - 内部（controlExecutor 线程）
 
     private fun startLocked(fromPosition: Double) {
-        previewGeneration.incrementAndGet()
+        // 先作废并等试听线程清理完再启渲染：只递增代际时试听
+        // 线程仍可能与渲染并发进 native，清理还会误杀新曲声部
+        if (!cancelPreviewAndWait()) {
+            setAnchor(lastPosition, playing = false)
+            _state.update { it.copy(isPreparing = false, isPlaying = false) }
+            reportError("试听未结束，播放引擎忙，请稍后再点播放")
+            return
+        }
         val current = _state.value
         val parsed = current.parsed ?: return
         // 上一渲染线程停超时还没退出（僵尸线程）：绝不启新线程
@@ -2326,9 +2425,10 @@ object PlayerEngine {
         } else {
             NoteBlockMapping.instrumentForProgram(channelPrograms[channel])
         }
+        val shifted = shiftedPitch(channel, pitch) ?: return
         NoteBlockSynth.noteOn(
             noteBlockHandle, channel, instrument,
-            shiftedPitch(channel, pitch), velocity,
+            shifted, velocity,
             effectiveNoteBlockGain(channel),
             effectivePan(channel), channelBends[channel],
         )
@@ -2832,6 +2932,24 @@ object PlayerEngine {
             val finishedNaturally = gen == generation &&
                 position >= parsed.duration + TAIL_SECONDS &&
                 repeatMode != RepeatMode.ONE
+            if (finishedNaturally) {
+                // 自然播完不立即 pause+flush：缓冲里还有约一个
+                // 缓冲的尾音没播出，flush 会直接截断。等播放头
+                // 追上已写帧数（或用户切歌/暂停改代际）再停；
+                // 上限 2 秒防播放头异常时渲染线程挂死
+                val drainDeadline = System.nanoTime() + 2_000_000_000L
+                while (gen == generation &&
+                    System.nanoTime() < drainDeadline
+                ) {
+                    val headFrames = track.playbackHeadPosition
+                        .toLong() and 0xFFFFFFFFL
+                    val queued = framesWrittenTotal - headFrames
+                    // queued 超出缓冲量级说明播放头已回绕/异常，
+                    // 不再等（极长曲目），直接走停播清理
+                    if (queued !in 1..(SAMPLE_RATE * 2L)) break
+                    Thread.sleep(10)
+                }
+            }
             track.pause()
             track.flush()
             if (finishedNaturally) {
@@ -2889,9 +3007,20 @@ object PlayerEngine {
             when (event.kind) {
                 0xC0 -> programs[event.channel] = event.data1
                 0xB0 -> {
-                    if (event.data1 == 0 || event.data1 == 32) {
+                    if (event.data1 == 121) {
+                        // Reset All Controllers：清除该通道此前
+                        // 收集的 CC/弯音/Bank，否则 seek 追赶会把
+                        // CC121 之前的旧音量/踏板/弯音又补发回去
+                        controls.keys.removeAll {
+                            it.first == event.channel
+                        }
+                        pitchWheels.remove(event.channel)
+                        bankSelects.removeAll {
+                            it.channel == event.channel
+                        }
+                    } else if (event.data1 == 0 || event.data1 == 32) {
                         bankSelects.add(event)
-                    } else if (event.data1 !in listOf(120, 121, 123)) {
+                    } else if (event.data1 !in listOf(120, 123)) {
                         controls[Pair(event.channel, event.data1)] = event
                     }
                 }
@@ -2991,11 +3120,13 @@ object PlayerEngine {
                 } else {
                     val handle = fontHandleForChannel(note.channel)
                     if (handle != 0L) {
-                        NativeSynth.noteOn(
-                            handle, note.channel,
-                            shiftedPitch(note.channel, note.pitch),
-                            note.velocity,
-                        )
+                        shiftedPitch(note.channel, note.pitch)
+                            ?.let { shifted ->
+                                NativeSynth.noteOn(
+                                    handle, note.channel, shifted,
+                                    note.velocity,
+                                )
+                            }
                     }
                 }
             }
@@ -3034,9 +3165,15 @@ object PlayerEngine {
             when (event.kind) {
                 0xC0 -> program = event.data1
                 0xB0 -> {
-                    if (event.data1 == 0 || event.data1 == 32) {
+                    if (event.data1 == 121) {
+                        // 同 applyStateAt：CC121 清掉此前收集的
+                        // CC/弯音/Bank，取消静音补状态不回放旧值
+                        controls.clear()
+                        pitchWheel = null
+                        bankSelects.clear()
+                    } else if (event.data1 == 0 || event.data1 == 32) {
                         bankSelects.add(event)
-                    } else if (event.data1 !in listOf(120, 121, 123)) {
+                    } else if (event.data1 !in listOf(120, 123)) {
                         controls[event.data1] = event
                     }
                 }
@@ -3103,17 +3240,21 @@ object PlayerEngine {
                         velocity = event.data2,
                     )
                 } else {
-                    NoteBlockSynth.noteOff(
-                        noteBlockHandle, event.channel,
-                        shiftedPitch(event.channel, event.data1),
-                    )
+                    shiftedPitch(event.channel, event.data1)
+                        ?.let { shifted ->
+                            NoteBlockSynth.noteOff(
+                                noteBlockHandle, event.channel, shifted,
+                            )
+                        }
                 }
                 // 0x80：长音释放（鼓件触发式不截断）；旧版完全忽略
                 // noteOff，长音按触发包络衰减完就没声（越来越小）
-                0x80 -> NoteBlockSynth.noteOff(
-                    noteBlockHandle, event.channel,
-                    shiftedPitch(event.channel, event.data1),
-                )
+                0x80 -> shiftedPitch(event.channel, event.data1)
+                    ?.let { shifted ->
+                        NoteBlockSynth.noteOff(
+                            noteBlockHandle, event.channel, shifted,
+                        )
+                    }
                 0xB0 -> when (event.data1) {
                     120, 123 -> NoteBlockSynth.soundsOff(
                         noteBlockHandle, event.channel,
@@ -3157,21 +3298,22 @@ object PlayerEngine {
         val handle = fontHandleForChannel(event.channel)
         if (handle == 0L) return
         when (event.kind) {
-            0x90 -> if (event.data2 > 0) {
-                NativeSynth.noteOn(
-                    handle, event.channel,
-                    shiftedPitch(event.channel, event.data1), event.data2,
-                )
-            } else {
-                NativeSynth.noteOff(
-                    handle, event.channel,
-                    shiftedPitch(event.channel, event.data1),
-                )
-            }
-            0x80 -> NativeSynth.noteOff(
-                handle, event.channel,
-                shiftedPitch(event.channel, event.data1),
-            )
+            0x90 -> shiftedPitch(event.channel, event.data1)
+                ?.let { shifted ->
+                    if (event.data2 > 0) {
+                        NativeSynth.noteOn(
+                            handle, event.channel, shifted, event.data2,
+                        )
+                    } else {
+                        NativeSynth.noteOff(
+                            handle, event.channel, shifted,
+                        )
+                    }
+                }
+            0x80 -> shiftedPitch(event.channel, event.data1)
+                ?.let { shifted ->
+                    NativeSynth.noteOff(handle, event.channel, shifted)
+                }
             0xC0 -> NativeSynth.setPreset(
                 handle, event.channel, event.data1, event.channel == 9
             )

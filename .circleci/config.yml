@@ -11,7 +11,7 @@ jobs:
       KEYSTORE_PASSWORD: midiplayer-debug
       KEY_ALIAS: midiplayer
       KEY_PASSWORD: midiplayer-debug
-      GRADLE_OPTS: -Xmx3g
+      GRADLE_OPTS: -Xms256m -Xmx2g -XX:MaxMetaspaceSize=512m
     steps:
       - checkout
       - run:

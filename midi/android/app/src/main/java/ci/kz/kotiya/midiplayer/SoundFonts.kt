@@ -484,15 +484,25 @@ class SoundFontStore(private val appContext: Context) {
         }
     }
 
-    /** 删除已下载的大库（含 .part 残片）；下载中不删，防写一半被抽走。 */
-    fun deleteDownloaded(entry: SoundFontEntry) {
-        if (!entry.isDownloadable) return
-        if (_downloadStates.value[entry.id]?.downloading == true) return
-        val fileName = downloadFileName(entry) ?: return
-        File(downloadedDirectory, fileName).delete()
-        File(downloadedDirectory, "$fileName.part").delete()
-        _downloadStates.update { it - entry.id }
+    /**
+     * 删除已下载的大库（含 .part 残片）；下载中拒绝删除并返回
+     * false（防写一半被抽走），调用方须据此提示且不改路由，
+     * 不许静默当已删。检查+删文件与 download() 启动共用同一
+     * 把锁，防删到一半下载刚启动又写 .part。
+     */
+    fun deleteDownloaded(entry: SoundFontEntry): Boolean {
+        if (!entry.isDownloadable) return false
+        synchronized(_downloadStates) {
+            if (_downloadStates.value[entry.id]?.downloading == true) {
+                return false
+            }
+            val fileName = downloadFileName(entry) ?: return false
+            File(downloadedDirectory, fileName).delete()
+            File(downloadedDirectory, "$fileName.part").delete()
+            _downloadStates.update { it - entry.id }
+        }
         reload()
+        return true
     }
 
     private fun downloadFileName(entry: SoundFontEntry): String? =

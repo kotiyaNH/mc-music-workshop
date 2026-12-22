@@ -44,6 +44,54 @@ struct DesktopConfig: Codable {
     ]
 }
 
+// 逐字段容错解码：缺字段/单字段类型坏只回该字段默认，
+/// 不让整份配置重置（旧版合成 Codable 任一字段缺失即全丢）。
+extension DesktopShortcut {
+    private enum CodingKeys: String, CodingKey {
+        case id, kindRaw, title, relX, relY, isUserModule, note
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = ((try? c.decodeIfPresent(UUID.self, forKey: .id))
+              ?? nil) ?? UUID()
+        kindRaw = ((try? c.decodeIfPresent(String.self,
+                    forKey: .kindRaw)) ?? nil) ?? ""
+        title = ((try? c.decodeIfPresent(String.self,
+                  forKey: .title)) ?? nil) ?? ""
+        relX = ((try? c.decodeIfPresent(Double.self, forKey: .relX))
+                ?? nil) ?? 0.055
+        relY = ((try? c.decodeIfPresent(Double.self, forKey: .relY))
+                ?? nil) ?? 0.10
+        isUserModule = ((try? c.decodeIfPresent(Bool.self,
+                         forKey: .isUserModule)) ?? nil) ?? false
+        note = ((try? c.decodeIfPresent(String.self, forKey: .note))
+                ?? nil) ?? ""
+    }
+}
+
+extension DesktopConfig {
+    private enum CodingKeys: String, CodingKey {
+        case shortcuts, hiddenKinds, showIcons, showWidget
+        case blurPercent, elegantMotion
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        shortcuts = ((try? c.decodeIfPresent(
+            [DesktopShortcut].self, forKey: .shortcuts)) ?? nil)
+            ?? DesktopConfig.defaultShortcuts
+        hiddenKinds = ((try? c.decodeIfPresent(
+            [String].self, forKey: .hiddenKinds)) ?? nil) ?? []
+        showIcons = ((try? c.decodeIfPresent(Bool.self,
+                      forKey: .showIcons)) ?? nil) ?? true
+        showWidget = ((try? c.decodeIfPresent(Bool.self,
+                       forKey: .showWidget)) ?? nil) ?? true
+        blurPercent = ((try? c.decodeIfPresent(Double.self,
+                        forKey: .blurPercent)) ?? nil) ?? 12
+        elegantMotion = ((try? c.decodeIfPresent(Bool.self,
+                          forKey: .elegantMotion)) ?? nil) ?? true
+    }
+}
+
 @MainActor
 final class DesktopStore: ObservableObject {
     static let shared = DesktopStore()
@@ -140,7 +188,12 @@ final class DesktopStore: ObservableObject {
         config.shortcuts[i].relY = min(0.95, max(0.05, relY))
     }
 
-    func resetDesktop() { config = DesktopConfig() }
+    /// 恢复默认桌面只重置图标/小部件/隐藏，保留模糊与动画偏好
+    func resetDesktop() {
+        config = DesktopConfig(
+            blurPercent: config.blurPercent,
+            elegantMotion: config.elegantMotion)
+    }
 
     func setShowIcons(_ v: Bool) { config.showIcons = v }
     func setShowWidget(_ v: Bool) { config.showWidget = v }
@@ -164,9 +217,10 @@ struct DesktopLayerView: View {
         ZStack {
             // 背景 12% 模糊：环境光渐变之上叠一层毛玻璃，
             // 强度由设置控制（0 = 关闭）。
-            if desktop.config.blurPercent > 0 {
+            if let material = pal.blurMaterial(
+                blurPercent: desktop.config.blurPercent) {
                 Rectangle()
-                    .fill(.ultraThinMaterial)
+                    .fill(material)
                     .opacity(desktop.config.blurPercent / 100.0 * 2.2)
                     .allowsHitTesting(false)
             }
@@ -266,6 +320,7 @@ private struct DesktopIconView: View {
 /// 正在播放小部件：曲名/进度/播放暂停，空状态给导入提示。
 struct NowPlayingWidgetView: View {
     let pal: Palette
+    @EnvironmentObject private var desktop: DesktopStore
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var windows: WindowManager
 
@@ -326,10 +381,14 @@ struct NowPlayingWidgetView: View {
             // 小部件同窗口毛玻璃（26.3.8）：40% 不透明 + 模糊，
             // 空状态也不发白
             ZStack {
+                if let material = pal.blurMaterial(
+                    blurPercent: desktop.config.blurPercent) {
+                    RoundedRectangle(cornerRadius: 20)
+                        .fill(material)
+                }
                 RoundedRectangle(cornerRadius: 20)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(pal.windowGlass)
+                    .fill(pal.windowGlass(
+                        blurPercent: desktop.config.blurPercent))
             }
         }
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(

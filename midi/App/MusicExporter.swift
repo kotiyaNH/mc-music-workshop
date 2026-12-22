@@ -174,6 +174,11 @@ enum MusicExporter {
     /// 塔高接近上限的预警线（估算界面提示长曲已自动放大边长）。
     static let towerHeightWarn = 220
 
+    /// 螺旋结构体积上限（格）：1200 万格时 indices + NBT
+    /// 两层索引约 300MB，再大 iOS 必被系统杀；约对应
+    /// 5.4 万命令块，超出请换紧凑满铺（体积≈块数）。
+    static let maxSpiralVolume = 12_000_000
+
     private struct CmdBlock {
         var blockName: String
         var command: String
@@ -289,13 +294,17 @@ enum MusicExporter {
         return cleaned.isEmpty ? fallback : cleaned
     }
 
-    /// 命令内曲名净化：换行/控制字符会截断 title 命令，换空格。
+    /// 命令内曲名净化：换行/控制字符会截断 title 命令，换空格；
+    /// 超长截断到 64 字（title 命令过长游戏显示不全，且防
+    /// 异常长曲名把命令/NBT 字符串撑爆）。
     private static func sanitizeCommandTitle(_ raw: String) -> String {
         let cleaned = raw.unicodeScalars.map { scalar -> String in
             CharacterSet.controlCharacters.contains(scalar)
                 ? " " : String(scalar)
         }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? "音乐" : cleaned
+        let truncated = String(cleaned.prefix(64))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return truncated.isEmpty ? "音乐" : truncated
     }
 
     private static func soundIdOf(_ ev: NoteEvent) -> String {
@@ -616,6 +625,10 @@ enum MusicExporter {
 
     private final class NbtWriter {
         private(set) var buf: [UInt8] = []
+        /// 首个超限字符串的字节数（NBT 字符串长度为 u16，
+        /// 超 65535 字节旧版 shortLE 静默截断长度、整份 NBT
+        /// 损坏）；bytes() 时统一抛错，不产出坏文件。
+        private var oversizedStringBytes: Int?
         init(capacity: Int = 8192) { buf.reserveCapacity(capacity) }
 
         func raw(_ bytes: [UInt8]) { buf.append(contentsOf: bytes) }
@@ -635,6 +648,9 @@ enum MusicExporter {
         }
         func name(_ s: String) {
             let b = [UInt8](s.utf8)
+            if b.count > 0xFFFF, oversizedStringBytes == nil {
+                oversizedStringBytes = b.count
+            }
             shortLE(b.count)
             raw(b)
         }
@@ -663,7 +679,14 @@ enum MusicExporter {
             if n.isEmpty { shortLE(0) } else { name(n) }
         }
         func compoundEnd() { byte(0) }
-        func bytes() -> Data { Data(buf) }
+        func bytes() throws -> Data {
+            if let oversized = oversizedStringBytes {
+                throw EngineError(
+                    "NBT 字符串过长（\(oversized) 字节，"
+                        + "上限 65535 字节），已中止导出")
+            }
+            return Data(buf)
+        }
     }
 
     private static func writeCommandBlockFields(
@@ -755,6 +778,18 @@ enum MusicExporter {
             return palette.count - 1
         }
 
+        // 螺旋体积上限：螺旋边长随块数线性涨、塔高顶格，
+        // 体积按块数平方涨（indices 数组 + 两层 block_indices
+        // 各 8 字节/格），超限必内存爆掉/被系统杀，明确报错
+        // 并给改法。紧凑满铺体积≈块数，不受此限；模拟器/
+        // 世界 zip 不分配整塔体积数组，不在此拦截。
+        if opt.layout == .spiral,
+           sx > Self.maxSpiralVolume / max(1, sy * sz) {
+            throw EngineError(
+                "螺旋布局体积超过上限 \(Self.maxSpiralVolume) 格"
+                    + "（长曲螺旋占地过大，导出会内存不足）。"
+                    + "请换紧凑满铺布局后重试。")
+        }
         func idxOf(_ p: Pos) -> Int { p.x * sy * sz + p.y * sz + p.z }
         var indices = [Int](repeating: -1, count: sx * sy * sz)
         let bpd = NbtWriter(capacity: blocks.count * 320)
@@ -807,7 +842,7 @@ enum MusicExporter {
             w.compoundEnd()
         }
         w.compoundStart("block_position_data")
-        w.raw(bpd.bytes())
+        w.raw(try bpd.bytes())
         w.compoundEnd() // block_position_data
         w.compoundEnd() // default
         w.compoundEnd() // palette
@@ -815,7 +850,7 @@ enum MusicExporter {
         w.tListInt("structure_world_origin", [0, 0, 0])
         w.compoundEnd() // root
         prog(0.9, "回读校验结构…")
-        let bytes = w.bytes()
+        let bytes = try w.bytes()
         try verifyStructure(bytes, expectedBlocks: blocks.count, expectedSize: size)
         prog(1, "结构生成完成")
         return bytes
@@ -944,7 +979,7 @@ enum MusicExporter {
     /// 创造模式、出生点 (0,10,0)、背包指定格放预置方块。
     private static func defaultPlayerNbt(
         opt: ExportOptions, size: (Int, Int, Int)
-    ) -> Data {
+    ) throws -> Data {
         let w = NbtWriter()
         w.compoundStart("")
         w.tShort("Air", 300)
@@ -998,7 +1033,7 @@ enum MusicExporter {
         w.tInt("permissionsLevel", 2)
         w.tInt("playerPermissionsLevel", 2)
         w.compoundEnd() // root
-        return w.bytes()
+        return try w.bytes()
     }
 
     /// 原始字节跨度扫描器：只定位字段边界、不解码值，注入时逐字段原样
@@ -1186,7 +1221,7 @@ enum MusicExporter {
         writeInventoryList(
             inventoryWriter, opt: opt, size: size, existingItems: existingItems
         )
-        let inventoryField = inventoryWriter.bytes()
+        let inventoryField = try inventoryWriter.bytes()
         var out = Data()
         out.append(contentsOf: scanner.data[0..<headerEnd])
         for field in fields {
@@ -1291,6 +1326,11 @@ enum MusicExporter {
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
+        // 语法按世界格式强制覆盖，不靠调用方传对 opt.syntax：
+        // 网易世界 zip 固定网易旧语法、.mcworld 固定国际新
+        // 语法，传错一版进游戏全无声（与安卓一致）。
+        var opt = opt
+        opt.syntax = international ? .international : .netease
         onProgress(0.02, "生成命令链…")
         let blocks = buildBlocks(song, opt)
         try checkCancelled()
@@ -1361,7 +1401,7 @@ enum MusicExporter {
                 var subIndices: Set<Int> = [0]
                 for localIdx in towerHere.keys { subIndices.insert(localIdx >> 12) }
                 for subY in subIndices.sorted() {
-                    let value = buildSubChunk(towerHere: towerHere, subY: subY)
+                    let value = try buildSubChunk(towerHere: towerHere, subY: subY)
                     records.append((chunkKey(chunkX, chunkZ, tag: 0x2F, subY: subY), value))
                 }
                 // 方块实体（命令方块），按 y/z/x 排序与安卓一致
@@ -1379,10 +1419,10 @@ enum MusicExporter {
                         let localIdx = (subY << 12) | ((wx - cx * 16) << 8) |
                             ((wz - cz * 16) << 4) | (wy - subY * 16)
                         if let wb = towerHere[localIdx], let cmd = wb.cmd {
-                            out.raw(commandBlockEntityNbt(x: wx, y: wy, z: wz, block: cmd))
+                            out.raw(try commandBlockEntityNbt(x: wx, y: wy, z: wz, block: cmd))
                         }
                     }
-                    records.append((chunkKey(chunkX, chunkZ, tag: 0x31, subY: nil), out.bytes()))
+                    records.append((chunkKey(chunkX, chunkZ, tag: 0x31, subY: nil), try out.bytes()))
                 }
                 // Data2D：高度图（草方块 y=9，高度 10）+ 生物群系（1=平原）
                 var data2d = [UInt8](repeating: 0, count: 512 + 256)
@@ -1412,7 +1452,7 @@ enum MusicExporter {
             onProgress(0.6, "大曲跳过兜底模板（塔已预生成）…")
         }
         if opt.inventoryPreset.enabled {
-            records.append((localPlayerKey, defaultPlayerNbt(
+            records.append((localPlayerKey, try defaultPlayerNbt(
                 opt: opt, size: (size[0], size[1], size[2])
             )))
         }
@@ -1467,7 +1507,7 @@ enum MusicExporter {
 
     /// subchunk value（version 8，单层 palette）。索引顺序 (x<<8)|(z<<4)|y。
     /// 地面层（基岩 y=0、泥土 1..8、草 9）按世界 y 直接算。
-    private static func buildSubChunk(towerHere: [Int: WorldBlock], subY: Int) -> Data {
+    private static func buildSubChunk(towerHere: [Int: WorldBlock], subY: Int) throws -> Data {
         var palette: [(String, Int)] = []
         var paletteIndex: [String: Int] = [:]
         func paletteId(_ name: String, _ facing: Int) -> Int {
@@ -1535,18 +1575,18 @@ enum MusicExporter {
             out.tInt("version", 17959425)
             out.compoundEnd()
         }
-        return out.bytes()
+        return try out.bytes()
     }
 
     /// 命令方块方块实体 NBT（字段与结构模板内一致，坐标为世界坐标）。
     private static func commandBlockEntityNbt(
         x: Int, y: Int, z: Int, block: CmdBlock
-    ) -> Data {
+    ) throws -> Data {
         let w = NbtWriter()
         w.compoundStart("")
         writeCommandBlockFields(w, block: block, x: x, y: y, z: z)
         w.compoundEnd()
-        return w.bytes()
+        return try w.bytes()
     }
 
     /// 国际版 level.dat：改名、清网易字段、草方块新名、出生点/创造/命令开关。
@@ -1747,22 +1787,64 @@ enum MusicExporter {
                 rawSize: rawSize, externalAttrs: externalAttrs,
                 dataOffset: dataOffset))
         }
+        // 同名条目只留最后一条（与安卓 Map 口径一致）：旧版
+        // 全量拷贝 + entryMeta 取首条，重复 MANIFEST/表时
+        // 读的是旧条目、写出仍带重复，游戏取哪条不确定。
+        var lastIndexByName: [String: Int] = [:]
+        for (index, entry) in entries.enumerated() {
+            lastIndexByName[entry.name] = index
+        }
+        entries = entries.enumerated().compactMap { index, entry in
+            lastIndexByName[entry.name] == index ? entry : nil
+        }
+        // 条目数上限：EOCD 条目数是 u16，注入再加 1 张新表，
+        // 顶格 65535 时 UInt16(writtenCount) 直接崩溃，先报错。
+        guard entries.count < 0xFFFF else {
+            throw EngineError(
+                "存档条目数 \(entries.count) 已达 zip 上限，无法注入")
+        }
         func entryMeta(_ name: String) -> ZipEntryMeta? {
             entries.first { $0.name == name }
         }
         /// 只解压确需内容的条目（CURRENT/MANIFEST/存活表）。
-        func entryData(_ meta: ZipEntryMeta) throws -> Data {
+        /// maxBytes 为解压后上限（同安卓：CURRENT 64KB /
+        /// MANIFEST 16MB / 单表 256MB），先按元数据拦截再
+        /// 分配，防 zip 虚报大小把内存爆掉；解压后验 CRC，
+        /// 加密/掩码条目（flags bit0/bit13）直接拒绝，不拿
+        /// 垃圾字节当 MANIFEST/表解析。
+        func entryData(_ meta: ZipEntryMeta,
+                       maxBytes: Int) throws -> Data {
+            guard meta.flags & 0x2001 == 0 else {
+                throw EngineError(
+                    "存档条目 \(meta.name) 已加密，无法注入")
+            }
+            guard meta.rawSize <= maxBytes,
+                  meta.compSize <= maxBytes + maxBytes / 8 + 65536
+            else {
+                throw EngineError(
+                    "存档条目 \(meta.name) 太大"
+                        + "（\(meta.rawSize / 1024 / 1024)MB），无法注入")
+            }
             let payload = try readExact(
                 at: meta.dataOffset, count: meta.compSize)
+            let data: Data
             switch meta.method {
             case 0:
-                return payload
+                data = payload
             case 8:
-                return try ZipArchive.inflateRaw(
+                data = try ZipArchive.inflateRaw(
                     payload, expectedSize: meta.rawSize)
             default:
                 throw EngineError("zip 压缩方法不支持（\(meta.method)）")
             }
+            guard data.count == meta.rawSize,
+                  ZipArchive.crc32(data) == meta.crc
+            else {
+                throw EngineError(
+                    "存档条目 \(meta.name) 校验失败（CRC 不一致），"
+                        + "存档可能已损坏，已拒绝注入")
+            }
+            return data
         }
         let dbPrefix: String
         if entryMeta("db/CURRENT") != nil {
@@ -1796,7 +1878,8 @@ enum MusicExporter {
             throw EngineError("存档里找不到 db/CURRENT，不是解密存档")
         }
         let manifestName = String(
-            decoding: try entryData(currentMeta), as: UTF8.self)
+            decoding: try entryData(currentMeta, maxBytes: 64 * 1024),
+            as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !manifestName.isEmpty, !manifestName.contains("/"),
               !manifestName.contains("\\"), manifestName != ".."
@@ -1804,7 +1887,8 @@ enum MusicExporter {
         guard let manifestMeta = entryMeta(dbPrefix + manifestName) else {
             throw EngineError("存档缺少 MANIFEST 文件")
         }
-        let manifestBytes = try entryData(manifestMeta)
+        let manifestBytes = try entryData(
+            manifestMeta, maxBytes: 16 * 1024 * 1024)
         let info = try LevelDb.parseManifest(manifestBytes)
         let maxExisting = entries
             .filter { $0.name.hasPrefix(dbPrefix) }
@@ -1826,7 +1910,8 @@ enum MusicExporter {
             guard let tableMeta = entryMeta(dbPrefix + padded + ".ldb")
                 ?? entryMeta(dbPrefix + padded + ".sst")
             else { continue }
-            let tableBytes = try entryData(tableMeta)
+            let tableBytes = try entryData(
+                tableMeta, maxBytes: 256 * 1024 * 1024)
             for (ikey, value) in try LevelDb.readTable(tableBytes)
             where ikey.count >= 8 {
                 var tag: UInt64 = 0
@@ -1859,7 +1944,7 @@ enum MusicExporter {
                     records.append((localPlayerKey, patched))
                 }
             } else {
-                records.append((localPlayerKey, defaultPlayerNbt(
+                records.append((localPlayerKey, try defaultPlayerNbt(
                     opt: opt, size: size
                 )))
             }
@@ -1915,6 +2000,14 @@ enum MusicExporter {
         ) throws {
             guard offset <= 0xFFFFFFFF else {
                 throw EngineError("注入后存档超过 4GB，不支持 zip64")
+            }
+            // 条目名长 u16、尺寸 u32：超限旧版 UInt16/UInt32
+            // 转换直接崩溃，先明确报错
+            guard nameBytes.count <= 0xFFFF,
+                  compSize >= 0, compSize <= 0xFFFFFFFF,
+                  rawSize >= 0, rawSize <= 0xFFFFFFFF
+            else {
+                throw EngineError("存档条目名或大小超出 zip 上限，无法注入")
             }
             let localOffset = UInt32(offset)
             // 清 data-descriptor 位：本地头直接写真实 crc/尺寸

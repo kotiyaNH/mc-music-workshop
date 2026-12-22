@@ -194,6 +194,9 @@ internal fun WorkshopPanel(
     var commandSamples by remember { mutableStateOf<List<String>>(emptyList()) }
     var density by remember { mutableStateOf<List<Float>>(emptyList()) }
     var estimateError by remember { mutableStateOf<String?>(null) }
+    // 估算进行中：设置变化后旧 estimate 立即失效，期间禁止导出，
+    // 防拿旧设置的 events>0 放行新设置（可能已无命令）
+    var estimating by remember { mutableStateOf(false) }
     var side by remember { mutableStateOf(16) }
 
     var exporting by remember { mutableStateOf(false) }
@@ -312,7 +315,17 @@ internal fun WorkshopPanel(
         applyMixer, mutedChannels, soloChannels, channelUserVolumes,
         transpose, song?.id, currentSong?.id,
     ) {
-        val current = parsed ?: return@LaunchedEffect
+        val current = parsed
+        if (current == null) {
+            estimating = false
+            estimate = null
+            return@LaunchedEffect
+        }
+        // 设置已变化：清旧估算并标记估算中，导出按钮随之禁用，
+        // 直到新估算完成（旧版旧 estimate 留着，竞态下可误放行）
+        estimating = true
+        estimate = null
+        estimateError = null
         // 导出相关设置已变化：上次导出文件与当前设置不再对应，
         // 分享入口失效，避免分享到旧设置的文件
         lastExport = null
@@ -331,6 +344,7 @@ internal fun WorkshopPanel(
             @Suppress("UNCHECKED_CAST")
             estimateError = null
             estimate = est as Estimate
+            estimating = false
             side = chosenSide as Int
             @Suppress("UNCHECKED_CAST")
             commandSamples = samples as List<String>
@@ -341,6 +355,7 @@ internal fun WorkshopPanel(
         } catch (e: Exception) {
             estimateError = e.message ?: "估算失败"
             estimate = null
+            estimating = false
             commandSamples = emptyList()
             density = emptyList()
         }
@@ -349,6 +364,16 @@ internal fun WorkshopPanel(
     fun startExport(kind: WsExportKind, saveFile: java.io.File? = null) {
         val current = parsed ?: return
         if (exporting) return
+        // 入口复检（按钮禁用之外的兜底，含选存档后直达路径）：
+        // 估算中或当前设置无可导出命令都不导出
+        if (estimating || (estimate?.events ?: 0) <= 0) {
+            status = if (estimating) {
+                "正在按当前设置重新估算，稍等估算完成再导出。"
+            } else {
+                "当前设置没有可导出的命令：检查混音台静音/独奏是否把声部全关了。"
+            }
+            return
+        }
         // 防呆：国际新语法导结构/注入，网易版导入会无声。
         // 第一次只警告不导出，再点一次才确认（注入在选文件前
         // 已拦截，这里兜底直达路径）。
@@ -1085,7 +1110,7 @@ internal fun WorkshopPanel(
                         label = kind.label,
                         desc = kind.desc,
                         enabled = parsed != null && !exporting &&
-                            (estimate?.events ?: 0) > 0,
+                            !estimating && (estimate?.events ?: 0) > 0,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if ((kind == WsExportKind.STRUCTURE ||

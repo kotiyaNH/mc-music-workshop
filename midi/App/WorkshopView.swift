@@ -1615,7 +1615,8 @@ struct WorkshopView: View {
     // 数据由 store 与估算同批构建，语法跟随选择）
 
     private var simulatorSection: some View {
-        McSimulatorModule(simulation: store.simulation, pal: pal,
+        McSimulatorModule(simulation: store.simulation,
+                          resetKey: estimateKey, pal: pal,
                           entranceIndex: 7)
     }
 

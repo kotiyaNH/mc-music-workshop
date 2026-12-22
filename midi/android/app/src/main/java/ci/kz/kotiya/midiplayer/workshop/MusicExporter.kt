@@ -133,6 +133,16 @@ object MusicExporter {
     /** 塔高接近上限的预警线（估算界面提示长曲已自动放大边长）。 */
     const val TOWER_HEIGHT_WARN = 220
 
+    /** 命令块数上限：超限在分配布局/结构数组前明确报错，避免 OOM。 */
+    private const val MAX_EXPORT_BLOCKS = 150_000
+
+    /**
+     * 结构体积（sizeX*sizeY*sizeZ）上限。螺旋边长随块数放大，
+     * 体积近似按块数平方增长（边长约 blocks/246、高约 246），
+     * 不设限时 indices IntArray 与两层 block_indices NBT 会先爆内存。
+     */
+    private const val MAX_STRUCTURE_VOLUME = 8_000_000L
+
     private data class CmdBlock(
         val blockName: String,
         val command: String,
@@ -238,20 +248,40 @@ object MusicExporter {
         } else {
             cleaned
         }
-        // 基底最多 120 字节，给后缀与扩展名留余量（文件名上限 255）
-        while (out.toByteArray(Charsets.UTF_8).size > 120) {
-            out = out.dropLast(1)
-        }
-        out = out.trim('.', ' ')
+        // 基底最多 120 字节，给后缀与扩展名留余量（文件名上限 255）；
+        // 一次按字节截取（旧版逐字 dropLast+整串编码，超长名是 O(n^2)）
+        out = truncateUtf8(out, 120).trim('.', ' ')
         return out.ifBlank { fallback }
     }
 
-    /** 命令内曲名净化：换行/控制字符会截断 title 命令，换空格。 */
+    /** 按 UTF-8 字节上限截断，不拆代理对（不产生半个字符）。 */
+    private fun truncateUtf8(s: String, maxBytes: Int): String {
+        if (s.toByteArray(Charsets.UTF_8).size <= maxBytes) return s
+        val sb = StringBuilder()
+        var bytes = 0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val n = when {
+                cp < 0x80 -> 1
+                cp < 0x800 -> 2
+                cp < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes + n > maxBytes) break
+            sb.appendCodePoint(cp)
+            bytes += n
+            i += Character.charCount(cp)
+        }
+        return sb.toString()
+    }
+
+    /** 命令内曲名净化：换行/控制字符会截断 title 命令，换空格；超长截断防命令/NBT 膨胀。 */
     private fun sanitizeCommandTitle(raw: String): String {
         val cleaned = raw.map { ch ->
             if (ch.code < 0x20 || ch.code == 0x7F) ' ' else ch
         }.joinToString("").trim()
-        return cleaned.ifBlank { "音乐" }
+        return truncateUtf8(cleaned, 192).trim().ifBlank { "音乐" }
     }
 
     private fun soundIdOf(ev: NoteEvent): String =
@@ -450,9 +480,41 @@ object MusicExporter {
         return maxOf(32, minSideForTower(blocks, layout))
     }
 
-    private fun layoutPositions(count: Int, opt: ExportOptions): Triple<List<Pos>, Pos, IntArray> {
-        // 长曲自动放大边长，塔高必 <= 上限，不再导出时才失败
+    /**
+     * 分配前上限校验（估算与布局共用，口径一致）：块数与预测结构
+     * 体积超限直接报错，不等 ArrayList/IntArray 分配时 OOM。
+     * 返回实际边长。螺旋长曲请改紧凑满铺（体积约等于块数）。
+     */
+    private fun checkLayoutLimits(count: Int, opt: ExportOptions): Int {
+        require(count in 1..MAX_EXPORT_BLOCKS) {
+            "命令块 $count 个，超过上限 $MAX_EXPORT_BLOCKS 个，" +
+                "继续导出会内存不足。请删减音符/关叠加，或拆分曲目后重试。"
+        }
         val s = effectiveSide(count, opt)
+        require(s in 2..2048) { "布局边长 $s 不合理，无法导出" }
+        val sizeY = if (opt.layout == LayoutKind.DENSE) {
+            (count + s * s - 1) / (s * s)
+        } else {
+            spiralHeight(count, s)
+        }
+        val sizeZ = if (opt.layout == LayoutKind.DENSE) s + 1 else s
+        val volume = s.toLong() * sizeY * sizeZ
+        require(volume <= MAX_STRUCTURE_VOLUME) {
+            "结构体积 ${s}×$sizeY×$sizeZ=$volume 格，超过上限 " +
+                "$MAX_STRUCTURE_VOLUME 格，继续导出会内存不足。" +
+                if (opt.layout == LayoutKind.SPIRAL) {
+                    "螺旋布局长曲占地随块数平方膨胀，请换紧凑满铺布局后重试。"
+                } else {
+                    "请删减音符或拆分曲目后重试。"
+                }
+        }
+        return s
+    }
+
+    private fun layoutPositions(count: Int, opt: ExportOptions): Triple<List<Pos>, Pos, IntArray> {
+        // 长曲自动放大边长，塔高必 <= 上限，不再导出时才失败；
+        // 分配 positions 前先过块数/体积上限（防螺旋长曲 OOM）
+        val s = checkLayoutLimits(count, opt)
         val positions = ArrayList<Pos>(count)
         val button: Pos
         val size: IntArray
@@ -537,8 +599,8 @@ object MusicExporter {
             events
         }
         val blocks = events + 3
-        // 与布局同一实际边长（长曲自动放大），sizeX 即实际边长
-        val s = effectiveSide(blocks, opt)
+        // 与布局同一上限+实际边长：超限估算阶段就报错，不留到导出 OOM
+        val s = checkLayoutLimits(blocks, opt)
         val size = if (opt.layout == LayoutKind.DENSE) {
             intArrayOf(s, (blocks + s * s - 1) / (s * s), s + 1)
         } else {
@@ -619,6 +681,10 @@ object MusicExporter {
 
         fun name(s: String) {
             val b = s.toByteArray(Charsets.UTF_8)
+            // NBT 字符串长度是 2 字节：超限旧版静默回绕写坏存档，改为抛错
+            require(b.size <= 0xFFFF) {
+                "NBT 字符串过长（${b.size} 字节，上限 65535），无法导出"
+            }
             shortLE(b.size)
             raw(b)
         }
@@ -627,6 +693,9 @@ object MusicExporter {
         private fun fieldName(n: String) {
             raw(nameCache.getOrPut(n) {
                 val b = n.toByteArray(Charsets.UTF_8)
+                require(b.size <= 0xFFFF) {
+                    "NBT 字段名过长（${b.size} 字节，上限 65535），无法导出"
+                }
                 val out = ByteArray(2 + b.size)
                 out[0] = b.size.toByte()
                 out[1] = (b.size shr 8).toByte()
@@ -1214,7 +1283,7 @@ object MusicExporter {
     /**
      * 网易版平坦世界：塔直接预生成在区块里（与 .mcworld 同一
      * 区块生成），level.dat 用网易模板、命令用网易旧语法
-     * （opt.syntax 应为 NETEASE，调用方保证），进游戏按按钮即播。
+     * （buildWorldZip 按 international 内部覆盖，不靠调用方），进游戏按按钮即播。
      * 旧版只放结构模板记录、世界里没塔没按钮，导入像没导出。
      */
     fun buildFlatWorldZip(
@@ -1263,7 +1332,7 @@ object MusicExporter {
     /**
      * 国际版基岩存档：平坦地面区块 + 命令方块塔直接写进区块
      * （subchunk + 方块实体），进游戏按按钮即播；同时附结构模板记录兜底。
-     * 命令用国际版语法（opt.syntax 应为 INTERNATIONAL，调用方保证）。
+     * 命令用国际版语法（buildWorldZip 按 international 内部覆盖，不靠调用方）。
      * 塔底 y=10（草方块 y=9 之上），出生点 (0,10,0)，塔在出生点北侧 z>=4。
      */
     fun buildMcWorld(
@@ -1285,15 +1354,24 @@ object MusicExporter {
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
+        // 语法由导出格式决定，内部按 international 覆盖：调用方传错
+        // syntax 也不再生成无声世界（.mcworld=国际、网易 zip=旧语法）
+        val effectiveOpt = opt.copy(
+            syntax = if (international) {
+                CommandSyntax.INTERNATIONAL
+            } else {
+                CommandSyntax.NETEASE
+            },
+        )
         onProgress(0.02f, "生成命令链…")
-        val blocks = buildBlocks(song, opt)
+        val blocks = buildBlocks(song, effectiveOpt)
         checkCancelled()
         onProgress(0.08f, "布局命令方块塔…")
-        val (positions, button, size) = layoutPositions(blocks.size, opt)
+        val (positions, button, size) = layoutPositions(blocks.size, effectiveOpt)
         val originX = -size[0] / 2
         val originY = 10
         val originZ = 4
-        val buttonFacing = if (opt.layout == LayoutKind.DENSE) 2 else 1
+        val buttonFacing = if (effectiveOpt.layout == LayoutKind.DENSE) 2 else 1
         val facingOf = mapOf(
             Triple(0, 1, 0) to 1, Triple(0, 0, -1) to 2, Triple(0, 0, 1) to 3,
             Triple(-1, 0, 0) to 4, Triple(1, 0, 0) to 5,
@@ -1399,19 +1477,19 @@ object MusicExporter {
         // 区块里，模板只是冗余，且是旧版卡在 55% 的主因之一。
         if (blocks.size <= TEMPLATE_FALLBACK_MAX_BLOCKS) {
             val template = buildStructureFromBlocks(
-                blocks, opt, onProgress, checkCancelled, 0.55f, 0.72f,
+                blocks, effectiveOpt, onProgress, checkCancelled, 0.55f, 0.72f,
             )
-            val templateKey = "structuretemplate_${opt.structureName}"
+            val templateKey = "structuretemplate_${effectiveOpt.structureName}"
                 .toByteArray(Charsets.UTF_8)
             records.add(templateKey to template)
         } else {
             onProgress(0.6f, "大曲跳过兜底模板（塔已预生成）…")
         }
-        if (opt.inventoryPreset.enabled) {
-            records.add(LOCAL_PLAYER_KEY to buildDefaultPlayer(song, opt))
+        if (effectiveOpt.inventoryPreset.enabled) {
+            records.add(LOCAL_PLAYER_KEY to buildDefaultPlayer(song, effectiveOpt))
         }
         checkCancelled()
-        val worldName = "音乐演示-${opt.title}".take(32)
+        val worldName = "音乐演示-${effectiveOpt.title}".take(32)
         val levelDat = if (international) {
             patchLevelDatIntl(levelDatTemplate, worldName)
         } else {
@@ -1725,11 +1803,17 @@ object MusicExporter {
             var latestPlayerSeq = -1L
             for (num in info.liveTables) {
                 checkCancelled()
+                // MANIFEST 引用的表缺失 = 残缺存档：旧版 continue 跳过会
+                // 在残缺库上继续注入（seq/玩家扫描不全），改为拒绝注入
                 val tableEntry = byName[
                     dbPrefix + String.format(Locale.US, "%06d.ldb", num)
                 ] ?: byName[
                     dbPrefix + String.format(Locale.US, "%06d.sst", num)
-                ] ?: continue
+                ] ?: throw IllegalArgumentException(
+                    "存档残缺：MANIFEST 引用的表文件 " +
+                        String.format(Locale.US, "%06d.ldb", num) +
+                        " 缺失，已拒绝注入。请重新导出/解密完整存档后重试。",
+                )
                 val tableBytes = readEntryBytes(
                     zip, tableEntry, 256L * 1024 * 1024,
                 )
@@ -1749,11 +1833,17 @@ object MusicExporter {
                                 LOCAL_PLAYER_KEY.indices.all {
                                     ikey[it] == LOCAL_PLAYER_KEY[it]
                                 }
-                        if (isPlayer && (tag and 0xFF) == 1L &&
-                            recordSeq > latestPlayerSeq
+                        // 删除墓碑（type=0）同样参与 seq 竞争：墓碑最新时
+                        // 玩家已删除，不能让更旧的值记录复活被预置
+                        if (isPlayer && recordSeq > latestPlayerSeq &&
+                            (tag and 0xFF) in 0L..1L
                         ) {
                             latestPlayerSeq = recordSeq
-                            latestPlayer = value
+                            latestPlayer = if ((tag and 0xFF) == 1L) {
+                                value
+                            } else {
+                                null
+                            }
                         }
                     }
                 } else {
@@ -1769,15 +1859,11 @@ object MusicExporter {
             val records = ArrayList<Pair<ByteArray, ByteArray>>()
             records.add(key to template)
             if (opt.inventoryPreset.enabled) {
-                // 有玩家记录就字节级保留未知字段只换背包格；没有就
-                // 合成默认玩家。解析失败放弃预置，继续原注入。
+                // 只在已有本地玩家记录上字节级换背包格；无记录（或最新
+                // 是删除墓碑）不合成默认玩家——合成会覆盖游戏本应生成/
+                // 恢复的玩家状态。无玩家/解析失败都放弃预置，继续原注入。
                 val playerRecord = try {
-                    val existing = latestPlayer
-                    if (existing == null) {
-                        buildDefaultPlayer(song, opt)
-                    } else {
-                        patchPlayerInventory(existing, song, opt)
-                    }
+                    latestPlayer?.let { patchPlayerInventory(it, song, opt) }
                 } catch (_: Exception) {
                     null
                 }

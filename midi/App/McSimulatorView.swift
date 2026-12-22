@@ -6,6 +6,10 @@ import SwiftUI
 /// （拖动旋转、双指缩放，坐标与导出 layoutPositions 一致）。
 struct McSimulatorModule: View {
     let simulation: Simulation?
+    /// 曲目+设置指纹（工坊 estimateKey）：变化即重置播放
+    /// 状态，旧版只看 totalTicks，同长曲目/改设置后仍按
+    /// 旧 tick/activeIndex 索引新塔、旧声部继续响。
+    var resetKey = ""
     let pal: Palette
     var entranceIndex = 8
 
@@ -18,7 +22,8 @@ struct McSimulatorModule: View {
     @State private var zoom: Double = 1
     @State private var lastDrag: CGSize = .zero
     @State private var lastZoom: Double = 1
-    private let synth = NoteBlockSynth()
+    // @State 持有：struct 重建不换合成器，旧声部不 orphan
+    @State private var synth = NoteBlockSynth()
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main,
                                       in: .common).autoconnect()
 
@@ -97,7 +102,7 @@ struct McSimulatorModule: View {
             }
         }
         .onReceive(timer) { _ in advance() }
-        .onChange(of: simulation?.totalTicks) { _, _ in
+        .onChange(of: resetFingerprint) { _, _ in
             playing = false
             tickFloat = 0
             activeIndex = -1
@@ -107,6 +112,16 @@ struct McSimulatorModule: View {
             playing = false
             synth.stopAll()
         }
+    }
+
+    /// 重置指纹：曲目+设置指纹 + 模拟塔本身的廉价特征
+    /// （设置先变、塔后到时，塔到达再重置一次，不在旧塔
+    /// 上续播到新塔）。
+    private var resetFingerprint: String {
+        guard let sim = simulation else { return resetKey + "|none" }
+        return resetKey + "|\(sim.totalTicks)|\(sim.blocks.count)"
+            + "|\(sim.sizeX)x\(sim.sizeY)x\(sim.sizeZ)"
+            + "|\(sim.syntax)|\(sim.layout)"
     }
 
     private func advance() {

@@ -66,12 +66,19 @@ internal object LevelDb {
             while (pos < data.size) {
                 val b = data[pos++].toInt() and 0xFF
                 result = result or ((b and 0x7F).toLong() shl shift)
-                if (b and 0x80 == 0) break
+                if (b and 0x80 == 0) return result
                 shift += 7
+                require(shift < 64) { "MANIFEST varint 过长，存档残缺" }
             }
-            return result
+            // 截断：旧版把残缺 varint 当完整值返回，残缺存档被当正常注入
+            throw IllegalArgumentException("MANIFEST 记录截断，存档残缺")
         }
-        fun skip(n: Int) { pos += n }
+        fun skip(n: Int) {
+            require(n >= 0 && pos + n <= data.size) {
+                "MANIFEST 记录截断，存档残缺"
+            }
+            pos += n
+        }
     }
 
     fun fileNumberOf(name: String): Long? {
@@ -352,10 +359,15 @@ internal object LevelDb {
     }
 
     fun parseManifest(manifest: ByteArray): ManifestInfo {
+        require(manifest.isNotEmpty()) {
+            "存档 MANIFEST 为空，存档残缺，已拒绝注入"
+        }
         var nextFile = 0L
         var lastSequence = 0L
+        var records = 0
         val live = HashSet<Long>()
         readLogRecords(manifest) { payload ->
+            records++
             val cursor = Cursor(payload)
             while (cursor.pos < payload.size) {
                 when (cursor.varint().toInt()) {
@@ -377,6 +389,12 @@ internal object LevelDb {
                 }
             }
         }
+        require(records > 0) {
+            "存档 MANIFEST 无有效记录，存档残缺，已拒绝注入"
+        }
+        require(nextFile > 0) {
+            "存档 MANIFEST 缺少 next_file，存档残缺，已拒绝注入"
+        }
         return ManifestInfo(nextFile, lastSequence, live)
     }
 
@@ -389,7 +407,13 @@ internal object LevelDb {
                 pos += blockRemaining
                 continue
             }
-            if (data.size - pos < 7) break
+            if (data.size - pos < 7) {
+                // 尾部不足一条记录头：全零是块尾 padding，非零即截断
+                require((pos until data.size).all { data[it] == 0.toByte() }) {
+                    "MANIFEST 尾部截断，存档残缺，已拒绝注入"
+                }
+                break
+            }
             val storedCrc = readIntLE(data, pos)
             val len = (data[pos + 4].toInt() and 0xFF) or ((data[pos + 5].toInt() and 0xFF) shl 8)
             val type = data[pos + 6].toInt() and 0xFF
@@ -404,16 +428,34 @@ internal object LevelDb {
             require(maskCrc(crc32c(payload, type)) == storedCrc) { "MANIFEST CRC 校验失败" }
             pos += 7 + len
             when (type) {
-                1 -> { fragment = null; handler(payload) }
-                2 -> fragment = ByteArrayOutputStream().apply { write(payload) }
-                3 -> fragment?.write(payload)
+                1 -> {
+                    require(fragment == null) { "MANIFEST 分片未结束，存档残缺" }
+                    handler(payload)
+                }
+                2 -> {
+                    require(fragment == null) { "MANIFEST 分片未结束，存档残缺" }
+                    fragment = ByteArrayOutputStream().apply { write(payload) }
+                }
+                3 -> {
+                    val f = fragment
+                        ?: throw IllegalArgumentException(
+                            "MANIFEST 分片缺少起始片，存档残缺",
+                        )
+                    f.write(payload)
+                }
                 4 -> {
-                    val full = fragment?.apply { write(payload) }?.toByteArray() ?: payload
+                    val f = fragment
+                        ?: throw IllegalArgumentException(
+                            "MANIFEST 分片缺少起始片，存档残缺",
+                        )
                     fragment = null
-                    handler(full)
+                    handler(f.apply { write(payload) }.toByteArray())
                 }
                 else -> throw IllegalArgumentException("MANIFEST 记录类型异常 $type")
             }
+        }
+        require(fragment == null) {
+            "MANIFEST 末尾分片未结束（截断），存档残缺，已拒绝注入"
         }
     }
 
