@@ -55,6 +55,15 @@ private final class WorkshopCancelFlag {
     }
 }
 
+/// 导出记录（开始菜单磁贴直达工坊底部查看）：最近 10 条，
+/// UserDefaults 持久化，只记文件名/格式/时间不存文件本体。
+struct WorkshopExportRecord: Codable, Identifiable {
+    var id = UUID()
+    let fileName: String
+    let kindLabel: String
+    let date: Date
+}
+
 struct WorkshopShareFile: Identifiable {
     let id = UUID()
     let url: URL
@@ -150,6 +159,28 @@ final class WorkshopStore: ObservableObject {
     @Published private(set) var exportStage: String = ""
     @Published var status: String?
     @Published var shareFile: WorkshopShareFile?
+    @Published private(set) var exportRecords: [WorkshopExportRecord] = {
+        guard let data = UserDefaults.standard.data(
+                forKey: "workshopExportRecords"),
+              let decoded = try? JSONDecoder().decode(
+                [WorkshopExportRecord].self, from: data)
+        else { return [] }
+        return decoded
+    }()
+
+    private func recordExport(fileName: String, kindLabel: String) {
+        exportRecords.insert(WorkshopExportRecord(
+            fileName: fileName, kindLabel: kindLabel, date: Date()), at: 0)
+        exportRecords = Array(exportRecords.prefix(10))
+        if let data = try? JSONEncoder().encode(exportRecords) {
+            UserDefaults.standard.set(data, forKey: "workshopExportRecords")
+        }
+    }
+
+    func clearExportRecords() {
+        exportRecords = []
+        UserDefaults.standard.removeObject(forKey: "workshopExportRecords")
+    }
 
     private var parseTask: Task<Void, Never>?
     private var estimateTask: Task<Void, Never>?
@@ -330,6 +361,8 @@ final class WorkshopStore: ObservableObject {
                     self.exportingLabel = nil
                     self.exportTask = nil
                     self.exportCancelFlag = nil
+                    self.recordExport(fileName: fileName,
+                                      kindLabel: kind.label)
                     self.shareFile = WorkshopShareFile(url: destination)
                 }
             } catch is CancellationError {
@@ -375,6 +408,7 @@ final class WorkshopStore: ObservableObject {
 struct WorkshopView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
     @StateObject private var store = WorkshopStore()
     /// nil = 跟随当前播放曲；非 nil = 在工坊里手动选的曲库曲目
@@ -434,6 +468,7 @@ struct WorkshopView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 songSection
@@ -443,6 +478,8 @@ struct WorkshopView: View {
                     estimateSection
                     exportSection
                 }
+                recordsSection
+                    .id("exportRecords")
                 if let status = store.status {
                     Text(status)
                         .font(.system(size: 12))
@@ -454,6 +491,11 @@ struct WorkshopView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear { focusRecordsIfNeeded(proxy) }
+        .onChange(of: ui.workshopFocusRecords) { _, _ in
+            focusRecordsIfNeeded(proxy)
+        }
         }
         .background(pal.windowBG)
         .onAppear { store.load(song: effectiveSong) }
@@ -513,7 +555,7 @@ struct WorkshopView: View {
             }
             .padding(12)
             .background(pal.panelAlt,
-                        in: RoundedRectangle(cornerRadius: 12))
+                        in: RoundedRectangle(cornerRadius: 14))
         } else {
             Text("还没有选曲目：先在曲库播放一首，或从下面点选一首导出。")
                 .font(.system(size: 12))
@@ -553,7 +595,7 @@ struct WorkshopView: View {
                     }
                 }
                 .background(pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 12))
+                            in: RoundedRectangle(cornerRadius: 14))
             }
         }
     }
@@ -648,22 +690,18 @@ struct WorkshopView: View {
     private var settingsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionLabel("命令语法")
-            Picker("命令语法", selection: $store.commandStyle) {
-                Text("跟随格式").tag(CommandStyle.follow)
-                Text("网易旧语法").tag(CommandStyle.netease)
-                Text("国际新语法").tag(CommandStyle.international)
-            }
-            .pickerStyle(.segmented)
+            CapsuleTabs(
+                options: [(.follow, "跟随格式"), (.netease, "网易旧语法"),
+                          (.international, "国际新语法")],
+                selection: $store.commandStyle, pal: pal)
             Text(store.commandStyle.detail)
                 .font(.system(size: 11))
                 .foregroundStyle(pal.secondary)
 
             sectionLabel("摆放")
-            Picker("摆放", selection: $store.layoutKind) {
-                Text("紧凑满铺").tag(LayoutKind.dense)
-                Text("螺旋").tag(LayoutKind.spiral)
-            }
-            .pickerStyle(.segmented)
+            CapsuleTabs(
+                options: [(.dense, "紧凑满铺"), (.spiral, "螺旋")],
+                selection: $store.layoutKind, pal: pal)
             Text(store.layoutKind == .dense
                  ? "每层填满、层末升格反向，占地小、塔更矮。"
                  : "螺旋上升塔，占地更大、外观好看，适合短歌。")
@@ -760,7 +798,7 @@ struct WorkshopView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(pal.panelAlt, in: RoundedRectangle(cornerRadius: 12))
+        .background(pal.panelAlt, in: RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - 导出
@@ -773,8 +811,9 @@ struct WorkshopView: View {
                     Text(exportingLabel)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(pal.text)
-                    ProgressView(value: Double(store.exportProgress))
-                        .tint(pal.accent)
+                    GradientProgressBar(
+                        fraction: Double(store.exportProgress), pal: pal,
+                        height: 8)
                     HStack {
                         Text(store.exportStage)
                             .font(.system(size: 11))
@@ -794,7 +833,7 @@ struct WorkshopView: View {
                 }
                 .padding(12)
                 .background(pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 12))
+                            in: RoundedRectangle(cornerRadius: 14))
             } else {
                 ForEach(WorkshopExportKind.allCases) { kind in
                     Button {
@@ -829,12 +868,71 @@ struct WorkshopView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             kind == .mcworld ? pal.playGreen : pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 12))
+                            in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(store.parsed == nil)
                     .opacity(store.parsed == nil ? 0.5 : 1)
+                }
+            }
+        }
+    }
+
+    /// 开始菜单「导出记录」磁贴：打开工坊后滚到记录区并清标志
+    private func focusRecordsIfNeeded(_ proxy: ScrollViewProxy) {
+        guard ui.workshopFocusRecords else { return }
+        ui.workshopFocusRecords = false
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.3)) {
+                proxy.scrollTo("exportRecords", anchor: .top)
+            }
+        }
+    }
+
+    private var recordsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                sectionLabel("导出记录")
+                Spacer()
+                if !store.exportRecords.isEmpty {
+                    Button("清空") { store.clearExportRecords() }
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                        .buttonStyle(.plain)
+                }
+            }
+            if store.exportRecords.isEmpty {
+                Text("还没有导出记录，导出成功后会记在这里（最近 10 条）。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.faint)
+            } else {
+                ForEach(store.exportRecords) { record in
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(pal.accent)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(record.fileName)
+                                .font(.system(size: 12))
+                                .foregroundStyle(pal.text)
+                                .lineLimit(1)
+                            Text(record.kindLabel)
+                                .font(.system(size: 10))
+                                .foregroundStyle(pal.faint)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Text(record.date.formatted(
+                            .dateTime.month().day().hour().minute()
+                                .locale(Locale(identifier: "zh_CN"))))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(pal.faint)
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .background(pal.panelAlt,
+                                in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         }

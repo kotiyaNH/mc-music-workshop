@@ -9,26 +9,45 @@ struct EmptySongView: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
-        VStack(spacing: 10) {
+        // 主按钮走 Palette 绿胶囊，不用系统蓝 borderedProminent；
+        // 内容靠上收紧，不占满整屏居中。
+        VStack(spacing: 8) {
             Image(systemName: "music.note")
-                .font(.system(size: 30))
-                .foregroundStyle(pal.faint)
-            Text("未打开曲目").font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(pal.accent)
+                .frame(width: 44, height: 44)
+                .background(pal.accent.opacity(0.14), in: Circle())
+            Text("未打开曲目")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(pal.text)
             Text("从曲库选一首，或导入 .mid / .midi 文件")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
             HStack(spacing: 8) {
                 Button { windows.openWindow(.library) } label: {
                     Label("打开曲库", systemImage: "folder")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(pal.onAccent)
+                        .padding(.horizontal, 14).frame(height: 32)
+                        .background(pal.playGreen, in: Capsule())
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderedProminent).controlSize(.small)
-                Button { ui.importMode = .midi } label: {
+                .buttonStyle(PressScaleButtonStyle())
+                Button { ui.requestImport(.midi) } label: {
                     Label("导入 MIDI", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(pal.text)
+                        .padding(.horizontal, 14).frame(height: 32)
+                        .background(pal.panelAlt, in: Capsule())
+                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .buttonStyle(PressScaleButtonStyle())
             }
+            .padding(.top, 2)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 28)
+        .padding(.horizontal, 16)
         .background(pal.windowBG)
     }
 }
@@ -148,7 +167,7 @@ struct ProjectView: View {
                 Divider()
                 GeometryReader { geo in
                     let headerWidth: CGFloat = geo.size.width >= 900 ? 260
-                        : geo.size.width >= 560 ? 210 : 150
+                        : geo.size.width >= 560 ? 210 : 124
                     let rowHeight: CGFloat = geo.size.width < 560 ? 50 : 56
                     let laneWidth = max(80, geo.size.width - headerWidth)
                     let visibleSeconds = Double(laneWidth) / pxPerSecond
@@ -439,36 +458,53 @@ struct ProjectView: View {
     }
 
     private func toolbar(pal: Palette, parsed: ParsedMIDI) -> some View {
-        HStack(spacing: 8) {
-            Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
-                .font(.system(size: 11)).foregroundStyle(pal.secondary)
-            Spacer()
-            Button("A") { engine.setABPointA() }
-                .buttonStyle(.bordered).controlSize(.mini)
-                .font(.system(size: 11))
-                .help("设 AB 循环 A 点")
-            Button("B") { engine.setABPointB() }
-                .buttonStyle(.bordered).controlSize(.mini)
-                .font(.system(size: 11))
-            if engine.abA != nil {
-                Button { engine.clearAB() } label: {
-                    Label("清除 AB", systemImage: "xmark.circle")
+        GeometryReader { geo in
+            let narrow = geo.size.width < 560
+            HStack(spacing: narrow ? 5 : 8) {
+                Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
+                    .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                    .lineLimit(1).fixedSize()
+                Spacer(minLength: 2)
+                Button("A") { engine.setABPointA() }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                    .font(.system(size: 11))
+                    .help("设 AB 循环 A 点")
+                Button("B") { engine.setABPointB() }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                    .font(.system(size: 11))
+                if engine.abA != nil {
+                    Button { engine.clearAB() } label: {
+                        if narrow {
+                            Image(systemName: "xmark.circle")
+                        } else {
+                            Label("清除 AB", systemImage: "xmark.circle")
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                    .font(.system(size: 11))
+                    .accessibilityLabel("清除 AB")
                 }
-                .buttonStyle(.bordered).controlSize(.mini)
-                .font(.system(size: 11))
+                // 跟随开关固定尺寸：旧版窄屏被挤压成竖排两字+大开关
+                Toggle("跟随", isOn: $follow)
+                    .toggleStyle(.switch).controlSize(.mini)
+                    .font(.system(size: 11))
+                    .fixedSize()
+                if !narrow {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                }
+                Slider(value: $pxPerSecond, in: 6...110)
+                    .controlSize(.mini)
+                    .tint(pal.accent)
+                    .frame(width: narrow ? 56 : 84)
+                if !narrow {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                }
             }
-            Toggle("跟随", isOn: $follow)
-                .toggleStyle(.switch).controlSize(.mini)
-                .font(.system(size: 11))
-            Image(systemName: "minus.magnifyingglass")
-                .font(.system(size: 11)).foregroundStyle(pal.secondary)
-            Slider(value: $pxPerSecond, in: 6...110)
-                .controlSize(.mini)
-                .frame(width: 84)
-            Image(systemName: "plus.magnifyingglass")
-                .font(.system(size: 11)).foregroundStyle(pal.secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
         }
-        .padding(.horizontal, 8)
         .frame(height: 28)
         .background(pal.headerBG)
     }
@@ -653,15 +689,13 @@ struct TrackContextSheet: View {
                     .font(.system(size: 14)).foregroundStyle(pal.secondary)
                     .frame(width: 22)
                 Text("音色").font(.system(size: 14)).foregroundStyle(pal.text)
-                Picker("音色", selection: Binding(
-                    get: { engine.soundMode },
-                    set: { engine.setSoundMode($0) })) {
-                    ForEach(SoundMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                CapsuleTabs(
+                    options: SoundMode.allCases.map { ($0, $0.label) },
+                    selection: Binding(
+                        get: { engine.soundMode },
+                        set: { engine.setSoundMode($0) }),
+                    pal: pal)
+                    .frame(maxWidth: 190)
                 Button {
                     dismiss()
                     windows.openWindow(.soundFont)
@@ -750,9 +784,11 @@ struct TrackHeaderRow: View, Equatable {
             Rectangle().fill(color).frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(String(format: "%02d", info.channel + 1))
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(pal.faint)
+                    if width >= 150 {
+                        Text(String(format: "%02d", info.channel + 1))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(pal.faint)
+                    }
                     Text(info.instrumentName)
                         .font(.system(size: 13,
                                       weight: selected ? .semibold : .medium))
@@ -777,13 +813,15 @@ struct TrackHeaderRow: View, Equatable {
                     })
                     .controlSize(.mini)
                     .tint(color)
-                    Text(dbText(volume))
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(pal.faint)
-                        .frame(width: 44, alignment: .leading)
-                        .lineLimit(1)
-                    TrackLevelMeterH(channel: info.channel)
-                        .frame(width: 40, height: 8)
+                    if width >= 150 {
+                        Text(dbText(volume))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(pal.faint)
+                            .frame(width: 44, alignment: .leading)
+                            .lineLimit(1)
+                        TrackLevelMeterH(channel: info.channel)
+                            .frame(width: 40, height: 8)
+                    }
                 }
             }
             .padding(.horizontal, 7)
@@ -1098,10 +1136,10 @@ struct PianoRollView: View {
             Spacer()
             Toggle("力度条", isOn: $showVelocity)
                 .toggleStyle(.switch).controlSize(.mini)
-                .font(.system(size: 11))
+                .font(.system(size: 11)).fixedSize()
             Toggle("跟随", isOn: $follow)
                 .toggleStyle(.switch).controlSize(.mini)
-                .font(.system(size: 11))
+                .font(.system(size: 11)).fixedSize()
             Image(systemName: "minus.magnifyingglass")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
             Slider(value: $pxPerSecond, in: 15...260)

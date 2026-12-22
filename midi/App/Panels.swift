@@ -52,27 +52,38 @@ struct LibraryView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
                 .frame(height: 32)
-                .background(scheme == .dark ? pal.panelAlt
-                            : Color.secondary.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .background(pal.panelAlt, in: Capsule())
+                .overlay(Capsule().stroke(pal.border, lineWidth: 1))
                 Button {
                     ui.libraryFavoritesOnly.toggle()
                 } label: {
                     Label("收藏", systemImage: ui.libraryFavoritesOnly
                           ? "star.fill" : "star")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ui.libraryFavoritesOnly
+                                         ? pal.loopYellow : pal.text)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(pal.panelAlt, in: Capsule())
+                        .overlay(Capsule().stroke(
+                            ui.libraryFavoritesOnly
+                                ? pal.loopYellow.opacity(0.6) : pal.border,
+                            lineWidth: 1))
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(ui.libraryFavoritesOnly ? .yellow : nil)
+                .buttonStyle(PressScaleButtonStyle())
                 Button {
-                    ui.importMode = .midi
+                    ui.requestImport(.midi)
                 } label: {
-                    Label("导入", systemImage: "plus")
+                    Label("导入 MIDI", systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(pal.onAccent)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(pal.playGreen, in: Capsule())
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(PressScaleButtonStyle())
             }
             .padding(10)
             Divider()
@@ -97,8 +108,11 @@ struct LibraryView: View {
                     }
                 }
                 if filtered.isEmpty {
-                    Text(search.isEmpty ? "曲库为空，点「导入」添加 MIDI"
-                                        : "没有匹配「\(search)」的曲目")
+                    Text(!search.isEmpty
+                         ? "没有匹配「\(search)」的曲目"
+                         : ui.libraryFavoritesOnly
+                            ? "还没有收藏的曲目，点曲目右侧星标收藏"
+                            : "曲库为空，点「导入 MIDI」添加")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -144,7 +158,7 @@ struct LibraryView: View {
                     Image(systemName: memory.isFavorite(song.id)
                           ? "star.fill" : "star")
                         .foregroundStyle(memory.isFavorite(song.id)
-                                         ? Color.yellow : .secondary)
+                                         ? pal.loopYellow : pal.faint)
                         .contentTransition(.symbolEffect(.replace))
                         .symbolEffect(.bounce,
                                       value: memory.isFavorite(song.id))
@@ -225,14 +239,12 @@ struct SoundFontView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("音色模式").font(.system(size: 13, weight: .semibold))
-                    Picker("音色模式", selection: Binding(
-                        get: { engine.soundMode },
-                        set: { engine.setSoundMode($0) })) {
-                        ForEach(SoundMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    CapsuleTabs(
+                        options: SoundMode.allCases.map { ($0, $0.label) },
+                        selection: Binding(
+                            get: { engine.soundMode },
+                            set: { engine.setSoundMode($0) }),
+                        pal: pal)
                     Text(engine.soundMode == .noteBlock
                          ? "自研合成音符块音色（无游戏采样），按 GM 乐器分组映射 harp/bell/guitar/bass/flute 等，鼓组分 bd/snare/hat。"
                          : "真实乐器：用 SF2 音色库演奏全部 128 种 GM 乐器与鼓组。")
@@ -244,12 +256,16 @@ struct SoundFontView: View {
                         Text("SF2 音色库").font(.system(size: 13, weight: .semibold))
                         Spacer()
                         Button {
-                            ui.importMode = .soundFont
+                            ui.requestImport(.soundFont)
                         } label: {
                             Label("导入 sf2", systemImage: "plus")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(pal.onAccent)
+                                .padding(.horizontal, 12).frame(height: 30)
+                                .background(pal.playGreen, in: Capsule())
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(PressScaleButtonStyle())
                     }
                     ForEach(soundFonts.items) { item in
                         HStack(spacing: 10) {
@@ -315,12 +331,11 @@ struct SettingsView: View {
         let pal = Palette(isDark: scheme == .dark)
         Form {
             Section("外观") {
-                Picker("深浅模式", selection: $themeModeRaw) {
-                    ForEach(ThemeMode.allCases) { mode in
-                        Text(mode.label).tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
+                CapsuleTabs(
+                    options: ThemeMode.allCases.map { ($0.rawValue, $0.label) },
+                    selection: $themeModeRaw, pal: pal)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12,
+                                              bottom: 8, trailing: 12))
                 Button {
                     windows.resetLayout(for: windows.lastDesktopSize)
                 } label: {
@@ -333,14 +348,16 @@ struct SettingsView: View {
                         Label(mode.label, systemImage: mode.icon).tag(mode)
                     }
                 }
-                Picker("倍速", selection: Binding(
-                    get: { engine.rate },
-                    set: { engine.setRate($0) })) {
-                    ForEach(PlayerEngine.speeds, id: \.self) { speed in
-                        Text(String(format: "%.2g×", speed)).tag(speed)
-                    }
-                }
-                .pickerStyle(.segmented)
+                CapsuleTabs(
+                    options: PlayerEngine.speeds.map {
+                        ($0, String(format: "%.2g×", $0))
+                    },
+                    selection: Binding(
+                        get: { engine.rate },
+                        set: { engine.setRate($0) }),
+                    pal: pal)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12,
+                                              bottom: 8, trailing: 12))
                 Stepper("移调：\(engine.transpose > 0 ? "+" : "")\(engine.transpose) 半音（鼓不移）",
                         value: Binding(get: { engine.transpose },
                                        set: { engine.setTranspose($0) }),
@@ -387,7 +404,7 @@ struct SettingsView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("关于") {
-                LabeledContent("版本", value: "v2.0.9")
+                LabeledContent("版本", value: AppInfo.version)
                 LabeledContent("曲库", value: "\(library.songs.count) 首")
                 Button { ui.showHelp = true } label: {
                     Label("使用说明与快捷键",
@@ -414,8 +431,8 @@ struct HelpView: View {
                 Section("窗口操作") {
                     Text("走带/音轨/钢琴卷帘/五线谱/混音台/曲库/MC 工坊等面板都是窗口：拖标题栏自由移动，拖四边/四角自由缩放，贴左右边缘半屏、贴顶最大化。默认按专业 DAW 平铺，视图菜单可重置布局。")
                     Text("标题栏三键：最小化到任务栏、最大化/还原、关闭窗口（不退出应用，任务栏或开始菜单可重新打开）。手机竖屏混音台默认收起，点任务栏「混音台」展开。")
-                    Text("主标题栏三键作用于当前聚焦窗口；最小化全部窗口回桌面，点桌面图标或任务栏恢复。")
-                    Text("布局按桌面占比保存，旋转/分屏自动适配；视图菜单或设置可重置布局。")
+                    Text("最小化全部窗口在视图菜单；点任务栏或开始菜单恢复窗口。")
+                    Text("布局按桌面占比保存，旋转/分屏自动适配；视图菜单或设置可重置布局。手机竖屏为单窗口全屏+底部导航（音轨/卷帘/混音台/曲库/工坊/设置），走带常驻导航上方；横屏恢复多窗口桌面。")
                 }
                 Section("播放") {
                     Text("音轨区：点按任意位置跳转进度；左右滑动滚动时间轴快速预览；双指捏合缩放轨道显示长度；长按后拖动移动音轨顺序；长按松手（未拖动）打开音轨菜单（音量/静音/独奏/移调/音色/恢复默认音量）。卷帘点按跳转，五线谱点音符跳转；卷帘左侧琴键点按试听，音符颜色为力度蓝→红。")
@@ -425,7 +442,10 @@ struct HelpView: View {
                 Section("音色") {
                     Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库，可在音色窗口导入自定义 .sf2（SF3/DLS 不支持）。")
                 }
-                Section("快捷键（外接键盘）") {
+                Section("MC 工坊") {
+                Text("把曲库 MIDI 导出为国际版 .mcworld / 网易版平坦地图 zip / .mcstructure；选中曲即当前播放曲时，混音台静音/独奏/音量/移调带入导出。导出记录在工坊窗口底部，开始菜单「导出记录」直达。")
+            }
+            Section("快捷键（外接键盘）") {
                     Text("空格 播放/暂停 · ←/→ 快退/快进 5 秒 · ↑/↓ 上一首/下一首")
                 }
             }

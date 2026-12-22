@@ -1,71 +1,346 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 专业 DAW 骨架：菜单条 / 歌词条（可选）/ 桌面窗口区
-/// （走带·音轨·钢琴卷帘·五线谱·混音台·曲库·音色·设置，全部可拖可缩放，
-/// 默认按预览 v2 平铺）/ 状态+任务栏。全部菜单项为真功能。
+/// 布局分工（v2.0.10 手机适配）：
+/// - 手机竖屏（宽<700 且竖向）：单窗口全屏 + 顶部一排（标题+导入）
+///   + 常驻走带 + 底部导航，不套桌面窗口隐喻；
+/// - 平板/横屏：多窗口桌面（菜单条/桌面窗口区/状态+任务栏）。
+/// 播放高频发布隔离：ContentView 本体不订阅 PlayerEngine，
+/// 菜单/歌词/任务栏/导入都是独立叶子视图订阅，position 发布
+/// 只重绘叶子，不再整屏重建（旧版卡顿主因）。
 struct ContentView: View {
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var taskbarNS
-    @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
     @State private var desktopSize: CGSize = .zero
     @State private var showStartMenu = false
 
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 标题行已隐藏（v2.0.4）：菜单行顶到最上，空间让给工具栏
-            menuBar
-            toolbar
-            if engine.showLyrics, let parsed = engine.parsed,
-               !parsed.lyrics.isEmpty {
-                lyricBar(parsed)
+        GeometryReader { geo in
+            let phone = geo.size.width < 700
+                && geo.size.height > geo.size.width
+            Group {
+                if phone {
+                    phoneLayout
+                } else {
+                    desktopLayout
+                }
             }
-            // 桌面独立子视图。注意：绝不能给它加 .equatable()——
-            // v0.2.6 实测 EquatableView 的 == 只比深浅时，SwiftUI 会
-            // 连带跳过 DesktopView 内部 @EnvironmentObject(WindowManager)
-            // 的发布，窗口开/关/最小化/最大化/动画阶段全部不刷新
-            // （关不掉、放大缩小没效果、没动态）。播放高频刷新靠
-            // 内容层 Canvas equatable 与局部订阅隔离，不靠桌面隔离。
-            DesktopView(isDark: scheme == .dark, desktopSize: $desktopSize)
-            statusTaskBar
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(pal.chrome)
         .foregroundStyle(pal.text)
-        // 主题交叉淡入（v2.0.5）：深浅切换时颜色平滑过渡，
-        // 减弱动态效果时直接切换
+        .tint(pal.accent)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35),
                    value: scheme)
-        // 默认强制全屏：状态栏与系统浮层隐藏
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
-        .onAppear(perform: wireCallbacks)
-        // UIKit 文档选择器治本（见 DocumentPicker）：不用 .fileImporter，
-        // 侧载静默失败 + Menu 触发呈现被吞两个坑一起绕开。
-        .onChange(of: ui.importMode) { _, mode in
-            guard let mode else { return }
-            DocumentPicker.shared.present(
-                types: importTypes(for: mode),
-                allowsMultiple: mode == .midi) { result in
-                handleImport(result)
-            }
-        }
+        .modifier(ImportBridge())
         .overlay {
             if showStartMenu { startMenuOverlay }
         }
-        .sheet(isPresented: $ui.showHelp) { HelpView() }
-        .alert("提示", isPresented: errorPresented) {
-            Button("好", role: .cancel) { clearErrors() }
-        } message: {
-            Text(currentError ?? "")
+        .overlay(alignment: .bottom) {
+            if let status = ui.importStatus {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(status)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 14).frame(height: 34)
+                .background(pal.panelAlt, in: Capsule())
+                .overlay(Capsule().stroke(pal.accent.opacity(0.5),
+                                          lineWidth: 1))
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+                .padding(.bottom, 56)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
+                   value: ui.importStatus)
+        .sheet(isPresented: $ui.showHelp) { HelpView() }
+    }
+
+    /// 平板/横屏：多窗口桌面
+    private var desktopLayout: some View {
+        VStack(spacing: 0) {
+            MenuBarView(desktopSize: desktopSize)
+            LyricBarView()
+            // 桌面独立子视图。注意：绝不能给它加 .equatable()——
+            // v0.2.6 实测 EquatableView 的 == 只比深浅时，SwiftUI 会
+            // 连带跳过 DesktopView 内部 @EnvironmentObject(WindowManager)
+            // 的发布，窗口开/关/最小化/最大化/动画阶段全部不刷新。
+            DesktopView(isDark: scheme == .dark, desktopSize: $desktopSize)
+            StatusTaskBarView(showStartMenu: $showStartMenu) {
+                toggleStartMenu()
+            }
+        }
+    }
+
+    /// 手机竖屏：单窗口全屏 + 常驻走带 + 底部导航
+    private var phoneLayout: some View {
+        VStack(spacing: 0) {
+            PhoneTopBarView()
+            LyricBarView()
+            WindowContentView(kind: ui.phoneTab, isDark: scheme == .dark)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(pal.windowBG)
+            Divider()
+            TransportView()
+                .frame(height: 86)
+            PhoneBottomNavView()
+        }
+    }
+
+    // MARK: - 开始菜单（Win10 样式：左窄图标栏 / 中窗口列表 / 右磁贴）
+
+    private func toggleStartMenu() {
+        withAnimation(reduceMotion ? nil
+                      : .spring(response: 0.32, dampingFraction: 0.88)) {
+            showStartMenu.toggle()
+        }
+    }
+
+    private func closeStartMenu() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            showStartMenu = false
+        }
+    }
+
+    private var startMenuOverlay: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                // 点面板外关闭；只在菜单打开时拦截桌面点击
+                Color.black.opacity(0.22)
+                    .contentShape(Rectangle())
+                    .onTapGesture { closeStartMenu() }
+                startMenuPanel(
+                    width: min(560, geo.size.width - 16),
+                    height: min(440, max(280, geo.size.height - 72)))
+                    .padding(.leading, 8)
+                    .padding(.bottom, 56) // 任务栏 48 + 间隔 8
+                    .transition(reduceMotion ? .opacity
+                                : .move(edge: .bottom)
+                                    .combined(with: .opacity))
+            }
+        }
+    }
+
+    private func startMenuPanel(width: CGFloat, height: CGFloat) -> some View {
+        let listWidth = max(118, (width - 46) * 0.42)
+        return HStack(spacing: 0) {
+            // 左侧窄图标栏
+            VStack(spacing: 6) {
+                railButton("square.grid.2x2.fill", label: "关闭开始菜单",
+                           active: true) { closeStartMenu() }
+                railButton("folder", label: "曲库") {
+                    ui.libraryFavoritesOnly = false
+                    windows.openWindow(.library)
+                    closeStartMenu()
+                }
+                railButton("waveform", label: "音色") {
+                    windows.openWindow(.soundFont)
+                    closeStartMenu()
+                }
+                Spacer()
+                railButton("gearshape", label: "设置") {
+                    windows.openWindow(.settings)
+                    closeStartMenu()
+                }
+                railButton("questionmark.circle", label: "使用说明") {
+                    ui.showHelp = true
+                    closeStartMenu()
+                }
+            }
+            .padding(.vertical, 10)
+            .frame(width: 46)
+            .background(pal.chrome)
+            Divider()
+            // 中间窗口列表
+            VStack(alignment: .leading, spacing: 4) {
+                Text("窗口")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(pal.faint)
+                    .padding(.horizontal, 8).padding(.top, 10)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 2) {
+                        ForEach(WindowKind.allCases) { kind in
+                            startWindowRow(kind)
+                        }
+                    }
+                }
+            }
+            .frame(width: listWidth)
+            .padding(.horizontal, 6)
+            // 右侧磁贴
+            VStack(alignment: .leading, spacing: 8) {
+                Text("常用")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(pal.faint)
+                    .padding(.top, 10)
+                Button {
+                    ui.requestImport(.midi)
+                    closeStartMenu()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 20, weight: .semibold))
+                        Text("导入 MIDI")
+                            .font(.system(size: 17, weight: .semibold))
+                    }
+                    .foregroundStyle(pal.onAccent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(pal.playGreen,
+                                in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                HStack(spacing: 8) {
+                    startTile("收藏", icon: "star") {
+                        ui.libraryFavoritesOnly = true
+                        windows.openWindow(.library)
+                        closeStartMenu()
+                    }
+                    startTile("最近", icon: "clock.arrow.circlepath") {
+                        ui.libraryFavoritesOnly = false
+                        windows.openWindow(.library)
+                        closeStartMenu()
+                    }
+                }
+                HStack(spacing: 8) {
+                    startTile("重置布局", icon: "rectangle.3.group") {
+                        windows.resetLayout(for: desktopSize)
+                        closeStartMenu()
+                    }
+                    startTile("使用说明", icon: "questionmark.circle") {
+                        ui.showHelp = true
+                        closeStartMenu()
+                    }
+                }
+                HStack(spacing: 8) {
+                    startTile("MC工坊", icon: "cube.box") {
+                        windows.openWindow(.workshop)
+                        closeStartMenu()
+                    }
+                    startTile("导出记录", icon: "clock.arrow.circlepath") {
+                        ui.workshopFocusRecords = true
+                        windows.openWindow(.workshop)
+                        closeStartMenu()
+                    }
+                }
+            }
+            .padding(.trailing, 12)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .frame(width: width, height: height)
+        .background(pal.windowBG)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(pal.borderStrong, lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
+    }
+
+    private func railButton(_ icon: String, label: String,
+                            active: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(active ? pal.accent : pal.secondary)
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
+    private func startWindowRow(_ kind: WindowKind) -> some View {
+        let visible = windows.isVisible(kind)
+        return Button {
+            windows.openWindow(kind)
+            closeStartMenu()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: kind.icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(visible ? pal.accent : pal.secondary)
+                    .frame(width: 22)
+                Text(kind.title)
+                    .font(.system(size: 14,
+                                  weight: visible ? .semibold : .regular))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if visible {
+                    Circle().fill(pal.accent).frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 8).frame(height: 40)
+            .background(visible ? pal.panelAlt : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func startTile(_ title: String, icon: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(pal.accent)
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(pal.panelAlt,
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(pal.border, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+    }
+}
+
+/// 导入/错误/播放回调叶子：独立订阅 engine/library/soundFonts，
+/// 播放 position 高频发布只重绘本修饰器（无可见内容），不拖整屏。
+struct ImportBridge: ViewModifier {
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: wireCallbacks)
+            // UIKit 文档选择器治本（见 DocumentPicker）：不用 .fileImporter，
+            // 侧载静默失败 + Menu 触发呈现被吞两个坑一起绕开。
+            .onChange(of: ui.importRequestID) { _, _ in
+                guard let mode = ui.importMode else { return }
+                DocumentPicker.shared.present(
+                    types: importTypes(for: mode),
+                    allowsMultiple: mode == .midi) { result in
+                    handleImport(result)
+                }
+            }
+            .alert("提示", isPresented: errorPresented) {
+                Button("好", role: .cancel) { clearErrors() }
+            } message: {
+                Text(currentError ?? "")
+            }
     }
 
     // MARK: - 导入 / 错误（UTType 逻辑勿动：v0.2.1 实测修复）
@@ -93,29 +368,53 @@ struct ContentView: View {
         switch result {
         case .failure(let error):
             // 取消选择是 CocoaError.userCancelled，不报错；其余明确提示，不吞错误
-            if (error as NSError).code != NSUserCancelledError {
+            if (error as NSError).code == NSUserCancelledError {
+                ui.setImportStatus(nil)
+            } else {
+                ui.setImportStatus("导入失败：打开文件失败")
                 library.errorMessage = "打开文件失败：\(error.localizedDescription)"
             }
             return
         case .success(let urls) where urls.isEmpty:
+            ui.setImportStatus("导入失败：没有拿到所选文件")
             library.errorMessage = "没有拿到所选文件，请重新选择（若文件在 iCloud，先在文件 App 里下载到本地再导入）"
             return
         case .success:
             break
         }
         guard case .success(let urls) = result else { return }
-        switch mode {
-        case .soundFont:
-            if soundFonts.importFile(at: urls[0]) {
-                engine.setSoundMode(.real)
-                engine.soundFontChanged()
-            }
-        default:
-            let imported = library.importFiles(at: urls)
-            if let first = imported.first {
-                engine.load(song: first, autoplay: true)
-                windows.openWindow(.transport)
-                windows.openWindow(.project)
+        ui.setImportStatus("正在导入…", autoClear: false)
+        // 先让「正在导入」刷出一帧，再跑同步复制/解析/入库，
+        // 否则主线程忙完前界面毫无反应（用户报「点了没反应」）。
+        Task { @MainActor in
+            await Task.yield()
+            switch mode {
+            case .soundFont:
+                if soundFonts.importFile(at: urls[0]) {
+                    engine.setSoundMode(.real)
+                    engine.soundFontChanged()
+                    ui.setImportStatus("音色库已导入：\(soundFonts.selected.name)")
+                } else {
+                    // 具体原因已写入 soundFonts.errorMessage 走 Alert
+                    ui.setImportStatus("音色库导入失败")
+                }
+            default:
+                let imported = library.importFiles(at: urls)
+                if let first = imported.first {
+                    engine.load(song: first, autoplay: true)
+                    windows.openWindow(.transport)
+                    windows.openWindow(.project)
+                    ui.phoneTab = .project
+                    ui.setImportStatus(imported.count > 1
+                        ? "已导入 \(imported.count) 首，正在播放《\(first.title)》"
+                        : "已导入《\(first.title)》")
+                } else if library.errorMessage == nil {
+                    // 兜底：入库为空又没报错时也必须明确提示，不静默
+                    ui.setImportStatus("导入失败：文件未能入库")
+                    library.errorMessage = "导入失败：文件未能入库，请确认是有效的 .mid / .midi 文件后重试。"
+                } else {
+                    ui.setImportStatus("导入失败，详见提示")
+                }
             }
         }
     }
@@ -180,142 +479,85 @@ struct ContentView: View {
         engine.load(song: library.songs[(idx + 1) % library.songs.count],
                     autoplay: true)
     }
+}
 
-    // MARK: - 菜单条（标题 + 菜单 + 当前窗口三键）
+/// 桌面菜单条叶子：菜单胶囊横滚 + 日期（宽屏才显示）+ 导入/倍速。
+/// 旧工具栏行与顶栏三键已去重移除：入口都在菜单/开始菜单/任务栏，
+/// 窗口控制只留窗口标题栏一套。
+struct MenuBarView: View {
+    let desktopSize: CGSize
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
 
-    private var menuBar: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    fileMenu; editMenu; playMenu; trackMenu
-                    soundMenu; viewMenu; helpMenu
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        fileMenu; editMenu; playMenu; trackMenu
+                        soundMenu; viewMenu; helpMenu
+                    }
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 6)
+                if geo.size.width >= 900 {
+                    TimelineView(.everyMinute) { context in
+                        Text(context.date.formatted(
+                            .dateTime.month().day().weekday(.abbreviated)
+                                .hour().minute()
+                                .locale(Locale(identifier: "zh_CN"))))
+                            .font(.system(size: 13, weight: .medium,
+                                          design: .monospaced))
+                            .foregroundStyle(pal.accent)
+                            .lineLimit(1).fixedSize()
+                    }
+                }
+                Button { ui.requestImport(.midi) } label: {
+                    Label("导入 MIDI", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(pal.onAccent)
+                        .padding(.horizontal, 14).frame(height: 34)
+                        .background(pal.playGreen, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                Button { engine.cycleSpeed() } label: {
+                    Text(String(format: "%.2g×", engine.rate))
+                        .font(.system(size: 13, weight: .semibold,
+                                      design: .monospaced))
+                        .foregroundStyle(pal.accent)
+                        .padding(.horizontal, 12).frame(height: 34)
+                        .background(pal.panelAlt, in: Capsule())
+                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("播放速度，点按切换")
             }
-            // 状态栏已隐藏，日期时间自己显示（每分钟刷新）
-            TimelineView(.everyMinute) { context in
-                Text(context.date.formatted(
-                    .dateTime.month().day().weekday(.abbreviated)
-                        .hour().minute()
-                        .locale(Locale(identifier: "zh_CN"))))
-                    .font(.system(size: 14, weight: .medium,
-                                  design: .monospaced))
-                    .foregroundStyle(pal.accent)
-                    .lineLimit(1)
-            }
-            titleButton("minus", label: "最小化全部窗口") {
-                windows.minimizeAll()
-            }
-            titleButton("square", label: "最大化/还原当前窗口") {
-                windows.toggleMaximize(windows.focused)
-            }
-            titleButton("xmark", label: "关闭当前窗口") {
-                windows.close(windows.focused)
-            }
+            .padding(.horizontal, 12)
+            .frame(height: 46)
         }
-        .padding(.horizontal, 12)
-        .background(pal.chrome)
-    }
-
-    private var toolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 8) {
-            toolbarButton("导入曲目", icon: "square.and.arrow.down",
-                          primary: true) {
-                ui.importMode = .midi
-            }
-            toolbarButton("曲库", icon: "folder") {
-                ui.libraryFavoritesOnly = false
-                windows.openWindow(.library)
-            }
-            toolbarButton("音色库", icon: "waveform") {
-                windows.openWindow(.soundFont)
-            }
-            toolbarButton("收藏", icon: "star") {
-                ui.libraryFavoritesOnly = true
-                windows.openWindow(.library)
-            }
-            toolbarButton("MC工坊", icon: "cube.box") {
-                windows.openWindow(.workshop)
-            }
-            toolbarButton("设置", icon: "gearshape") {
-                windows.openWindow(.settings)
-            }
-            Spacer(minLength: 4)
-            Button {
-                engine.cycleSpeed()
-            } label: {
-                Text(String(format: "%.2g×", engine.rate))
-                    .font(.system(size: 13, weight: .semibold,
-                                  design: .monospaced))
-                    .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.25), value: engine.rate)
-                    .foregroundStyle(pal.accent)
-                    .padding(.horizontal, 12).frame(height: 36)
-                    .background(pal.desktopBottom, in: Capsule())
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("播放速度，点按切换")
-        }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(pal.panelAlt.opacity(0.55),
-                    in: RoundedRectangle(cornerRadius: 18))
-        .padding(.horizontal, 10).padding(.bottom, 8)
+        .frame(height: 46)
         .background(pal.chrome)
         .overlay(alignment: .bottom) {
             Rectangle().fill(pal.border).frame(height: 1)
         }
     }
 
-    private func toolbarButton(_ title: String, icon: String,
-                               primary: Bool = false,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-                Text(title)
-                    .font(.system(size: 14,
-                                  weight: primary ? .semibold : .regular))
-            }
-            .foregroundStyle(primary ? pal.onAccent : pal.text)
-            .padding(.horizontal, 14).frame(height: 36)
-                .background(primary ? pal.playGreen : pal.panelAlt,
-                            in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-    }
-
-    private func titleButton(_ icon: String, label: String,
-                             action: @escaping () -> Void) -> some View {
-        // 圆形窗口按钮（莫奈预览）：热区仍 40x28 不变。
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(icon == "xmark" ? Color.white : pal.text)
-                .frame(width: 32, height: 32)
-                .background(icon == "xmark" ? pal.muteRed : pal.panelAlt,
-                            in: Circle())
-                .overlay(Circle().stroke(pal.border, lineWidth: 1))
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .help(label)
-    }
-
     private func menuLabel(_ title: String, icon: String) -> some View {
         // 胶囊菜单（莫奈预览，地图画同款页面语言）：高度不变。
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 12, weight: .medium))
-            Text(title).font(.system(size: 14, weight: .medium))
+            Text(title).font(.system(size: 13, weight: .medium))
         }
         .foregroundStyle(pal.accent)
-            .padding(.horizontal, 15).frame(height: 34)
+            .padding(.horizontal, 12).frame(height: 34)
             .background(pal.panelAlt, in: Capsule())
             .overlay(Capsule().stroke(pal.border, lineWidth: 1))
             .contentShape(Capsule())
@@ -323,11 +565,11 @@ struct ContentView: View {
 
     private var fileMenu: some View {
         Menu {
-            Button { ui.importMode = .midi } label: {
+            Button { ui.requestImport(.midi) } label: {
                 Label("导入 MIDI（可多选）…",
                       systemImage: "square.and.arrow.down")
             }
-            Button { ui.importMode = .soundFont } label: {
+            Button { ui.requestImport(.soundFont) } label: {
                 Label("导入 SF2 音色库…", systemImage: "waveform")
             }
             Divider()
@@ -490,7 +732,7 @@ struct ContentView: View {
                 }
             }
             Divider()
-            Button { ui.importMode = .soundFont } label: {
+            Button { ui.requestImport(.soundFont) } label: {
                 Label("导入 SF2 音色库…",
                       systemImage: "square.and.arrow.down")
             }
@@ -547,9 +789,23 @@ struct ContentView: View {
                 Label("使用说明与快捷键", systemImage: "questionmark.circle")
             }
             Button { windows.openWindow(.settings) } label: {
-                Label("关于 MC音乐工坊 v2.0.9", systemImage: "info.circle")
+                Label("关于 MC音乐工坊 \(AppInfo.version)", systemImage: "info.circle")
             }
         } label: { menuLabel("帮助", icon: "questionmark.circle") }
+    }
+}
+
+/// 歌词条叶子：只订阅 engine，位置发布只重绘这一条。
+struct LyricBarView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.colorScheme) private var scheme
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    var body: some View {
+        if engine.showLyrics, let parsed = engine.parsed,
+           !parsed.lyrics.isEmpty {
+            lyricBar(parsed)
+        }
     }
 
     private func lyricBar(_ parsed: ParsedMIDI) -> some View {
@@ -574,219 +830,27 @@ struct ContentView: View {
         .frame(height: 26)
         .background(pal.accent.opacity(0.10))
     }
+}
 
-    // MARK: - 桌面窗口区（见文件末 DesktopView / WindowContentView）
+/// 状态+任务栏叶子：独立订阅 engine/windows。
+struct StatusTaskBarView: View {
+    @Binding var showStartMenu: Bool
+    let onToggleStartMenu: () -> Void
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var taskbarNS
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
 
-    // MARK: - 状态 + 任务栏
-
-
-    // MARK: - 开始菜单（Win10 样式：左窄图标栏 / 中窗口列表 / 右磁贴）
-
-    private func toggleStartMenu() {
-        withAnimation(reduceMotion ? nil
-                      : .spring(response: 0.32, dampingFraction: 0.88)) {
-            showStartMenu.toggle()
-        }
-    }
-
-    private func closeStartMenu() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-            showStartMenu = false
-        }
-    }
-
-    private var startMenuOverlay: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
-                // 点面板外关闭；只在菜单打开时拦截桌面点击
-                Color.black.opacity(0.22)
-                    .contentShape(Rectangle())
-                    .onTapGesture { closeStartMenu() }
-                startMenuPanel(
-                    width: min(560, geo.size.width - 16),
-                    height: min(440, max(280, geo.size.height - 72)))
-                    .padding(.leading, 8)
-                    .padding(.bottom, 56) // 任务栏 48 + 间隔 8
-                    .transition(reduceMotion ? .opacity
-                                : .move(edge: .bottom)
-                                    .combined(with: .opacity))
-            }
-        }
-    }
-
-    private func startMenuPanel(width: CGFloat, height: CGFloat) -> some View {
-        let listWidth = max(118, (width - 46) * 0.42)
-        return HStack(spacing: 0) {
-            // 左侧窄图标栏
-            VStack(spacing: 6) {
-                railButton("square.grid.2x2.fill", label: "关闭开始菜单",
-                           active: true) { closeStartMenu() }
-                railButton("folder", label: "曲库") {
-                    ui.libraryFavoritesOnly = false
-                    windows.openWindow(.library)
-                    closeStartMenu()
-                }
-                railButton("waveform", label: "音色") {
-                    windows.openWindow(.soundFont)
-                    closeStartMenu()
-                }
-                Spacer()
-                railButton("gearshape", label: "设置") {
-                    windows.openWindow(.settings)
-                    closeStartMenu()
-                }
-                railButton("questionmark.circle", label: "使用说明") {
-                    ui.showHelp = true
-                    closeStartMenu()
-                }
-            }
-            .padding(.vertical, 10)
-            .frame(width: 46)
-            .background(pal.chrome)
-            Divider()
-            // 中间窗口列表
-            VStack(alignment: .leading, spacing: 4) {
-                Text("窗口")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(pal.faint)
-                    .padding(.horizontal, 8).padding(.top, 10)
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 2) {
-                        ForEach(WindowKind.allCases) { kind in
-                            startWindowRow(kind)
-                        }
-                    }
-                }
-            }
-            .frame(width: listWidth)
-            .padding(.horizontal, 6)
-            // 右侧磁贴
-            VStack(alignment: .leading, spacing: 8) {
-                Text("常用")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(pal.faint)
-                    .padding(.top, 10)
-                Button {
-                    ui.importMode = .midi
-                    closeStartMenu()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 20, weight: .semibold))
-                        Text("导入 MIDI")
-                            .font(.system(size: 17, weight: .semibold))
-                    }
-                    .foregroundStyle(pal.onAccent)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(pal.playGreen,
-                                in: RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                HStack(spacing: 8) {
-                    startTile("收藏", icon: "star") {
-                        ui.libraryFavoritesOnly = true
-                        windows.openWindow(.library)
-                        closeStartMenu()
-                    }
-                    startTile("最近", icon: "clock.arrow.circlepath") {
-                        ui.libraryFavoritesOnly = false
-                        windows.openWindow(.library)
-                        closeStartMenu()
-                    }
-                }
-                HStack(spacing: 8) {
-                    startTile("重置布局", icon: "rectangle.3.group") {
-                        windows.resetLayout(for: desktopSize)
-                        closeStartMenu()
-                    }
-                    startTile("使用说明", icon: "questionmark.circle") {
-                        ui.showHelp = true
-                        closeStartMenu()
-                    }
-                }
-            }
-            .padding(.trailing, 12)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity)
-        }
-        .frame(width: width, height: height)
-        .background(pal.windowBG)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12)
-            .stroke(pal.borderStrong, lineWidth: 1))
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
-    }
-
-    private func railButton(_ icon: String, label: String,
-                            active: Bool = false,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(active ? pal.accent : pal.secondary)
-                .frame(width: 38, height: 38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .help(label)
-    }
-
-    private func startWindowRow(_ kind: WindowKind) -> some View {
-        let visible = windows.isVisible(kind)
-        return Button {
-            windows.openWindow(kind)
-            closeStartMenu()
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: kind.icon)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(visible ? pal.accent : pal.secondary)
-                    .frame(width: 22)
-                Text(kind.title)
-                    .font(.system(size: 14,
-                                  weight: visible ? .semibold : .regular))
-                    .foregroundStyle(pal.text)
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                if visible {
-                    Circle().fill(pal.accent).frame(width: 6, height: 6)
-                }
-            }
-            .padding(.horizontal, 8).frame(height: 40)
-            .background(visible ? pal.panelAlt : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func startTile(_ title: String, icon: String,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(pal.accent)
-                Text(title)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(pal.text)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(pal.panelAlt,
-                        in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10)
-                .stroke(pal.border, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-    }
+    var body: some View { statusTaskBar }
 
     private var statusTaskBar: some View {
+        GeometryReader { geo in
         HStack(spacing: 4) {
-            Button { toggleStartMenu() } label: {
+            Button { onToggleStartMenu() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "square.grid.2x2.fill")
                         .font(.system(size: 15, weight: .semibold))
@@ -810,7 +874,7 @@ struct ContentView: View {
                 }
             }
             Spacer(minLength: 4)
-            statusText
+            if geo.size.width >= 900 { statusText }
             TimelineView(.periodic(from: .now, by: 20)) { context in
                 Text(context.date, format: .dateTime.hour().minute())
                     .font(.system(size: 11, design: .monospaced))
@@ -819,6 +883,8 @@ struct ContentView: View {
             .padding(.trailing, 8)
         }
         .padding(.horizontal, 6).frame(height: 48)
+        }
+        .frame(height: 48)
         .background(pal.chrome)
         .overlay(alignment: .top) {
             Rectangle().fill(pal.border).frame(height: 1)
@@ -888,6 +954,98 @@ struct ContentView: View {
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("\(kind.title)窗口")
         .help(kind.title)
+    }
+}
+
+/// 手机顶栏：一排标题+当前曲名+导入，不再叠菜单/工具栏/日期。
+struct PhoneTopBarView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("MC音乐工坊")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(1)
+                Text(engine.currentSong?.title ?? "未打开曲目")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.faint)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button { ui.requestImport(.midi) } label: {
+                Label("导入 MIDI", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(pal.onAccent)
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .background(pal.playGreen, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 52)
+        .background(pal.chrome)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(pal.border).frame(height: 1)
+        }
+        .onChange(of: engine.currentSong?.id) { _, _ in
+            // 在曲库点歌后自动切到音轨页看播放
+            if ui.phoneTab == .library { ui.phoneTab = .project }
+        }
+    }
+}
+
+/// 手机底部导航：单窗口切换（走带常驻在导航上方）。
+struct PhoneBottomNavView: View {
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    private let tabs: [WindowKind] = [
+        .project, .roll, .mixer, .library, .workshop, .settings,
+    ]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs) { kind in
+                let selected = ui.phoneTab == kind
+                Button {
+                    ui.phoneTab = kind
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: kind.icon)
+                            .font(.system(size: 17,
+                                          weight: selected ? .semibold : .regular))
+                        Text(kind.title)
+                            .font(.system(size: 10,
+                                          weight: selected ? .semibold : .regular))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(selected ? pal.onAccent : pal.secondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background(selected ? pal.playGreen : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(pal.chrome)
+        .overlay(alignment: .top) {
+            Rectangle().fill(pal.border).frame(height: 1)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22),
+                   value: ui.phoneTab)
     }
 }
 

@@ -109,7 +109,7 @@ import java.util.Locale
  * 「申请全部文件访问」按钮可再次跳转。无权限时仍可浏览应用专属目录。
  */
 
-enum class PickerMode { MIDI, SOUNDFONT, SAVE }
+enum class PickerMode { MIDI, SOUNDFONT, SAVE, WORKSHOP_SAVE }
 
 private data class TypeFilter(val label: String, val extensions: Set<String>?)
 
@@ -123,6 +123,10 @@ private fun filtersFor(
     )
     PickerMode.SOUNDFONT -> listOf(
         TypeFilter("音色库 (*.sf2)", setOf("sf2")),
+        TypeFilter("所有文件 (*.*)", null),
+    )
+    PickerMode.WORKSHOP_SAVE -> listOf(
+        TypeFilter("解密存档 (*.zip)", setOf("zip")),
         TypeFilter("所有文件 (*.*)", null),
     )
     PickerMode.SAVE -> listOf(
@@ -433,32 +437,45 @@ internal fun WinFilePickerDialog(
             Surface(
                 color = Win.Panel,
                 contentColor = Win.TextMain,
-                shape = RoundedCornerShape(if (maximized) 0.dp else 14.dp),
+                shape = RoundedCornerShape(if (maximized) 0.dp else 16.dp),
                 modifier = Modifier.fillMaxSize()
                     .border(
-                        1.dp, Win.ButtonBorder,
-                        RoundedCornerShape(if (maximized) 0.dp else 14.dp),
+                        1.dp, Win.AccentBright.copy(alpha = 0.55f),
+                        RoundedCornerShape(if (maximized) 0.dp else 16.dp),
                     ),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     // Windows 标题栏：打开 — 选择文件 + —/▢/✕
                     Row(
-                        Modifier.fillMaxWidth().height(40.dp)
-                            .background(Win.TitleBar)
-                            .padding(start = 12.dp),
+                        Modifier.fillMaxWidth().height(42.dp)
+                            .background(winTitleBarBrush(focused = true))
+                            .padding(start = 8.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Filled.Folder, null,
-                            tint = Color(0xFFC2A355),
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Box(
+                            Modifier.size(26.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Win.Accent.copy(alpha = 0.18f))
+                                .border(
+                                    1.dp, Win.Accent.copy(alpha = 0.4f),
+                                    RoundedCornerShape(8.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Folder, null,
+                                tint = Win.AccentBright,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(
                             when (mode) {
                                 PickerMode.MIDI -> "打开 — 选择 MIDI 文件"
                                 PickerMode.SOUNDFONT -> "打开 — 选择音色库文件"
                                 PickerMode.SAVE -> "另存为 — 保存文件"
+                                PickerMode.WORKSHOP_SAVE ->
+                                    "打开 — 选择解密存档 zip"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Win.TextMain,
@@ -529,8 +546,8 @@ internal fun WinFilePickerDialog(
                         // 地址栏面包屑（可点段跳转）
                         Row(
                             Modifier.weight(1f).height(44.dp)
-                                .background(Win.DisplayBg, RoundedCornerShape(4.dp))
-                                .border(1.dp, Win.Border, RoundedCornerShape(4.dp))
+                                .background(Win.DisplayBg, RoundedCornerShape(12.dp))
+                                .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -545,7 +562,7 @@ internal fun WinFilePickerDialog(
                                     )
                                 }
                                 Box(
-                                    Modifier.clip(RoundedCornerShape(4.dp))
+                                    Modifier.clip(RoundedCornerShape(10.dp))
                                         .clickable { navigateTo(crumb.second) }
                                         .padding(horizontal = 6.dp, vertical = 6.dp),
                                 ) {
@@ -565,7 +582,7 @@ internal fun WinFilePickerDialog(
                             placeholder = { Text("搜索") },
                             leadingIcon = { Icon(Icons.Filled.Search, null) },
                             singleLine = true,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = Win.PanelHigh,
                                 unfocusedContainerColor = Win.PanelHigh,
@@ -634,7 +651,7 @@ internal fun WinFilePickerDialog(
                                                 place.dir.absolutePath
                                         Row(
                                             Modifier.fillMaxWidth()
-                                                .clip(RoundedCornerShape(3.dp))
+                                                .clip(RoundedCornerShape(10.dp))
                                                 .background(
                                                     if (isCurrent) {
                                                         MaterialTheme.colorScheme
@@ -828,6 +845,19 @@ internal fun WinFilePickerDialog(
                                                         }
                                                     }
                                                 },
+                                                onDoubleClick = {
+                                                    // 双击直接打开/选定，
+                                                    // 不必再点「打开」
+                                                    if (file.isDirectory) {
+                                                        navigateTo(file)
+                                                    } else if (
+                                                        mode != PickerMode.SAVE
+                                                    ) {
+                                                        onPick(listOf(file))
+                                                    } else {
+                                                        selected = setOf(file)
+                                                    }
+                                                },
                                                 onToggleCheck = { checked ->
                                                     selected = if (checked) {
                                                         selected + file
@@ -855,7 +885,7 @@ internal fun WinFilePickerDialog(
                             value = fileNameText,
                             onValueChange = { fileNameText = it },
                             singleLine = true,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = Win.PanelHigh,
                                 unfocusedContainerColor = Win.PanelHigh,
@@ -870,7 +900,7 @@ internal fun WinFilePickerDialog(
                         Box {
                             OutlinedButton(
                                 onClick = { typeMenuExpanded = true },
-                                shape = RoundedCornerShape(3.dp),
+                                shape = RoundedCornerShape(50),
                             ) {
                                 Text(filter.label)
                                 Spacer(Modifier.width(6.dp))
@@ -897,14 +927,14 @@ internal fun WinFilePickerDialog(
                         Button(
                             onClick = { confirmPick() },
                             enabled = canOpen,
-                            shape = RoundedCornerShape(3.dp),
+                            shape = RoundedCornerShape(50),
                         ) {
                             Text(if (mode == PickerMode.SAVE) "保存(S)" else "打开(O)")
                         }
                         Spacer(Modifier.width(8.dp))
                         OutlinedButton(
                             onClick = onDismiss,
-                            shape = RoundedCornerShape(3.dp),
+                            shape = RoundedCornerShape(50),
                         ) {
                             Text("取消")
                         }
@@ -923,6 +953,9 @@ internal fun WinFilePickerDialog(
                                 }
                                 if (mode == PickerMode.MIDI) {
                                     append(" · 复选框/长按可多选")
+                                }
+                                if (mode != PickerMode.SAVE) {
+                                    append(" · 双击文件直接打开")
                                 }
                                 if (!hasAccess) append(" · 未获全部文件访问权限")
                             },
@@ -943,7 +976,7 @@ internal fun WinFilePickerDialog(
                                 "「" + overwriteConfirm!!.name +
                                     "」已存在，再点一次保存将覆盖",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFC65B5B),
+                                color = Win.Danger,
                                 modifier = Modifier.padding(end = 10.dp),
                                 maxLines = 1,
                             )
@@ -975,7 +1008,7 @@ private fun ColumnHeader(
 ) {
     Box(
         modifier.height(40.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable { onClick(key) }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.CenterStart,
@@ -1004,16 +1037,21 @@ private fun FileRow(
     showPath: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onDoubleClick: () -> Unit = {},
     onToggleCheck: (Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(
                 if (isSelected) scheme.secondaryContainer else Color.Transparent
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onDoubleClick = onDoubleClick,
+            )
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1030,7 +1068,7 @@ private fun FileRow(
             file.extension.lowercase() in listOf("mid", "midi") ->
                 Icons.Filled.MusicNote to Color(0xFF6F9A6E)
             file.extension.lowercase() == "sf2" ->
-                Icons.Filled.AudioFile to Color(0xFF5E8DB0)
+                Icons.Filled.AudioFile to Win.AccentBright
             else -> Icons.Filled.InsertDriveFile to Win.TextDim
         }
         Icon(icon, null, tint = tint, modifier = Modifier.size(26.dp))

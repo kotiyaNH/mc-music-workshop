@@ -20,6 +20,10 @@ object NoteBlockSynth {
     external fun soundsOff(handle: Long, channel: Int)
     external fun noteOff(handle: Long, channel: Int, pitch: Int)
     external fun setPedal(handle: Long, channel: Int, down: Boolean)
+    // 实时通道增益/声像/弯音：作用于正在响的长音，不只新触发音
+    external fun setChannelGain(handle: Long, channel: Int, gain: Float)
+    external fun setChannelPan(handle: Long, channel: Int, pan: Float)
+    external fun setChannelBend(handle: Long, channel: Int, bendSemitones: Float)
     external fun noteOn(
         handle: Long,
         channel: Int,

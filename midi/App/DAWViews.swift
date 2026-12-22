@@ -143,7 +143,7 @@ struct TransportView: View {
                         }
                     }
                     iconButton("square.and.arrow.down", label: "导入 MIDI",
-                               pal: pal) { ui.importMode = .midi }
+                               pal: pal) { ui.requestImport(.midi) }
                     // 三态循环 跟随→浅→深→跟随：旧二态按当前深浅
                     // 反转，一点就把默认跟随锁死成手动模式且回不去。
                     iconButton(themeMode.icon,
@@ -169,14 +169,22 @@ struct TransportView: View {
             }
             .keyboardShortcut(.upArrow, modifiers: [])
             Button { engine.togglePlay() } label: {
-                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15, weight: .bold))
+                Group {
+                    if engine.isPreparing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(pal.onAccent)
+                    } else {
+                        Image(systemName: engine.isPlaying
+                              ? "pause.fill" : "play.fill")
+                    }
+                }
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(pal.onAccent)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 40, height: 32)
-                    .background(pal.playGreen)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12)
+                    .frame(width: 36, height: 36)
+                    .background(pal.playGreen, in: Circle())
+                    .overlay(Circle()
                         .stroke(pal.accent.opacity(engine.isPlaying ? 0.55 : 0),
                                 lineWidth: 2)
                         .scaleEffect(engine.isPlaying ? 1.12 : 1)
@@ -354,7 +362,7 @@ struct TransportView: View {
                     }
                 }
                 Divider()
-                Button { ui.importMode = .soundFont } label: {
+                Button { ui.requestImport(.soundFont) } label: {
                     Label("导入 SF2 音色库…",
                           systemImage: "square.and.arrow.down")
                 }
@@ -372,17 +380,19 @@ struct TransportView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(engine.soundMode == .real
                                      && !soundFonts.selected.isBuiltin
-                                     ? Color.black : pal.text)
+                                     ? pal.onAccent : pal.text)
                     .padding(.horizontal, 7)
-                    .frame(height: 28)
+                    .frame(height: 26)
                     .background(engine.soundMode == .real
                                 && !soundFonts.selected.isBuiltin
-                                ? pal.accent : pal.panelAlt)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                                ? pal.playGreen : Color.clear,
+                                in: Capsule())
             }
             .help("自定义 SF2 音色库")
         }
+        .padding(2)
+        .background(pal.panelAlt, in: Capsule())
+        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
     }
 
     private func soundButton(_ label: String, icon: String, active: Bool,
@@ -394,13 +404,12 @@ struct TransportView: View {
                 Text(label)
             }
             .font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? Color.white : pal.text)
+                .foregroundStyle(active ? pal.onAccent : pal.text)
                 .padding(.horizontal, 7)
-                .frame(height: 28)
-                .background(active ? pal.accent : pal.panelAlt)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
-                .contentShape(Rectangle())
+                .frame(height: 26)
+                .background(active ? pal.playGreen : Color.clear,
+                            in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -423,23 +432,74 @@ struct TransportView: View {
         .help(label)
     }
 
+    /// 渐变进度条：胶囊轨道 + 渐变填充 + 圆钮，AB 循环区段叠加
+    /// 黄色高亮；拖动只预览、松手 seek（与旧 Slider 同语义）。
+    private func seekBar(pal: Palette) -> some View {
+        let duration = max(0.1, engine.duration)
+        let value = seekDragValue ?? engine.position
+        let fraction = min(1, max(0, value / duration))
+        return GeometryReader { geo in
+            let width = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(pal.panelAlt)
+                    .frame(height: 6)
+                if let a = engine.abA {
+                    let start = min(1, max(0, a / duration))
+                    let end = min(1, max(start,
+                        (engine.abB ?? duration) / duration))
+                    Capsule().fill(pal.loopFill)
+                        .frame(width: max(0, width * (end - start)),
+                               height: 6)
+                        .offset(x: width * start)
+                }
+                Capsule()
+                    .fill(LinearGradient(
+                        colors: [pal.accent, pal.meterGreen],
+                        startPoint: .leading, endPoint: .trailing))
+                    .frame(width: width * fraction, height: 6)
+                Circle()
+                    .fill(pal.accent)
+                    .frame(width: 12, height: 12)
+                    .overlay(Circle().stroke(pal.windowBG, lineWidth: 2))
+                    .offset(x: max(0, width * fraction - 6))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { gesture in
+                    guard engine.parsed != nil, width > 0 else { return }
+                    let frac = min(1, max(0,
+                        gesture.location.x / width))
+                    seekDragValue = frac * duration
+                }
+                .onEnded { _ in
+                    if let target = seekDragValue {
+                        engine.seek(to: target)
+                        seekDragValue = nil
+                    }
+                })
+        }
+        .frame(height: 18)
+        .opacity(engine.parsed == nil ? 0.45 : 1)
+        .accessibilityElement()
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(formatTime(value)) / \(formatTime(engine.duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: engine.seekBy(5)
+            case .decrement: engine.seekBy(-5)
+            @unknown default: break
+            }
+        }
+    }
+
     private func seekRow(pal: Palette, narrow: Bool) -> some View {
         HStack(spacing: 6) {
             Text(formatTime(seekDragValue ?? engine.position))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(pal.secondary)
                 .frame(width: 42, alignment: .trailing)
-            Slider(value: Binding(
-                get: { seekDragValue ?? engine.position },
-                set: { seekDragValue = $0 }),
-                   in: 0...max(0.1, engine.duration), onEditingChanged: { editing in
-                if !editing, let value = seekDragValue {
-                    engine.seek(to: value)
-                    seekDragValue = nil
-                }
-            })
-            .controlSize(.mini)
-            .disabled(engine.parsed == nil)
+            seekBar(pal: pal)
             Text(formatTime(engine.duration))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(pal.secondary)
@@ -464,6 +524,7 @@ struct TransportView: View {
                         }
                     })
                     .controlSize(.mini)
+                    .tint(pal.accent)
                     .frame(width: 72)
                 }
                 .help("主音量")
@@ -552,7 +613,7 @@ struct MixerView: View {
 
     private func masterStrip(pal: Palette) -> some View {
         VStack(spacing: 4) {
-            Rectangle().fill(pal.text).frame(height: 3)
+            Capsule().fill(pal.text).frame(height: 4)
             Text("Master")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(pal.text).lineLimit(1)
@@ -611,7 +672,7 @@ struct ChannelStrip: View, Equatable {
     var body: some View {
         let color = Palette.channelColor(info.channel, dark: pal.isDark)
         VStack(spacing: 4) {
-            Rectangle().fill(color).frame(height: 3)
+            Capsule().fill(color).frame(height: 4)
             Text(info.instrumentName)
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                 .foregroundStyle(dimmed ? pal.faint : pal.text)
@@ -692,6 +753,9 @@ struct VerticalFader: View {
                 VStack {
                     Text("0").font(.system(size: 9, design: .monospaced))
                     Spacer()
+                    // 音量图标标签：竖滑杆不再悬空无说明（截图问题 4）
+                    Image(systemName: "speaker.wave.2")
+                        .font(.system(size: 9))
                     Text("-∞").font(.system(size: 9, design: .monospaced))
                 }
                 .foregroundStyle(pal.faint)
@@ -706,6 +770,9 @@ struct VerticalFader: View {
                     .offset(y: thumbY)
             }
             .contentShape(Rectangle())
+            .accessibilityElement()
+            .accessibilityLabel("音量推子")
+            .accessibilityValue(dbText(value))
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { gesture in
                     let frac = 1 - (gesture.location.y - thumbH / 2) / travel

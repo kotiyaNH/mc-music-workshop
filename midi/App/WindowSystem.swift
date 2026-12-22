@@ -531,6 +531,10 @@ struct WindowChrome: View {
         let maximized = windows.state(kind).maximized
         // 缩放中内容冻结在起始尺寸，只动边框；移动时尺寸不变内容不重排
         let contentSize = (isResizing ? resizeStartRect?.size : nil) ?? rect.size
+        // 统一窗框（v2.0.10）：圆角 16（最大化 0）；聚焦 accent 光
+        // 边框 + 投影光晕，非聚焦变暗去光晕；拖动/缩放边框再加粗高亮。
+        let corner: CGFloat = maximized ? 0 : 16
+        let interacting = isResizing || previewRect != nil || isDragging
         VStack(alignment: .leading, spacing: 0) {
             titleBar(pal: pal, focused: isFocused, rect: committed)
             WindowContentView(kind: kind, isDark: scheme == .dark)
@@ -540,12 +544,20 @@ struct WindowChrome: View {
         }
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
         .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: corner))
+        .overlay {
+            if !isFocused {
+                RoundedRectangle(cornerRadius: corner)
+                    .fill(Color.black.opacity(scheme == .dark ? 0.16 : 0.05))
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(isResizing || previewRect != nil || isDragging
-                            ? pal.accent : pal.borderStrong,
-                        lineWidth: (previewRect != nil || isDragging) ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: corner)
+                .stroke(interacting || isFocused
+                            ? pal.accent.opacity(interacting ? 1 : 0.85)
+                            : pal.border,
+                        lineWidth: interacting ? 2 : isFocused ? 1.5 : 1)
         )
         .overlay {
             // 最大化/动画中/拖动中不挂缩放手柄：旧版最大化时手柄仍在
@@ -554,8 +566,12 @@ struct WindowChrome: View {
                 resizeHandles(rect: rect)
             }
         }
-        .shadow(color: .black.opacity(isFocused ? 0.35 : 0.20),
+        .shadow(color: isFocused ? pal.focusGlow : .clear,
+                radius: isFocused ? 18 : 0, y: 0)
+        .shadow(color: .black.opacity(isFocused ? 0.35 : 0.18),
                 radius: isFocused ? 14 : 6, y: 4)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
+                   value: isFocused)
         // scale 必须在 position 之前：锚点才是窗口中心而非桌面中心
         .scaleEffect(animScale)
         .opacity(animOpacity)
@@ -654,13 +670,21 @@ struct WindowChrome: View {
 
     private func titleBar(pal: Palette, focused: Bool, rect: CGRect) -> some View {
         HStack(spacing: 5) {
+            // 图标徽章：圆角底色 + SF Symbol，聚焦 accent 底
             Image(systemName: kind.icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(focused ? pal.accent : pal.secondary)
-            Text(kind.title)
-                .font(.system(size: 13, weight: focused ? .semibold : .regular))
-                .foregroundStyle(pal.text)
-                .lineLimit(1)
+                .frame(width: 26, height: 26)
+                .background(pal.accent.opacity(focused ? 0.18 : 0.08),
+                            in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(kind.title)
+                    .font(.system(size: 13,
+                                  weight: focused ? .semibold : .regular))
+                    .foregroundStyle(focused ? pal.text : pal.secondary)
+                    .lineLimit(1)
+                WindowSubtitleView(kind: kind, pal: pal)
+            }
             Spacer()
             windowButton("minus", pal: pal, label: "最小化") {
                 windows.minimize(kind)
@@ -678,9 +702,15 @@ struct WindowChrome: View {
         .padding(.leading, 8)
         .padding(.trailing, 2)
         .frame(height: titleHeight)
-        .background(focused ? pal.titleFocused : pal.titleUnfocused)
+        // 微渐变标题栏：聚焦 titleFocused→windowBG，非聚焦更平
+        .background(LinearGradient(
+            colors: focused ? [pal.titleFocused, pal.windowBG]
+                            : [pal.titleUnfocused, pal.chrome],
+            startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .bottom) {
-            Rectangle().fill(pal.border).frame(height: 1)
+            Rectangle()
+                .fill(focused ? pal.accent.opacity(0.35) : pal.border)
+                .frame(height: 1)
         }
         .contentShape(Rectangle())
         .gesture(
@@ -725,11 +755,19 @@ struct WindowChrome: View {
                         x: start.minX + dragOffset.width,
                         y: start.minY + dragOffset.height,
                         width: start.width, height: start.height)
+                    let moved = max(abs(dragOffset.width),
+                                    abs(dragOffset.height))
                     withTransaction(Transaction(animation: nil)) {
                         windows.setFrame(kind, final, in: desktopSize)
                         dragOffset = .zero
                         isDragging = false
                         dragStartRect = nil
+                    }
+                    // 贴边吸附（snap 此前从未接线，帮助文案却承诺
+                    // 贴左右半屏/贴顶最大化）：真拖动过才吸附，
+                    // 标题栏点按/微移不误触发最大化。
+                    if moved >= 4 {
+                        windows.snap(kind, in: desktopSize)
                     }
                 }
         )
@@ -738,18 +776,23 @@ struct WindowChrome: View {
     private func windowButton(_ icon: String, pal: Palette, label: String,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            // 圆形窗口按钮：热区 40x36，缩放手柄避让区 buttonZone 同步。
+            // 圆角矩形窗口按钮 30x24（最小化/最大化灰底、关闭红底
+            // 红字）：热区 40x36 不变，三键总宽 3*40+2*5 间距+2 右
+            // 内边距 = 132，与 resizeHandles 的 buttonZone 同步。
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(icon == "xmark" ? Color.white : pal.text)
-                .frame(width: 30, height: 30)
-                .background(icon == "xmark" ? pal.muteRed : pal.panelAlt,
-                            in: Circle())
-                .overlay(Circle().stroke(pal.border, lineWidth: 1))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(icon == "xmark" ? pal.danger : pal.text)
+                .frame(width: 30, height: 24)
+                .background(icon == "xmark" ? pal.closeBG : pal.panelAlt,
+                            in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7)
+                    .stroke(icon == "xmark"
+                                ? pal.danger.opacity(0.45) : pal.border,
+                            lineWidth: 1))
                 .frame(width: 40, height: 36)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
         .help(label)
     }
@@ -857,5 +900,40 @@ struct WindowChrome: View {
                    width: (right - left).rounded(),
                    height: (bottom - top).rounded()),
             kind: kind, in: desktopSize)
+    }
+}
+
+
+/// 标题栏副标题：播放相关窗口显示当前曲名，曲库/音色显示计数/
+/// 当前音色，其余不显示（取不到不硬凑）。
+/// 独立小视图订阅 engine：播放进度高频发布只重绘这一行字，
+/// 不拖整窗重绘（WindowChrome 本身不订阅 engine）。
+struct WindowSubtitleView: View {
+    let kind: WindowKind
+    let pal: Palette
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var soundFonts: SoundFontStore
+
+    private var text: String? {
+        switch kind {
+        case .transport, .project, .roll, .score, .mixer:
+            return engine.currentSong?.title
+        case .library:
+            return library.songs.isEmpty ? nil : "\(library.songs.count) 首"
+        case .soundFont:
+            return soundFonts.selected.name
+        case .settings, .workshop:
+            return nil
+        }
+    }
+
+    var body: some View {
+        if let text, !text.isEmpty {
+            Text(text)
+                .font(.system(size: 10))
+                .foregroundStyle(pal.faint)
+                .lineLimit(1)
+        }
     }
 }

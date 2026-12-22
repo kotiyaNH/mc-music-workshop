@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +64,7 @@ private val WsText: Color get() = Win.TextMain
 private val WsDim: Color get() = Win.TextDim
 private val WsGreen: Color get() = Win.Accent
 private val WsGreenDeep: Color get() = Win.SelectedBg
-private val WsDanger = Color(0xFFF87171)
+private val WsDanger: Color get() = Win.Danger
 
 /** 与旧 MC 工坊一致的结构名默认值。 */
 private const val WS_STRUCTURE_NAME = "mystructure:音乐"
@@ -74,6 +73,7 @@ private enum class WsExportKind(val label: String, val ext: String) {
     MCWORLD("导出 .mcworld", "mcworld"),
     FLAT_ZIP("导出地图 zip", "zip"),
     STRUCTURE("导出 .mcstructure", "mcstructure"),
+    INJECT_SAVE("注入存档副本…", "zip"),
 }
 
 /**
@@ -84,6 +84,14 @@ private enum class WsExportKind(val label: String, val ext: String) {
 internal fun WorkshopPanel(
     currentSong: Song?,
     songs: List<Song>,
+    // 混音台状态（属于正在播放的曲目；工坊选了别的曲时不带入）
+    mutedChannels: Set<Int> = emptySet(),
+    soloChannels: Set<Int> = emptySet(),
+    channelUserVolumes: Map<Int, Float> = emptyMap(),
+    transpose: Int = 0,
+    // 注入存档：选择器选中的解密存档 zip + 时间戳
+    savePick: Pair<java.io.File, Long>? = null,
+    onPickSave: () -> Unit = {},
     onExport: (ByteArray, String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -124,6 +132,10 @@ internal fun WorkshopPanel(
     var stage by remember { mutableStateOf("") }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    // 是否把混音台静音/独奏/音量/移调带入导出（默认带入，与 iOS 一致）
+    var applyMixer by rememberSaveable { mutableStateOf(true) }
+    val mixerApplies = applyMixer && song != null &&
+        currentSong != null && song.id == currentSong.id
 
     // 选曲后后台解析（引擎口径：按通道/乐器配音色、量化到游戏刻）。
     LaunchedEffect(song?.id) {
@@ -153,7 +165,26 @@ internal fun WorkshopPanel(
         structureName = WS_STRUCTURE_NAME,
         layout = layout,
         side = sideValue,
-        mutedChannels = emptySet(),
+        // 混音台带入：静音 + 独奏补集（有独奏时非独奏轨全静音）
+        mutedChannels = if (mixerApplies) {
+            val soloMuted = if (soloChannels.isEmpty()) {
+                emptySet()
+            } else {
+                (parsed?.channels?.map { it.channel } ?: emptyList())
+                    .filter { it !in soloChannels }.toSet()
+            }
+            mutedChannels + soloMuted
+        } else {
+            emptySet()
+        },
+        transpose = if (mixerApplies) transpose else 0,
+        channelVolumes = if (mixerApplies) {
+            channelUserVolumes
+                .filterValues { it != 1f }
+                .mapValues { it.value.toDouble() }
+        } else {
+            emptyMap()
+        },
         soundOverrides = soundOverrides,
         syntax = syntax,
         inventoryPreset = InventoryPreset(
@@ -166,7 +197,11 @@ internal fun WorkshopPanel(
 
     // 估算 + 自动占地：先粗估命令块数定边长（塔高 <= 20 的最小候选，
     // 与旧 MC 工坊 autoSide 口径一致），再按该边长估尺寸。
-    LaunchedEffect(parsed, layout, syntax, soundOverrides, presetEnabled) {
+    LaunchedEffect(
+        parsed, layout, syntax, soundOverrides, presetEnabled,
+        applyMixer, mutedChannels, soloChannels, channelUserVolumes,
+        transpose, song?.id, currentSong?.id,
+    ) {
         val current = parsed ?: return@LaunchedEffect
         try {
             val (est, chosenSide) = withContext(Dispatchers.Default) {
@@ -183,13 +218,15 @@ internal fun WorkshopPanel(
         }
     }
 
-    fun startExport(kind: WsExportKind) {
+    fun startExport(kind: WsExportKind, saveFile: java.io.File? = null) {
         val current = parsed ?: return
         if (exporting) return
         val title = (song?.title?.ifBlank { "音乐" } ?: "音乐")
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
         val fileName = when (kind) {
             WsExportKind.FLAT_ZIP -> "$title-平坦地图.zip"
+            WsExportKind.INJECT_SAVE ->
+                (saveFile?.nameWithoutExtension ?: title) + "-注入音乐.zip"
             else -> "$title.${kind.ext}"
         }
         // .mcworld 面向国际基岩：自动切国际语法，避免网易语法导进国际版不能播。
@@ -250,6 +287,22 @@ internal fun WorkshopPanel(
                         WsExportKind.STRUCTURE -> MusicExporter.buildStructure(
                             current, options, onProgress, checkCancelled,
                         )
+                        WsExportKind.INJECT_SAVE -> {
+                            val save = saveFile
+                                ?: throw IllegalArgumentException(
+                                    "没有选存档文件",
+                                )
+                            if (save.length() > 1024L * 1024 * 1024) {
+                                throw IllegalArgumentException(
+                                    "存档太大了（超过 1GB），无法注入",
+                                )
+                            }
+                            onProgress(0.02f, "读取存档…")
+                            MusicExporter.injectIntoSaveZip(
+                                save.readBytes(), current, options,
+                                onProgress, checkCancelled,
+                            )
+                        }
                     }
                 }
                 progress = 1f
@@ -263,6 +316,22 @@ internal fun WorkshopPanel(
                 exporting = false
                 exportJob = null
             }
+        }
+    }
+
+    // 注入存档：选择器选完文件回来自动开导（时间戳防重复触发；
+    // 原存档只读，生成的是注入副本，落盘走 SAVE 选择器另存）
+    var consumedSavePick by remember { mutableStateOf(0L) }
+    LaunchedEffect(savePick?.second) {
+        val pick = savePick ?: return@LaunchedEffect
+        if (pick.second == consumedSavePick) return@LaunchedEffect
+        consumedSavePick = pick.second
+        if (parsed == null) {
+            status = "导出失败：先选一首曲目并等解析完成，再注入存档"
+        } else if (exporting) {
+            status = "正在导出，等当前导出完成后再注入存档"
+        } else {
+            startExport(WsExportKind.INJECT_SAVE, pick.first)
         }
     }
 
@@ -318,7 +387,7 @@ internal fun WorkshopPanel(
                         val isSel = item.id == song?.id
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (isSel) WsGreenDeep else WsPanelHigh,
                                 )
@@ -381,7 +450,7 @@ internal fun WorkshopPanel(
                                 },
                             color = WsGreen, fontSize = 12.sp,
                             modifier = Modifier.width(72.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = !exporting) {
                                     val all = Sound.entries
                                     val next = all[
@@ -410,6 +479,57 @@ internal fun WorkshopPanel(
                         "防爆音为引擎内建：同刻同音色音符按能量合并、" +
                         "音量封顶 1.0，多声部叠加不会爆音。",
                     color = WsDim, fontSize = 12.sp,
+                )
+            }
+        }
+
+        // ---- 混音台带入 ----
+        WsSection("混音台带入") {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WsChip(
+                    if (applyMixer) "带入：开" else "带入：关",
+                    applyMixer, !exporting,
+                ) { applyMixer = !applyMixer }
+                Text(
+                    when {
+                        song == null -> "选曲后可带入混音台设置。"
+                        currentSong == null || song.id != currentSong.id ->
+                            "混音台设置属于正在播放的曲目，" +
+                                "工坊曲目与播放曲目一致时才带入。"
+                        !applyMixer -> "导出不带混音台设置（原曲全声部）。"
+                        else -> {
+                            val parts = mutableListOf<String>()
+                            if (mutedChannels.isNotEmpty()) {
+                                parts += "静音 ${mutedChannels.size} 轨"
+                            }
+                            if (soloChannels.isNotEmpty()) {
+                                parts += "独奏 ${soloChannels.size} 轨"
+                            }
+                            val volCount = channelUserVolumes
+                                .count { it.value != 1f }
+                            if (volCount > 0) {
+                                parts += "音量调整 $volCount 轨"
+                            }
+                            if (transpose != 0) {
+                                parts += "移调 " +
+                                    if (transpose > 0) {
+                                        "+$transpose"
+                                    } else {
+                                        "$transpose"
+                                    }
+                            }
+                            if (parts.isEmpty()) {
+                                "混音台无调整，导出与原曲一致。"
+                            } else {
+                                "将带入：" + parts.joinToString(" · ")
+                            }
+                        }
+                    },
+                    color = WsDim, fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -517,17 +637,26 @@ internal fun WorkshopPanel(
                         label = kind.label,
                         enabled = parsed != null && !exporting,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { startExport(kind) }
+                    ) {
+                        if (kind == WsExportKind.INJECT_SAVE) {
+                            onPickSave()
+                        } else {
+                            startExport(kind)
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "注入存档副本：选解密存档 zip，把音乐结构注入生成副本，" +
+                    "原存档不动；语法按上方「命令语法」选择。",
+                color = WsDim, fontSize = 11.sp,
+            )
             if (exporting) {
                 Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth().height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = WsGreen,
-                    trackColor = WsPanelHigh,
+                WinGradientProgress(
+                    fraction = progress,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -558,9 +687,9 @@ internal fun WorkshopPanel(
 private fun WsSection(title: String, content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(WsPanel)
-            .border(1.dp, WsBorder, RoundedCornerShape(8.dp))
+            .border(1.dp, WsBorder, RoundedCornerShape(14.dp))
             .padding(12.dp),
     ) {
         Text(
@@ -580,15 +709,15 @@ private fun WsChip(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.clip(RoundedCornerShape(6.dp))
+        Modifier.clip(RoundedCornerShape(50))
             .background(if (selected) WsGreenDeep else WsPanelHigh)
             .border(
                 1.dp,
                 if (selected) WsGreen else WsBorder,
-                RoundedCornerShape(6.dp),
+                RoundedCornerShape(50),
             )
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Text(
             label,
@@ -606,12 +735,12 @@ private fun WsExportButton(
     onClick: () -> Unit,
 ) {
     Box(
-        modifier.clip(RoundedCornerShape(6.dp))
+        modifier.clip(RoundedCornerShape(12.dp))
             .background(if (enabled) WsGreenDeep else WsPanelHigh)
             .border(
                 1.dp,
                 if (enabled) WsGreen else WsBorder,
-                RoundedCornerShape(6.dp),
+                RoundedCornerShape(12.dp),
             )
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 8.dp, vertical = 11.dp),

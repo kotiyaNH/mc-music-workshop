@@ -392,9 +392,16 @@ struct ParsedMIDI {
             .enumerated()
             .map { LyricEvent(id: $0.offset, time: tickToSeconds($0.element.tick),
                               tick: $0.element.tick, text: $0.element.text) }
+        // 时长以最后音符结束为准封顶：许多 MIDI 尾部有长空白/
+        // 控制器事件，按 maxTick 算会出现「进度走完没声音的尾巴」
+        // 且播放头与实际发声对不上。无音符时用 maxTick。
+        let lastNoteEnd = notes.map(\.end).max() ?? 0
+        let rawDuration = tickToSeconds(maxTick)
+        let cappedDuration = lastNoteEnd > 0
+            ? min(rawDuration, lastNoteEnd + 0.5) : rawDuration
         return ParsedMIDI(
             title: title,
-            duration: tickToSeconds(maxTick),
+            duration: cappedDuration,
             notes: notes,
             channels: channels,
             minPitch: max(0, (pitches.min() ?? 60) - 2),
@@ -423,11 +430,13 @@ struct ParsedMIDI {
     private static func decodeText(_ payload: [UInt8]) -> String? {
         let data = Data(payload)
         var text = String(data: data, encoding: .utf8)
+        #if !os(Linux)
         if text == nil {
             let gb = CFStringConvertEncodingToNSStringEncoding(
                 CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
             text = String(data: data, encoding: String.Encoding(rawValue: gb))
         }
+        #endif
         return text?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

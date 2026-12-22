@@ -103,15 +103,26 @@ enum NBInstrument: Int, CaseIterable {
 final class NoteBlockSynth {
     private let engine = AVAudioEngine()
     private let mixer = AVAudioMixerNode()
+    /// 限幅器：密集段多声部叠加不削波破音（后段崩坏兜底）
+    private let limiter = AVAudioUnitDynamicsProcessor()
     private let format: AVAudioFormat
     private var nodes: [Voice] = []
     private var bufferCache: [String: AVAudioPCMBuffer] = [:]
+    /// 缓存字节预算：旧版只限 512 条，每条最长 2.4s 单声道
+    /// Float 约 0.42MB，长曲后段缓存可涨到上百 MB 引发内存
+    /// 压力/卡顿/闪退。按 24MB 预算 FIFO 淘汰。
+    private var bufferCacheOrder: [String] = []
+    private var bufferCacheBytes = 0
+    private let bufferCacheBudget = 24 * 1024 * 1024
     private var started = false
     /// 用户音量缩放（绝对值，非增量倍率）：通道音量 / 主音量。
     /// 声部只存音符本身增益，实际音量 = 音符增益 × 通道 × 主，
     /// 拉到 0 再拉回来能恢复正在响的声部。
     private var channelScales: [Int: Float] = [:]
     private var masterScale: Float = 1
+    /// 引擎启动失败回调（旧版 try? 静默吞掉 = 音符块没声音无提示）
+    var onError: ((String) -> Void)?
+    private var errorReported = false
 
     private final class Voice {
         let node = AVAudioPlayerNode()
@@ -123,40 +134,71 @@ final class NoteBlockSynth {
     }
 
     init() {
-        format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        // 跟随硬件采样率（多为 48k）：旧版固定 44.1k，每声部都要
+        // 重采样，长播 CPU 占用与欠载风险更高。
+        let sampleRate = AVAudioSession.sharedInstance().sampleRate
+        format = AVAudioFormat(
+            standardFormatWithSampleRate: sampleRate > 0 ? sampleRate : 44_100,
+            channels: 1)!
         engine.attach(mixer)
-        engine.connect(mixer, to: engine.mainMixerNode, format: format)
-        mixer.outputVolume = 0.9
+        engine.attach(limiter)
+        limiter.threshold = -6
+        limiter.headRoom = 0.1
+        limiter.attackTime = 0.001
+        limiter.releaseTime = 0.05
+        limiter.masterGain = 0
+        engine.connect(mixer, to: limiter, format: format)
+        engine.connect(limiter, to: engine.mainMixerNode, format: format)
+        mixer.outputVolume = 0.75
         for _ in 0..<40 {
             let voice = Voice()
             engine.attach(voice.node)
             engine.connect(voice.node, to: mixer, format: format)
             nodes.append(voice)
         }
+        // 路由/采样率变化（插拔耳机、蓝牙切换）后引擎被系统停掉：
+        // 旧版不监听，之后触发音符全是静默无声。变化时重启引擎。
+        NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.started, !self.engine.isRunning
+                else { return }
+                self.started = false
+                self.startIfNeeded()
+            }
+        }
     }
 
-    func startIfNeeded() {
-        guard !started else {
-            if !engine.isRunning { try? engine.start() }
-            return
-        }
+    @discardableResult
+    func startIfNeeded() -> Bool {
+        if started && engine.isRunning { return true }
         do {
+            try AVAudioSession.sharedInstance().setActive(true)
             try engine.start()
             started = true
+            errorReported = false
+            return true
         } catch {
             started = false
+            if !errorReported {
+                errorReported = true
+                onError?("音符块音频引擎启动失败：\(error.localizedDescription)")
+            }
+            return false
         }
     }
 
     func play(instrument: NBInstrument, pitch: Int, velocity: Int,
               gain: Float, channel: Int, pan: Float = 0,
-              channelVolume: Float = 1, masterVolume: Float = 1) {
+              channelVolume: Float = 1, masterVolume: Float = 1,
+              noteDuration: Double = 1) {
         // 每次触发同步当前缩放，切歌重置音量后不会沿用旧值
         if channel >= 0 {
             channelScales[channel] = min(1, max(0, channelVolume))
         }
         masterScale = min(1, max(0, masterVolume))
-        startIfNeeded()
+        guard startIfNeeded() else { return }
         let now = CACurrentMediaTime()
         // 同通道同音高：停旧声部，不叠加
         for voice in nodes where voice.channel == channel && voice.pitch == pitch
@@ -164,16 +206,20 @@ final class NoteBlockSynth {
             voice.node.stop()
             voice.busyUntil = 0
         }
-        let voice = nodes.first { $0.busyUntil <= now }
-            ?? nodes.min { $0.busyUntil < $1.busyUntil }!
+        guard let voice = nodes.first(where: { $0.busyUntil <= now })
+                ?? nodes.min(by: { $0.busyUntil < $1.busyUntil }),
+              let buffer = bufferFor(instrument: instrument, pitch: pitch)
+        else { return }
         voice.node.stop()
-        let buffer = bufferFor(instrument: instrument, pitch: pitch)
         voice.channel = channel
         voice.pitch = pitch
         voice.noteGain = max(0, min(1, gain))
         voice.node.volume = effectiveGain(voice)
         voice.node.pan = max(-1, min(1, pan))
-        voice.busyUntil = now + instrument.duration
+        // 声部占用 = 音符时长+衰减尾（封顶合成时长）：旧版占满
+        // 1.8~2.4s，密集段 40 声部很快耗尽、频繁抢占断音。
+        voice.busyUntil = now + min(instrument.duration,
+                                    max(0.15, noteDuration + 0.3))
         voice.node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
         voice.node.play()
         _ = velocity // 力度已并入 gain 计算（引擎侧）
@@ -233,22 +279,35 @@ final class NoteBlockSynth {
 
     // MARK: - 波形合成
 
-    private func bufferFor(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer {
+    private func bufferFor(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer? {
         let key = "\(instrument.rawValue)-\(pitch)"
         if let cached = bufferCache[key] { return cached }
-        let buffer = synthesize(instrument: instrument, pitch: pitch)
-        if bufferCache.count > 512 { bufferCache.removeAll() }
+        guard let buffer = synthesize(instrument: instrument, pitch: pitch)
+        else { return nil }
+        let bytes = Int(buffer.frameLength) * MemoryLayout<Float>.size
         bufferCache[key] = buffer
+        bufferCacheOrder.append(key)
+        bufferCacheBytes += bytes
+        while bufferCacheBytes > bufferCacheBudget,
+              let oldest = bufferCacheOrder.first {
+            bufferCacheOrder.removeFirst()
+            if let evicted = bufferCache.removeValue(forKey: oldest) {
+                bufferCacheBytes -= Int(evicted.frameLength)
+                    * MemoryLayout<Float>.size
+            }
+        }
         return buffer
     }
 
-    private func synthesize(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer {
-        let sampleRate = 44_100.0
+    private func synthesize(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer? {
+        let sampleRate = format.sampleRate
         let frames = Int(instrument.duration * sampleRate)
-        let buffer = AVAudioPCMBuffer(pcmFormat: format,
-                                      frameCapacity: AVAudioFrameCount(frames))!
+        guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: format,
+                frameCapacity: AVAudioFrameCount(frames)),
+              let channelData = buffer.floatChannelData else { return nil }
         buffer.frameLength = AVAudioFrameCount(frames)
-        let out = buffer.floatChannelData![0]
+        let out = channelData[0]
         let freq = 440.0 * pow(2.0, Double(pitch - 69) / 12.0)
         var rng: UInt32 = 0x1234_5678 &+ UInt32(truncatingIfNeeded: pitch &* 2654435761)
         func noise() -> Double {

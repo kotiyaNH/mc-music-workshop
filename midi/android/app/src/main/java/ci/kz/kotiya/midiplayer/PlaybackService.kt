@@ -107,7 +107,7 @@ class PlaybackService : Service() {
         mediaSession.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, song.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, "MIDI 播放器")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "MC音乐工坊")
                 .putLong(
                     MediaMetadata.METADATA_KEY_DURATION,
                     (state.duration * 1000).toLong(),
@@ -165,7 +165,7 @@ class PlaybackService : Service() {
             )
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(state.currentSong?.title ?: "MIDI 播放器")
+            .setContentTitle(state.currentSong?.title ?: "MC音乐工坊")
             .setContentText(
                 if (state.isPlaying) "正在播放" else "已暂停"
             )
@@ -231,7 +231,7 @@ class PlaybackService : Service() {
                     "播放控制",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "MIDI 播放的媒体控制通知"
+                    description = "MC音乐工坊播放控制"
                     setShowBadge(false)
                 }
             )

@@ -54,6 +54,18 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         picker.shouldShowFileExtensions = true
         picker.delegate = self
         top.present(picker, animated: true)
+        // 呈现看门狗：present 被系统吞掉时 delegate 永不回调，
+        // 旧版 completion 就此卡死、后续导入全没反应。0.8 秒后
+        // 选择器不在窗口层级且回调未结 -> 明确失败收尾。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak picker] in
+            guard let self, self.completion != nil,
+                  picker?.view.window == nil,
+                  picker?.presentingViewController == nil else { return }
+            self.finish(.failure(NSError(
+                domain: "DocumentPicker", code: 2,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "文件选择器未能打开，请再点一次导入"])))
+        }
     }
 
     private func retry(types: [UTType], allowsMultiple: Bool) {
@@ -65,7 +77,18 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     private func finish(_ result: Result<[URL], Error>) {
         let callback = completion
         completion = nil
-        callback?(result)
+        // 回调延迟到选择器消失动画之后：delegate 回调时选择器
+        // 还在 dismiss，此时立刻弹 Alert/开窗会被系统吞掉且
+        // 绑定状态卡死，表现为「选了文件没导入也没提示」。
+        // 取消无后续 UI，立即回调。
+        if case .failure(let error) = result,
+           (error as NSError).code == NSUserCancelledError {
+            callback?(result)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            callback?(result)
+        }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController,

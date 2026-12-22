@@ -42,7 +42,7 @@ enum ThemeMode: String, CaseIterable, Identifiable {
 /// 手动选浅/深才固定。
 /// 系统切换时 preferredColorScheme(nil) 实时跟。正文对比度 ≥4.5:1
 /// （主文字 12.13/13.44、次级 7.86/7.33、弱文字 5.25/5.48，深/浅）。
-/// 胶囊菜单 + 圆形窗口按钮 + 大圆角窗口卡片，高密度小字号。
+/// 胶囊菜单/页签 + 圆角矩形窗口按钮 + 16pt 圆角窗口卡片，高密度小字号。
 struct Palette {
     let isDark: Bool
 
@@ -77,6 +77,10 @@ struct Palette {
     var abHighlight: Color { loopFill }
     var soloYellow: Color { hex(0xEAD9A0) }
     var muteRed: Color { hex(0xB85C70) }
+    /// 关闭按钮：红底（浅红填充）+ 红字，与最小化/最大化灰底区分
+    var closeBG: Color { danger.opacity(isDark ? 0.22 : 0.14) }
+    /// 聚焦窗框光晕（深色绿 / 浅色雾蓝，跟随 accent 不夹杂）
+    var focusGlow: Color { accent.opacity(isDark ? 0.45 : 0.35) }
 
     // 编辑区
     var laneBG: Color { isDark ? hex(0x0A0A0A) : hex(0xFFFFFF) }
@@ -174,8 +178,112 @@ final class UIState: ObservableObject {
         var id: String { rawValue }
     }
     @Published var importMode: ImportMode?
+    /// 导入请求序号：每次点导入都递增。旧版只靠 importMode 值变化
+    /// 触发 onChange——选择器呈现失败/回调丢失时 importMode 卡在
+    /// 非 nil，之后再点导入赋同值不触发，点击永远没反应。
+    @Published private(set) var importRequestID = 0
+    /// 导入状态提示（打开选择器/导入中/成功/失败），不许静默失败
+    @Published var importStatus: String?
+    private var importStatusToken = 0
+
+    func requestImport(_ mode: ImportMode) {
+        importMode = mode
+        importRequestID += 1
+        setImportStatus("正在打开文件选择器…", autoClear: false)
+    }
+
+    func setImportStatus(_ text: String?, autoClear: Bool = true) {
+        importStatusToken += 1
+        importStatus = text
+        guard autoClear, text != nil else { return }
+        let token = importStatusToken
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, self.importStatusToken == token else { return }
+            self.importStatus = nil
+        }
+    }
+
     @Published var showHelp = false
     /// 曲库「只看收藏」开关：开始菜单/工具栏磁贴与曲库内按钮共用，
     /// 磁贴点开曲库时直接落到收藏列表，不是只开窗。
     @Published var libraryFavoritesOnly = false
+    /// 开始菜单「导出记录」磁贴：打开工坊并滚到导出记录区
+    @Published var workshopFocusRecords = false
+    /// 手机竖屏当前页（单窗口全屏 + 底部导航）
+    @Published var phoneTab: WindowKind = .project
+}
+
+
+/// 应用版本：读包内 MARKETING_VERSION，界面不再硬编码版本号
+/// （主线涨版只改 project.yml，关于/设置自动跟随）。
+enum AppInfo {
+    static var version: String {
+        let v = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return v.map { "v\($0)" } ?? ""
+    }
+}
+
+/// 胶囊页签（v2.0.10 美化批）：替代系统 segmented，选中胶囊
+/// playGreen 填充 + onAccent 字，未选透明；等宽平分。
+/// 减弱动态效果时不播滑移动画。
+struct CapsuleTabs<Value: Hashable>: View {
+    let options: [(Value, String)]
+    @Binding var selection: Value
+    let pal: Palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.0) { option in
+                let selected = selection == option.0
+                Button {
+                    selection = option.0
+                } label: {
+                    Text(option.1)
+                        .font(.system(size: 12,
+                                      weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? pal.onAccent : pal.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background(selected ? pal.playGreen : Color.clear,
+                                    in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(pal.panelAlt, in: Capsule())
+        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22),
+                   value: selection)
+    }
+}
+
+/// 渐变进度条（v2.0.10 美化批）：胶囊轨道 + accent→鼠尾草绿渐变填充。
+struct GradientProgressBar: View {
+    let fraction: Double
+    let pal: Palette
+    var height: CGFloat = 6
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(pal.panelAlt)
+                Capsule()
+                    .fill(LinearGradient(
+                        colors: [pal.accent, pal.meterGreen],
+                        startPoint: .leading, endPoint: .trailing))
+                    .frame(width: geo.size.width
+                           * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: height)
+        .accessibilityElement()
+        .accessibilityValue("\(Int(min(1, max(0, fraction)) * 100))%")
+    }
 }

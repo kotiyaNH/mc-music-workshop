@@ -96,7 +96,60 @@ class Synth {
 
     void reset() {
         for (auto& v : voices_) v.active = false;
-        for (int i = 0; i < 16; i++) pedal_[i] = false;
+        for (int i = 0; i < 16; i++) {
+            pedal_[i] = false;
+            channelGain_[i] = 1.0f;
+            channelPan_[i] = 0.0f;
+            channelBend_[i] = 0.0f;
+        }
+    }
+
+    // 实时通道增益：按比例缩放正在响的声部（长音跟主音量/每轨音量/CC7）
+    void setChannelGain(int channel, float gain) {
+        if (channel < 0 || channel >= 16) return;
+        float clamped = std::clamp(gain, 0.0f, 1.5f);
+        float old = channelGain_[channel];
+        if (old > 0.0001f && clamped != old) {
+            float ratio = clamped / old;
+            for (auto& v : voices_) {
+                if (v.active && v.channel == channel) v.amp *= ratio;
+            }
+        }
+        channelGain_[channel] = clamped;
+    }
+
+    // 实时声像：同通道声部统一移到新声像
+    void setChannelPan(int channel, float pan) {
+        if (channel < 0 || channel >= 16) return;
+        float p = std::clamp(pan, -1.0f, 1.0f);
+        channelPan_[channel] = p;
+        float panL = std::sqrt(0.5f * (1.0f - p));
+        float panR = std::sqrt(0.5f * (1.0f + p));
+        for (auto& v : voices_) {
+            if (v.active && v.channel == channel) {
+                v.panL = panL;
+                v.panR = panR;
+            }
+        }
+    }
+
+    // 实时弯音：按半音差缩放相位增量（鼓件不弯；长笛颤音 modInc 不缩放）
+    void setChannelBend(int channel, float bendSemitones) {
+        if (channel < 0 || channel >= 16) return;
+        float clamped = std::clamp(bendSemitones, -12.0f, 12.0f);
+        float delta = clamped - channelBend_[channel];
+        channelBend_[channel] = clamped;
+        if (delta == 0.0f) return;
+        float ratio = std::pow(2.0f, delta / 12.0f);
+        for (auto& v : voices_) {
+            if (!v.active || v.channel != channel) continue;
+            if (v.instrument >= kBd) continue;
+            v.phaseInc *= ratio;
+            if (v.instrument == kBell || v.instrument == kChime ||
+                v.instrument == kCowBell || v.instrument == kSnare) {
+                v.modInc *= ratio;
+            }
+        }
     }
 
     // noteOff：长音进入释放衰减；踏板踩着时先挂起，抬踏板再释放。
@@ -141,6 +194,12 @@ class Synth {
     void noteOn(int channel, int instrument, int pitch, int velocity,
                 float channelGain, float pan, float bendSemitones) {
         if (velocity <= 0) return;
+        if (channel >= 0 && channel < 16) {
+            // 与 Kotlin 侧同步调用口径一致：先把已有声部带到最新值
+            setChannelGain(channel, channelGain);
+            setChannelPan(channel, pan);
+            setChannelBend(channel, bendSemitones);
+        }
         // 同通道同音高已有声部：复用重触发，不叠加双声部
         // （用户曲有 274 次同音重叠触发，叠加会忽大忽小）
         Voice* voice = nullptr;
@@ -274,6 +333,9 @@ class Synth {
     float dt_;
     Voice voices_[kMaxVoices];
     bool pedal_[16] = {};
+    float channelGain_[16] = {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
+    float channelPan_[16] = {};
+    float channelBend_[16] = {};
 
     Voice* allocate() {
         Voice* quietest = nullptr;

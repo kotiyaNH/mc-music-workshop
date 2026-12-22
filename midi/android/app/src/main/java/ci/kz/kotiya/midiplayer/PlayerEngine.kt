@@ -410,6 +410,33 @@ object PlayerEngine {
     // 否则暂停/seek 后旧尾巴（约 140ms 缓冲）与新段叠加重复，
     // 且阻塞中的 write 不返回会让旧线程与新线程同时出声
     @Volatile private var currentTrack: AudioTrack? = null
+    // native 合成器非线程安全：播放中控制线程的静音/音量/移调/试听
+    // 等突变排队到渲染线程在块间执行，避免与 render 并发进 native
+    // （闪退/声音错乱根因之一）；未播放时直接在控制线程执行。
+    private val synthOps =
+        java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
+
+    private fun postSynthOp(op: () -> Unit) {
+        if (_state.value.isPlaying) {
+            synthOps.add(op)
+            // 封顶防堆积：渲染线程异常停滞时滑杆高频操作不无限涨内存，
+            // 只保留最新一批（旧操作已被新值覆盖）
+            while (synthOps.size > 256) synthOps.poll()
+        } else {
+            op()
+        }
+    }
+
+    private fun drainSynthOps() {
+        while (true) {
+            val op = synthOps.poll() ?: break
+            try {
+                op()
+            } catch (_: Exception) {
+                // 单个控制操作失败不拖垮渲染线程
+            }
+        }
+    }
     private var audioFocusRequest: AudioFocusRequest? = null
     private var resumeOnFocusGain = false
 
@@ -519,6 +546,7 @@ object PlayerEngine {
                 mutedChannels = emptySet()
                 soloChannels = emptySet()
                 userVolumes.fill(1f)
+                userPans.fill(0f)
                 abStart = null
                 abEnd = null
                 // 断点续播 + 最近播放
@@ -537,6 +565,7 @@ object PlayerEngine {
                         mutedChannels = emptySet(),
                         soloChannels = emptySet(),
                         channelUserVolumes = emptyMap(),
+                        channelUserPans = emptyMap(),
                         abStart = null,
                         abEnd = null,
                         errorMessage = null,
@@ -619,6 +648,8 @@ object PlayerEngine {
                     _state.update { it.copy(isPlaying = false) }
                     if (wasPlaying) {
                         startLocked(fromPosition = target)
+                        // 播放中 seek 状态对象可能不变，锁屏进度要主动刷
+                        PlaybackService.refresh(appContext)
                     } else if (::appContext.isInitialized) {
                         // 暂停中 seek 状态对象不变，服务观察者不会同步，
                         // 锁屏/通知进度会停在旧位置，主动刷新一次
@@ -735,6 +766,8 @@ object PlayerEngine {
                     channelPrograms[ch] = program.coerceIn(0, 127)
                 }
                 if (_state.value.isPlaying) {
+                    // 播放中试听的 native 调用排队到渲染线程，不并发
+                    postSynthOp {
                     // 试听走空闲通道：旧版同通道同音高叠加双声部，
                     // 且 600ms 后的 noteOff 会掐掉正在播的原音
                     val used = _state.value.parsed?.channels
@@ -766,8 +799,12 @@ object PlayerEngine {
                             } catch (_: Exception) {
                             }
                             controlExecutor.execute {
-                                if (synthHandle == handle && handle != 0L) {
-                                    NativeSynth.noteOff(handle, spare, offPitch)
+                                postSynthOp {
+                                    if (synthHandle == handle && handle != 0L) {
+                                        NativeSynth.noteOff(
+                                            handle, spare, offPitch,
+                                        )
+                                    }
                                 }
                             }
                         }, "midi-preview-off").apply { isDaemon = true }.start()
@@ -781,14 +818,19 @@ object PlayerEngine {
                             } catch (_: Exception) {
                             }
                             controlExecutor.execute {
-                                if (noteBlockHandle == handle && handle != 0L) {
-                                    NoteBlockSynth.noteOff(
-                                        handle, spare,
-                                        shiftedPitch(spare, notePitch),
-                                    )
+                                postSynthOp {
+                                    if (noteBlockHandle == handle &&
+                                        handle != 0L
+                                    ) {
+                                        NoteBlockSynth.noteOff(
+                                            handle, spare,
+                                            shiftedPitch(spare, notePitch),
+                                        )
+                                    }
                                 }
                             }
                         }, "midi-preview-off").apply { isDaemon = true }.start()
+                    }
                     }
                     return@execute
                 }
@@ -896,6 +938,8 @@ object PlayerEngine {
                 .edit().putInt(PREF_TRANSPOSE, clamped).apply()
         }
         controlExecutor.execute {
+            val position = lastPosition
+            postSynthOp {
             for (channel in 0 until 16) {
                 if (channel == 9) continue
                 if (synthHandle != 0L) NativeSynth.soundsOff(synthHandle, channel)
@@ -905,7 +949,7 @@ object PlayerEngine {
             }
             val parsed = _state.value.parsed
             if (_state.value.isPlaying && parsed != null) {
-                for (note in parsed.activeNotesAt(lastPosition)) {
+                for (note in parsed.activeNotesAt(position)) {
                     if (!isAudible(note.channel)) continue
                     if (soundMode == SoundMode.REAL && synthHandle != 0L) {
                         NativeSynth.noteOn(
@@ -916,6 +960,7 @@ object PlayerEngine {
                         noteBlockNoteOn(note.channel, note.pitch, note.velocity)
                     }
                 }
+            }
             }
         }
     }
@@ -932,12 +977,23 @@ object PlayerEngine {
         if (!masterVolumeScheduled.compareAndSet(false, true)) return
         controlExecutor.execute {
             masterVolumeScheduled.set(false)
-            if (synthHandle != 0L && soundMode == SoundMode.REAL) {
-                for (channel in 0 until 16) {
-                    val raw = (channelVolumes[channel] * 127f).roundToInt()
-                    NativeSynth.control(
-                        synthHandle, channel, 7, scaledVolumeValue(channel, raw)
-                    )
+            postSynthOp {
+                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
+                    for (channel in 0 until 16) {
+                        val raw = (channelVolumes[channel] * 127f).roundToInt()
+                        NativeSynth.control(
+                            synthHandle, channel, 7,
+                            scaledVolumeValue(channel, raw),
+                        )
+                    }
+                } else if (noteBlockHandle != 0L) {
+                    // 音符盒长音也要立即跟主音量（旧版只作用于新触发音）
+                    for (channel in 0 until 16) {
+                        NoteBlockSynth.setChannelGain(
+                            noteBlockHandle, channel,
+                            effectiveNoteBlockGain(channel),
+                        )
+                    }
                 }
             }
         }
@@ -1009,11 +1065,19 @@ object PlayerEngine {
         }
         controlExecutor.execute {
             channelVolumeScheduled[channel].set(false)
-            if (synthHandle != 0L && soundMode == SoundMode.REAL) {
-                val raw = (channelVolumes[channel] * 127f).roundToInt()
-                NativeSynth.control(
-                    synthHandle, channel, 7, scaledVolumeValue(channel, raw)
-                )
+            postSynthOp {
+                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
+                    val raw = (channelVolumes[channel] * 127f).roundToInt()
+                    NativeSynth.control(
+                        synthHandle, channel, 7,
+                        scaledVolumeValue(channel, raw),
+                    )
+                } else if (noteBlockHandle != 0L) {
+                    NoteBlockSynth.setChannelGain(
+                        noteBlockHandle, channel,
+                        effectiveNoteBlockGain(channel),
+                    )
+                }
             }
         }
     }
@@ -1034,8 +1098,16 @@ object PlayerEngine {
         }
         controlExecutor.execute {
             channelPanScheduled[channel].set(false)
-            if (synthHandle != 0L && soundMode == SoundMode.REAL) {
-                NativeSynth.control(synthHandle, channel, 10, panCcValue(channel))
+            postSynthOp {
+                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
+                    NativeSynth.control(
+                        synthHandle, channel, 10, panCcValue(channel),
+                    )
+                } else if (noteBlockHandle != 0L) {
+                    NoteBlockSynth.setChannelPan(
+                        noteBlockHandle, channel, effectivePan(channel),
+                    )
+                }
             }
         }
     }
@@ -1057,6 +1129,15 @@ object PlayerEngine {
     private fun refreshChannelAudibility(channel: Int, wasAudible: Boolean) {
         val nowAudible = isAudible(channel)
         if (wasAudible == nowAudible) return
+        val position = lastPosition
+        postSynthOp { refreshChannelAudibilityLocked(channel, nowAudible, position) }
+    }
+
+    private fun refreshChannelAudibilityLocked(
+        channel: Int,
+        nowAudible: Boolean,
+        position: Double,
+    ) {
         if (!nowAudible) {
             if (noteBlockHandle != 0L) {
                 NoteBlockSynth.soundsOff(noteBlockHandle, channel)
@@ -1069,7 +1150,7 @@ object PlayerEngine {
         if (!_state.value.isPlaying) return
         val parsed = _state.value.parsed ?: return
         if (soundMode == SoundMode.NOTEBLOCK && noteBlockHandle != 0L) {
-            for (note in parsed.activeNotesAt(lastPosition)) {
+            for (note in parsed.activeNotesAt(position)) {
                 if (note.channel == channel) {
                     noteBlockNoteOn(
                         channel = channel, pitch = note.pitch,
@@ -1079,9 +1160,9 @@ object PlayerEngine {
             }
         } else if (synthHandle != 0L) {
             applyChannelStateAt(
-                parsed = parsed, channel = channel, position = lastPosition,
+                parsed = parsed, channel = channel, position = position,
             )
-            for (note in parsed.activeNotesAt(lastPosition)) {
+            for (note in parsed.activeNotesAt(position)) {
                 if (note.channel == channel) {
                     NativeSynth.noteOn(
                         synthHandle, channel,
@@ -1275,6 +1356,7 @@ object PlayerEngine {
     /** 停渲染线程并等它退出；调用前 lastPosition 已是最新进度。 */
     private fun stopRenderThreadLocked() {
         generation += 1
+        synthOps.clear()
         val thread = renderThread
         renderThread = null
         // 先停并清空已排队音频：解阻塞 write + 杜绝旧尾巴叠加
@@ -1287,12 +1369,20 @@ object PlayerEngine {
         }
         if (thread != null && thread.isAlive) {
             thread.join(2000)
+            if (thread.isAlive) {
+                // 旧渲染线程还没退出就 reset/起新线程会并发进 native；
+                // 再等一轮，仍活着就跳过 reset（新渲染 applyStateAt
+                // 会 reset），不与旧线程抢合成器
+                thread.join(3000)
+            }
         }
-        if (synthHandle != 0L) {
-            NativeSynth.reset(synthHandle)
-        }
-        if (noteBlockHandle != 0L) {
-            NoteBlockSynth.reset(noteBlockHandle)
+        if (thread == null || !thread.isAlive) {
+            if (synthHandle != 0L) {
+                NativeSynth.reset(synthHandle)
+            }
+            if (noteBlockHandle != 0L) {
+                NoteBlockSynth.reset(noteBlockHandle)
+            }
         }
     }
 
@@ -1303,9 +1393,24 @@ object PlayerEngine {
         noteBlockHandle = handle
     }
 
+    /** 音符盒通道有效增益：曲目 CC7×CC11×用户音量×主音量。 */
+    private fun effectiveNoteBlockGain(channel: Int): Float =
+        channelVolumes[channel] * channelExpressions[channel] *
+            userVolumes[channel] * masterVolume
+
     /** 音符盒发声：按通道当前 program 映射乐器（鼓通道按音高分鼓件）。 */
     private fun noteBlockNoteOn(channel: Int, pitch: Int, velocity: Int) {
         if (noteBlockHandle == 0L) return
+        // 先同步通道增益/声像/弯音：已有长音跟随最新值，新音 amp 口径一致
+        NoteBlockSynth.setChannelGain(
+            noteBlockHandle, channel, effectiveNoteBlockGain(channel),
+        )
+        NoteBlockSynth.setChannelPan(
+            noteBlockHandle, channel, effectivePan(channel),
+        )
+        NoteBlockSynth.setChannelBend(
+            noteBlockHandle, channel, channelBends[channel],
+        )
         val instrument = if (channel == 9) {
             NoteBlockMapping.drumInstrumentForPitch(pitch)
         } else {
@@ -1314,8 +1419,7 @@ object PlayerEngine {
         NoteBlockSynth.noteOn(
             noteBlockHandle, channel, instrument,
             shiftedPitch(channel, pitch), velocity,
-            channelVolumes[channel] * channelExpressions[channel] *
-                userVolumes[channel] * masterVolume,
+            effectiveNoteBlockGain(channel),
             effectivePan(channel), channelBends[channel],
         )
     }
@@ -1505,11 +1609,21 @@ object PlayerEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
             )
-            // 约 140ms 缓冲抗抖动；再大 seek/暂停的残留延迟就明显了
-            .setBufferSizeInBytes(maxOf(minBuffer * 2, 24_576))
+            // 约 186ms 缓冲抗欠载（后段密集段渲染耗时抖动）；
+            // 播放头锚点已按排队帧数补偿，延迟不影响同步
+            .setBufferSizeInBytes(maxOf(minBuffer * 3, 32_768))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         val mode = soundMode
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            track.release()
+            controlExecutor.execute {
+                anchorPlaying = false
+                _state.update { it.copy(isPlaying = false) }
+                reportError("音频输出初始化失败，请检查系统音量/输出设备后重试")
+            }
+            return
+        }
         currentTrack = track
         try {
             var position = startPosition
@@ -1519,8 +1633,10 @@ object PlayerEngine {
                 .order(ByteOrder.nativeOrder())
             var lastReported = -1.0
             var lastResumeSave = startPosition
+            var framesWrittenTotal = 0L
             track.play()
             while (gen == generation) {
+                drainSynthOps()
                 val sleepLeft = sleepRemaining
                 if (sleepLeft != null) {
                     val next = sleepLeft - CHUNK_FRAMES.toDouble() / SAMPLE_RATE
@@ -1577,17 +1693,48 @@ object PlayerEngine {
                 // write 阻塞到缓冲区有空位，天然限速
                 buffer.clear()
                 var written = 0
+                var zeroWrites = 0
                 while (written < chunkFrames * 4 && gen == generation) {
                     val result = track.write(
                         buffer, chunkFrames * 4 - written,
                         AudioTrack.WRITE_BLOCKING,
                     )
-                    if (result < 0) break
+                    if (result < 0) {
+                        // 写失败不许吞：旧版 break 后进度照走、声音没了
+                        if (gen == generation) {
+                            throw IllegalStateException(
+                                "音频输出中断（错误码 $result），" +
+                                    "请重新点播放",
+                            )
+                        }
+                        break
+                    }
+                    if (result == 0) {
+                        // 阻塞写返回 0 且代际未变：防忙等死循环
+                        if (++zeroWrites > 50) {
+                            throw IllegalStateException(
+                                "音频输出无响应，请重新点播放",
+                            )
+                        }
+                        Thread.sleep(2)
+                    }
                     written += result
                 }
+                framesWrittenTotal += written / 4
                 position = chunkEnd
-                // 锚点供 UI 插值；低频进度流约 4 次/秒，只喂叶子组件
-                anchorPosition = minOf(position, parsed.duration)
+                // 锚点对齐可听位置：已写帧数 - 已播帧数 = 缓冲里
+                // 还没播的量（约 140ms），旧版锚点=块尾导致播放头
+                // 恒超前声音约一个缓冲
+                val headFrames = track.playbackHeadPosition.toLong() and
+                    0xFFFFFFFFL
+                val queuedFrames = (framesWrittenTotal - headFrames)
+                    .coerceIn(0L, 65_536L)
+                val audible = position -
+                    queuedFrames.toDouble() / SAMPLE_RATE * currentRate
+                anchorPosition = minOf(
+                    maxOf(audible, startPosition.coerceAtMost(position)),
+                    parsed.duration,
+                )
                 anchorNanos = System.nanoTime()
                 lastPosition = anchorPosition
                 if (position - lastReported >= 0.25) {
@@ -1753,6 +1900,16 @@ object PlayerEngine {
                 NoteBlockSynth.setPedal(
                     noteBlockHandle, channel, channelPedals[channel],
                 )
+                NoteBlockSynth.setChannelGain(
+                    noteBlockHandle, channel,
+                    effectiveNoteBlockGain(channel),
+                )
+                NoteBlockSynth.setChannelPan(
+                    noteBlockHandle, channel, effectivePan(channel),
+                )
+                NoteBlockSynth.setChannelBend(
+                    noteBlockHandle, channel, channelBends[channel],
+                )
             }
         }
         if (position > 0) {
@@ -1891,10 +2048,36 @@ object PlayerEngine {
                     64 -> NoteBlockSynth.setPedal(
                         noteBlockHandle, event.channel, event.data2 >= 64,
                     )
-                    121 -> NoteBlockSynth.setPedal(
-                        noteBlockHandle, event.channel, false,
+                    // CC7/CC11/CC10 实时作用于正在响的长音
+                    7, 11 -> NoteBlockSynth.setChannelGain(
+                        noteBlockHandle, event.channel,
+                        effectiveNoteBlockGain(event.channel),
                     )
+                    10 -> NoteBlockSynth.setChannelPan(
+                        noteBlockHandle, event.channel,
+                        effectivePan(event.channel),
+                    )
+                    121 -> {
+                        NoteBlockSynth.setPedal(
+                            noteBlockHandle, event.channel, false,
+                        )
+                        NoteBlockSynth.setChannelGain(
+                            noteBlockHandle, event.channel,
+                            effectiveNoteBlockGain(event.channel),
+                        )
+                        NoteBlockSynth.setChannelPan(
+                            noteBlockHandle, event.channel,
+                            effectivePan(event.channel),
+                        )
+                        NoteBlockSynth.setChannelBend(
+                            noteBlockHandle, event.channel, 0f,
+                        )
+                    }
                 }
+                0xE0 -> NoteBlockSynth.setChannelBend(
+                    noteBlockHandle, event.channel,
+                    channelBends[event.channel],
+                )
             }
             return
         }
@@ -1968,6 +2151,11 @@ object PlayerEngine {
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                         resumeOnFocusGain = _state.value.isPlaying
                         pause()
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        // 导航提示等短暂压低：不暂停（系统自动 duck），
+                        // 旧版未处理与 LOSS 混淆时行为不一致
+                        Unit
                     }
                     AudioManager.AUDIOFOCUS_GAIN -> {
                         if (resumeOnFocusGain) {

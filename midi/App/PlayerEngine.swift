@@ -51,6 +51,8 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var currentSong: Song?
     @Published private(set) var parsed: ParsedMIDI?
     @Published private(set) var isPlaying = false
+    /// 真实乐器渲染中（renderData 已移出主线程，期间进度冻结在起点）
+    @Published private(set) var isPreparing = false
     @Published private(set) var position: Double = 0
     @Published private(set) var duration: Double = 0
     @Published var errorMessage: String?
@@ -104,6 +106,10 @@ final class PlayerEngine: ObservableObject {
     private var lastPositionPublish: Double = 0
     private var lastResumeSave: Double = 0
     private var realSliceOffset: Double = 0
+    private var wasPlayingBeforeInterruption = false
+    private var lastTickWall: Double = 0
+    /// 最近解析缓存（切歌来回不重解析卡主线程）
+    private var parsedCache: [String: ParsedMIDI] = [:]
 
     private var anchorTime: Double = 0
     private var anchorPosition: Double = 0
@@ -131,12 +137,45 @@ final class PlayerEngine: ObservableObject {
         showLyrics = defaults.object(forKey: "showLyrics") as? Bool ?? true
         configureAudioSession()
         configureRemoteCommands()
+        synth.onError = { [weak self] message in
+            self?.errorMessage = message
+        }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .began
+                  let type = AVAudioSession.InterruptionType(rawValue: raw)
             else { return }
+            let optionsRaw = note.userInfo?[
+                AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            Task { @MainActor in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.pause()
+                case .ended:
+                    // 旧版只处理 began：来电/闹钟后永不自动恢复
+                    let options = AVAudioSession.InterruptionOptions(
+                        rawValue: optionsRaw)
+                    if self.wasPlayingBeforeInterruption,
+                       options.contains(.shouldResume) {
+                        self.play()
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+        // 耳机拔出/蓝牙断开：暂停，避免外放惊吓（系统惯例）
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[
+                    AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw)
+                    == .oldDeviceUnavailable else { return }
             Task { @MainActor in self?.pause() }
         }
     }
@@ -172,8 +211,15 @@ final class PlayerEngine: ObservableObject {
                 duration: duration)
         }
         do {
-            let data = try Data(contentsOf: song.url)
-            let parsedMIDI = try ParsedMIDI.parse(data)
+            let parsedMIDI: ParsedMIDI
+            if let cached = parsedCache[song.id] {
+                parsedMIDI = cached
+            } else {
+                let data = try Data(contentsOf: song.url)
+                parsedMIDI = try ParsedMIDI.parse(data)
+                if parsedCache.count > 4 { parsedCache.removeAll() }
+                parsedCache[song.id] = parsedMIDI
+            }
             stopBackends()
             currentSong = song
             parsed = parsedMIDI
@@ -216,6 +262,8 @@ final class PlayerEngine: ObservableObject {
 
     private func stopBackends() {
         generation += 1
+        isPreparing = false
+        lastTickWall = 0
         rebuildWork?.cancel()
         player?.stop()
         player = nil
@@ -286,7 +334,11 @@ final class PlayerEngine: ObservableObject {
         generation += 1
         let gen = generation
         position = start
-        try? AVAudioSession.sharedInstance().setActive(true)
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            errorMessage = "音频会话激活失败：\(error.localizedDescription)"
+        }
         switch soundMode {
         case .noteBlock:
             resetNoteBlockScheduler(at: start)
@@ -295,21 +347,32 @@ final class PlayerEngine: ObservableObject {
             isPlaying = true
             startTimer()
         case .real:
-            do {
-                let newPlayer = try makeRealPlayer(startAt: start)
-                player = newPlayer
-                isPlaying = true
-                startTimer()
-                newPlayer.play { [weak self] in
-                    Task { @MainActor in
-                        guard let self, gen == self.generation, self.isPlaying
-                        else { return }
-                        self.handleFinished()
+            // renderData 全曲重建移出主线程：旧版同步渲染，
+            // 大 MIDI 点播放/seek/静音全卡主线程数秒（卡顿/无响应）。
+            isPlaying = true
+            isPreparing = true
+            startTimer()
+            makeRealPlayerAsync(startAt: start, generation: gen) { [weak self] result in
+                guard let self, gen == self.generation else { return }
+                self.isPreparing = false
+                switch result {
+                case .success(let newPlayer):
+                    guard self.isPlaying else { return }
+                    newPlayer.rate = self.rate
+                    self.player = newPlayer
+                    newPlayer.play { [weak self] in
+                        Task { @MainActor in
+                            guard let self, gen == self.generation,
+                                  self.isPlaying else { return }
+                            self.handleFinished()
+                        }
                     }
+                case .failure(let error):
+                    self.isPlaying = false
+                    self.stopTimer()
+                    self.errorMessage = "播放失败：\(error.localizedDescription)（位置已保留，可切音符块继续）"
+                    self.updateNowPlaying()
                 }
-            } catch {
-                isPlaying = false
-                errorMessage = "播放失败：\(error.localizedDescription)（位置已保留，可切音符块继续）"
             }
         }
         updateNowPlaying()
@@ -318,7 +381,14 @@ final class PlayerEngine: ObservableObject {
     private func preparePaused(at start: Double) {
         guard parsed != nil else { return }
         if soundMode == .real {
-            player = try? makeRealPlayer(startAt: start)
+            let gen = generation
+            makeRealPlayerAsync(startAt: start, generation: gen) { [weak self] result in
+                guard let self, gen == self.generation, !self.isPlaying
+                else { return }
+                if case .success(let newPlayer) = result {
+                    self.player = newPlayer
+                }
+            }
         } else {
             resetNoteBlockScheduler(at: start)
             anchorPosition = start
@@ -326,25 +396,55 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    private func makeRealPlayer(startAt start: Double) throws -> AVMIDIPlayer {
-        guard let parsed else { throw MIDIParseError.notMIDI }
-        let data = parsed.renderData(RenderOptions(
+    private func renderOptions(startAt start: Double) -> RenderOptions? {
+        guard let parsed else { return nil }
+        return RenderOptions(
             mutedChannels: effectiveMuted,
             transpose: transpose,
             channelVolumes: channelVolumes,
             channelPans: channelPans,
             masterVolume: masterVolume,
-            startTick: parsed.tick(atSeconds: start)))
-        let soundBank = soundFontURLProvider?()
+            startTick: parsed.tick(atSeconds: start))
+    }
+
+    private func soundBankURL() -> URL? {
+        soundFontURLProvider?()
             ?? Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2")
-        if soundBank == nil {
-            errorMessage = "音色库缺失，真实乐器无法发声，请切音符块或重新导入 sf2"
+    }
+
+    /// 后台渲染 + 主线程建播放器；generation 不符的结果由调用方丢弃。
+    /// 音色库缺失直接抛错（旧版边播边弹错误框，且实际走系统默认音色）。
+    private func makeRealPlayerAsync(
+        startAt start: Double, generation gen: Int,
+        completion: @escaping @MainActor (Result<AVMIDIPlayer, Error>) -> Void
+    ) {
+        guard let parsed, let options = renderOptions(startAt: start) else {
+            completion(.failure(MIDIParseError.notMIDI))
+            return
         }
-        let newPlayer = try AVMIDIPlayer(data: data, soundBankURL: soundBank)
+        guard let soundBank = soundBankURL() else {
+            completion(.failure(NSError(
+                domain: "PlayerEngine", code: 1,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "音色库缺失，真实乐器无法发声"])))
+            return
+        }
+        let rate = rate
+        Task.detached(priority: .userInitiated) {
+            let data = parsed.renderData(options)
+            await MainActor.run {
+                do {
+                    let newPlayer = try AVMIDIPlayer(
+                        data: data, soundBankURL: soundBank)
+                    newPlayer.prepareToPlay()
+                    newPlayer.rate = rate
+                    completion(.success(newPlayer))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
         realSliceOffset = start
-        newPlayer.prepareToPlay()
-        newPlayer.rate = rate
-        return newPlayer
     }
 
     private func handleFinished() {
@@ -354,6 +454,8 @@ final class PlayerEngine: ObservableObject {
             startPlayback(from: 0)
         } else {
             isPlaying = false
+            player?.stop()
+            synth.stopAll()
             position = duration
             if let song = currentSong {
                 PlaybackMemory.shared.saveResume(
@@ -395,8 +497,12 @@ final class PlayerEngine: ObservableObject {
 
     private func tick() {
         guard isPlaying, parsed != nil else { return }
+        let wall = CACurrentMediaTime()
+        let wallDelta = lastTickWall > 0 ? wall - lastTickWall : 0
+        lastTickWall = wall
         if let remaining = sleepRemaining {
-            let next = remaining - (soundMode == .noteBlock ? 0.015 : 0.05)
+            // 按真实墙钟递减（旧版按标称间隔，主线程卡顿时漂移）
+            let next = remaining - wallDelta
             if next <= 0 {
                 sleepRemaining = nil
                 pause()
@@ -405,19 +511,18 @@ final class PlayerEngine: ObservableObject {
             sleepRemaining = next
         }
         let now = currentPositionNow()
-        // 音频调度保持 15ms 精度；position 发布降到 ~30fps，
-        // 播放头/LCD/电平表足够流畅，避免整屏视图 66fps 重绘
-        let wall = CACurrentMediaTime()
-        if wall - lastPositionPublish >= 1.0 / 30.0 {
+        // 音频调度保持 15ms 精度；position 发布降到 ~20fps，
+        // 播放头/LCD/电平表足够流畅，避免整屏视图高频重绘卡顿
+        if wall - lastPositionPublish >= 1.0 / 20.0 {
             lastPositionPublish = wall
             position = now
         }
         if soundMode == .noteBlock {
             scheduleNoteBlockNotes(upTo: now)
-            if now >= duration - 0.02 {
-                handleFinished()
-                return
-            }
+        }
+        if !isPreparing, duration > 0, now >= duration - 0.02 {
+            handleFinished()
+            return
         }
         if let a = abA, let b = abB, b > a, now >= b - 0.03, !abJumping {
             abJumping = true
@@ -426,7 +531,7 @@ final class PlayerEngine: ObservableObject {
             abJumping = false
             return
         }
-        if now - lastNowPlayingUpdate > 5 { updateNowPlaying() }
+        if wall - lastNowPlayingUpdate > 5 { updateNowPlaying() }
         // 断点每 5 秒落盘，杀进程/没电也不丢进度
         if wall - lastResumeSave >= 5, let song = currentSong {
             lastResumeSave = wall
@@ -498,6 +603,8 @@ final class PlayerEngine: ObservableObject {
               parsed.notes[nextNoteIndex].start <= now {
             let note = parsed.notes[nextNoteIndex]
             nextNoteIndex += 1
+            // 主线程卡顿后过期的音符不补播，避免一串音符同时爆响
+            if note.start < now - 0.25 { continue }
             if muted.contains(note.channel) { continue }
             let isDrums = note.channel == 9
             let pitch = isDrums ? note.pitch : note.pitch + transpose
@@ -513,7 +620,9 @@ final class PlayerEngine: ObservableObject {
                        velocity: note.velocity, gain: gain, channel: note.channel,
                        pan: channelPan(note.channel),
                        channelVolume: channelVolume(note.channel),
-                       masterVolume: masterVolume)
+                       masterVolume: masterVolume,
+                       noteDuration: (note.end - note.start)
+                           / Double(rate))
         }
     }
 
@@ -539,9 +648,17 @@ final class PlayerEngine: ObservableObject {
 
     func soundFontChanged() {
         guard soundMode == .real, parsed != nil else { return }
-        let pos = isPlaying ? currentPositionNow() : position
+        // 只用一小段试听数据校验新音色库能否加载（旧版全曲渲染
+        // 两遍，主线程卡数秒）；失败保持原音色不重建。
         do {
-            _ = try makeRealPlayer(startAt: pos)
+            guard let soundBank = soundBankURL() else {
+                throw NSError(domain: "PlayerEngine", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey:
+                                "音色库文件缺失"])
+            }
+            _ = try AVMIDIPlayer(
+                data: Self.auditionData(pitch: 60, channel: 0, program: 0),
+                soundBankURL: soundBank)
             rebuildPreservingState()
         } catch {
             errorMessage = "新音色库加载失败，已保持原音色：\(error.localizedDescription)"
@@ -690,9 +807,14 @@ final class PlayerEngine: ObservableObject {
                 program: parsed?.channels.first { $0.channel == channel }?.program ?? 0)
             let soundBank = soundFontURLProvider?()
                 ?? Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2")
-            auditionPlayer = try? AVMIDIPlayer(data: data, soundBankURL: soundBank)
-            auditionPlayer?.prepareToPlay()
-            auditionPlayer?.play(nil)
+            do {
+                auditionPlayer = try AVMIDIPlayer(
+                    data: data, soundBankURL: soundBank)
+                auditionPlayer?.prepareToPlay()
+                auditionPlayer?.play(nil)
+            } catch {
+                errorMessage = "试听失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -715,12 +837,17 @@ final class PlayerEngine: ObservableObject {
     // MARK: - 锁屏 / 远程
 
     private func configureAudioSession() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        do {
+            try AVAudioSession.sharedInstance().setCategory(
+                .playback, mode: .default)
+        } catch {
+            errorMessage = "音频会话设置失败：\(error.localizedDescription)"
+        }
     }
 
     private func updateNowPlaying() {
         guard let song = currentSong else { return }
-        lastNowPlayingUpdate = position
+        lastNowPlayingUpdate = CACurrentMediaTime()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: song.title,
             MPMediaItemPropertyArtist: "MC音乐工坊",

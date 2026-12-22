@@ -107,6 +107,9 @@ final class PlaybackMemory: ObservableObject {
 final class LibraryStore: ObservableObject {
     @Published private(set) var songs: [Song] = []
     @Published var errorMessage: String?
+    /// 已解析曲目缓存（路径 -> 修改时间/大小/曲目）：reload 时
+    /// 未变文件直接复用，不再全库重解析卡主线程。
+    private var songCache: [String: (mtime: Date, size: Int, song: Song)] = [:]
 
     private var directory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -132,8 +135,21 @@ final class LibraryStore: ObservableObject {
                 return a > b
             }
         for url in midiFiles {
-            if let song = Self.makeSong(url: url) { result.append(song) }
+            let values = try? url.resourceValues(
+                forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let mtime = values?.contentModificationDate ?? .distantPast
+            let size = values?.fileSize ?? -1
+            if let cached = songCache[url.path],
+               cached.mtime == mtime, cached.size == size {
+                result.append(cached.song)
+            } else if let song = Self.makeSong(url: url) {
+                songCache[url.path] = (mtime, size, song)
+                result.append(song)
+            }
         }
+        // 清掉已删文件的缓存项
+        let alive = Set(midiFiles.map(\.path))
+        songCache = songCache.filter { alive.contains($0.key) }
         songs = result
     }
 
@@ -216,6 +232,11 @@ final class LibraryStore: ObservableObject {
                     imported.append(song)
                     // 同批重复文件也去重
                     hashToSong[Self.contentHash(data)] = song
+                } else {
+                    // 写盘后解析不出曲目：删掉坏副本并明确报错，
+                    // 不留「文件在目录里但曲库看不见」的静默失败
+                    try? FileManager.default.removeItem(at: dest)
+                    failures.append("\(source.lastPathComponent)：解析失败，未入库")
                 }
             } catch {
                 if scoped && !scopedStopped {
@@ -228,6 +249,9 @@ final class LibraryStore: ObservableObject {
         // reload 后 id 以路径为准，回填最新对象
         let ids = Set(imported.map(\.id))
         let result = songs.filter { ids.contains($0.id) }
+        if result.count < imported.count {
+            failures.append("有 \(imported.count - result.count) 首未能在曲库中显示，请重试导入")
+        }
         if !failures.isEmpty {
             errorMessage = "导入失败 \(failures.count) 个：\n" + failures.joined(separator: "\n")
         } else if !duplicates.isEmpty {
