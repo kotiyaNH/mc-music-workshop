@@ -1,0 +1,432 @@
+// 音符盒风格合成引擎（自研合成配方，不含任何游戏原版采样/素材）。
+// 触发式衰减：noteOn 后按乐器包络自然衰减完，与游戏里音符盒一致，
+// noteOff 不截断（长音自然衰减）。纯 C++ 无 JNI 依赖，可本地编译渲染验证。
+//
+// v0.1.2 性能重写（修真机播放卡顿）：
+// - 正弦查表（4096 点+线性插值）替代每采样 std::sin；
+// - 包络改递推乘法（env *= decay），不再每采样 std::exp；
+// - 声像增益/相位增量在 noteOn 预计算，渲染内层无 sqrt/除法；
+// - 声部上限 160 -> 64 + 偷最安静，衰减到听不见立即释放；
+// - 主增益按块计算一次，不再逐采样 sqrt。
+// 本地基准（密集触发 174 音/秒、混合乐器）：旧版约 2.4x 实时，
+// 新版见 README/汇报数据。
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace noteblock {
+
+// 乐器编号与 Kotlin 侧 NoteBlockMapping 保持一致
+enum Instrument : int {
+    kHarp = 0, kBell = 1, kPling = 2, kGuitar = 3, kBass = 4,
+    kBit = 5, kFlute = 6, kChime = 7, kBanjo = 8, kXylophone = 9,
+    kCowBell = 10, kBd = 11, kSnare = 12, kHat = 13, kClick = 14,
+};
+
+namespace detail {
+// 正弦表：进程内只建一次（magic static 线程安全）
+inline const std::array<float, 4096>& sineTable() {
+    static const std::array<float, 4096> table = [] {
+        std::array<float, 4096> t{};
+        for (int i = 0; i < 4096; i++) {
+            t[i] = std::sin(6.283185307179586f * static_cast<float>(i) / 4096.0f);
+        }
+        return t;
+    }();
+    return table;
+}
+
+// phase 单位：周。任意实数相位均可。
+inline float sine(float phase) {
+    const auto& table = sineTable();
+    float p = phase - std::floor(phase);
+    float pos = p * 4096.0f;
+    int i0 = static_cast<int>(pos) & 4095;
+    int i1 = (i0 + 1) & 4095;
+    float frac = pos - std::floor(pos);
+    return table[i0] + (table[i1] - table[i0]) * frac;
+}
+
+inline float triangle(float phase) {
+    float p = phase - std::floor(phase);
+    return p < 0.5f ? (4.0f * p - 1.0f) : (3.0f - 4.0f * p);
+}
+}  // namespace detail
+
+struct Voice {
+    bool active = false;
+    int instrument = kHarp;
+    int channel = 0;
+    float phase = 0.0f;      // 主振荡相位（周）
+    float phaseInc = 0.0f;   // 每采样相位增量（周）
+    float modPhase = 0.0f;   // FM/颤音/鼓体相位（周）
+    float modInc = 0.0f;
+    float age = 0.0f;        // 秒（仅用于释放判断，粗粒度推进）
+    float amp = 0.0f;        // 力度×通道音量
+    float panL = 0.7071f;    // 预计算声像增益
+    float panR = 0.7071f;
+    // 递推包络：env 主包络，auxA/auxB 谐波或调制衰减，attack 起音（长笛）
+    float env = 1.0f;
+    float envDecay = 1.0f;
+    float auxA = 1.0f;
+    float auxADecay = 1.0f;
+    float auxB = 1.0f;
+    float auxBDecay = 1.0f;
+    float attack = 1.0f;
+    float noiseState = 0.0f;
+    float lpState = 0.0f;
+    uint32_t rng = 22222u;
+    int pitch = -1;
+    bool held = false;       // noteOn 后未 noteOff（长音保持）
+    bool pedalHeld = false;  // 已 noteOff 但延音踏板踩着
+    float sustain = 0.0f;    // 保持电平（env 衰减下限，0=纯触发式）
+};
+
+class Synth {
+  public:
+    explicit Synth(int sampleRate)
+        : sampleRate_(sampleRate > 0 ? sampleRate : 44100),
+          dt_(1.0f / static_cast<float>(sampleRate_)) {
+        (void)detail::sineTable();  // 提前建表，不占渲染时间
+    }
+
+    void reset() {
+        for (auto& v : voices_) v.active = false;
+        for (int i = 0; i < 16; i++) pedal_[i] = false;
+    }
+
+    // noteOff：长音进入释放衰减；踏板踩着时先挂起，抬踏板再释放。
+    // 鼓件为触发式，noteOff 不截断（与游戏一致）。
+    void noteOff(int channel, int pitch) {
+        for (auto& v : voices_) {
+            if (!v.active || v.channel != channel || v.pitch != pitch) continue;
+            if (v.instrument >= kBd) continue;
+            if (channel >= 0 && channel < 16 && pedal_[channel]) {
+                v.pedalHeld = true;
+            } else {
+                // 长音保持期间 env 已衰减到近 0，松开时先把 env
+                // 抬回 sustain 电平再衰减，否则瞬间静音（无释放尾巴）
+                if (v.env < v.sustain) v.env = v.sustain;
+                v.held = false;
+            }
+        }
+    }
+
+    void setPedal(int channel, bool down) {
+        if (channel < 0 || channel >= 16) return;
+        pedal_[channel] = down;
+        if (!down) {
+            for (auto& v : voices_) {
+                if (v.active && v.channel == channel && v.pedalHeld) {
+                    v.pedalHeld = false;
+                    if (v.env < v.sustain) v.env = v.sustain;
+                    v.held = false;
+                }
+            }
+        }
+    }
+
+    void soundsOffChannel(int channel) {
+        for (auto& v : voices_) {
+            if (v.channel == channel) v.active = false;
+        }
+    }
+
+    // pitch: MIDI 音高 0..127，直接换算频率，不限制游戏 25 音范围；
+    // 超出听力/奈奎斯特的做保护（钳到 30Hz..16kHz 并衰减极高音）。
+    void noteOn(int channel, int instrument, int pitch, int velocity,
+                float channelGain, float pan, float bendSemitones) {
+        if (velocity <= 0) return;
+        // 同通道同音高已有声部：复用重触发，不叠加双声部
+        // （用户曲有 274 次同音重叠触发，叠加会忽大忽小）
+        Voice* voice = nullptr;
+        if (instrument < kBd) {
+            for (auto& v : voices_) {
+                if (v.active && v.channel == channel && v.pitch == pitch &&
+                    v.instrument == instrument) {
+                    voice = &v;
+                    break;
+                }
+            }
+        }
+        if (voice == nullptr) voice = allocate();
+        if (voice == nullptr) return;
+        float semis = static_cast<float>(pitch - 69) + bendSemitones;
+        float freq = 440.0f * std::pow(2.0f, semis / 12.0f);
+        freq = std::clamp(freq, 30.0f, 16000.0f);
+        float vel = static_cast<float>(std::clamp(velocity, 1, 127)) / 127.0f;
+        // 力度曲线：轻触也听得见，重击不过载
+        float amp = (0.25f + 0.75f * vel * vel) * std::clamp(channelGain, 0.0f, 1.5f);
+        // 极高音刺耳衰减
+        if (freq > 6000.0f) amp *= 6000.0f / freq;
+
+        voice->active = true;
+        voice->instrument = instrument;
+        voice->channel = channel;
+        voice->phase = 0.0f;
+        voice->phaseInc = freq * dt_;
+        voice->modPhase = 0.0f;
+        voice->modInc = 0.0f;
+        voice->age = 0.0f;
+        voice->amp = amp;
+        float p = std::clamp(pan, -1.0f, 1.0f);
+        voice->panL = std::sqrt(0.5f * (1.0f - p));
+        voice->panR = std::sqrt(0.5f * (1.0f + p));
+        voice->env = 1.0f;
+        voice->auxA = 1.0f;
+        voice->auxB = 1.0f;
+        voice->attack = 1.0f;
+        voice->noiseState = 0.0f;
+        voice->lpState = 0.0f;
+        voice->pitch = pitch;
+        voice->held = instrument < kBd;
+        voice->pedalHeld = false;
+        // 长音保持电平：按住期间 env 不低于 sustain，松开后才衰减完。
+        // 旧版纯触发衰减（harp 4.5/s）让长音 1 秒后只剩约 1%，
+        // 听感就是「声音越来越小」。
+        voice->sustain = 0.32f;
+        voice->rng = 22222u + static_cast<uint32_t>(pitch * 131 + channel * 17 +
+                                                    instrument * 7);
+
+        // 各乐器包络衰减率（/秒）与 FM 频率比，noteOn 时换算成递推系数
+        float envRate = 4.5f, auxARate = 9.0f, auxBRate = 16.0f;
+        switch (instrument) {
+            case kHarp: envRate = 4.5f; auxARate = 9.0f; auxBRate = 16.0f; break;
+            case kGuitar: envRate = 3.8f; auxARate = 10.0f; auxBRate = 18.0f; break;
+            case kBanjo: envRate = 9.0f; auxARate = 14.0f; break;
+            case kBass: envRate = 3.2f; auxARate = 8.0f; break;
+            case kBell:
+                envRate = 1.6f; auxARate = 3.0f; auxBRate = 4.0f;
+                voice->modInc = freq * 3.01f * dt_;
+                break;
+            case kChime:
+                envRate = 1.2f; auxARate = 2.5f; auxBRate = 5.0f;
+                voice->modInc = freq * 4.16f * dt_;
+                break;
+            case kCowBell:
+                envRate = 5.0f; auxARate = 8.0f;
+                voice->modInc = freq * 1.5f * dt_;
+                break;
+            case kFlute:
+                envRate = 1.8f;
+                voice->attack = 0.0f;  // 起音递推爬升
+                voice->modInc = 5.5f * dt_;  // 颤音 5.5Hz
+                break;
+            case kPling: envRate = 5.5f; auxARate = 12.0f; break;
+            case kBit: envRate = 4.0f; break;
+            case kXylophone: envRate = 11.0f; auxARate = 22.0f; break;
+            case kBd: envRate = 11.0f; auxARate = 45.0f; break;
+            case kSnare:
+                envRate = 16.0f; auxARate = 30.0f;
+                voice->modInc = 195.0f * dt_;  // 鼓体 195Hz
+                break;
+            case kHat: envRate = 55.0f; break;
+            case kClick:
+            default: envRate = 35.0f; break;
+        }
+        if (instrument == kBell || instrument == kChime ||
+            instrument == kFlute) {
+            voice->sustain = 0.45f;
+        } else if (instrument == kBanjo || instrument == kXylophone ||
+                   instrument == kPling) {
+            voice->sustain = 0.18f;
+        }
+        voice->envDecay = std::exp(-envRate * dt_);
+        voice->auxADecay = std::exp(-auxARate * dt_);
+        voice->auxBDecay = std::exp(-auxBRate * dt_);
+    }
+
+    // 渲染 frames 帧立体声 PCM16 交织到 out（先清零该段）。
+    void render(int16_t* out, int frames) {
+        if (out == nullptr || frames <= 0) return;
+        std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+        bool anyActive = false;
+        for (const auto& v : voices_) {
+            if (v.active) { anyActive = true; break; }
+        }
+        if (!anyActive) return;
+        // 主增益固定：旧版按活跃声部数回退 gain（满 64 声部时 -5.6dB），
+        // 密集段/长衰减声部累积后整体越来越小。防削波只靠软削波。
+        const float gain = kMasterGain;
+        for (int i = 0; i < frames; i++) {
+            float left = 0.0f;
+            float right = 0.0f;
+            for (auto& v : voices_) {
+                if (!v.active) continue;
+                float sample = renderVoice(v);
+                left += sample * v.panL;
+                right += sample * v.panR;
+            }
+            out[i * 2] = toPcm(softClip(left * gain));
+            out[i * 2 + 1] = toPcm(softClip(right * gain));
+        }
+    }
+
+  private:
+    static constexpr int kMaxVoices = 64;
+    static constexpr float kMasterGain = 0.26f;
+
+    int sampleRate_;
+    float dt_;
+    Voice voices_[kMaxVoices];
+    bool pedal_[16] = {};
+
+    Voice* allocate() {
+        Voice* quietest = nullptr;
+        float quietestLevel = 1e9f;
+        for (auto& v : voices_) {
+            if (!v.active) return &v;
+            // 保持中的长音实际电平是 sustain 下限，env 已衰减到近 0；
+            // 按 env 判最安静会优先偷掉正在响的长音
+            float audibleEnv = (v.held || v.pedalHeld)
+                ? std::max(v.env, v.sustain) : v.env;
+            float level = v.amp * audibleEnv;
+            if (level < quietestLevel) {
+                quietestLevel = level;
+                quietest = &v;
+            }
+        }
+        return quietest;  // 满了就偷最安静的
+    }
+
+    static float softClip(float x) {
+        if (x > 1.5f) return 1.0f;
+        if (x < -1.5f) return -1.0f;
+        return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
+    }
+
+    static int16_t toPcm(float x) {
+        float clamped = std::clamp(x, -1.0f, 1.0f);
+        return static_cast<int16_t>(clamped * 32767.0f);
+    }
+
+    static float noise(Voice& v) {
+        v.rng = v.rng * 1664525u + 1013904223u;
+        return static_cast<float>((v.rng >> 9) & 0xFFFF) / 32768.0f - 1.0f;
+    }
+
+    // 单声部一个采样；推进相位与递推包络，衰减完自动释放。
+    float renderVoice(Voice& v) {
+        using detail::sine;
+        using detail::triangle;
+        float sample = 0.0f;
+        switch (v.instrument) {
+            case kHarp:  // 三角波+谐波，拨弦快速衰减
+                sample = 0.75f * triangle(v.phase) +
+                         0.35f * sine(v.phase * 2.0f) * v.auxA +
+                         0.15f * sine(v.phase * 3.0f) * v.auxB;
+                break;
+            case kGuitar:  // 更亮的拨弦
+                sample = triangle(v.phase) * 0.6f +
+                         sine(v.phase * 2.0f) * 0.45f +
+                         sine(v.phase * 3.0f) * 0.3f * v.auxA +
+                         sine(v.phase * 4.0f) * 0.18f * v.auxB;
+                break;
+            case kBanjo:  // 短拨弦
+                sample = 0.7f * triangle(v.phase) +
+                         0.4f * sine(v.phase * 2.0f) * v.auxA;
+                break;
+            case kBass:  // 正弦+少量谐波
+                sample = (sine(v.phase) +
+                          0.25f * sine(v.phase * 2.0f) * v.auxA) * 0.95f;
+                break;
+            case kBell: {  // FM 金属感长衰减
+                float mod = sine(v.modPhase) * 2.2f * v.auxA;
+                sample = sine(v.phase + mod * 0.08f) * 0.8f +
+                         sine(v.phase * 2.76f) * 0.25f * v.auxB;
+                break;
+            }
+            case kChime: {  // 风铃：更高更亮的 FM
+                float mod = sine(v.modPhase) * 1.6f * v.auxA;
+                sample = sine(v.phase + mod * 0.06f) * 0.7f +
+                         sine(v.phase * 4.2f) * 0.2f * v.auxB;
+                break;
+            }
+            case kCowBell: {  // FM 方波感
+                float mod = sine(v.modPhase) * 1.2f * v.auxA;
+                float sq = sine(v.phase + mod * 0.05f) >= 0.0f ? 0.55f : -0.55f;
+                sample = sq + 0.3f * sine(v.phase * 1.5f);
+                break;
+            }
+            case kFlute: {  // 正弦+颤音+呼吸噪声
+                // 颤音附加相位（attack 同时兼作颤音深度爬升）
+                v.phase += v.phaseInc * 0.004f * sine(v.modPhase) * v.attack;
+                float breath = noise(v) * 0.05f;
+                v.noiseState += 0.08f * (breath - v.noiseState);
+                sample = (sine(v.phase) * 0.85f +
+                          sine(v.phase * 2.0f) * 0.12f + v.noiseState) *
+                         v.attack;
+                // 起音约 25ms 爬满（递推）
+                v.attack += (1.0f - v.attack) * 0.001f;
+                if (v.attack > 1.0f) v.attack = 1.0f;
+                break;
+            }
+            case kPling: {  // 方波感短促（电钢琴感）
+                float s = sine(v.phase);
+                float sq = s >= 0.0f ? 0.4f : -0.4f;
+                sample = sq + s * 0.55f +
+                         sine(v.phase * 3.0f) * 0.12f * v.auxA;
+                break;
+            }
+            case kBit: {  // 方波 + 一阶低通去毛刺
+                float p = v.phase - std::floor(v.phase);
+                float sq = (p < 0.5f ? 0.5f : -0.5f);
+                v.lpState += 0.35f * (sq - v.lpState);
+                sample = v.lpState * 1.4f;
+                break;
+            }
+            case kXylophone:  // 木质敲击短衰减
+                sample = sine(v.phase) * 0.9f +
+                         sine(v.phase * 3.9f) * 0.3f * v.auxA;
+                break;
+            case kBd:  // 底鼓：正弦频率下滑（auxA 为下滑包络）
+                v.phase += v.phaseInc * 2.2f * v.auxA;
+                sample = sine(v.phase) * 1.1f;
+                break;
+            case kSnare: {  // 军鼓：噪声+195Hz 体
+                float n = noise(v);
+                v.noiseState += 0.45f * (n - v.noiseState);
+                float body = sine(v.modPhase) * v.auxA * 0.7f;
+                sample = (n - v.noiseState) * 0.75f + body;
+                break;
+            }
+            case kHat: {  // 踩镲：高通噪声极短
+                float n = noise(v);
+                v.noiseState += 0.12f * (n - v.noiseState);
+                sample = (n - v.noiseState) * 0.55f;
+                break;
+            }
+            case kClick:
+            default:  // 木质 click
+                sample = sine(v.phase) * 0.8f;
+                break;
+        }
+        float envLevel = v.env;
+        if ((v.held || v.pedalHeld) && envLevel < v.sustain) {
+            envLevel = v.sustain;
+        }
+        float out = sample * envLevel * v.amp;
+        v.phase += v.phaseInc;
+        if (v.phase > 1e6f) v.phase -= std::floor(v.phase);
+        v.modPhase += v.modInc;
+        if (v.modPhase > 1e6f) v.modPhase -= std::floor(v.modPhase);
+        v.env *= v.envDecay;
+        v.auxA *= v.auxADecay;
+        v.auxB *= v.auxBDecay;
+        v.age += dt_;
+        // 衰减到听不见（约 -62dB）立即释放，省 CPU；
+        // 按住/踏板保持的长音不释放（上限 30 秒防泄漏）
+        bool sustaining = (v.held || v.pedalHeld) && v.sustain > 0.0f;
+        if ((!sustaining && v.age > 0.03f && v.env * v.amp < 0.0008f) ||
+            v.age > 30.0f) {
+            v.active = false;
+        }
+        return out;
+    }
+};
+
+}  // namespace noteblock

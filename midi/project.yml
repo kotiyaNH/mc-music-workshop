@@ -1,0 +1,106 @@
+name: MIDIPlayer
+options:
+  bundleIdPrefix: ci.kz.kotiya
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+targets:
+  MIDIPlayer:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App
+        excludes:
+          - "GeneralUser-GS.sf2"
+          - "GeneralUser-GS-LICENSE.txt"
+      - path: App/GeneralUser-GS.sf2
+        buildPhase: resources
+      - path: App/GeneralUser-GS-LICENSE.txt
+        buildPhase: resources
+    postBuildScripts:
+      - name: Copy soundfont into bundle
+        basedOnDependencyAnalysis: false
+        script: |
+          cp "$SRCROOT/App/GeneralUser-GS.sf2" "$TARGET_BUILD_DIR/$WRAPPER_NAME/GeneralUser-GS.sf2"
+          cp "$SRCROOT/App/GeneralUser-GS-LICENSE.txt" "$TARGET_BUILD_DIR/$WRAPPER_NAME/GeneralUser-GS-LICENSE.txt"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: MIDI播放器
+        CFBundleName: MIDIPlayer
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
+        UILaunchScreen: {}
+        LSApplicationCategoryType: public.app-category.music
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - audio
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: MIDI 文件
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.midi-audio
+              - ci.kz.kotiya.midi
+          - CFBundleTypeName: SF2 音色库
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - ci.kz.kotiya.sf2
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: ci.kz.kotiya.midi
+            UTTypeDescription: MIDI 音乐文件
+            UTTypeConformsTo:
+              - public.audio
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mid
+                - midi
+              public.mime-type:
+                - audio/midi
+                - audio/x-midi
+          - UTTypeIdentifier: ci.kz.kotiya.sf2
+            UTTypeDescription: SoundFont 2 音色库
+            UTTypeConformsTo:
+              - public.audio
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - sf2
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer
+        PRODUCT_NAME: MIDIPlayer
+        MARKETING_VERSION: "2.0.7"
+        CURRENT_PROJECT_VERSION: "15"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        ENABLE_PREVIEWS: NO
+schemes:
+  MIDIPlayer:
+    build:
+      targets:
+        MIDIPlayer: all
+    run:
+      config: Release
+    archive:
+      config: Release

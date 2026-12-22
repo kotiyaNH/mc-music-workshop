@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标深色版：深蓝紫底（莫奈睡莲系，跟随系统深色） -->
+    <color name="ic_launcher_background">#262A44</color>
+</resources>

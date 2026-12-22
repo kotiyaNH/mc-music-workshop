@@ -1,0 +1,398 @@
+// TinySoundFont (MIT, Bernhard Schelling) 的 JNI 桥。
+// tsf.h 由构建工作流按固定 commit 下载、校验 SHA-256、再用
+// scripts/patch_tsf_mmap.py 打 mmap 零拷贝补丁后放进本目录，
+// 不把第三方源码提交进仓库；许可证全文在仓库 THIRD_PARTY_NOTICES.md。
+//
+// 大音色库（1GB+）不卡的原理：原版 tsf 会把采样整份读入并转 float
+// （1GB 库 ≈ 2GB 常驻）。补丁后 fontSamples 直接指向本文件 mmap 的
+// 原始 int16 采样，渲染按需分页调入，常驻内存只与正在响的乐器采样
+// 工作集有关；加载只解析 pdta 元数据，不读采样区。
+#include <jni.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+
+#define TSF_IMPLEMENTATION
+#include "tsf.h"
+#include "note_block_synth.h"
+
+namespace {
+// 渲染线程与控制调用（切歌/静音/暂停）可能并发，统一用一把锁串行化，
+// 避免 TSF 文档里提到的 note_on 与 render 并发问题。
+// 例外：create 的解析与 prewarm 的触页不持锁（见各自注释），否则
+// 加载大库/预热期间渲染会被堵住造成卡顿。
+std::mutex g_mutex;
+
+// mmap 流：tsf_load 通过它读 pdta 元数据；smpl 采样区不读，
+// 由 tsf_mmap_samples_hook 直接给出映射内指针。
+struct MmapStream {
+    const uint8_t* base;
+    size_t total;
+    size_t pos;
+};
+
+int mmapRead(void* data, void* ptr, unsigned int size) {
+    auto* stream = static_cast<MmapStream*>(data);
+    if (stream->pos > stream->total) return 0;
+    size_t available = stream->total - stream->pos;
+    size_t count = size < available ? size : available;
+    std::memcpy(ptr, stream->base + stream->pos, count);
+    stream->pos += count;
+    return static_cast<int>(count);
+}
+
+int mmapSkip(void* data, unsigned int count) {
+    auto* stream = static_cast<MmapStream*>(data);
+    if (stream->pos > stream->total || count > stream->total - stream->pos) {
+        return 0;
+    }
+    stream->pos += count;
+    return 1;
+}
+
+struct SynthWrapper {
+    tsf* synth;
+    void* map;
+    size_t mapSize;
+    int fd;
+};
+
+SynthWrapper* wrapperFromHandle(jlong handle) {
+    return reinterpret_cast<SynthWrapper*>(static_cast<intptr_t>(handle));
+}
+
+tsf* fromHandle(jlong handle) {
+    SynthWrapper* wrapper = wrapperFromHandle(handle);
+    return wrapper != nullptr ? wrapper->synth : nullptr;
+}
+}  // namespace
+
+// 补丁后的 tsf_load_samples 调用此钩子索要采样指针。
+// streamData 是上面的 MmapStream；校验边界与 2 字节对齐后推进流位置，
+// 返回指向映射内存的 int16 采样（不拷贝、不转换）。
+extern "C" const short* tsf_mmap_samples_hook(void* streamData,
+                                              unsigned int chunkSize,
+                                              unsigned int* outCount) {
+    auto* stream = static_cast<MmapStream*>(streamData);
+    if (stream == nullptr || stream->pos > stream->total ||
+        chunkSize > stream->total - stream->pos) {
+        return nullptr;
+    }
+    const uint8_t* ptr = stream->base + stream->pos;
+    if ((reinterpret_cast<uintptr_t>(ptr) & 1u) != 0) {
+        return nullptr;  // 采样未对齐的畸形文件，拒绝加载走回退
+    }
+    stream->pos += chunkSize;
+    *outCount = chunkSize / static_cast<unsigned int>(sizeof(short));
+    return reinterpret_cast<const short*>(ptr);
+}
+
+extern "C" {
+
+// 加载 sf2：open + mmap 整文件（只建映射不读采样），tsf 只解析元数据。
+// 不持 g_mutex：切换大库时旧库可继续播放，加载成功后再由上层切换。
+JNIEXPORT jlong JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_create(JNIEnv* env, jobject /*thiz*/,
+                                                jstring path, jint sampleRate) {
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cpath == nullptr) return 0;
+    int fd = open(cpath, O_RDONLY | O_CLOEXEC);
+    env->ReleaseStringUTFChars(path, cpath);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 44) {
+        close(fd);
+        return 0;
+    }
+    size_t mapSize = static_cast<size_t>(st.st_size);
+    void* map = mmap(nullptr, mapSize, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map == MAP_FAILED) {
+        close(fd);
+        return 0;
+    }
+    const auto* bytes = static_cast<const uint8_t*>(map);
+    // RIFF/sfbk 魔数（SF3 也是 sfbk，导入侧已按 OggS 采样拦截）
+    if (std::memcmp(bytes, "RIFF", 4) != 0 ||
+        std::memcmp(bytes + 8, "sfbk", 4) != 0) {
+        munmap(map, mapSize);
+        close(fd);
+        return 0;
+    }
+    MmapStream mmapStream{bytes, mapSize, 0};
+    tsf_stream stream;
+    stream.data = &mmapStream;
+    stream.read = &mmapRead;
+    stream.skip = &mmapSkip;
+    tsf* synth = tsf_load(&stream);
+    if (synth == nullptr || tsf_get_presetcount(synth) <= 0) {
+        if (synth != nullptr) tsf_close(synth);
+        munmap(map, mapSize);
+        close(fd);
+        return 0;
+    }
+    // -10dB 全局增益：本地实测 0dB 时几个音叠加就削波，密集多轨更严重
+    tsf_set_output(synth, TSF_STEREO_INTERLEAVED, sampleRate, -10.0f);
+    // 128 声部足够密集多轨；256 只会让极端段落 CPU 翻倍导致卡顿
+    tsf_set_max_voices(synth, 128);
+    // 预建 16 个通道，避免渲染中途分配通道
+    for (int channel = 0; channel < 16; channel++) {
+        tsf_channel_set_presetnumber(synth, channel, 0, channel == 9 ? 1 : 0);
+    }
+    auto* wrapper = new SynthWrapper{synth, map, mapSize, fd};
+    return static_cast<jlong>(reinterpret_cast<intptr_t>(wrapper));
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_destroy(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                 jlong handle) {
+    SynthWrapper* wrapper = wrapperFromHandle(handle);
+    if (wrapper == nullptr) return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        tsf_close(wrapper->synth);
+    }
+    munmap(wrapper->map, wrapper->mapSize);
+    close(wrapper->fd);
+    delete wrapper;
+}
+
+JNIEXPORT jint JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_presetCount(JNIEnv* /*env*/,
+                                                     jobject /*thiz*/,
+                                                     jlong handle) {
+    tsf* synth = fromHandle(handle);
+    return synth != nullptr ? tsf_get_presetcount(synth) : 0;
+}
+
+// 预热：后台线程触碰当前曲用到的 preset 采样页，把缺页抖动从
+// 渲染线程挪到加载阶段。encodedPresets 每项 = bank<<8 | program。
+// 不持 g_mutex（触页可能读盘，持锁会堵渲染）；调用方保证预热期间
+// 不 destroy 这个句柄（切换音色库前先等预热结束）。
+// 触页总量封顶，避免把整个大库读进页缓存挤掉其他应用。
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
+                                                 jlong handle,
+                                                 jintArray encodedPresets) {
+    tsf* synth = fromHandle(handle);
+    if (synth == nullptr || encodedPresets == nullptr) return;
+    jsize count = env->GetArrayLength(encodedPresets);
+    if (count <= 0) return;
+    jint* wanted = env->GetIntArrayElements(encodedPresets, nullptr);
+    if (wanted == nullptr) return;
+    const size_t kMaxTouchBytes = 192u * 1024u * 1024u;
+    size_t touched = 0;
+    volatile uint8_t sink = 0;
+    for (int p = 0; p < synth->presetNum && touched < kMaxTouchBytes; p++) {
+        const tsf_preset& preset = synth->presets[p];
+        bool match = false;
+        for (jsize i = 0; i < count; i++) {
+            int bank = wanted[i] >> 8;
+            int program = wanted[i] & 0xFF;
+            if (preset.bank == bank && preset.preset == program) {
+                match = true;
+                break;
+            }
+        }
+        if (!match) continue;
+        for (int r = 0; r < preset.regionNum && touched < kMaxTouchBytes; r++) {
+            const tsf_region& region = preset.regions[r];
+            if (region.end <= region.offset) continue;
+            const auto* begin = reinterpret_cast<const uint8_t*>(
+                synth->fontSamples + region.offset);
+            size_t bytes = static_cast<size_t>(region.end - region.offset) *
+                           sizeof(short);
+            if (bytes > kMaxTouchBytes - touched) {
+                bytes = kMaxTouchBytes - touched;
+            }
+            for (size_t off = 0; off < bytes; off += 4096) {
+                sink ^= begin[off];
+            }
+            touched += bytes;
+        }
+    }
+    (void)sink;
+    env->ReleaseIntArrayElements(encodedPresets, wanted, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_reset(JNIEnv* /*env*/, jobject /*thiz*/,
+                                               jlong handle) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) tsf_reset(synth);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_setPreset(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                   jlong handle, jint channel,
+                                                   jint program, jboolean drums) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) {
+        tsf_channel_set_presetnumber(synth, channel, program, drums ? 1 : 0);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_noteOn(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                jlong handle, jint channel,
+                                                jint pitch, jint velocity) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) {
+        tsf_channel_note_on(synth, channel, pitch,
+                            static_cast<float>(velocity) / 127.0f);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_noteOff(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                 jlong handle, jint channel, jint pitch) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) tsf_channel_note_off(synth, channel, pitch);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_control(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                 jlong handle, jint channel,
+                                                 jint controller, jint value) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) tsf_channel_midi_control(synth, channel, controller, value);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_pitchWheel(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                    jlong handle, jint channel, jint value) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) tsf_channel_set_pitchwheel(synth, channel, value);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_soundsOff(JNIEnv* /*env*/, jobject /*thiz*/,
+                                                   jlong handle, jint channel) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    if (synth != nullptr) tsf_channel_sounds_off_all(synth, channel);
+}
+
+// 渲染 frames 帧立体声 PCM16 到 direct ByteBuffer 的 offsetFrames 处。
+// 用 direct buffer 零拷贝：旧版 GetShortArrayElements 每小段渲染都可能
+// 整数组拷贝，密集事件时一帧几十次拷贝，是卡顿来源之一。
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_render(JNIEnv* env, jobject /*thiz*/,
+                                                jlong handle, jobject buffer,
+                                                jint offsetFrames, jint frames) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf* synth = fromHandle(handle);
+    auto* data = static_cast<int16_t*>(env->GetDirectBufferAddress(buffer));
+    if (data == nullptr || frames <= 0) return;
+    // 先清零：句柄无效时旧版直接返回，buffer 里残留上一块音频
+    // 被 AudioTrack 反复播放 = 听到的「音频重复」
+    std::memset(data + offsetFrames * 2, 0,
+                static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    if (synth != nullptr) {
+        tsf_render_short(synth, data + offsetFrames * 2, frames, 0);
+    }
+}
+
+
+JNIEXPORT jlong JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_create(JNIEnv* /*env*/,
+                                                   jobject /*thiz*/,
+                                                   jint sampleRate) {
+    auto* synth = new noteblock::Synth(sampleRate);
+    return static_cast<jlong>(reinterpret_cast<intptr_t>(synth));
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_destroy(JNIEnv* /*env*/,
+                                                    jobject /*thiz*/,
+                                                    jlong handle) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    delete reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_reset(JNIEnv* /*env*/,
+                                                  jobject /*thiz*/,
+                                                  jlong handle) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+    if (synth != nullptr) synth->reset();
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_soundsOff(JNIEnv* /*env*/,
+                                                      jobject /*thiz*/,
+                                                      jlong handle,
+                                                      jint channel) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+    if (synth != nullptr) synth->soundsOffChannel(channel);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_noteOn(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint channel,
+    jint instrument, jint pitch, jint velocity, jfloat channelGain,
+    jfloat pan, jfloat bendSemitones) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+    if (synth != nullptr) {
+        synth->noteOn(channel, instrument, pitch, velocity, channelGain, pan,
+                      bendSemitones);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_noteOff(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint channel,
+    jint pitch) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+    if (synth != nullptr) synth->noteOff(channel, pitch);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_setPedal(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint channel,
+    jboolean down) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+    if (synth != nullptr) synth->setPedal(channel, down);
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_render(JNIEnv* env,
+                                                   jobject /*thiz*/,
+                                                   jlong handle,
+                                                   jobject buffer,
+                                                   jint offsetFrames,
+                                                   jint frames) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(handle));
+    auto* data = static_cast<int16_t*>(env->GetDirectBufferAddress(buffer));
+    if (data == nullptr || frames <= 0) return;
+    if (synth != nullptr) {
+        synth->render(data + offsetFrames * 2, frames);
+    } else {
+        // 句柄无效也清零，避免上一块音频被反复播放（音频重复）
+        std::memset(data + offsetFrames * 2, 0,
+                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    }
+}
+
+}  // extern "C"

@@ -1,3 +1,9 @@
+# MC音乐工坊 + MIDI播放器
+
+本仓库合并两个 App：根目录为 MC音乐工坊（安卓 `app/` + iOS `ios/`），`midi/` 子目录为 MIDI播放器（安卓 `midi/android/` + iOS `midi/App/`）。两 App 独立包名、独立版本号（双端同步）、独立构建工作流，按改动路径触发。
+
+---
+
 # MC音乐工坊
 
 把 MIDI 转成《我的世界》命令方块音乐的安卓原生 App（Kotlin + Compose Material 3）。

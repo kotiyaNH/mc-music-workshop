@@ -1,0 +1,380 @@
+import SwiftUI
+import UIKit
+
+/// 五线谱窗口：选中轨实时乐谱，高/低音双谱表，按小节分页跟随，
+/// 播放高亮、点音符跳转、缩放、导出 PNG。
+/// 简化记谱：升号临时记号、符干/符尾、附点、休止符、小节号、调号；
+/// 不做连音线 beam 与连音弧（与安卓版差异见 README）。
+struct ScoreView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.colorScheme) private var scheme
+    @State private var zoom: Double = 1.0
+    @State private var follow = true
+    @State private var manualPage = 0
+    @State private var shareImage: ShareImage?
+
+    struct ShareImage: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        if let parsed = engine.parsed {
+            let measuresPerPage = max(2, min(8, Int((4.0 / zoom).rounded())))
+            let totalMeasures = max(1, parsed.tick(atSeconds: engine.duration)
+                                        / parsed.ticksPerBar + 1)
+            let totalPages = max(1, (totalMeasures + measuresPerPage - 1)
+                                        / measuresPerPage)
+            let currentMeasure = parsed.tick(atSeconds: engine.position)
+                / parsed.ticksPerBar
+            let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
+                              : min(totalPages - 1, max(0, manualPage))
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    TrackPicker()
+                    Spacer()
+                    Button {
+                        follow = false
+                        manualPage = max(0, page - 1)
+                    } label: { Image(systemName: "chevron.left") }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    Text("第 \(page + 1)/\(totalPages) 页")
+                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                    Button {
+                        follow = false
+                        manualPage = min(totalPages - 1, page + 1)
+                    } label: { Image(systemName: "chevron.right") }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    Toggle("跟随", isOn: $follow)
+                        .toggleStyle(.switch).controlSize(.mini)
+                        .font(.system(size: 11))
+                    Slider(value: $zoom, in: 0.6...2.0)
+                        .frame(width: 80)
+                    Text("\(Int(zoom * 100))%")
+                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                        .frame(width: 38, alignment: .leading)
+                    Button {
+                        exportPNG(parsed: parsed, page: page,
+                                  measuresPerPage: measuresPerPage, pal: pal)
+                    } label: {
+                        Label("导出 PNG", systemImage: "square.and.arrow.up")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(pal.headerBG)
+                Divider()
+                ScoreCanvas(parsed: parsed, channel: engine.selectedChannel,
+                            page: page, measuresPerPage: measuresPerPage,
+                            zoom: zoom, position: engine.position,
+                            pal: pal) { time in
+                    engine.seek(to: time)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .sheet(item: $shareImage) { item in
+                ShareSheet(items: [item.image])
+            }
+        } else {
+            EmptySongView()
+        }
+    }
+
+    @MainActor
+    private func exportPNG(parsed: ParsedMIDI, page: Int,
+                           measuresPerPage: Int, pal: Palette) {
+        let content = ScoreCanvas(parsed: parsed, channel: engine.selectedChannel,
+                                  page: page, measuresPerPage: measuresPerPage,
+                                  zoom: zoom, position: engine.position,
+                                  pal: pal) { _ in }
+            .frame(width: 1200, height: 640)
+            .background(pal.staffBG)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        if let image = renderer.uiImage {
+            shareImage = ShareImage(image: image)
+        }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController,
+                                context: Context) {}
+}
+
+// MARK: - 谱面绘制
+
+struct ScoreCanvas: View {
+    let parsed: ParsedMIDI
+    let channel: Int
+    let page: Int
+    let measuresPerPage: Int
+    let zoom: Double
+    let position: Double
+    let pal: Palette
+    var onTapNote: (Double) -> Void
+
+    /// 音高 → (谱面级数, 是否升号)：以 C 为 0 级的自然音阶
+    private func staffStep(_ pitch: Int) -> (step: Int, sharp: Bool) {
+        let table: [(Int, Bool)] = [(0, false), (0, true), (1, false), (1, true),
+                                    (2, false), (3, false), (3, true), (4, false),
+                                    (4, true), (5, false), (5, true), (6, false)]
+        let octave = pitch / 12 - 1
+        let entry = table[pitch % 12]
+        return (octave * 7 + entry.0, entry.1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let layout = makeLayout(size: geo.size)
+            Canvas { context, size in
+                draw(context: context, size: size, layout: layout)
+            }
+            .background(pal.staffBG)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+                if let hit = layout.notes.min(by: {
+                    hypot($0.point.x - value.location.x,
+                          $0.point.y - value.location.y)
+                        < hypot($1.point.x - value.location.x,
+                                $1.point.y - value.location.y)
+                }), hypot(hit.point.x - value.location.x,
+                          hit.point.y - value.location.y) < 36 {
+                    onTapNote(hit.note.start)
+                }
+            })
+        }
+    }
+
+    private struct PlacedNote {
+        let note: MIDINote
+        let point: CGPoint
+        let treble: Bool
+        let sharp: Bool
+        let dotted: Bool
+        let flag: Bool
+    }
+
+    private struct Layout {
+        let notes: [PlacedNote]
+        let trebleTop: CGFloat
+        let bassTop: CGFloat
+        let lineGap: CGFloat
+        let leftMargin: CGFloat
+        let measureWidth: CGFloat
+        let firstMeasure: Int
+    }
+
+    private func makeLayout(size: CGSize) -> Layout {
+        let lineGap = max(7, min(16, 10 * CGFloat(zoom)))
+        let staffHeight = lineGap * 4
+        let totalHeight = staffHeight * 2 + lineGap * 6
+        let trebleTop = max(28, (size.height - totalHeight) / 2)
+        let bassTop = trebleTop + staffHeight + lineGap * 6
+        let leftMargin: CGFloat = 74
+        let measureWidth = max(60, (size.width - leftMargin - 14)
+                                    / CGFloat(measuresPerPage))
+        let firstMeasure = page * measuresPerPage
+        let startTick = firstMeasure * parsed.ticksPerBar
+        let endTick = startTick + measuresPerPage * parsed.ticksPerBar
+        var placed: [PlacedNote] = []
+        for note in parsed.notes where note.channel == channel
+            && note.startTick >= startTick && note.startTick < endTick {
+            let measure = note.startTick / parsed.ticksPerBar - firstMeasure
+            let frac = Double(note.startTick % parsed.ticksPerBar)
+                / Double(parsed.ticksPerBar)
+            let x = leftMargin + CGFloat(measure) * measureWidth
+                + 12 + CGFloat(frac) * (measureWidth - 24)
+            let treble = note.pitch >= 60
+            let (step, sharp) = staffStep(note.pitch)
+            // 高音谱表底线 E4(step 30)，低音谱表底线 G2(step 18)
+            let baseStep = treble ? 30 : 18
+            let top = treble ? trebleTop : bassTop
+            let y = top + staffHeight
+                - CGFloat(step - baseStep) * lineGap / 2
+            let durationBeats = Double(note.endTick - note.startTick)
+                / Double(parsed.ticksPerBeat)
+            let dotted = durationBeats >= 1.4 && durationBeats < 1.9
+                || durationBeats >= 2.8 && durationBeats < 3.4
+            placed.append(PlacedNote(note: note, point: CGPoint(x: x, y: y),
+                                     treble: treble, sharp: sharp,
+                                     dotted: dotted, flag: durationBeats < 0.9))
+        }
+        return Layout(notes: placed, trebleTop: trebleTop, bassTop: bassTop,
+                      lineGap: lineGap, leftMargin: leftMargin,
+                      measureWidth: measureWidth, firstMeasure: firstMeasure)
+    }
+
+    private func draw(context: GraphicsContext, size: CGSize, layout: Layout) {
+        let lineGap = layout.lineGap
+        let staffHeight = lineGap * 4
+        let ink = pal.text
+        // 当前小节底色
+        let currentMeasure = parsed.tick(atSeconds: position) / parsed.ticksPerBar
+        if currentMeasure >= layout.firstMeasure,
+           currentMeasure < layout.firstMeasure + measuresPerPage {
+            let x = layout.leftMargin
+                + CGFloat(currentMeasure - layout.firstMeasure) * layout.measureWidth
+            context.fill(Path(CGRect(x: x, y: layout.trebleTop - 14,
+                                     width: layout.measureWidth,
+                                     height: staffHeight * 2 + lineGap * 6 + 28)),
+                         with: .color(pal.accent.opacity(0.10)))
+        }
+        for top in [layout.trebleTop, layout.bassTop] {
+            for line in 0..<5 {
+                let y = top + CGFloat(line) * lineGap
+                var path = Path()
+                path.move(to: CGPoint(x: 12, y: y))
+                path.addLine(to: CGPoint(x: size.width - 12, y: y))
+                context.stroke(path, with: .color(ink.opacity(0.75)), lineWidth: 1)
+            }
+        }
+        // 谱号 + 拍号 + 调号
+        context.draw(Text("𝄞").font(.system(size: lineGap * 5.2))
+                        .foregroundColor(ink),
+                     at: CGPoint(x: 30, y: layout.trebleTop + staffHeight * 0.62),
+                     anchor: .center)
+        context.draw(Text("𝄢").font(.system(size: lineGap * 3.4))
+                        .foregroundColor(ink),
+                     at: CGPoint(x: 30, y: layout.bassTop + staffHeight * 0.42),
+                     anchor: .center)
+        context.draw(Text("\(parsed.timeSignatureNumerator)")
+                        .font(.system(size: lineGap * 1.7, weight: .bold, design: .serif))
+                        .foregroundColor(ink),
+                     at: CGPoint(x: 58, y: layout.trebleTop + lineGap),
+                     anchor: .center)
+        context.draw(Text("\(parsed.timeSignatureDenominator)")
+                        .font(.system(size: lineGap * 1.7, weight: .bold, design: .serif))
+                        .foregroundColor(ink),
+                     at: CGPoint(x: 58, y: layout.trebleTop + lineGap * 3),
+                     anchor: .center)
+        if parsed.keySignatureSharps != 0 {
+            let symbol = parsed.keySignatureSharps > 0 ? "♯" : "♭"
+            let count = min(7, abs(parsed.keySignatureSharps))
+            let label = String(repeating: symbol, count: count)
+            context.draw(Text(label).font(.system(size: lineGap * 1.3))
+                            .foregroundColor(ink),
+                         at: CGPoint(x: layout.leftMargin - 6,
+                                     y: layout.trebleTop - 12),
+                         anchor: .trailing)
+        }
+        // 小节线 + 小节号
+        for measure in 0...measuresPerPage {
+            let x = layout.leftMargin + CGFloat(measure) * layout.measureWidth
+            for top in [layout.trebleTop, layout.bassTop] {
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: top))
+                path.addLine(to: CGPoint(x: x, y: top + staffHeight))
+                context.stroke(path, with: .color(ink.opacity(0.75)), lineWidth: 1)
+            }
+            if measure < measuresPerPage {
+                context.draw(Text("\(layout.firstMeasure + measure + 1)")
+                                .font(.system(size: 10))
+                                .foregroundColor(pal.secondary),
+                             at: CGPoint(x: x + 4, y: layout.trebleTop - 12),
+                             anchor: .leading)
+            }
+        }
+        // 休止符：选中轨小节内无音符的整拍空缺（简化：整小节空 → 全休止）
+        let channelNotes = parsed.notes(channel: channel)
+        for measure in 0..<measuresPerPage {
+            let mStart = (layout.firstMeasure + measure) * parsed.ticksPerBar
+            let mEnd = mStart + parsed.ticksPerBar
+            let hasNote = channelNotes.contains {
+                $0.startTick >= mStart && $0.startTick < mEnd
+            }
+            if !hasNote {
+                let x = layout.leftMargin + CGFloat(measure) * layout.measureWidth
+                    + layout.measureWidth / 2
+                for top in [layout.trebleTop, layout.bassTop] {
+                    context.fill(Path(CGRect(x: x - lineGap * 0.7,
+                                             y: top + lineGap,
+                                             width: lineGap * 1.4,
+                                             height: lineGap * 0.45)),
+                                 with: .color(ink.opacity(0.8)))
+                }
+            }
+        }
+        // 音符
+        for placed in layout.notes {
+            let active = placed.note.start <= position && position < placed.note.end
+            let color = active ? pal.accent : ink
+            let top = placed.treble ? layout.trebleTop : layout.bassTop
+            let headW = lineGap * 1.25
+            let headH = lineGap * 0.92
+            // 加线
+            var ledgerY = top - lineGap
+            while ledgerY >= placed.point.y - 1 {
+                drawLedger(context: context, x: placed.point.x, y: ledgerY,
+                           width: headW + 8, color: ink)
+                ledgerY -= lineGap
+            }
+            ledgerY = top + staffHeight + lineGap
+            while ledgerY <= placed.point.y + 1 {
+                drawLedger(context: context, x: placed.point.x, y: ledgerY,
+                           width: headW + 8, color: ink)
+                ledgerY += lineGap
+            }
+            if placed.sharp {
+                context.draw(Text("♯").font(.system(size: lineGap * 1.5))
+                                .foregroundColor(color),
+                             at: CGPoint(x: placed.point.x - headW * 0.95,
+                                         y: placed.point.y),
+                             anchor: .center)
+            }
+            let head = CGRect(x: placed.point.x - headW / 2,
+                              y: placed.point.y - headH / 2,
+                              width: headW, height: headH)
+            context.fill(Path(ellipseIn: head), with: .color(color))
+            // 符干：高音区向下、低音区向上
+            let stemUp = placed.point.y > top + staffHeight / 2
+            let stemX = stemUp ? head.maxX - 1 : head.minX + 1
+            let stemEndY = stemUp ? placed.point.y - lineGap * 3.2
+                                  : placed.point.y + lineGap * 3.2
+            var stem = Path()
+            stem.move(to: CGPoint(x: stemX, y: placed.point.y))
+            stem.addLine(to: CGPoint(x: stemX, y: stemEndY))
+            context.stroke(stem, with: .color(color), lineWidth: 1.4)
+            if placed.flag {
+                var flag = Path()
+                flag.move(to: CGPoint(x: stemX, y: stemEndY))
+                flag.addQuadCurve(
+                    to: CGPoint(x: stemX + lineGap * 1.1,
+                                y: stemEndY + (stemUp ? lineGap * 1.4
+                                                      : -lineGap * 1.4)),
+                    control: CGPoint(x: stemX + lineGap * 1.2,
+                                     y: stemEndY + (stemUp ? lineGap * 0.3
+                                                           : -lineGap * 0.3)))
+                context.stroke(flag, with: .color(color), lineWidth: 1.6)
+            }
+            if placed.dotted {
+                let dot = CGRect(x: head.maxX + 3, y: placed.point.y - 2,
+                                 width: 4, height: 4)
+                context.fill(Path(ellipseIn: dot), with: .color(color))
+            }
+        }
+        if layout.notes.isEmpty {
+            context.draw(Text("本页该轨道无音符")
+                            .font(.system(size: 13))
+                            .foregroundColor(pal.secondary),
+                         at: CGPoint(x: size.width / 2,
+                                     y: layout.trebleTop - 24),
+                         anchor: .center)
+        }
+    }
+
+    private func drawLedger(context: GraphicsContext, x: CGFloat, y: CGFloat,
+                            width: CGFloat, color: Color) {
+        var path = Path()
+        path.move(to: CGPoint(x: x - width / 2, y: y))
+        path.addLine(to: CGPoint(x: x + width / 2, y: y))
+        context.stroke(path, with: .color(color.opacity(0.75)), lineWidth: 1)
+    }
+}

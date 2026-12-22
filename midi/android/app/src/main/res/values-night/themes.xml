@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色（跟随系统深色）：系统栏与 Win11 深色背景同色，图标浅色。 -->
+    <style name="Theme.MidiPlayer" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1B2230</item>
+        <item name="android:statusBarColor">#1B2230</item>
+        <item name="android:navigationBarColor">#1B2230</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

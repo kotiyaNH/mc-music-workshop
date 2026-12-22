@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 同心信号图标（与 iOS 同源）：三层莫奈声波环围播放键。 -->
+    <path android:strokeColor="#AA96C6" android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:pathData="M68.80,28.37 A29.6,29.6 0 1 1 39.20,28.37"/>
+    <path android:strokeColor="#7D9EC4" android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:pathData="M65.20,34.60 A22.4,22.4 0 1 1 42.80,34.60"/>
+    <path android:strokeColor="#8CB8A4" android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:pathData="M61.55,40.92 A15.1,15.1 0 1 1 46.45,40.92"/>
+    <path android:fillColor="#F6F2EB" android:pathData="M54,47.4 a6.6,6.6 0 1,0 0.01,0 Z"/>
+    <path android:fillColor="@color/ic_launcher_background" android:pathData="M51.8,50.9 L51.8,57.1 L57.5,54 Z"/>
+</vector>

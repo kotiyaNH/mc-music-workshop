@@ -1,0 +1,722 @@
+import SwiftUI
+
+// MARK: - 共用小件（M/S、电平表、dB）
+
+func dbText(_ volume: Float) -> String {
+    if volume <= 0.001 { return "-∞ dB" }
+    return String(format: "%.1f dB", 20 * log10(Double(volume)))
+}
+
+struct MSButton: View {
+    let label: String
+    let active: Bool
+    let activeColor: Color
+    let pal: Palette
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(active ? (label == "M" ? Color.white : Color.black) : pal.secondary)
+                .frame(width: 24, height: 20)
+                .background(active ? activeColor : pal.panelAlt)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label == "M" ? "静音" : "独奏")
+    }
+}
+
+/// 分段电平表（纯绘制，level 0...1）；调用方负责局部刷新
+struct SegmentMeter: View {
+    let level: Double
+    let pal: Palette
+    var vertical = false
+    var segments = 14
+
+    var body: some View {
+        Canvas { context, size in
+            let lit = Int((min(1, max(0, level)) * Double(segments)).rounded())
+            for i in 0..<segments {
+                let color: Color = i >= segments - 2 ? pal.meterRed
+                    : i >= segments - 4 ? pal.meterYellow : pal.meterGreen
+                let rect: CGRect
+                if vertical {
+                    let h = size.height / CGFloat(segments)
+                    rect = CGRect(x: 0, y: size.height - CGFloat(i + 1) * h + 1,
+                                  width: size.width, height: max(1, h - 2))
+                } else {
+                    let w = size.width / CGFloat(segments)
+                    rect = CGRect(x: CGFloat(i) * w + 0.5, y: 0,
+                                  width: max(1, w - 1), height: size.height)
+                }
+                context.fill(Path(roundedRect: rect, cornerRadius: 1),
+                             with: .color(i < lit ? color
+                                          : pal.meterBG.opacity(0.9)))
+            }
+        }
+    }
+}
+
+/// 单轨横向电平：独立观察 engine，只重绘这一小条（估算：活跃音符力度峰值）
+struct TrackLevelMeterH: View {
+    let channel: Int
+    @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        let level = engine.isPlaying
+            && !engine.effectiveMuted.contains(channel)
+            ? (engine.parsed?.level(channel: channel, at: engine.position) ?? 0)
+                * Double(engine.channelVolume(channel))
+            : 0
+        SegmentMeter(level: level, pal: pal)
+    }
+}
+
+/// 单轨/Master 纵向电平（混音台）
+struct TrackLevelMeterV: View {
+    let channel: Int? // nil = Master（各轨峰值）
+    @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        SegmentMeter(level: level, pal: pal, vertical: true, segments: 18)
+    }
+    private var level: Double {
+        guard engine.isPlaying, let parsed = engine.parsed else { return 0 }
+        if let channel {
+            guard !engine.effectiveMuted.contains(channel) else { return 0 }
+            return parsed.level(channel: channel, at: engine.position)
+                * Double(engine.channelVolume(channel))
+        }
+        var peak = 0.0
+        for info in parsed.channels
+        where !engine.effectiveMuted.contains(info.channel) {
+            peak = max(peak, parsed.level(channel: info.channel,
+                                          at: engine.position)
+                       * Double(engine.channelVolume(info.channel)))
+        }
+        return peak * Double(engine.masterVolume)
+    }
+}
+
+// MARK: - 走带（58pt：播放控制 / LCD / 音色 / 导入曲库 + seek 条）
+
+struct TransportView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
+    @State private var seekDragValue: Double?
+
+    private var themeMode: ThemeMode {
+        ThemeMode(rawValue: themeModeRaw) ?? .system
+    }
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        GeometryReader { geo in
+            let narrow = geo.size.width < 640
+            VStack(spacing: 0) {
+                HStack(spacing: narrow ? 4 : 6) {
+                    transportButtons(pal: pal, narrow: narrow)
+                    lcd(pal: pal, narrow: narrow)
+                    if !narrow { speedTranspose(pal: pal) }
+                    soundSwitch(pal: pal, narrow: narrow)
+                    Spacer(minLength: 2)
+                    iconButton("folder", label: "曲库", pal: pal) {
+                        windows.openWindow(.library)
+                    }
+                    if !narrow {
+                        iconButton("music.note.list", label: "五线谱", pal: pal) {
+                            windows.openWindow(.score)
+                        }
+                        iconButton("slider.vertical.3", label: "混音台", pal: pal) {
+                            windows.openWindow(.mixer)
+                        }
+                    }
+                    iconButton("square.and.arrow.down", label: "导入 MIDI",
+                               pal: pal) { ui.importMode = .midi }
+                    // 三态循环 跟随→浅→深→跟随：旧二态按当前深浅
+                    // 反转，一点就把默认跟随锁死成手动模式且回不去。
+                    iconButton(themeMode.icon,
+                               label: "深浅模式：\(themeMode.label)，点按切换",
+                               pal: pal) {
+                        themeModeRaw = themeMode.next.rawValue
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 40)
+                Spacer(minLength: 0)
+                seekRow(pal: pal, narrow: narrow)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(pal.chrome)
+        }
+    }
+
+    private func transportButtons(pal: Palette, narrow: Bool) -> some View {
+        HStack(spacing: 3) {
+            iconButton("backward.end.fill", label: "上一首", pal: pal) {
+                engine.onPrevious?()
+            }
+            .keyboardShortcut(.upArrow, modifiers: [])
+            Button { engine.togglePlay() } label: {
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(pal.onAccent)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 40, height: 32)
+                    .background(pal.playGreen)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .stroke(pal.accent.opacity(engine.isPlaying ? 0.55 : 0),
+                                lineWidth: 2)
+                        .scaleEffect(engine.isPlaying ? 1.12 : 1)
+                        .opacity(engine.isPlaying ? 0 : 1)
+                        .animation(engine.isPlaying && !reduceMotion
+                            ? .easeOut(duration: 1.2)
+                                .repeatForever(autoreverses: false)
+                            : .default, value: engine.isPlaying))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+            .keyboardShortcut(.space, modifiers: [])
+            iconButton("stop.fill", label: "停止", pal: pal) {
+                engine.stopPlayback()
+            }
+            iconButton("forward.end.fill", label: "下一首", pal: pal) {
+                engine.onNext?()
+            }
+            .keyboardShortcut(.downArrow, modifiers: [])
+            if !narrow {
+                iconButton("gobackward.5", label: "快退 5 秒", pal: pal) {
+                    engine.seekBy(-5)
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                iconButton("goforward.5", label: "快进 5 秒", pal: pal) {
+                    engine.seekBy(5)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            }
+            iconButton(engine.loopMode.icon, label: engine.loopMode.label,
+                       pal: pal, active: engine.loopMode != .list) {
+                engine.loopMode = engine.loopMode.next
+            }
+            // AB 循环：A/B 设点，红点指示已设
+            HStack(spacing: 2) {
+                abButton("A", set: engine.abA != nil, pal: pal) {
+                    engine.setABPointA()
+                }
+                abButton("B", set: engine.abB != nil, pal: pal) {
+                    engine.setABPointB()
+                }
+                if engine.abA != nil {
+                    iconButton("xmark", label: "清除 AB", pal: pal) {
+                        engine.clearAB()
+                    }
+                }
+            }
+        }
+    }
+
+    private func abButton(_ label: String, set: Bool, pal: Palette,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(set ? Color.black : pal.secondary)
+                .frame(width: 24, height: 28)
+                .background(set ? pal.loopYellow : pal.panelAlt)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("设 AB 循环 \(label) 点（当前位置）")
+    }
+
+    private func lcd(pal: Palette, narrow: Bool) -> some View {
+        let bbt = engine.barBeatTick
+        return HStack(spacing: narrow ? 8 : 14) {
+            lcdField(String(format: "%d.%d.%d", bbt.bar, bbt.beat, bbt.tick),
+                     caption: "小节.拍.tick", pal: pal, big: true)
+            lcdField(String(format: "%.2f", engine.bpm), caption: "BPM",
+                     pal: pal, big: true)
+            if !narrow {
+                lcdField(engine.parsed?.timeSignatureText ?? "4/4",
+                         caption: "拍号", pal: pal)
+                lcdField(engine.parsed?.keySignatureText ?? "C",
+                         caption: "调号", pal: pal)
+                lcdField(formatTimeTenths(engine.position), caption: "时间",
+                         pal: pal)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(pal.displayBG)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(pal.borderStrong))
+    }
+
+    private func lcdField(_ value: String, caption: String, pal: Palette,
+                          big: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            Text(value)
+                .font(.system(size: big ? 17 : 14, weight: .semibold,
+                              design: .monospaced))
+                .foregroundStyle(pal.displayText)
+                .lineLimit(1)
+            Text(caption)
+                .font(.system(size: 9))
+                .foregroundStyle(pal.displayDim)
+                .lineLimit(1)
+        }
+    }
+
+    private func speedTranspose(pal: Palette) -> some View {
+        HStack(spacing: 4) {
+            Menu {
+                ForEach(PlayerEngine.speeds, id: \.self) { speed in
+                    Button {
+                        engine.setRate(speed)
+                    } label: {
+                        Label(String(format: "%.2g×", speed),
+                              systemImage: engine.rate == speed
+                                ? "checkmark" : "gauge")
+                    }
+                }
+            } label: {
+                Text(String(format: "%.2g×", engine.rate))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(pal.text)
+                    .frame(width: 42, height: 28)
+                    .background(pal.panelAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+            }
+            .help("倍速")
+            HStack(spacing: 1) {
+                Button { engine.setTranspose(engine.transpose - 1) } label: {
+                    Image(systemName: "minus").frame(width: 22, height: 28)
+                        .contentShape(Rectangle())
+                }
+                Text("\(engine.transpose > 0 ? "+" : "")\(engine.transpose)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(width: 26)
+                Button { engine.setTranspose(engine.transpose + 1) } label: {
+                    Image(systemName: "plus").frame(width: 22, height: 28)
+                        .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(pal.text)
+            .background(pal.panelAlt)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+            .help("移调（半音，鼓不移）")
+        }
+    }
+
+    /// 音色切换：音符块 / 真实乐器 / 自定义 SF2（选库+导入）
+    private func soundSwitch(pal: Palette, narrow: Bool) -> some View {
+        HStack(spacing: 2) {
+            soundButton("音符块", icon: "cube",
+                        active: engine.soundMode == .noteBlock,
+                        pal: pal) { engine.setSoundMode(.noteBlock) }
+            soundButton("真实乐器", icon: "music.note",
+                        active: engine.soundMode == .real
+                        && soundFonts.selected.isBuiltin, pal: pal) {
+                if let builtin = soundFonts.items.first(where: \.isBuiltin) {
+                    soundFonts.select(builtin)
+                }
+                engine.setSoundMode(.real)
+                engine.soundFontChanged()
+            }
+            Menu {
+                ForEach(soundFonts.items.filter { !$0.isBuiltin }) { item in
+                    Button {
+                        soundFonts.select(item)
+                        engine.setSoundMode(.real)
+                        engine.soundFontChanged()
+                    } label: {
+                        Label(item.name,
+                              systemImage: soundFonts.selectedID == item.id
+                                ? "checkmark" : "music.note")
+                    }
+                }
+                Divider()
+                Button { ui.importMode = .soundFont } label: {
+                    Label("导入 SF2 音色库…",
+                          systemImage: "square.and.arrow.down")
+                }
+                Button { windows.openWindow(.soundFont) } label: {
+                    Label("打开音色窗口", systemImage: "waveform")
+                }
+            } label: {
+                HStack(spacing: 2) {
+                    Text("SF2")
+                    if !narrow {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(engine.soundMode == .real
+                                     && !soundFonts.selected.isBuiltin
+                                     ? Color.black : pal.text)
+                    .padding(.horizontal, 7)
+                    .frame(height: 28)
+                    .background(engine.soundMode == .real
+                                && !soundFonts.selected.isBuiltin
+                                ? pal.accent : pal.panelAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+            }
+            .help("自定义 SF2 音色库")
+        }
+    }
+
+    private func soundButton(_ label: String, icon: String, active: Bool,
+                             pal: Palette,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 10))
+                Text(label)
+            }
+            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.white : pal.text)
+                .padding(.horizontal, 7)
+                .frame(height: 28)
+                .background(active ? pal.accent : pal.panelAlt)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func iconButton(_ icon: String, label: String, pal: Palette,
+                            active: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(active ? pal.loopYellow : pal.text)
+                .frame(width: 34, height: 32)
+                .background(pal.panelAlt)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
+    private func seekRow(pal: Palette, narrow: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(formatTime(seekDragValue ?? engine.position))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(pal.secondary)
+                .frame(width: 42, alignment: .trailing)
+            Slider(value: Binding(
+                get: { seekDragValue ?? engine.position },
+                set: { seekDragValue = $0 }),
+                   in: 0...max(0.1, engine.duration), onEditingChanged: { editing in
+                if !editing, let value = seekDragValue {
+                    engine.seek(to: value)
+                    seekDragValue = nil
+                }
+            })
+            .controlSize(.mini)
+            .disabled(engine.parsed == nil)
+            Text(formatTime(engine.duration))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(pal.secondary)
+                .frame(width: 42, alignment: .leading)
+            if let a = engine.abA {
+                Text("AB \(formatTime(a))–\(engine.abB.map(formatTime) ?? "…")")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(pal.loopYellow)
+                    .lineLimit(1)
+            }
+            if !narrow {
+                HStack(spacing: 3) {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                    Slider(value: Binding(
+                        get: { Double(engine.masterVolume) },
+                        set: { engine.setMasterVolume(Float($0), commit: false) }),
+                           in: 0...1, onEditingChanged: { editing in
+                        if !editing {
+                            engine.setMasterVolume(engine.masterVolume,
+                                                   commit: true)
+                        }
+                    })
+                    .controlSize(.mini)
+                    .frame(width: 72)
+                }
+                .help("主音量")
+            }
+            Text(engine.currentSong?.title ?? "")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+                .lineLimit(1)
+                .frame(maxWidth: 180, alignment: .leading)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 18)
+    }
+}
+
+// MARK: - 混音台（通道条：Pan / 垂直推子 / 电平 / M·S + Master）
+
+struct MixerView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        if let parsed = engine.parsed {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "slider.vertical.3")
+                        .font(.system(size: 11)).foregroundStyle(pal.accent)
+                    Text("混音台 · \(parsed.channels.count) 通道")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.secondary)
+                    Spacer()
+                    Button { engine.clearMuteSolo() } label: {
+                        Label("清除 M/S", systemImage: "speaker.slash")
+                    }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                    .font(.system(size: 11))
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(pal.headerBG)
+                Divider()
+                GeometryReader { geo in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 4) {
+                        ForEach(parsed.channels) { info in
+                            ChannelStrip(
+                                info: info,
+                                volume: engine.channelVolume(info.channel),
+                                pan: engine.channelPan(info.channel),
+                                muted: engine.mutedChannels.contains(info.channel),
+                                solo: engine.soloChannels.contains(info.channel),
+                                dimmed: engine.effectiveMuted.contains(info.channel),
+                                selected: engine.selectedChannel == info.channel,
+                                pal: pal,
+                                onSelect: { engine.selectedChannel = info.channel },
+                                onMute: { engine.toggleMute(info.channel) },
+                                onSolo: { engine.toggleSolo(info.channel) },
+                                onVolume: { value, commit in
+                                    engine.setChannelVolume(
+                                        info.channel,
+                                        commit ? engine.channelVolume(info.channel)
+                                               : value,
+                                        commit: commit)
+                                },
+                                onPan: { value, commit in
+                                    engine.setChannelPan(
+                                        info.channel,
+                                        commit ? engine.channelPan(info.channel)
+                                               : value,
+                                        commit: commit)
+                                })
+                            .equatable()
+                        }
+                        masterStrip(pal: pal)
+                    }
+                    .frame(height: max(120, geo.size.height - 12))
+                    .padding(6)
+                }
+                }
+                .background(pal.windowBG)
+            }
+        } else {
+            EmptySongView()
+        }
+    }
+
+    private func masterStrip(pal: Palette) -> some View {
+        VStack(spacing: 4) {
+            Rectangle().fill(pal.text).frame(height: 3)
+            Text("Master")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(pal.text).lineLimit(1)
+            Text("主输出")
+                .font(.system(size: 9)).foregroundStyle(pal.faint)
+            Text(dbText(engine.masterVolume))
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(pal.secondary)
+            HStack(alignment: .bottom, spacing: 4) {
+                VerticalFader(value: engine.masterVolume, pal: pal) { value, commit in
+                    engine.setMasterVolume(value, commit: commit)
+                }
+                .frame(width: 30)
+                TrackLevelMeterV(channel: nil)
+                    .frame(width: 12)
+            }
+            .frame(maxHeight: .infinity)
+            Text("Stereo Out")
+                .font(.system(size: 9)).foregroundStyle(pal.faint)
+                .lineLimit(1)
+        }
+        .padding(5)
+        .frame(width: 82)
+        .frame(maxHeight: .infinity)
+        .background(pal.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(pal.borderStrong))
+    }
+}
+
+/// 通道条：值不变时 equatable 跳过重绘，电平表子视图独立刷新
+struct ChannelStrip: View, Equatable {
+    let info: MIDIChannelInfo
+    let volume: Float
+    let pan: Float
+    let muted: Bool
+    let solo: Bool
+    let dimmed: Bool
+    let selected: Bool
+    let pal: Palette
+    let onSelect: () -> Void
+    let onMute: () -> Void
+    let onSolo: () -> Void
+    let onVolume: (Float, Bool) -> Void
+    let onPan: (Float, Bool) -> Void
+
+    static func == (lhs: ChannelStrip, rhs: ChannelStrip) -> Bool {
+        lhs.info.channel == rhs.info.channel
+            && lhs.info.program == rhs.info.program
+            && lhs.volume == rhs.volume && lhs.pan == rhs.pan
+            && lhs.muted == rhs.muted && lhs.solo == rhs.solo
+            && lhs.dimmed == rhs.dimmed && lhs.selected == rhs.selected
+            && lhs.pal.isDark == rhs.pal.isDark
+    }
+
+    var body: some View {
+        let color = Palette.channelColor(info.channel, dark: pal.isDark)
+        VStack(spacing: 4) {
+            Rectangle().fill(color).frame(height: 3)
+            Text(info.instrumentName)
+                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .foregroundStyle(dimmed ? pal.faint : pal.text)
+                .lineLimit(1)
+            Text("CH \(info.channel + 1) · \(info.noteCount) 音")
+                .font(.system(size: 9)).foregroundStyle(pal.faint)
+                .lineLimit(1)
+            // Pan
+            VStack(spacing: 1) {
+                Slider(value: Binding(get: { Double(pan) },
+                                      set: { onPan(Float($0), false) }),
+                       in: -1...1, onEditingChanged: { editing in
+                    if !editing { onPan(pan, true) }
+                })
+                .controlSize(.mini)
+                .tint(color)
+                Text(panLabel)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+            }
+            HStack(spacing: 4) {
+                MSButton(label: "M", active: muted, activeColor: pal.muteRed,
+                         pal: pal, action: onMute)
+                MSButton(label: "S", active: solo, activeColor: pal.soloYellow,
+                         pal: pal, action: onSolo)
+            }
+            Text(dbText(volume))
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(pal.secondary)
+            HStack(alignment: .bottom, spacing: 4) {
+                VerticalFader(value: volume, pal: pal, onChange: onVolume)
+                    .frame(width: 30)
+                TrackLevelMeterV(channel: info.channel)
+                    .frame(width: 12)
+            }
+            .frame(maxHeight: .infinity)
+            Text("Stereo Out")
+                .font(.system(size: 9)).foregroundStyle(pal.faint)
+                .lineLimit(1)
+        }
+        .padding(5)
+        .frame(width: 82)
+        .frame(maxHeight: .infinity)
+        .background(selected ? pal.accent.opacity(0.10) : pal.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .stroke(selected ? pal.accent : pal.border,
+                    lineWidth: selected ? 1.5 : 1))
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+    }
+
+    private var panLabel: String {
+        if abs(pan) < 0.03 { return "Pan C" }
+        return pan < 0 ? "Pan L\(Int(-pan * 100))" : "Pan R\(Int(pan * 100))"
+    }
+}
+
+/// 垂直推子：拖动改值（commit=false），松手提交（真实乐器重建一次）
+struct VerticalFader: View {
+    let value: Float
+    let pal: Palette
+    let onChange: (Float, Bool) -> Void
+    @State private var dragValue: Float?
+
+    var body: some View {
+        GeometryReader { geo in
+            let shown = dragValue ?? value
+            let thumbH: CGFloat = 18
+            let travel = max(1, geo.size.height - thumbH)
+            let thumbY = travel * CGFloat(1 - shown)
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(pal.faderTrack)
+                    .frame(width: 6)
+                    .frame(maxWidth: .infinity)
+                // 0dB 刻度（value=1 顶）与 -∞ 底标
+                VStack {
+                    Text("0").font(.system(size: 9, design: .monospaced))
+                    Spacer()
+                    Text("-∞").font(.system(size: 9, design: .monospaced))
+                }
+                .foregroundStyle(pal.faint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(pal.faderThumb)
+                    .frame(width: 28, height: thumbH)
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(pal.borderStrong))
+                    .overlay(Rectangle().fill(pal.accent)
+                        .frame(width: 28, height: 2))
+                    .offset(y: thumbY)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { gesture in
+                    let frac = 1 - (gesture.location.y - thumbH / 2) / travel
+                    let newValue = Float(min(1, max(0, frac)))
+                    dragValue = newValue
+                    onChange(newValue, false)
+                }
+                .onEnded { _ in
+                    if let dragValue { onChange(dragValue, true) }
+                    dragValue = nil
+                })
+        }
+    }
+}

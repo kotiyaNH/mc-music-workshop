@@ -1,0 +1,441 @@
+import SwiftUI
+
+// MARK: - 曲库
+
+struct LibraryView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var ui: UIState
+    @EnvironmentObject private var memory: PlaybackMemory
+    @State private var search = ""
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    private var filtered: [Song] {
+        var result = library.songs
+        if ui.libraryFavoritesOnly {
+            result = result.filter { memory.isFavorite($0.id) }
+        }
+        if !search.isEmpty {
+            result = result.filter {
+                $0.title.localizedCaseInsensitiveContains(search)
+            }
+        }
+        return result
+    }
+
+    private var recentSongs: [Song] {
+        guard search.isEmpty, !ui.libraryFavoritesOnly else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues:
+            library.songs.map { ($0.id, $0) })
+        return memory.recentIDs().compactMap { byID[$0] }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("搜索曲目", text: $search)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                    if !search.isEmpty {
+                        Button {
+                            search = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 32)
+                .background(scheme == .dark ? pal.panelAlt
+                            : Color.secondary.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                Button {
+                    ui.libraryFavoritesOnly.toggle()
+                } label: {
+                    Label("收藏", systemImage: ui.libraryFavoritesOnly
+                          ? "star.fill" : "star")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(ui.libraryFavoritesOnly ? .yellow : nil)
+                Button {
+                    ui.importMode = .midi
+                } label: {
+                    Label("导入", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(10)
+            Divider()
+            List {
+                if !recentSongs.isEmpty {
+                    Section("最近播放") {
+                        // 同一首歌也出现在下面分区，id 带分区前缀防身份冲突
+                        ForEach(Array(recentSongs.enumerated()),
+                                id: \.element.id) { index, song in
+                            songRow(song, staggerIndex: index)
+                                .id("recent-\(song.id)")
+                        }
+                    }
+                }
+                if !filtered.isEmpty {
+                    Section("我的曲目（\(filtered.count)）") {
+                        ForEach(Array(filtered.enumerated()),
+                                id: \.element.id) { index, song in
+                            songRow(song, staggerIndex: index)
+                                .id("all-\(song.id)")
+                        }
+                    }
+                }
+                if filtered.isEmpty {
+                    Text(search.isEmpty ? "曲库为空，点「导入」添加 MIDI"
+                                        : "没有匹配「\(search)」的曲目")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .listStyle(.inset)
+            // 深色纯黑底（系统 List 默认深灰带色调）；浅色保持原样
+            .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
+            .background(scheme == .dark ? pal.windowBG : Color.clear)
+        }
+        .background(scheme == .dark ? pal.windowBG : Color.clear)
+    }
+
+    private func songRow(_ song: Song, staggerIndex: Int = 0) -> some View {
+        let isCurrent = engine.currentSong?.id == song.id
+        return Button {
+            engine.load(song: song, autoplay: true)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isCurrent && engine.isPlaying
+                        ? "speaker.wave.2.fill" : "music.note")
+                    .foregroundStyle(isCurrent ? pal.accent : .secondary)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title)
+                        .font(.system(size: 14,
+                                      weight: isCurrent ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(song.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    let resumeAt = memory.resumePosition(
+                        id: song.id, duration: song.duration)
+                    if resumeAt > 0, !isCurrent {
+                        Text("断点续播 \(formatTime(resumeAt))")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(pal.accent)
+                    }
+                }
+                Spacer()
+                Button {
+                    memory.toggleFavorite(song.id)
+                } label: {
+                    Image(systemName: memory.isFavorite(song.id)
+                          ? "star.fill" : "star")
+                        .foregroundStyle(memory.isFavorite(song.id)
+                                         ? Color.yellow : .secondary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .symbolEffect(.bounce,
+                                      value: memory.isFavorite(song.id))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(memory.isFavorite(song.id)
+                                    ? "取消收藏" : "收藏")
+                if isCurrent {
+                    Text(engine.isPlaying ? "播放中" : "已打开")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(pal.accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(StaggerIn(index: staggerIndex, reduceMotion: reduceMotion))
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                if isCurrent { engine.stopAndClear() }
+                library.delete(song: song)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+        .contextMenu {
+            Button {
+                engine.load(song: song, autoplay: true)
+            } label: { Label("播放", systemImage: "play") }
+            Button {
+                memory.toggleFavorite(song.id)
+            } label: {
+                Label(memory.isFavorite(song.id) ? "取消收藏" : "收藏",
+                      systemImage: "star")
+            }
+            Button(role: .destructive) {
+                if isCurrent { engine.stopAndClear() }
+                library.delete(song: song)
+            } label: { Label("删除", systemImage: "trash") }
+        }
+    }
+}
+
+/// 曲库逐项入场（v2.0.5）：前 12 行依次淡入上移，之后直接显示
+/// （防长列表滚动时每行都播动画）；减弱动态效果时不播。
+private struct StaggerIn: ViewModifier {
+    let index: Int
+    let reduceMotion: Bool
+    @State private var shown = false
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown || reduceMotion || index >= 12 ? 1 : 0)
+            .offset(y: shown || reduceMotion || index >= 12 ? 0 : 10)
+            .onAppear {
+                guard !reduceMotion, index < 12, !shown else { return }
+                withAnimation(.easeOut(duration: 0.3)
+                    .delay(Double(index) * 0.035)) {
+                    shown = true
+                }
+            }
+    }
+}
+
+// MARK: - 音色
+
+struct SoundFontView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("音色模式").font(.system(size: 13, weight: .semibold))
+                    Picker("音色模式", selection: Binding(
+                        get: { engine.soundMode },
+                        set: { engine.setSoundMode($0) })) {
+                        ForEach(SoundMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(engine.soundMode == .noteBlock
+                         ? "自研合成音符块音色（无游戏采样），按 GM 乐器分组映射 harp/bell/guitar/bass/flute 等，鼓组分 bd/snare/hat。"
+                         : "真实乐器：用 SF2 音色库演奏全部 128 种 GM 乐器与鼓组。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("SF2 音色库").font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Button {
+                            ui.importMode = .soundFont
+                        } label: {
+                            Label("导入 sf2", systemImage: "plus")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    ForEach(soundFonts.items) { item in
+                        HStack(spacing: 10) {
+                            Image(systemName: soundFonts.selectedID == item.id
+                                    ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(soundFonts.selectedID == item.id
+                                                 ? pal.accent : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).font(.system(size: 14))
+                                Text(item.isBuiltin
+                                     ? "内置 · \(item.sizeText) · GeneralUser GS"
+                                     : "自定义 · \(item.sizeText)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if soundFonts.selectedID != item.id {
+                                Button("选用") {
+                                    soundFonts.select(item)
+                                    engine.soundFontChanged()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            if !item.isBuiltin {
+                                Button(role: .destructive) {
+                                    let wasSelected = soundFonts.selectedID == item.id
+                                    soundFonts.delete(item)
+                                    if wasSelected { engine.soundFontChanged() }
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(10)
+                        .background(scheme == .dark ? pal.panelAlt
+                            : Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    Text("支持 .sf2；SF3（Ogg 压缩采样）与 DLS 不支持，导入时会明确报错。切换音色库保留播放位置，加载失败自动保持原音色。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+        }
+        .background(scheme == .dark ? pal.windowBG : Color.clear)
+    }
+}
+
+// MARK: - 设置
+
+struct SettingsView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        Form {
+            Section("外观") {
+                Picker("深浅模式", selection: $themeModeRaw) {
+                    ForEach(ThemeMode.allCases) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Button {
+                    windows.resetLayout(for: windows.lastDesktopSize)
+                } label: {
+                    Label("重置窗口布局", systemImage: "rectangle.3.group")
+                }
+            }
+            Section("播放") {
+                Picker("循环模式", selection: $engine.loopMode) {
+                    ForEach(LoopMode.allCases) { mode in
+                        Label(mode.label, systemImage: mode.icon).tag(mode)
+                    }
+                }
+                Picker("倍速", selection: Binding(
+                    get: { engine.rate },
+                    set: { engine.setRate($0) })) {
+                    ForEach(PlayerEngine.speeds, id: \.self) { speed in
+                        Text(String(format: "%.2g×", speed)).tag(speed)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Stepper("移调：\(engine.transpose > 0 ? "+" : "")\(engine.transpose) 半音（鼓不移）",
+                        value: Binding(get: { engine.transpose },
+                                       set: { engine.setTranspose($0) }),
+                        in: -12...12)
+                HStack {
+                    Text("主音量")
+                    Slider(value: Binding(
+                        get: { Double(engine.masterVolume) },
+                        set: { engine.setMasterVolume(Float($0), commit: false) }),
+                           in: 0...1, onEditingChanged: { editing in
+                        if !editing {
+                            engine.setMasterVolume(engine.masterVolume, commit: true)
+                        }
+                    })
+                    Text("\(Int(engine.masterVolume * 100))%")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                }
+                Toggle("显示歌词", isOn: $engine.showLyrics)
+                Toggle("练习提速（AB 循环每圈 +0.05×）", isOn: $engine.practiceSpeedUp)
+                Picker("睡眠定时", selection: Binding(
+                    get: { engine.sleepRemaining.map { Int(($0 / 60).rounded(.up)) } ?? 0 },
+                    set: { engine.setSleepTimer(minutes: $0 == 0 ? nil : $0) })) {
+                    Text("关闭").tag(0)
+                    ForEach([15, 30, 45, 60], id: \.self) { m in
+                        Text("\(m) 分钟").tag(m)
+                    }
+                }
+            }
+            Section("恢复默认") {
+                Button {
+                    // 一键恢复（v2.0.5）：窗口布局 + 主题跟随系统 +
+                    // 倍速 1.0×，立即生效；不动曲库/收藏/播放记忆。
+                    // 重置后重新打开设置窗，免得点完窗口消失找不到。
+                    windows.resetLayout(for: windows.lastDesktopSize)
+                    themeModeRaw = ThemeMode.system.rawValue
+                    engine.setRate(1.0)
+                    windows.openWindow(.settings)
+                } label: {
+                    Label("恢复默认设置",
+                          systemImage: "arrow.counterclockwise")
+                }
+                Text("恢复窗口布局、主题（跟随系统）与倍速（1.0×）；曲库、收藏与播放记忆不受影响。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Section("关于") {
+                LabeledContent("版本", value: "v2.0.6")
+                LabeledContent("曲库", value: "\(library.songs.count) 首")
+                Button { ui.showHelp = true } label: {
+                    Label("使用说明与快捷键",
+                          systemImage: "questionmark.circle")
+                }
+                Text("内置音色库 GeneralUser GS（S. Christian Collins），构建时下载并校验哈希，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
+        .background(scheme == .dark ? pal.windowBG : Color.clear)
+    }
+}
+
+// MARK: - 帮助
+
+struct HelpView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("窗口操作") {
+                    Text("走带/音轨/钢琴卷帘/五线谱/混音台/曲库等面板都是窗口：拖标题栏自由移动，拖四边/四角自由缩放，贴左右边缘半屏、贴顶最大化。默认按专业 DAW 平铺，视图菜单可重置布局。")
+                    Text("标题栏三键：最小化到任务栏、最大化/还原、关闭窗口（不退出应用，任务栏或开始菜单可重新打开）。手机竖屏混音台默认收起，点任务栏「混音台」展开。")
+                    Text("主标题栏三键作用于当前聚焦窗口；最小化全部窗口回桌面，点桌面图标或任务栏恢复。")
+                    Text("布局按桌面占比保存，旋转/分屏自动适配；视图菜单或设置可重置布局。")
+                }
+                Section("播放") {
+                    Text("音轨区：点按任意位置跳转进度；左右滑动滚动时间轴快速预览；双指捏合缩放轨道显示长度；长按后拖动移动音轨顺序；长按松手（未拖动）打开音轨菜单（音量/静音/独奏/移调/音色/恢复默认音量）。卷帘点按跳转，五线谱点音符跳转；卷帘左侧琴键点按试听，音符颜色为力度蓝→红。")
+                    Text("每轨 M 静音 / S 独奏 / 音量滑杆 / 电平表，音量单独按轨调节、实时生效；混音台可调 Pan 声像与推子；移调 ±12（鼓不移）；走带 A/B 点设 AB 循环（黄色循环区）。")
+                    Text("循环三态：列表 / 单曲 / 随机。后台播放与锁屏、控制中心控制可用。")
+                }
+                Section("音色") {
+                    Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库，可在音色窗口导入自定义 .sf2（SF3/DLS 不支持）。")
+                }
+                Section("快捷键（外接键盘）") {
+                    Text("空格 播放/暂停 · ←/→ 快退/快进 5 秒 · ↑/↓ 上一首/下一首")
+                }
+            }
+            .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
+            .background(scheme == .dark
+                        ? Palette(isDark: true).windowBG : Color.clear)
+            .navigationTitle("使用说明")
+            .toolbar {
+                Button("完成") { dismiss() }
+            }
+        }
+    }
+}

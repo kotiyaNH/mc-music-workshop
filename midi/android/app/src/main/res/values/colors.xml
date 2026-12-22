@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标浅色版：奶油丁香底（莫奈睡莲系，深色版见 values-night） -->
+    <color name="ic_launcher_background">#E9E2F2</color>
+</resources>

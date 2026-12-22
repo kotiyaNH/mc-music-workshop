@@ -1,0 +1,155 @@
+package ci.kz.kotiya.midiplayer
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+
+/** 播放记忆（收藏 / 最近播放 / 断点续播），与 iOS 同规则同语义。 */
+object PlaybackMemory {
+    private val _favorites = MutableStateFlow<Set<String>>(emptySet())
+    val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
+    private val _lastPlayed = MutableStateFlow<Map<String, Double>>(emptyMap())
+    val lastPlayed: StateFlow<Map<String, Double>> = _lastPlayed.asStateFlow()
+    private val _resume = MutableStateFlow<Map<String, Double>>(emptyMap())
+    val resume: StateFlow<Map<String, Double>> = _resume.asStateFlow()
+
+    private var prefs: android.content.SharedPreferences? = null
+
+    @Synchronized
+    fun init(context: Context) {
+        if (prefs != null) return
+        val p = context.applicationContext
+            .getSharedPreferences("playback_memory", Context.MODE_PRIVATE)
+        prefs = p
+        _favorites.value = p.getStringSet("favSongs", emptySet())
+            ?.toSet() ?: emptySet()
+        _lastPlayed.value = decode(p.getString("lastPlayedSongs", null))
+        _resume.value = decode(p.getString("resumeSongs", null))
+    }
+
+    private fun decode(raw: String?): Map<String, Double> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val result = mutableMapOf<String, Double>()
+            for (key in obj.keys()) result[key] = obj.optDouble(key, 0.0)
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    // 上次落盘快照：断点每 5 秒保存一次，只写真正变了的键，
+    // 避免每次全量 JSON 编码三份数据
+    private var savedFavorites: Set<String>? = null
+    private var savedLastPlayed: Map<String, Double>? = null
+    private var savedResume: Map<String, Double>? = null
+
+    @Synchronized
+    private fun save() {
+        val p = prefs ?: return
+        val editor = p.edit()
+        var dirty = false
+        if (_favorites.value != savedFavorites) {
+            editor.putStringSet("favSongs", _favorites.value)
+            savedFavorites = _favorites.value
+            dirty = true
+        }
+        if (_lastPlayed.value != savedLastPlayed) {
+            editor.putString(
+                "lastPlayedSongs", JSONObject(_lastPlayed.value).toString(),
+            )
+            savedLastPlayed = _lastPlayed.value
+            dirty = true
+        }
+        if (_resume.value != savedResume) {
+            editor.putString(
+                "resumeSongs", JSONObject(_resume.value).toString(),
+            )
+            savedResume = _resume.value
+            dirty = true
+        }
+        if (dirty) editor.apply()
+    }
+
+    fun isFavorite(id: String): Boolean = id in _favorites.value
+
+    @Synchronized
+    fun toggleFavorite(id: String) {
+        _favorites.value = if (id in _favorites.value) {
+            _favorites.value - id
+        } else {
+            _favorites.value + id
+        }
+        save()
+    }
+
+    @Synchronized
+    fun recordPlayed(id: String) {
+        val updated = _lastPlayed.value +
+            (id to System.currentTimeMillis() / 1000.0)
+        // 只保留最近 50 首的时间戳，防无限增长（最近播放只用前 5）
+        _lastPlayed.value = if (updated.size > 50) {
+            updated.entries.sortedByDescending { it.value }
+                .take(50).associate { it.key to it.value }
+        } else {
+            updated
+        }
+        save()
+    }
+
+    /** 进度太靠前（<3s）或接近结尾视为没听/听完，清掉断点。 */
+    @Synchronized
+    fun saveResume(id: String, position: Double, duration: Double) {
+        val next = if (position < 3 ||
+            (duration > 0 && position > duration - 3)
+        ) {
+            _resume.value - id
+        } else {
+            _resume.value + (id to position)
+        }
+        if (next == _resume.value) return
+        _resume.value = next
+        save()
+    }
+
+    fun resumePosition(id: String, duration: Double): Double {
+        val pos = _resume.value[id] ?: return 0.0
+        return if (pos >= 3 && (duration <= 0 || pos < duration - 3)) {
+            pos
+        } else {
+            0.0
+        }
+    }
+
+    @Synchronized
+    fun clear(id: String) {
+        _favorites.value = _favorites.value - id
+        _lastPlayed.value = _lastPlayed.value - id
+        _resume.value = _resume.value - id
+        save()
+    }
+
+    /** 曲库扫描后清掉不存在曲目的残留记录，防旧 id 长期占位。 */
+    @Synchronized
+    fun pruneUnknown(validIds: Set<String>) {
+        val fav = _favorites.value.filter { it in validIds }.toSet()
+        val played = _lastPlayed.value.filterKeys { it in validIds }
+        val resume = _resume.value.filterKeys { it in validIds }
+        if (fav == _favorites.value && played == _lastPlayed.value &&
+            resume == _resume.value
+        ) {
+            return
+        }
+        _favorites.value = fav
+        _lastPlayed.value = played
+        _resume.value = resume
+        save()
+    }
+
+    fun recentIds(limit: Int = 5): List<String> =
+        _lastPlayed.value.entries.sortedByDescending { it.value }
+            .take(limit).map { it.key }
+}
