@@ -30,16 +30,31 @@ struct MIDIPlayerApp: App {
                     ThemeMode(rawValue: themeModeRaw)?.colorScheme,
                     for: .navigationBar, .tabBar, .bottomBar)
                 .onAppear {
-                    engine.soundFontURLProvider = { [weak soundFonts] in
-                        soundFonts?.currentURL
+                    engine.soundFontURLProvider = { [weak soundFonts] id in
+                        soundFonts?.url(forID: id)
+                    }
+                    engine.globalSoundFontIDProvider = { [weak soundFonts] in
+                        soundFonts?.selectedID
+                            ?? SoundFontStore.builtinID
+                    }
+                    engine.soundFontExistsProvider = { [weak soundFonts] id in
+                        soundFonts?.item(forID: id) != nil
+                    }
+                    engine.soundFontNameProvider = { [weak soundFonts] id in
+                        soundFonts?.item(forID: id)?.shortName
                     }
                 }
                 .onOpenURL { url in
                     let ext = url.pathExtension.lowercased()
                     if ["sf2", "sf3", "dls"].contains(ext) {
+                        let previous = soundFonts.selected
                         if soundFonts.importFile(at: url) {
-                            engine.setSoundMode(.real)
-                            engine.soundFontChanged()
+                            // 导入即选为全局：超 3 套上限或加载失败
+                            // 时回退原选中库，导入的库保留在列表里
+                            if !engine.applyGlobalTimbre(
+                                soundFonts.selectedID, store: soundFonts) {
+                                soundFonts.select(previous)
+                            }
                             windows.openWindow(.soundFont)
                         }
                     } else if let song = library.importFile(at: url) {

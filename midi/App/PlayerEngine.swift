@@ -43,9 +43,15 @@ enum LoopMode: String, CaseIterable, Identifiable {
 /// - 音符盒调度指针单调前进，seek/AB/循环时停全部声部并二分重置指针，
 ///   同通道同音高先停旧声部，不重复叠加；
 /// - 音符盒主增益固定不随声部数回退，密集段不渐弱；
-/// - 位置由锚点时钟推算不累加，长曲不漂移；真实乐器读 currentPosition
-///   并加回切片偏移；
-/// - AB 回跳有重入锁；M/S/音量/移调/切音色/切库统一保留位置重建。
+/// - 位置由统一锚点时钟推算不累加，长曲不漂移（多组共用锚点，
+///   渲染准备期间冻结在起点）；
+/// - AB 回跳有重入锁；M/S/音量/移调/切音色/切库统一保留位置重建；
+/// - 多音色（26.3.5）：每轨可单独指定音符盒或某套 SF2 库，缺省跟随
+///   全局（soundMode + 全局选中库）。按有效音色分组：每个 SF2 库一个
+///   AVMIDIPlayer（renderData 静音非本组通道），音符盒组走调度器只播
+///   本组通道；多组共用锚点时钟、rate 同步，seek/AB/暂停/切歌全部组
+///   一起停/重建，generation 防旧回调，handleFinished 每代只触发一次；
+/// - 当前曲目有效音色中不同 SF2 库最多 3 套，超限拒绝并保持原状态。
 @MainActor
 final class PlayerEngine: ObservableObject {
     @Published private(set) var currentSong: Song?
@@ -78,6 +84,9 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var soloChannels: Set<Int> = []
     @Published private(set) var channelVolumes: [Int: Float] = [:]
     @Published private(set) var channelPans: [Int: Float] = [:]
+    /// 每轨音色（通道 -> "noteblock" 或音色库 id），缺省（无此键）
+    /// = 跟随全局。切歌 load 清空，不跨曲目残留。
+    @Published private(set) var channelTimbres: [Int: String] = [:]
     @Published var selectedChannel: Int = 0
     @Published private(set) var abA: Double?
     @Published private(set) var abB: Double?
@@ -91,12 +100,31 @@ final class PlayerEngine: ObservableObject {
     var onTrackEnded: (() -> Void)?
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
-    var soundFontURLProvider: (() -> URL?)?
+    /// 按音色库 id 取文件地址（内置库解析包内文件、已导入库取应用区）。
+    var soundFontURLProvider: ((String) -> URL?)?
+    /// 全局选中音色库 id（SoundFontStore.selectedID）。
+    var globalSoundFontIDProvider: (() -> String)?
+    /// 音色库 id 是否存在（删库后旧 id 返回 false，指定时拒绝）。
+    var soundFontExistsProvider: ((String) -> Bool)?
+    /// 音色库显示名（失败文案用）。
+    var soundFontNameProvider: ((String) -> String?)?
+
+    /// 音符盒音色 id（channelTimbres / 全局预设共用）。
+    static let noteBlockTimbreID = "noteblock"
+    /// 同时最多加载的 SF2 音色库套数（当前曲目有效音色口径）。
+    static let maxSoundFontCount = 3
 
     static let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5]
 
-    private var player: AVMIDIPlayer?
+    /// SF2 组播放器：音色库 id -> AVMIDIPlayer（每库一个实例）。
+    private var players: [String: AVMIDIPlayer] = [:]
     private var auditionPlayer: AVMIDIPlayer?
+    /// 锚点时钟是否已开始走（真实组渲染期间冻结在起点）。
+    private var playbackStarted = false
+    /// 已处理完的播放代次：多组完成回调 + tick 只触发一次 handleFinished。
+    private var finishedGeneration = -1
+    /// 已校验可加载的音色库 id（避免每次切换都重载大库校验）。
+    private var validatedSoundFonts: Set<String> = []
     private let synth = NoteBlockSynth()
     private var timer: Timer?
     private var generation = 0
@@ -105,7 +133,6 @@ final class PlayerEngine: ObservableObject {
     private var lastNowPlayingUpdate: Double = -10
     private var lastPositionPublish: Double = 0
     private var lastResumeSave: Double = 0
-    private var realSliceOffset: Double = 0
     private var wasPlayingBeforeInterruption = false
     private var lastTickWall: Double = 0
     /// 最近解析缓存（切歌来回不重解析卡主线程）
@@ -228,6 +255,7 @@ final class PlayerEngine: ObservableObject {
             soloChannels = []
             channelVolumes = [:]
             channelPans = [:]
+            channelTimbres = [:]
             abA = nil
             abB = nil
             // 断点续播 + 最近播放
@@ -252,6 +280,7 @@ final class PlayerEngine: ObservableObject {
         stopBackends()
         currentSong = nil
         parsed = nil
+        channelTimbres = [:]
         isPlaying = false
         position = 0
         duration = 0
@@ -265,8 +294,9 @@ final class PlayerEngine: ObservableObject {
         isPreparing = false
         lastTickWall = 0
         rebuildWork?.cancel()
-        player?.stop()
-        player = nil
+        for groupPlayer in players.values { groupPlayer.stop() }
+        players = [:]
+        playbackStarted = false
         auditionPlayer?.stop()
         auditionPlayer = nil
         synth.stopAll()
@@ -334,43 +364,43 @@ final class PlayerEngine: ObservableObject {
         generation += 1
         let gen = generation
         position = start
+        anchorPosition = start
+        anchorTime = CACurrentMediaTime()
         do {
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             errorMessage = "音频会话激活失败：\(error.localizedDescription)"
         }
-        switch soundMode {
-        case .noteBlock:
-            resetNoteBlockScheduler(at: start)
-            anchorTime = CACurrentMediaTime()
-            anchorPosition = start
-            isPlaying = true
-            startTimer()
-        case .real:
+        let groups = timbreGroups()
+        if groups.soundFontChannels.isEmpty {
+            // 纯音符盒：锚点立即开始走
+            beginPlayback(generation: gen, startAt: start, newPlayers: [:])
+        } else {
             // renderData 全曲重建移出主线程：旧版同步渲染，
             // 大 MIDI 点播放/seek/静音全卡主线程数秒（卡顿/无响应）。
+            // 渲染期间锚点冻结在起点，各组就绪后统一锚点同时开播。
             isPlaying = true
             isPreparing = true
             startTimer()
-            makeRealPlayerAsync(startAt: start, generation: gen) { [weak self] result in
+            makeRealPlayersAsync(startAt: start, groups: groups) {
+                [weak self] result in
                 guard let self, gen == self.generation else { return }
                 self.isPreparing = false
                 switch result {
-                case .success(let newPlayer):
-                    guard self.isPlaying else { return }
-                    newPlayer.rate = self.rate
-                    self.player = newPlayer
-                    newPlayer.play { [weak self] in
-                        Task { @MainActor in
-                            guard let self, gen == self.generation,
-                                  self.isPlaying else { return }
-                            self.handleFinished()
+                case .success(let newPlayers):
+                    guard self.isPlaying else {
+                        for groupPlayer in newPlayers.values {
+                            groupPlayer.stop()
                         }
+                        return
                     }
+                    self.beginPlayback(generation: gen, startAt: start,
+                                       newPlayers: newPlayers)
                 case .failure(let error):
                     self.isPlaying = false
+                    self.playbackStarted = false
                     self.stopTimer()
-                    self.errorMessage = "播放失败：\(error.localizedDescription)（位置已保留，可切音符块继续）"
+                    self.errorMessage = "播放失败：\(error.localizedDescription)（位置已保留，可切音符盒继续）"
                     self.updateNowPlaying()
                 }
             }
@@ -378,28 +408,181 @@ final class PlayerEngine: ObservableObject {
         updateNowPlaying()
     }
 
-    private func preparePaused(at start: Double) {
-        guard parsed != nil else { return }
-        if soundMode == .real {
-            let gen = generation
-            makeRealPlayerAsync(startAt: start, generation: gen) { [weak self] result in
-                guard let self, gen == self.generation, !self.isPlaying
-                else { return }
-                if case .success(let newPlayer) = result {
-                    self.player = newPlayer
+    /// 各组统一开播：同一锚点、同一 rate；音符盒调度器与 SF2
+    /// 播放器在同一时刻启动，长曲靠锚点时钟不漂移。
+    private func beginPlayback(generation gen: Int, startAt start: Double,
+                               newPlayers: [String: AVMIDIPlayer]) {
+        players = newPlayers
+        resetNoteBlockScheduler(at: start)
+        anchorPosition = start
+        anchorTime = CACurrentMediaTime()
+        playbackStarted = true
+        isPlaying = true
+        for groupPlayer in players.values {
+            groupPlayer.rate = rate
+            groupPlayer.play { [weak self] in
+                Task { @MainActor in
+                    guard let self, gen == self.generation,
+                          self.isPlaying else { return }
+                    // 某组先播完不算整曲结束（尾部空白/组内最后事件
+                    // 提前）：锚点位置接近曲末才处理，其余交给 tick
+                    // 在 duration 处统一收尾，handleFinished 只触发一次。
+                    guard self.duration <= 0
+                        || self.currentPositionNow() >= self.duration - 1.0
+                    else { return }
+                    self.handleFinished()
                 }
             }
-        } else {
-            resetNoteBlockScheduler(at: start)
-            anchorPosition = start
-            anchorTime = CACurrentMediaTime()
+        }
+        startTimer()
+        updateNowPlaying()
+    }
+
+    private func preparePaused(at start: Double) {
+        guard parsed != nil else { return }
+        resetNoteBlockScheduler(at: start)
+        anchorPosition = start
+        anchorTime = CACurrentMediaTime()
+        playbackStarted = false
+        let groups = timbreGroups()
+        guard !groups.soundFontChannels.isEmpty else { return }
+        let gen = generation
+        makeRealPlayersAsync(startAt: start, groups: groups) {
+            [weak self] result in
+            guard let self, gen == self.generation, !self.isPlaying
+            else { return }
+            switch result {
+            case .success(let newPlayers):
+                self.players = newPlayers
+            case .failure(let error):
+                self.errorMessage = "音色库加载失败：\(error.localizedDescription)"
+            }
         }
     }
 
-    private func renderOptions(startAt start: Double) -> RenderOptions? {
+    // MARK: - 多音色分组
+
+    /// 按有效音色分组：音符盒通道集合 + 每套 SF2 库的通道集合。
+    private struct TimbreGroups {
+        var noteBlockChannels: Set<Int> = []
+        var soundFontChannels: [String: Set<Int>] = [:]
+    }
+
+    /// 全局音色 id：音符盒模式为 "noteblock"，真实乐器为全局选中库。
+    func globalTimbreID() -> String {
+        soundMode == .noteBlock
+            ? Self.noteBlockTimbreID
+            : (globalSoundFontIDProvider?() ?? SoundFontStore.builtinID)
+    }
+
+    /// 某通道的有效音色：单独指定优先，缺省跟随全局。
+    func effectiveTimbre(for channel: Int) -> String {
+        channelTimbres[channel] ?? globalTimbreID()
+    }
+
+    private func effectiveTimbre(for channel: Int,
+                                 timbres: [Int: String],
+                                 global: String) -> String {
+        timbres[channel] ?? global
+    }
+
+    private func timbreGroups() -> TimbreGroups {
+        var groups = TimbreGroups()
+        guard let parsed else { return groups }
+        let global = globalTimbreID()
+        for info in parsed.channels {
+            let timbre = effectiveTimbre(for: info.channel,
+                                         timbres: channelTimbres,
+                                         global: global)
+            if timbre == Self.noteBlockTimbreID {
+                groups.noteBlockChannels.insert(info.channel)
+            } else {
+                groups.soundFontChannels[timbre, default: []]
+                    .insert(info.channel)
+            }
+        }
+        return groups
+    }
+
+    private var hasNoteBlockGroup: Bool {
+        !timbreGroups().noteBlockChannels.isEmpty
+    }
+
+    private var hasRealGroup: Bool {
+        !timbreGroups().soundFontChannels.isEmpty
+    }
+
+    /// 当前曲目有效音色中不同 SF2 库套数（无曲目为 0，不拦全局切换；
+    /// 切歌会清空每轨指定，加载后至多全局一套）。
+    func loadedSoundFontCount(timbres: [Int: String]? = nil,
+                              global: String? = nil) -> Int {
+        guard let parsed else { return 0 }
+        let effectiveTimbres = timbres ?? channelTimbres
+        let effectiveGlobal = global ?? globalTimbreID()
+        var ids: Set<String> = []
+        for info in parsed.channels {
+            let timbre = effectiveTimbre(for: info.channel,
+                                         timbres: effectiveTimbres,
+                                         global: effectiveGlobal)
+            if timbre != Self.noteBlockTimbreID { ids.insert(timbre) }
+        }
+        return ids.count
+    }
+
+    private func validateSoundFontCap(timbres: [Int: String],
+                                      global: String) -> Bool {
+        guard loadedSoundFontCount(timbres: timbres, global: global)
+                <= Self.maxSoundFontCount else {
+            errorMessage = "同时最多加载 \(Self.maxSoundFontCount) 套音色库，"
+                + "已保持原音色。请先把某轨改回跟随全局或音符盒，"
+                + "再指定其他音色库。"
+            return false
+        }
+        return true
+    }
+
+    /// 校验某套库文件存在且能被 AVMIDIPlayer 加载（小段试听数据，
+    /// 不全曲渲染）；失败写 errorMessage，调用方保持原状态。
+    @discardableResult
+    func canLoadSoundFont(id: String, url: URL? = nil) -> Bool {
+        if validatedSoundFonts.contains(id) { return true }
+        let name = soundFontNameProvider?(id) ?? id
+        // url 直传兜底冷启动 onOpenURL 先于 provider 接线的情况
+        guard let soundBank = url ?? soundFontURL(forID: id) else {
+            errorMessage = "音色库「\(name)」文件缺失，已保持原音色。"
+            return false
+        }
+        do {
+            _ = try AVMIDIPlayer(
+                data: Self.auditionData(pitch: 60, channel: 0, program: 0),
+                soundBankURL: soundBank)
+            validatedSoundFonts.insert(id)
+            return true
+        } catch {
+            errorMessage = "音色库「\(name)」加载失败，已保持原音色："
+                + error.localizedDescription
+            return false
+        }
+    }
+
+    private func soundFontURL(forID id: String) -> URL? {
+        if let url = soundFontURLProvider?(id) { return url }
+        // 接线未就绪时内置库兜底解析包内文件
+        if let builtin = SoundFontStore.builtinItems
+            .first(where: { $0.id == id }),
+           let resource = builtin.bundleResource {
+            return Bundle.main.url(
+                forResource: (resource as NSString).deletingPathExtension,
+                withExtension: (resource as NSString).pathExtension)
+        }
+        return nil
+    }
+
+    private func renderOptions(startAt start: Double,
+                               muted: Set<Int>) -> RenderOptions? {
         guard let parsed else { return nil }
         return RenderOptions(
-            mutedChannels: effectiveMuted,
+            mutedChannels: muted,
             transpose: transpose,
             channelVolumes: channelVolumes,
             channelPans: channelPans,
@@ -407,54 +590,75 @@ final class PlayerEngine: ObservableObject {
             startTick: parsed.tick(atSeconds: start))
     }
 
-    private func soundBankURL() -> URL? {
-        soundFontURLProvider?()
-            ?? Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2")
-    }
-
-    /// 后台渲染 + 主线程建播放器；generation 不符的结果由调用方丢弃。
-    /// 音色库缺失直接抛错（旧版边播边弹错误框，且实际走系统默认音色）。
-    private func makeRealPlayerAsync(
-        startAt start: Double, generation gen: Int,
-        completion: @escaping @MainActor (Result<AVMIDIPlayer, Error>) -> Void
+    /// 后台渲染各 SF2 组 + 主线程建播放器；每组 renderData 时
+    /// mutedChannels = 非本组通道 ∪ 静音/独奏有效静音。
+    /// 任一组音色库缺失直接抛错（不边播边弹错误框、不走系统默认音色）。
+    private func makeRealPlayersAsync(
+        startAt start: Double, groups: TimbreGroups,
+        completion: @escaping @MainActor
+            (Result<[String: AVMIDIPlayer], Error>) -> Void
     ) {
-        guard let parsed, let options = renderOptions(startAt: start) else {
+        guard let parsed else {
             completion(.failure(MIDIParseError.notMIDI))
             return
         }
-        guard let soundBank = soundBankURL() else {
-            completion(.failure(NSError(
-                domain: "PlayerEngine", code: 1,
-                userInfo: [NSLocalizedDescriptionKey:
-                    "音色库缺失，真实乐器无法发声"])))
-            return
+        let muted = effectiveMuted
+        var jobs: [(id: String, url: URL, options: RenderOptions)] = []
+        for (id, channels) in groups.soundFontChannels {
+            guard let soundBank = soundFontURL(forID: id) else {
+                let name = soundFontNameProvider?(id) ?? id
+                completion(.failure(NSError(
+                    domain: "PlayerEngine", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey:
+                        "音色库「\(name)」缺失，真实乐器无法发声"])))
+                return
+            }
+            // 非本组通道（含无音符的通道）全部静音，只留本组发声
+            let groupMuted = Set(0...15).subtracting(channels).union(muted)
+            guard let options = renderOptions(startAt: start,
+                                              muted: groupMuted)
+            else {
+                completion(.failure(MIDIParseError.notMIDI))
+                return
+            }
+            jobs.append((id: id, url: soundBank, options: options))
         }
         let rate = rate
         Task.detached(priority: .userInitiated) {
-            let data = parsed.renderData(options)
+            let rendered = jobs.map { job in
+                (id: job.id, url: job.url,
+                 data: parsed.renderData(job.options))
+            }
             await MainActor.run {
                 do {
-                    let newPlayer = try AVMIDIPlayer(
-                        data: data, soundBankURL: soundBank)
-                    newPlayer.prepareToPlay()
-                    newPlayer.rate = rate
-                    completion(.success(newPlayer))
+                    var newPlayers: [String: AVMIDIPlayer] = [:]
+                    for item in rendered {
+                        let newPlayer = try AVMIDIPlayer(
+                            data: item.data, soundBankURL: item.url)
+                        newPlayer.prepareToPlay()
+                        newPlayer.rate = rate
+                        newPlayers[item.id] = newPlayer
+                    }
+                    completion(.success(newPlayers))
                 } catch {
                     completion(.failure(error))
                 }
             }
         }
-        realSliceOffset = start
     }
 
     private func handleFinished() {
+        // 多组完成回调与 tick 可能同刻到达：每代只处理一次
+        guard finishedGeneration != generation else { return }
+        finishedGeneration = generation
         if let a = abA, abB != nil {
             startPlayback(from: a)
         } else if loopMode == .single {
             startPlayback(from: 0)
         } else {
             isPlaying = false
-            player?.stop()
+            playbackStarted = false
+            for groupPlayer in players.values { groupPlayer.stop() }
             synth.stopAll()
             position = duration
             if let song = currentSong {
@@ -467,22 +671,21 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    /// 统一锚点位置：音符盒组与各 SF2 组共用同一时钟，
+    /// 渲染准备期间冻结在起点，不累加、不漂移。
     private func currentPositionNow() -> Double {
-        switch soundMode {
-        case .noteBlock:
-            guard isPlaying else { return position }
-            return min(duration, anchorPosition
-                       + (CACurrentMediaTime() - anchorTime) * Double(rate))
-        case .real:
-            return min(duration, realSliceOffset + (player?.currentPosition ?? 0))
-        }
+        guard isPlaying, playbackStarted else { return position }
+        let now = anchorPosition
+            + (CACurrentMediaTime() - anchorTime) * Double(rate)
+        return duration > 0 ? min(duration, now) : now
     }
 
     // MARK: - 定时器
 
     private func startTimer() {
         stopTimer()
-        let interval = soundMode == .noteBlock ? 0.015 : 0.05
+        // 有音符盒组时 15ms 调度精度，纯 SF2 组 50ms 足够
+        let interval = hasNoteBlockGroup ? 0.015 : 0.05
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -517,7 +720,7 @@ final class PlayerEngine: ObservableObject {
             lastPositionPublish = wall
             position = now
         }
-        if soundMode == .noteBlock {
+        if playbackStarted, hasNoteBlockGroup {
             scheduleNoteBlockNotes(upTo: now)
         }
         if !isPreparing, duration > 0, now >= duration - 0.02 {
@@ -599,6 +802,7 @@ final class PlayerEngine: ObservableObject {
             nextControlIndex += 1
         }
         let muted = effectiveMuted
+        let global = globalTimbreID()
         while nextNoteIndex < parsed.notes.count,
               parsed.notes[nextNoteIndex].start <= now {
             let note = parsed.notes[nextNoteIndex]
@@ -606,6 +810,11 @@ final class PlayerEngine: ObservableObject {
             // 主线程卡顿后过期的音符不补播，避免一串音符同时爆响
             if note.start < now - 0.25 { continue }
             if muted.contains(note.channel) { continue }
+            // 只播音符盒组通道，SF2 组通道由各自 AVMIDIPlayer 发声
+            if effectiveTimbre(for: note.channel, timbres: channelTimbres,
+                               global: global) != Self.noteBlockTimbreID {
+                continue
+            }
             let isDrums = note.channel == 9
             let pitch = isDrums ? note.pitch : note.pitch + transpose
             guard (0...127).contains(pitch) else { continue }
@@ -640,29 +849,107 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    // MARK: - 全局 / 每轨音色
+
+    /// 预校验全局音色切换（预设 / 选库 / 切模式共用）：超 3 套上限
+    /// 拒绝并写 errorMessage，调用方不得再改选中库，保持原状态。
+    @discardableResult
+    func validateGlobalTimbre(_ timbreID: String) -> Bool {
+        validateSoundFontCap(timbres: channelTimbres, global: timbreID)
+    }
+
+    /// 一键预设 / 选库：整曲换全局音色，单独指定过的轨不动。
+    /// 先校验上限与库可加载，全部通过才改选中库与模式并重建；
+    /// 任一失败保持原状态（选中库、模式、每轨指定都不动）。
+    @discardableResult
+    func applyGlobalTimbre(_ timbreID: String,
+                           store: SoundFontStore) -> Bool {
+        if timbreID == globalTimbreID() { return true }
+        guard validateGlobalTimbre(timbreID) else { return false }
+        if timbreID != Self.noteBlockTimbreID {
+            guard let item = store.item(forID: timbreID) else {
+                errorMessage = "音色库不存在，已保持原音色。"
+                return false
+            }
+            guard canLoadSoundFont(id: timbreID,
+                                   url: store.url(for: item))
+            else { return false }
+            store.select(item)
+        }
+        soundMode = timbreID == Self.noteBlockTimbreID ? .noteBlock : .real
+        rebuildPreservingState()
+        return true
+    }
+
+    /// 每轨音色指定：nil = 跟随全局，"noteblock" = 音符盒，
+    /// 其余为音色库 id。超上限 / 库不存在 / 库加载失败都拒绝
+    /// 并保持原指定。成功后保留位置重建全部组。
+    @discardableResult
+    func setChannelTimbre(_ channel: Int, _ timbreID: String?) -> Bool {
+        guard channelTimbres[channel] != timbreID else { return true }
+        var proposed = channelTimbres
+        if let timbreID {
+            proposed[channel] = timbreID
+        } else {
+            proposed.removeValue(forKey: channel)
+        }
+        guard validateSoundFontCap(timbres: proposed,
+                                   global: globalTimbreID())
+        else { return false }
+        if let timbreID, timbreID != Self.noteBlockTimbreID {
+            if let exists = soundFontExistsProvider?(timbreID), !exists {
+                errorMessage = "音色库不存在，已保持原音色。"
+                return false
+            }
+            guard canLoadSoundFont(id: timbreID) else { return false }
+        }
+        channelTimbres = proposed
+        rebuildPreservingState()
+        return true
+    }
+
+    /// 全部轨恢复跟随全局。
+    func clearChannelTimbres() {
+        guard !channelTimbres.isEmpty else { return }
+        channelTimbres = [:]
+        rebuildPreservingState()
+    }
+
+    /// 音色库被删：指定过该库的轨回退跟随全局；删的是全局选中库
+    /// 时 store 已回退内置库，真实模式下重建。校验缓存一并清掉。
+    func handleSoundFontDeleted(_ id: String, wasGlobalSelected: Bool) {
+        validatedSoundFonts.remove(id)
+        let pruned = channelTimbres.filter { $0.value != id }
+        let changed = pruned.count != channelTimbres.count
+        if changed { channelTimbres = pruned }
+        if changed || (wasGlobalSelected && soundMode == .real) {
+            rebuildPreservingState()
+        }
+    }
+
     func setSoundMode(_ mode: SoundMode) {
         guard mode != soundMode else { return }
+        let proposed = mode == .noteBlock
+            ? Self.noteBlockTimbreID
+            : (globalSoundFontIDProvider?() ?? SoundFontStore.builtinID)
+        guard validateGlobalTimbre(proposed) else { return }
+        if mode == .real {
+            guard canLoadSoundFont(id: proposed) else { return }
+        }
         soundMode = mode
         rebuildPreservingState()
     }
 
+    /// 全局选中库已在外部改完后的兼容入口：校验上限与可加载，
+    /// 失败不重建（新入口 applyGlobalTimbre 在改选中前就校验，
+    /// 保持原状态更彻底，界面已全部走新入口）。
     func soundFontChanged() {
         guard soundMode == .real, parsed != nil else { return }
-        // 只用一小段试听数据校验新音色库能否加载（旧版全曲渲染
-        // 两遍，主线程卡数秒）；失败保持原音色不重建。
-        do {
-            guard let soundBank = soundBankURL() else {
-                throw NSError(domain: "PlayerEngine", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey:
-                                "音色库文件缺失"])
-            }
-            _ = try AVMIDIPlayer(
-                data: Self.auditionData(pitch: 60, channel: 0, program: 0),
-                soundBankURL: soundBank)
-            rebuildPreservingState()
-        } catch {
-            errorMessage = "新音色库加载失败，已保持原音色：\(error.localizedDescription)"
-        }
+        let selectedID = globalSoundFontIDProvider?()
+            ?? SoundFontStore.builtinID
+        guard validateGlobalTimbre(selectedID),
+              canLoadSoundFont(id: selectedID) else { return }
+        rebuildPreservingState()
     }
 
     func setTranspose(_ value: Int) {
@@ -674,21 +961,21 @@ final class PlayerEngine: ObservableObject {
 
     func setMasterVolume(_ value: Float, commit: Bool) {
         masterVolume = min(1, max(0, value))
-        if soundMode == .noteBlock {
-            synth.setMasterVolumeScale(masterVolume)
-        } else if commit {
+        // 音符盒组实时跟随；有 SF2 组时松手（commit）统一重建
+        synth.setMasterVolumeScale(masterVolume)
+        if commit, hasRealGroup {
             rebuildPreservingState()
         }
     }
 
     /// 每通道用户音量（默认 1）：乘到通道音量上，音轨右键菜单/
-    /// 音轨头/混音台共用同一份。音符块实时生效；真实乐器松手
-    /// （commit）重建一次，拖动中不反复重建播放器。
+    /// 音轨头/混音台共用同一份。本轨是音符盒时实时生效；本轨是
+    /// SF2 时松手（commit）重建一次，拖动中不反复重建播放器。
+    /// 混合模式下只看本轨有效音色，不误伤其他组。
     func setChannelVolume(_ channel: Int, _ value: Float, commit: Bool) {
         channelVolumes[channel] = min(1, max(0, value))
-        if soundMode == .noteBlock {
-            synth.setChannelVolumeScale(channel, channelVolume(channel))
-        } else if commit {
+        synth.setChannelVolumeScale(channel, channelVolume(channel))
+        if commit, effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
             rebuildPreservingState()
         }
     }
@@ -696,18 +983,16 @@ final class PlayerEngine: ObservableObject {
     /// 恢复某通道默认音量（100%）
     func resetChannelVolume(_ channel: Int) {
         channelVolumes.removeValue(forKey: channel)
-        if soundMode == .noteBlock {
-            synth.setChannelVolumeScale(channel, 1)
-        } else {
+        synth.setChannelVolumeScale(channel, 1)
+        if effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
             rebuildPreservingState()
         }
     }
 
     func setChannelPan(_ channel: Int, _ value: Float, commit: Bool) {
         channelPans[channel] = min(1, max(-1, value))
-        if soundMode == .noteBlock {
-            synth.setPan(channel: channel, pan: channelPan(channel))
-        } else if commit {
+        synth.setPan(channel: channel, pan: channelPan(channel))
+        if commit, effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
             rebuildPreservingState()
         }
     }
@@ -739,12 +1024,13 @@ final class PlayerEngine: ObservableObject {
 
     func setRate(_ value: Float) {
         guard value >= 0.5, value <= 1.5, value != rate else { return }
-        if soundMode == .noteBlock, isPlaying {
+        // 统一锚点：变速先落锚再换 rate，各组同步不跳位置
+        if isPlaying, playbackStarted {
             anchorPosition = currentPositionNow()
             anchorTime = CACurrentMediaTime()
         }
         rate = value
-        player?.rate = value
+        for groupPlayer in players.values { groupPlayer.rate = value }
         updateNowPlaying()
     }
 
@@ -787,12 +1073,13 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - 试听
 
+    /// 试听按通道有效音色发声（每轨指定优先，缺省跟随全局）。
     func audition(pitch: Int, channel: Int) {
         try? AVAudioSession.sharedInstance().setActive(true)
         let isDrums = channel == 9
         let shifted = isDrums ? pitch : min(127, max(0, pitch + transpose))
-        switch soundMode {
-        case .noteBlock:
+        let timbre = effectiveTimbre(for: channel)
+        if timbre == Self.noteBlockTimbreID {
             let program = nbProgram[channel]
                 ?? parsed?.channels.first { $0.channel == channel }?.program ?? 0
             synth.play(instrument: isDrums
@@ -800,13 +1087,16 @@ final class PlayerEngine: ObservableObject {
                         : NBInstrument.forProgram(program),
                        pitch: shifted, velocity: 100,
                        gain: 0.8, channel: -1, masterVolume: masterVolume)
-        case .real:
+        } else {
             auditionPlayer?.stop()
             let data = Self.auditionData(
                 pitch: shifted, channel: channel,
                 program: parsed?.channels.first { $0.channel == channel }?.program ?? 0)
-            let soundBank = soundFontURLProvider?()
-                ?? Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2")
+            guard let soundBank = soundFontURL(forID: timbre) else {
+                let name = soundFontNameProvider?(timbre) ?? timbre
+                errorMessage = "试听失败：音色库「\(name)」文件缺失"
+                return
+            }
             do {
                 auditionPlayer = try AVMIDIPlayer(
                     data: data, soundBankURL: soundBank)

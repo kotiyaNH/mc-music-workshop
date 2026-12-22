@@ -122,6 +122,11 @@ internal fun WorkshopPanel(
     var soundOverrides by remember {
         mutableStateOf<Map<Int, Sound>>(emptyMap())
     }
+    // 多音色叠加（开关 + 叠加音色，持久化；默认关/铃铛）
+    var layerEnabled by rememberSaveable { mutableStateOf(false) }
+    var layerSoundName by rememberSaveable { mutableStateOf(Sound.BELL.name) }
+    val layerSound = Sound.entries.firstOrNull { it.name == layerSoundName }
+        ?: Sound.BELL
     var presetEnabled by rememberSaveable { mutableStateOf(false) }
     var presetBlockId by rememberSaveable {
         mutableStateOf("minecraft:structure_block")
@@ -193,6 +198,8 @@ internal fun WorkshopPanel(
             emptyMap()
         },
         soundOverrides = soundOverrides,
+        layerEnabled = layerEnabled,
+        layerSound = layerSound,
         syntax = syntax,
         inventoryPreset = InventoryPreset(
             enabled = presetEnabled,
@@ -206,6 +213,7 @@ internal fun WorkshopPanel(
     // 与旧 MC 工坊 autoSide 口径一致），再按该边长估尺寸。
     LaunchedEffect(
         parsed, layout, syntax, soundOverrides, presetEnabled,
+        layerEnabled, layerSound,
         applyMixer, mutedChannels, soloChannels, channelUserVolumes,
         transpose, song?.id, currentSong?.id,
     ) {
@@ -342,7 +350,7 @@ internal fun WorkshopPanel(
         }
     }
 
-    // 模块化（v2.0.12）：五编号模块卡，宽屏（≥640dp）两列、窄屏单列；
+    // 模块化：六编号模块卡，宽屏（≥640dp）两列、窄屏单列；
     // 各 section 抽成本地 @Composable lambda 再分列，功能逻辑不变
     val section01: @Composable () -> Unit = {
         WsSection("01", "工坊曲目", 0) {
@@ -555,7 +563,50 @@ internal fun WorkshopPanel(
         }
     }
     val section04: @Composable () -> Unit = {
-        WsSection("04", "导出设置", 3) {
+        WsSection("04", "多音色叠加", 3) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WsChip(
+                    if (layerEnabled) "叠加：开" else "叠加：关",
+                    layerEnabled, !exporting,
+                ) { layerEnabled = !layerEnabled }
+                Text(
+                    if (layerEnabled) {
+                        "每个非鼓音符再叠一条${layerSound.label}，" +
+                            "两条音量各除以 √2 不爆音；鼓轨不叠、" +
+                            "原音色相同不重复。命令数会增加，见估算。"
+                    } else {
+                        "给每个音符再叠一层音色（如铃铛），" +
+                            "听感更厚；命令块随之增加。"
+                    },
+                    color = WsDim, fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("叠加音色", color = WsDim, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (sound in listOf(
+                    Sound.HARP, Sound.BELL, Sound.GUITAR,
+                    Sound.BASS, Sound.FLUTE,
+                )) {
+                    WsChip(
+                        sound.label,
+                        selected = layerSound == sound,
+                        enabled = !exporting,
+                    ) { layerSoundName = sound.name }
+                }
+            }
+        }
+    }
+    val section05: @Composable () -> Unit = {
+        WsSection("05", "导出设置", 4) {
             Text("命令语法", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -642,7 +693,14 @@ internal fun WorkshopPanel(
                 if (est == null) {
                     "估算：选曲解析后显示命令块数与占地尺寸。"
                 } else {
-                    "估算：命令块 ${est.blocks} 个 · 事件 ${est.events} 条 · " +
+                    val layerDelta = est.events - est.baseEvents
+                    "估算：命令 ${est.events} 条" +
+                        if (layerEnabled && layerDelta > 0) {
+                            "（叠加 +$layerDelta）"
+                        } else {
+                            ""
+                        } +
+                        " · 命令块 ${est.blocks} 个 · " +
                         "占地 ${est.sizeX}×${est.sizeY}×${est.sizeZ}（边长 $side）"
                 },
                 color = if (est == null) WsDim else WsGreen,
@@ -650,8 +708,8 @@ internal fun WorkshopPanel(
             )
         }
     }
-    val section05: @Composable () -> Unit = {
-        WsSection("05", "导出", 4) {
+    val section06: @Composable () -> Unit = {
+        WsSection("06", "导出", 5) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (kind in WsExportKind.entries) {
                     WsExportButton(
@@ -730,6 +788,7 @@ internal fun WorkshopPanel(
                 ) {
                     section04()
                     section05()
+                    section06()
                 }
             }
         } else {
@@ -739,6 +798,7 @@ internal fun WorkshopPanel(
                 section03()
                 section04()
                 section05()
+                section06()
             }
         }
     }

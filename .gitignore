@@ -1,1 +1,6 @@
 signing/debug.keystore
+midi/android/app/src/main/assets/FluidR3Mono_GM.sf2
+midi/android/app/src/main/assets/TimGM6mb.sf2
+midi/App/FluidR3Mono_GM.sf2
+midi/App/TimGM6mb.sf2
+midi/App/*-LICENSE.txt

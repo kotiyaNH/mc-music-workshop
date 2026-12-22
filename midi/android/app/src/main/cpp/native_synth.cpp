@@ -69,6 +69,25 @@ tsf* fromHandle(jlong handle) {
     SynthWrapper* wrapper = wrapperFromHandle(handle);
     return wrapper != nullptr ? wrapper->synth : nullptr;
 }
+
+// 软削波（防爆音限幅）：小信号近线性，峰值压回 [-1,1]。
+float softClip(float x) {
+    if (x > 1.5f) return 1.0f;
+    if (x < -1.5f) return -1.0f;
+    return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
+}
+
+// 浮点混音 scratch（渲染线程内复用不分配）。
+float* mixScratch(int frames) {
+    static thread_local float* scratch = nullptr;
+    static thread_local int scratchFrames = 0;
+    if (frames > scratchFrames) {
+        delete[] scratch;
+        scratch = new float[static_cast<size_t>(frames) * 2];
+        scratchFrames = frames;
+    }
+    return scratch;
+}
 }  // namespace
 
 // 补丁后的 tsf_load_samples 调用此钩子索要采样指针。
@@ -301,28 +320,54 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_render(JNIEnv* env, jobject /*thiz*/,
         // 防爆音限幅兜底：浮点渲染 + 软削波再转 PCM16。
         // 旧版 tsf_render_short 硬削波，曲目后段声部堆积（踏板长音+
         // 密集多轨）叠加超限就破音崩坏；软限幅把峰值压回 [-1,1]，
-        // 小信号近线性不改变正常音量。scratch 线程内复用不分配。
-        static thread_local float* scratch = nullptr;
-        static thread_local int scratchFrames = 0;
-        if (frames > scratchFrames) {
-            delete[] scratch;
-            scratch = new float[static_cast<size_t>(frames) * 2];
-            scratchFrames = frames;
-        }
+        // 小信号近线性不改变正常音量。
+        float* scratch = mixScratch(frames);
         tsf_render_float(synth, scratch, frames, 0);
         int16_t* out = data + offsetFrames * 2;
         for (int i = 0; i < frames * 2; i++) {
-            float x = scratch[i];
-            float y;
-            if (x > 1.5f) {
-                y = 1.0f;
-            } else if (x < -1.5f) {
-                y = -1.0f;
-            } else {
-                y = x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
-            }
-            out[i] = static_cast<int16_t>(y * 32767.0f);
+            out[i] = static_cast<int16_t>(softClip(scratch[i]) * 32767.0f);
         }
+    }
+}
+
+// 多音色混音渲染：多个 TSF 句柄（每套 SF2 库一个）+ 音符盒句柄
+// 浮点求和后统一软削波转 PCM16。handles 可为空数组，
+// noteBlockHandle 可为 0；全部无效时清零该段（防旧音频重复）。
+// 全程持 g_mutex，与各句柄的 noteOn/control/destroy 串行化。
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NativeSynth_renderMix(
+    JNIEnv* env, jobject /*thiz*/, jlongArray handles,
+    jlong noteBlockHandle, jobject buffer, jint offsetFrames, jint frames) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* data = static_cast<int16_t*>(env->GetDirectBufferAddress(buffer));
+    if (data == nullptr || frames <= 0) return;
+    float* scratch = mixScratch(frames);
+    std::memset(scratch, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
+    if (handles != nullptr) {
+        jsize count = env->GetArrayLength(handles);
+        if (count > 0) {
+            jlong* values = env->GetLongArrayElements(handles, nullptr);
+            if (values != nullptr) {
+                for (jsize i = 0; i < count; i++) {
+                    tsf* synth = fromHandle(values[i]);
+                    if (synth != nullptr) {
+                        // mixing=1：在已有浮点上累加
+                        tsf_render_float(synth, scratch, frames, 1);
+                    }
+                }
+                env->ReleaseLongArrayElements(handles, values, JNI_ABORT);
+            }
+        }
+    }
+    auto* noteBlock =
+        reinterpret_cast<noteblock::Synth*>(static_cast<intptr_t>(
+            noteBlockHandle));
+    if (noteBlock != nullptr) {
+        noteBlock->renderFloat(scratch, frames, true);
+    }
+    int16_t* out = data + offsetFrames * 2;
+    for (int i = 0; i < frames * 2; i++) {
+        out[i] = static_cast<int16_t>(softClip(scratch[i]) * 32767.0f);
     }
 }
 

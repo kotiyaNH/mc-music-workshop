@@ -72,6 +72,10 @@ data class ExportOptions(
     val syntax: CommandSyntax = CommandSyntax.NETEASE,
     /** 背包预置方块，默认关闭（关闭时不写玩家记录）。 */
     val inventoryPreset: InventoryPreset = InventoryPreset(),
+    /** 多音色叠加：非鼓音符额外叠一条 layerSound（默认关）。 */
+    val layerEnabled: Boolean = false,
+    /** 叠加音色（默认铃铛）；原音色与它相同的不重复叠。 */
+    val layerSound: Sound = Sound.BELL,
 )
 
 data class Estimate(
@@ -80,6 +84,8 @@ data class Estimate(
     val sizeY: Int,
     val sizeZ: Int,
     val events: Int,
+    /** 未叠加（layerEnabled=false 口径）的命令数，界面显示叠加涨幅。 */
+    val baseEvents: Int = events,
 )
 
 /**
@@ -109,12 +115,18 @@ object MusicExporter {
     )
 
     /**
-     * 按静音/音色覆盖/移调/变速/通道音量变换后的事件（试听与导出共用）。
-     * 全部默认参数（移调 0、变速 1、无音量倍率）时与 v0.1.0 逐字节一致。
+     * 按静音/音色覆盖/移调/变速/通道音量/多音色叠加变换后的事件
+     * （试听与导出共用）。全部默认参数（移调 0、变速 1、无音量倍率、
+     * 不叠加）时与 v0.1.0 逐字节一致。
+     *
+     * 叠加口径：非鼓音符若原音色 != layerSound，额外生成一条
+     * layerSound 音符（pitch 按 layerSound 基准重算），两条音量各除以
+     * sqrt(2) 并保留 2 位小数（与现有 volume 口径一致，能量守恒）；
+     * 鼓轨不叠加，原音色 == layerSound 不重复。去重/估算自动跟随。
      */
     fun effectiveNotes(song: MidiSong, opt: ExportOptions): List<NoteEvent> {
         val speedFactor = if (opt.speed > 0.0) opt.speed else 1.0
-        return song.notes.filter { it.channel !in opt.mutedChannels }.map { ev ->
+        val base = song.notes.filter { it.channel !in opt.mutedChannels }.map { ev ->
             val override = opt.soundOverrides[ev.channel]
             val sound = override ?: ev.sound
             val isDrums = sound == Sound.DRUMS
@@ -136,7 +148,27 @@ object MusicExporter {
                 volume = volume,
                 pitch = pitch,
             )
-        }.sortedBy { it.gameTick } // 稳定排序，变速后仍保持时间序
+        }
+        if (!opt.layerEnabled) {
+            return base.sortedBy { it.gameTick } // 稳定排序，变速后仍保持时间序
+        }
+        val layered = ArrayList<NoteEvent>(base.size * 2)
+        for (ev in base) {
+            if (ev.sound == Sound.DRUMS || ev.sound == opt.layerSound) {
+                layered.add(ev)
+                continue
+            }
+            val splitVolume = round(ev.volume / sqrt(2.0) * 100.0) / 100.0
+            layered.add(ev.copy(volume = splitVolume))
+            layered.add(
+                ev.copy(
+                    sound = opt.layerSound,
+                    volume = splitVolume,
+                    pitch = MidiEngine.pitchFor(opt.layerSound, ev.midi),
+                )
+            )
+        }
+        return layered.sortedBy { it.gameTick }
     }
 
     private fun soundIdOf(ev: NoteEvent): String =
@@ -293,6 +325,16 @@ object MusicExporter {
     /** 廉价估算：只做去重计数与尺寸公式，不生成结构（界面 remember 同步调用）。 */
     fun estimate(song: MidiSong, opt: ExportOptions): Estimate {
         val events = dedupCommands(effectiveNotes(song, opt), opt.syntax).size
+        // 未叠加命令数（界面显示「叠加 +X」）；未开叠加时与 events 相同，
+        // 不重复算一遍去重
+        val baseEvents = if (opt.layerEnabled) {
+            dedupCommands(
+                effectiveNotes(song, opt.copy(layerEnabled = false)),
+                opt.syntax,
+            ).size
+        } else {
+            events
+        }
         val blocks = events + 3
         val s = opt.side.coerceAtLeast(2)
         val size = if (opt.layout == LayoutKind.DENSE) {
@@ -309,7 +351,7 @@ object MusicExporter {
             }
             intArrayOf(s, height, s)
         }
-        return Estimate(blocks, size[0], size[1], size[2], events)
+        return Estimate(blocks, size[0], size[1], size[2], events, baseEvents)
     }
 
     // ---------- 小端 NBT 写入（自有扩容缓冲，避免逐字节同步写） ----------

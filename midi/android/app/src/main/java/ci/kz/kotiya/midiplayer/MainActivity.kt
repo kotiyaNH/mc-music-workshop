@@ -2366,6 +2366,12 @@ private fun MidiPlayerApp(
                             "它正是当前音色库，会先切回内置。"
                         } else {
                             ""
+                        } +
+                        if (state.channelTimbres.values.contains(entry.id)) {
+                            "有音轨单独指定了它，删除后那些音轨" +
+                                "改回跟随全局。"
+                        } else {
+                            ""
                         }
                 )
             },
@@ -2668,12 +2674,13 @@ internal fun LatestMenu(
     onDismiss: () -> Unit,
     entries: List<MenuEntry>,
     offsetYDp: Float = 44f,
+    alignment: Alignment = Alignment.TopStart,
 ) {
     if (!expanded) return
     val density = LocalDensity.current
     val scheme = MaterialTheme.colorScheme
     Popup(
-        alignment = Alignment.TopStart,
+        alignment = alignment,
         offset = IntOffset(0, with(density) { offsetYDp.dp.roundToPx() }),
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
@@ -3221,13 +3228,13 @@ private fun TransportPanel(
         WinToolButton(
             label = "真实乐器",
             selected = state.soundMode == SoundMode.REAL &&
-                state.soundFontId == SoundFontStore.BUILTIN_ID,
+                SoundFontStore.isBuiltinId(state.soundFontId),
             onClick = { PlayerEngine.setSoundMode(SoundMode.REAL) },
         )
         WinToolButton(
             label = "SF2",
             selected = state.soundMode == SoundMode.REAL &&
-                state.soundFontId != SoundFontStore.BUILTIN_ID,
+                !SoundFontStore.isBuiltinId(state.soundFontId),
             onClick = onOpenSound,
         )
         }
@@ -3796,6 +3803,201 @@ private fun LibraryPanel(
     }
 }
 
+/** 音色 id -> 短名（内置三套/导入库/音符盒），标签与菜单共用。 */
+private fun timbreShortLabel(timbreId: String): String = when {
+    timbreId == NOTEBLOCK_TIMBRE_ID -> "音符盒"
+    SoundFontStore.builtinShortName(timbreId) != null ->
+        SoundFontStore.builtinShortName(timbreId)!!
+    timbreId.startsWith("custom:") ->
+        timbreId.removePrefix("custom:").removeSuffix(".sf2")
+    else -> timbreId
+}
+
+/** 全局音色短名（音符盒或当前选中库）。 */
+private fun globalTimbreLabel(state: PlayerState): String =
+    if (state.soundMode == SoundMode.NOTEBLOCK) {
+        "音符盒"
+    } else {
+        state.soundFontName.removeSuffix("（内置）")
+    }
+
+/** 通道音色小标签：单独指定高亮绿，跟随全局中性灰。 */
+@Composable
+private fun TimbreTag(text: String, highlighted: Boolean) {
+    Box(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(if (highlighted) Win.GreenSoft else Win.ButtonBg)
+            .border(
+                1.dp,
+                if (highlighted) Win.Green.copy(alpha = 0.55f)
+                else Win.ButtonBorder,
+                RoundedCornerShape(50),
+            )
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text,
+            color = if (highlighted) Win.Green else Win.TextDim,
+            fontSize = 10.sp,
+            fontWeight = if (highlighted) {
+                FontWeight.Bold
+            } else {
+                FontWeight.Normal
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 168.dp),
+        )
+    }
+}
+
+/** 一键预设胶囊：选中态白底深字（深浅主题都成立），未选灰底。 */
+@Composable
+private fun PresetCapsule(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.95f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "presetScale",
+    )
+    Box(
+        Modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        }
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Color.White else Win.ButtonBg)
+            .border(
+                1.dp,
+                if (selected) Win.Border else Win.ButtonBorder,
+                RoundedCornerShape(50),
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) Color(0xFF141414) else Win.TextMain,
+            fontWeight = if (selected) {
+                FontWeight.Bold
+            } else {
+                FontWeight.Normal
+            },
+            fontSize = 13.sp,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 每轨音色一行：通道号 + 乐器名 + 当前音色标签 + 选择菜单。 */
+@Composable
+private fun ChannelTimbreRow(
+    channelInfo: MidiChannelInfo,
+    state: PlayerState,
+    soundFonts: List<SoundFontEntry>,
+) {
+    val channel = channelInfo.channel
+    val override = state.channelTimbres[channel]
+    var menuExpanded by remember(channel) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            "%02d".format(channel + 1),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 1.sp,
+            color = Win.TextDisabled,
+            maxLines = 1,
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                channelInfo.instrumentName,
+                color = Win.TextMain,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            TimbreTag(
+                text = if (override != null) {
+                    timbreShortLabel(override)
+                } else {
+                    "跟随 · ${globalTimbreLabel(state)}"
+                },
+                highlighted = override != null,
+            )
+        }
+        Box {
+            Box(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(Win.ButtonBg)
+                    .border(1.dp, Win.ButtonBorder, RoundedCornerShape(50))
+                    .clickable { menuExpanded = true }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    (override?.let { timbreShortLabel(it) } ?: "跟随全局") +
+                        " ▾",
+                    color = Win.TextMain,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp),
+                )
+            }
+            LatestMenu(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                alignment = Alignment.TopEnd,
+                offsetYDp = 40f,
+                entries = buildList {
+                    add(
+                        MenuEntry(
+                            "跟随全局（${globalTimbreLabel(state)}）",
+                            checked = override == null,
+                        ) { PlayerEngine.setChannelTimbre(channel, null) }
+                    )
+                    add(
+                        MenuEntry(
+                            "音符盒",
+                            checked = override == NOTEBLOCK_TIMBRE_ID,
+                        ) {
+                            PlayerEngine.setChannelTimbre(
+                                channel, NOTEBLOCK_TIMBRE_ID,
+                            )
+                        }
+                    )
+                    for (entry in soundFonts) {
+                        add(
+                            MenuEntry(
+                                entry.shortName,
+                                checked = override == entry.id,
+                            ) {
+                                PlayerEngine.setChannelTimbre(
+                                    channel, entry.id,
+                                )
+                            }
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SoundPanel(
@@ -3865,7 +4067,7 @@ private fun SoundPanel(
         ModuleCard("02", "音色库", enterIndex = 1) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "真实乐器模式使用选中的库；支持 .sf2，大库走内存映射。" +
+                "全局音色库：内置三套 + 可导入 .sf2，大库走内存映射。" +
                     "SF3/DLS 不支持。",
                 style = MaterialTheme.typography.bodySmall,
                 color = Win.TextDim,
@@ -3933,7 +4135,14 @@ private fun SoundPanel(
                         )
                     },
                     supportingContent = {
-                        Text(entry.sizeLabel, color = Win.TextDim)
+                        Text(
+                            if (entry.isBuiltin && entry.sizeBytes <= 0) {
+                                "内置音色库"
+                            } else {
+                                entry.sizeLabel
+                            },
+                            color = Win.TextDim,
+                        )
                     },
                     leadingContent = {
                         RadioButton(
@@ -3968,6 +4177,62 @@ private fun SoundPanel(
                         },
                 )
                 HorizontalDivider(color = Win.Border)
+            }
+        }
+        }
+        ModuleCard("03", "一键预设", enterIndex = 2) {
+        Text(
+            "整曲换全局音色；单独指定过音色的音轨不动。" +
+                "同时最多加载 3 套音色库，超限会拒绝并提示。",
+            style = MaterialTheme.typography.bodySmall,
+            color = Win.TextDim,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PresetCapsule(
+                label = "音符盒",
+                selected = state.soundMode == SoundMode.NOTEBLOCK,
+            ) { PlayerEngine.setSoundMode(SoundMode.NOTEBLOCK) }
+            for (entry in soundFonts) {
+                PresetCapsule(
+                    label = entry.shortName,
+                    selected = state.soundMode == SoundMode.REAL &&
+                        state.soundFontId == entry.id,
+                ) { PlayerEngine.selectSoundFont(entry) }
+            }
+        }
+        }
+        ModuleCard("04", "每轨音色", enterIndex = 3) {
+        val parsed = state.parsed
+        if (parsed == null || parsed.channels.isEmpty()) {
+            Text(
+                "还没有曲目：打开一首 MIDI 后，这里可以给每一轨" +
+                    "单独选音色（跟随全局 / 音符盒 / 音色库），" +
+                    "切歌时自动清空。",
+                color = Win.TextDim,
+                fontSize = 13.sp,
+            )
+        } else {
+            Text(
+                "每轨可单独指定音色，缺省跟随全局；" +
+                    "不同音色库同时最多加载 3 套。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Win.TextDim,
+            )
+            Spacer(Modifier.height(6.dp))
+            parsed.channels.forEachIndexed { index, channelInfo ->
+                ChannelTimbreRow(
+                    channelInfo = channelInfo,
+                    state = state,
+                    soundFonts = soundFonts,
+                )
+                if (index != parsed.channels.lastIndex) {
+                    HorizontalDivider(color = Win.Border)
+                }
             }
         }
         }
@@ -4217,8 +4482,11 @@ private fun AboutPanel() {
         }
         ModuleCard("03", "音色与导入", enterIndex = 2) {
             Text(
-                "音色：音符盒（自研合成，默认）/ 真实乐器（SoundFont）。" +
-                    "可导入自定义 .sf2 音色库，大库走内存映射按需读采样，" +
+                "音色：音符盒（自研合成，默认）/ 真实乐器（SoundFont，" +
+                    "内置 GeneralUser GS、FluidR3 Mono、TimGM6mb 三套）。" +
+                    "可一键预设整曲换音色，也可给每轨单独指定" +
+                    "（同时最多加载 3 套音色库）。可导入自定义 .sf2 " +
+                    "音色库，大库走内存映射按需读采样，" +
                     "1GB 以上也不会整份读进内存。SF3/DLS 不支持。\n\n" +
                     "导入走自研 Windows 样式文件选择器（不用官方选择器），" +
                     "浏览全部目录需授权「所有文件访问」：首次打开选择器会自动" +
@@ -4242,6 +4510,8 @@ private fun LicensePanel() {
             Text(
                 "内置音色库 GeneralUser GS v2.0.3（S. Christian Collins），" +
                     "按其许可证随软件分发，许可证文本随包附带。\n\n" +
+                    "内置音色库 FluidR3 Mono、TimGM6mb 按各自许可证" +
+                    "随软件分发。\n\n" +
                     "SF2 引擎 TinySoundFont（MIT 许可证）。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Win.TextDim,
@@ -4979,15 +5249,34 @@ private fun TrackRow(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        Text(
-                            "→ ${NoteBlockMapping.mappingLabel(channelInfo).substringAfter("→ ")}" +
-                                " · ${channelInfo.noteCount} 音 · " +
-                                dbLabel(state.channelUserVolumes[channel] ?: 1f),
-                            fontSize = 10.sp,
-                            color = Win.TextDim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(5.dp),
+                        ) {
+                            val override = state.channelTimbres[channel]
+                            TimbreTag(
+                                text = if (override != null) {
+                                    timbreShortLabel(override)
+                                } else {
+                                    "跟随"
+                                },
+                                highlighted = override != null,
+                            )
+                            Text(
+                                "→ ${NoteBlockMapping.mappingLabel(channelInfo).substringAfter("→ ")}" +
+                                    " · ${channelInfo.noteCount} 音 · " +
+                                    dbLabel(
+                                        state.channelUserVolumes[channel]
+                                            ?: 1f
+                                    ),
+                                fontSize = 10.sp,
+                                color = Win.TextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                     MsButton(
                         label = "M",
@@ -7637,6 +7926,9 @@ private fun WinTaskBar(
                         state.soundFontName
                     },
                 )
+                if (state.channelTimbres.isNotEmpty()) {
+                    append(" · 每轨音色 ${state.channelTimbres.size} 轨")
+                }
                 append(" · 缩放 ${(pxPerSecond / 28f * 100).roundToInt()}%")
             },
             fontSize = 11.sp,

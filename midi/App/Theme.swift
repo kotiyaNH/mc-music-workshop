@@ -116,6 +116,29 @@ struct ChipButtonStyle: ButtonStyle {
     }
 }
 
+/// 音色小标签（音轨行 / 混音台 / 每轨音色行共用）：单独指定过
+/// 用 greenSoft 底 + green 字，跟随全局用中性底 + 次级字，
+/// 深浅主题都靠 Palette 取色，不写死颜色。
+struct TimbreTag: View {
+    let text: String
+    let pal: Palette
+    var assigned = false
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9, weight: assigned ? .semibold : .regular))
+            .foregroundStyle(assigned ? pal.green : pal.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 16)
+            .background(assigned ? pal.greenSoft : pal.panelAlt,
+                        in: Capsule())
+            .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+            .accessibilityLabel("音色 \(text)")
+    }
+}
+
 /// 黑白灰 DAW 配色：深色近黑层级 + 近白主操作，浅色反转
 /// （近白层级 + 近黑主操作），音轨/波形/电平均灰阶，
 /// 仅危险/静音/过载保留克制红。默认跟随系统，

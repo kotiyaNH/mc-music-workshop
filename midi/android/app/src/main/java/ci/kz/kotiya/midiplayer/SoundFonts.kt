@@ -16,15 +16,26 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Locale
 
-/** 一个音色库条目：内置 GeneralUser GS 或用户导入的 .sf2。 */
+/** 每轨音色里「音符盒」的特殊 id（其余为音色库 id，缺省=跟随全局）。 */
+const val NOTEBLOCK_TIMBRE_ID = "noteblock"
+
+/**
+ * 一个音色库条目：三套内置库之一或用户导入的 .sf2。
+ * 内置库 [file] 为 null、[assetName] 为 assets 文件名（提取到
+ * filesDir 同名后 mmap）；导入库 [file] 为 filesDir/soundfonts 下文件。
+ */
 data class SoundFontEntry(
     val id: String,
     val name: String,
     val file: File?,
     val sizeBytes: Long,
     val isBuiltin: Boolean,
+    val assetName: String? = null,
 ) {
     val sizeLabel: String get() = formatBytes(sizeBytes)
+
+    /** 短名（去掉「（内置）」后缀），胶囊/每轨标签用。 */
+    val shortName: String get() = name.removeSuffix("（内置）")
 }
 
 fun formatBytes(bytes: Long): String = when {
@@ -153,24 +164,69 @@ class SoundFontStore(private val appContext: Context) {
                 )
             }
             ?: emptyList()
-        _entries.value = listOf(builtinEntry()) + custom
+        _entries.value = builtinEntries() + custom
     }
 
-    fun builtinEntry(): SoundFontEntry = SoundFontEntry(
-        id = BUILTIN_ID,
-        name = "GeneralUser GS（内置）",
-        file = null,
-        sizeBytes = BUILTIN_BYTES,
-        isBuiltin = true,
+    /** 三套内置库（顺序与一键预设胶囊一致），均不可删。 */
+    fun builtinEntries(): List<SoundFontEntry> = listOf(
+        builtinEntry(BUILTIN_ID),
+        builtinEntry(FLUIDR3MONO_ID),
+        builtinEntry(TIMGM6MB_ID),
     )
 
+    fun builtinEntry(id: String = BUILTIN_ID): SoundFontEntry = when (id) {
+        FLUIDR3MONO_ID -> SoundFontEntry(
+            id = FLUIDR3MONO_ID,
+            name = "FluidR3 Mono（内置）",
+            file = null,
+            sizeBytes = builtinBytes(FLUIDR3MONO_ASSET),
+            isBuiltin = true,
+            assetName = FLUIDR3MONO_ASSET,
+        )
+        TIMGM6MB_ID -> SoundFontEntry(
+            id = TIMGM6MB_ID,
+            name = "TimGM6mb（内置）",
+            file = null,
+            sizeBytes = builtinBytes(TIMGM6MB_ASSET),
+            isBuiltin = true,
+            assetName = TIMGM6MB_ASSET,
+        )
+        else -> SoundFontEntry(
+            id = BUILTIN_ID,
+            name = "GeneralUser GS（内置）",
+            file = null,
+            sizeBytes = BUILTIN_BYTES,
+            isBuiltin = true,
+            assetName = BUILTIN_ASSET,
+        )
+    }
+
+    /** 内置库大小：已提取文件优先，其次 assets 未压缩长度，未知为 0。 */
+    private fun builtinBytes(assetName: String): Long {
+        val extracted = File(appContext.filesDir, assetName)
+        if (extracted.isFile && extracted.length() > 0) {
+            return extracted.length()
+        }
+        return try {
+            appContext.assets.openFd(assetName).use { it.length }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     fun entryById(id: String?): SoundFontEntry =
-        _entries.value.firstOrNull { it.id == id } ?: builtinEntry()
+        _entries.value.firstOrNull { it.id == id }
+            ?: if (id != null && isBuiltinId(id)) {
+                builtinEntry(id)
+            } else {
+                builtinEntry()
+            }
 
     /** 按持久化 id 恢复条目（列表扫描是异步的，不能等它）。 */
     fun entryForSavedId(id: String?): SoundFontEntry {
-        if (id == null || id == BUILTIN_ID || !id.startsWith("custom:")) {
-            return builtinEntry()
+        // 旧持久化 id "builtin" = GeneralUser GS，兼容不变
+        if (id == null || isBuiltinId(id) || !id.startsWith("custom:")) {
+            return builtinEntry(id ?: BUILTIN_ID)
         }
         val file = File(directory, id.removePrefix("custom:"))
         if (!file.exists()) return builtinEntry()
@@ -277,8 +333,9 @@ class SoundFontStore(private val appContext: Context) {
             ?: throw SoundFontException("导入失败，请重试")
     }
 
-    /** 删除已导入音色库文件（IO 线程）。内置不可删。 */
+    /** 删除已导入音色库文件（IO 线程）。三套内置均不可删。 */
     fun delete(entry: SoundFontEntry) {
+        if (entry.isBuiltin) return
         val file = entry.file ?: return
         ioScope.launch {
             file.delete()
@@ -313,6 +370,22 @@ class SoundFontStore(private val appContext: Context) {
 
     companion object {
         const val BUILTIN_ID = "builtin"
+        const val FLUIDR3MONO_ID = "builtin-fluidr3mono"
+        const val TIMGM6MB_ID = "builtin-timgm6mb"
+        const val BUILTIN_ASSET = "GeneralUser-GS.sf2"
+        const val FLUIDR3MONO_ASSET = "FluidR3Mono_GM.sf2"
+        const val TIMGM6MB_ASSET = "TimGM6mb.sf2"
         const val BUILTIN_BYTES = 32_319_396L
+
+        fun isBuiltinId(id: String): Boolean =
+            id == BUILTIN_ID || id == FLUIDR3MONO_ID || id == TIMGM6MB_ID
+
+        /** 内置库短名（无条目在手时按 id 显示标签用），非内置返回 null。 */
+        fun builtinShortName(id: String): String? = when (id) {
+            BUILTIN_ID -> "GeneralUser GS"
+            FLUIDR3MONO_ID -> "FluidR3 Mono"
+            TIMGM6MB_ID -> "TimGM6mb"
+            else -> null
+        }
     }
 }

@@ -14,16 +14,32 @@ targets:
         excludes:
           - "GeneralUser-GS.sf2"
           - "GeneralUser-GS-LICENSE.txt"
+          - "FluidR3Mono_GM.sf2"
+          - "FluidR3Mono-LICENSE.txt"
+          - "TimGM6mb.sf2"
+          - "TimGM6mb-LICENSE.txt"
       - path: App/GeneralUser-GS.sf2
         buildPhase: resources
       - path: App/GeneralUser-GS-LICENSE.txt
         buildPhase: resources
+      - path: App/FluidR3Mono_GM.sf2
+        buildPhase: resources
+      - path: App/FluidR3Mono-LICENSE.txt
+        buildPhase: resources
+      - path: App/TimGM6mb.sf2
+        buildPhase: resources
+      - path: App/TimGM6mb-LICENSE.txt
+        buildPhase: resources
     postBuildScripts:
-      - name: Copy soundfont into bundle
+      - name: Copy soundfonts into bundle
         basedOnDependencyAnalysis: false
         script: |
           cp "$SRCROOT/App/GeneralUser-GS.sf2" "$TARGET_BUILD_DIR/$WRAPPER_NAME/GeneralUser-GS.sf2"
           cp "$SRCROOT/App/GeneralUser-GS-LICENSE.txt" "$TARGET_BUILD_DIR/$WRAPPER_NAME/GeneralUser-GS-LICENSE.txt"
+          cp "$SRCROOT/App/FluidR3Mono_GM.sf2" "$TARGET_BUILD_DIR/$WRAPPER_NAME/FluidR3Mono_GM.sf2"
+          cp "$SRCROOT/App/FluidR3Mono-LICENSE.txt" "$TARGET_BUILD_DIR/$WRAPPER_NAME/FluidR3Mono-LICENSE.txt"
+          cp "$SRCROOT/App/TimGM6mb.sf2" "$TARGET_BUILD_DIR/$WRAPPER_NAME/TimGM6mb.sf2"
+          cp "$SRCROOT/App/TimGM6mb-LICENSE.txt" "$TARGET_BUILD_DIR/$WRAPPER_NAME/TimGM6mb-LICENSE.txt"
     info:
       path: App/Info.plist
       properties:
@@ -88,8 +104,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer
         PRODUCT_NAME: MIDIPlayer
-        MARKETING_VERSION: "26.3.1"
-        CURRENT_PROJECT_VERSION: "22"
+        MARKETING_VERSION: "26.3.5"
+        CURRENT_PROJECT_VERSION: "23"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

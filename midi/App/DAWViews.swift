@@ -389,31 +389,39 @@ struct TransportView: View {
         }
     }
 
-    /// 音色切换：音符块 / 真实乐器 / 自定义 SF2（选库+导入）
+    /// 音色切换：与音色窗一键预设一致——音符盒 / 三套内置库 /
+    /// 已导入库整曲换全局，单独指定轨不动，超上限拒绝保持原状态。
     private func soundSwitch(pal: Palette, narrow: Bool) -> some View {
         HStack(spacing: 2) {
-            soundButton("音符块", icon: "cube",
-                        active: engine.soundMode == .noteBlock,
-                        pal: pal) { engine.setSoundMode(.noteBlock) }
-            soundButton("真实乐器", icon: "music.note",
-                        active: engine.soundMode == .real
-                        && soundFonts.selected.isBuiltin, pal: pal) {
-                if let builtin = soundFonts.items.first(where: \.isBuiltin) {
-                    soundFonts.select(builtin)
-                }
-                engine.setSoundMode(.real)
-                engine.soundFontChanged()
+            soundButton("音符盒", icon: "cube",
+                        active: engine.globalTimbreID()
+                            == PlayerEngine.noteBlockTimbreID,
+                        pal: pal) {
+                engine.applyGlobalTimbre(PlayerEngine.noteBlockTimbreID,
+                                        store: soundFonts)
             }
             Menu {
-                ForEach(soundFonts.items.filter { !$0.isBuiltin }) { item in
+                ForEach(soundFonts.builtinLibraryItems) { item in
                     Button {
-                        soundFonts.select(item)
-                        engine.setSoundMode(.real)
-                        engine.soundFontChanged()
+                        engine.applyGlobalTimbre(item.id, store: soundFonts)
                     } label: {
-                        Label(item.name,
-                              systemImage: soundFonts.selectedID == item.id
+                        Label(item.shortName,
+                              systemImage: engine.globalTimbreID() == item.id
                                 ? "checkmark" : "music.note")
+                    }
+                }
+                if !soundFonts.importedItems.isEmpty {
+                    Divider()
+                    ForEach(soundFonts.importedItems) { item in
+                        Button {
+                            engine.applyGlobalTimbre(item.id,
+                                                    store: soundFonts)
+                        } label: {
+                            Label(item.shortName,
+                                  systemImage: engine.globalTimbreID()
+                                      == item.id
+                                    ? "checkmark" : "music.note")
+                        }
                     }
                 }
                 Divider()
@@ -433,17 +441,17 @@ struct TransportView: View {
                     }
                 }
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(engine.soundMode == .real
-                                     && !soundFonts.selected.isBuiltin
+                    .foregroundStyle(engine.globalTimbreID()
+                                     != PlayerEngine.noteBlockTimbreID
                                      ? pal.green : pal.text)
                     .padding(.horizontal, 7)
                     .frame(height: 26)
-                    .background(engine.soundMode == .real
-                                && !soundFonts.selected.isBuiltin
+                    .background(engine.globalTimbreID()
+                                != PlayerEngine.noteBlockTimbreID
                                 ? pal.greenSoft : Color.clear,
                                 in: Capsule())
             }
-            .help("自定义 SF2 音色库")
+            .help("SF2 音色库（整曲换全局）")
         }
         .padding(2)
         .background(pal.panelAlt, in: Capsule())
@@ -605,6 +613,7 @@ struct TransportView: View {
 
 struct MixerView: View {
     @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var soundFonts: SoundFontStore
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -644,6 +653,11 @@ struct MixerView: View {
                                 solo: engine.soloChannels.contains(info.channel),
                                 dimmed: engine.effectiveMuted.contains(info.channel),
                                 selected: engine.selectedChannel == info.channel,
+                                timbreLabel: soundFonts.timbreLabel(
+                                    forID: engine.effectiveTimbre(
+                                        for: info.channel)),
+                                timbreAssigned:
+                                    engine.channelTimbres[info.channel] != nil,
                                 pal: pal,
                                 onSelect: { engine.selectedChannel = info.channel },
                                 onMute: { engine.toggleMute(info.channel) },
@@ -721,6 +735,8 @@ struct ChannelStrip: View, Equatable {
     let solo: Bool
     let dimmed: Bool
     let selected: Bool
+    let timbreLabel: String
+    let timbreAssigned: Bool
     let pal: Palette
     let onSelect: () -> Void
     let onMute: () -> Void
@@ -734,6 +750,8 @@ struct ChannelStrip: View, Equatable {
             && lhs.volume == rhs.volume && lhs.pan == rhs.pan
             && lhs.muted == rhs.muted && lhs.solo == rhs.solo
             && lhs.dimmed == rhs.dimmed && lhs.selected == rhs.selected
+            && lhs.timbreLabel == rhs.timbreLabel
+            && lhs.timbreAssigned == rhs.timbreAssigned
             && lhs.pal.isDark == rhs.pal.isDark
     }
 
@@ -750,6 +768,9 @@ struct ChannelStrip: View, Equatable {
             Text("CH \(info.channel + 1) · \(info.noteCount) 音")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
                 .lineLimit(1)
+            TimbreTag(text: timbreLabel, pal: pal,
+                      assigned: timbreAssigned)
+                .frame(maxWidth: 74)
             // Pan
             VStack(spacing: 1) {
                 Slider(value: Binding(get: { Double(pan) },

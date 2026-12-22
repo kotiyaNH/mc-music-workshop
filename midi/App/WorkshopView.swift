@@ -121,6 +121,22 @@ final class WorkshopStore: ObservableObject {
     }
     /// 音色覆盖（通道 -> 音色），换曲清空。
     @Published var soundOverrides: [Int: Sound] = [:]
+    /// 多音色叠加（默认关，叠加音色默认铃铛，设置持久化）。
+    @Published var layerEnabled: Bool =
+        UserDefaults.standard.bool(forKey: "workshopLayerEnabled") {
+        didSet {
+            UserDefaults.standard.set(layerEnabled,
+                                      forKey: "workshopLayerEnabled")
+        }
+    }
+    @Published var layerSound: Sound =
+        Sound(rawValue: UserDefaults.standard.string(
+            forKey: "workshopLayerSound") ?? "") ?? .bell {
+        didSet {
+            UserDefaults.standard.set(layerSound.rawValue,
+                                      forKey: "workshopLayerSound")
+        }
+    }
     /// 背包预置方块（默认关，设置持久化）。
     @Published var presetEnabled: Bool =
         UserDefaults.standard.bool(forKey: "workshopPresetEnabled") {
@@ -246,6 +262,8 @@ final class WorkshopStore: ObservableObject {
         }
         let layout = layoutKind
         let overrides = soundOverrides
+        let layerEnabled = layerEnabled
+        let layerSound = layerSound
         let manual = sideManual
         let currentSide = side
         estimateTask?.cancel()
@@ -262,7 +280,8 @@ final class WorkshopStore: ObservableObject {
                         layout: layout, side: side,
                         mutedChannels: muted,
                         soundOverrides: overrides,
-                        transpose: transpose, channelVolumes: volumes)
+                        transpose: transpose, channelVolumes: volumes,
+                        layerEnabled: layerEnabled, layerSound: layerSound)
                 }
                 // 与安卓同口径：粗估块数 -> autoSide 公式定边长，
                 // 最多两次估算，不再逐候选试算。
@@ -311,7 +330,9 @@ final class WorkshopStore: ObservableObject {
                 blockId: presetBlockId,
                 slot: min(35, max(0, presetSlot)),
                 count: min(64, max(1, presetCount)),
-                structureName: ""))
+                structureName: ""),
+            layerEnabled: layerEnabled,
+            layerSound: layerSound)
         let fileName = kind == .injectSave
             ? kind.fileName(base: Self.sanitizeFileName(
                 saveURL?.deletingPathExtension().lastPathComponent
@@ -492,7 +513,8 @@ struct WorkshopView: View {
         return "\(store.parsedSongID ?? "-")|\(store.parsed != nil)|"
             + "\(store.layoutKind)|\(store.sideManual ? store.side : 0)|"
             + "\(muted)|\(effectiveTranspose)|\(volumes)|\(overrides)|"
-            + "\(store.presetEnabled)"
+            + "\(store.presetEnabled)|\(store.layerEnabled)|"
+            + "\(store.layerSound.rawValue)"
     }
 
     var body: some View {
@@ -515,6 +537,7 @@ struct WorkshopView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if effectiveSong != nil {
                                 channelsSection
+                                layerSection
                                 estimateSection
                                 exportSection
                             }
@@ -529,6 +552,7 @@ struct WorkshopView: View {
                         layoutSection
                         namePresetSection
                         channelsSection
+                        layerSection
                         estimateSection
                         exportSection
                     }
@@ -872,16 +896,64 @@ struct WorkshopView: View {
         }
     }
 
+    // MARK: - 多音色叠加
+
+    private var layerSection: some View {
+        ModuleCard(number: "05", title: "多音色叠加", pal: pal,
+                   entranceIndex: 4) {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("非鼓音符额外叠加一层音色",
+                   isOn: $store.layerEnabled)
+                .font(.system(size: 12))
+                .tint(pal.green)
+            sectionLabel("叠加音色")
+            CapsuleTabs(
+                options: [Sound.harp, .bell, .guitar, .bass, .flute]
+                    .map { ($0, $0.label) },
+                selection: $store.layerSound, pal: pal)
+                .disabled(!store.layerEnabled)
+                .opacity(store.layerEnabled ? 1 : 0.45)
+            Text("开启后每个非鼓音符再叠一条所选音色（与原音色相同"
+                 + "时不重复，鼓不叠加），两条音量各除以 √2 分摊，"
+                 + "总响度基本不变；命令数随之增加，见下方估算。")
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+            if store.layerEnabled, let estimate = store.estimate {
+                Text(layerEstimateText(estimate))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.green)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: store.layerEnabled)
+        }
+    }
+
+    private func layerEstimateText(_ estimate: Estimate) -> String {
+        let base = estimate.baseEvents
+        let events = estimate.events
+        guard base > 0 else {
+            return "叠加后命令 \(events) 条（叠加前 \(base) 条）"
+        }
+        let percent = Double(events - base) / Double(base) * 100
+        return "叠加后命令 \(events) 条（叠加前 \(base) 条，"
+            + String(format: "+%.1f%%", percent) + "）"
+    }
+
     // MARK: - 估算
 
     private var estimateSection: some View {
-        ModuleCard(number: "05", title: "估算", pal: pal,
-                   entranceIndex: 4) {
+        ModuleCard(number: "06", title: "估算", pal: pal,
+                   entranceIndex: 5) {
         VStack(alignment: .leading, spacing: 4) {
             if let estimate = store.estimate {
-                Text("命令方块约 \(estimate.blocks) 个 · 事件 \(estimate.events) 个")
+                Text("命令方块约 \(estimate.blocks) 个 · 命令 \(estimate.events) 条")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.text)
+                if store.layerEnabled {
+                    Text(layerEstimateText(estimate))
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.green)
+                }
                 Text("尺寸 \(estimate.sizeX)×\(estimate.sizeY)×\(estimate.sizeZ)"
                      + "（塔高 \(estimate.sizeY) 格）")
                     .font(.system(size: 12))
@@ -905,8 +977,8 @@ struct WorkshopView: View {
     // MARK: - 导出
 
     private var exportSection: some View {
-        ModuleCard(number: "06", title: "导出", pal: pal,
-                   entranceIndex: 5) {
+        ModuleCard(number: "07", title: "导出", pal: pal,
+                   entranceIndex: 6) {
         VStack(alignment: .leading, spacing: 10) {
             if let exportingLabel = store.exportingLabel {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1039,8 +1111,8 @@ struct WorkshopView: View {
     }
 
     private var recordsSection: some View {
-        ModuleCard(number: "07", title: "导出记录", pal: pal,
-                   entranceIndex: 6,
+        ModuleCard(number: "08", title: "导出记录", pal: pal,
+                   entranceIndex: 7,
                    trailing: {
                        if !store.exportRecords.isEmpty {
                            Button("清空") { store.clearExportRecords() }

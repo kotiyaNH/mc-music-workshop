@@ -148,6 +148,7 @@ struct PlayheadOverlay: View {
 
 struct ProjectView: View {
     @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
@@ -638,6 +639,10 @@ struct ProjectView: View {
                     dimmed: engine.effectiveMuted.contains(info.channel),
                     selected: engine.selectedChannel == info.channel,
                     dragHighlighted: dragChannel == info.channel,
+                    timbreLabel: soundFonts.timbreLabel(
+                        forID: engine.effectiveTimbre(for: info.channel)),
+                    timbreAssigned:
+                        engine.channelTimbres[info.channel] != nil,
                     pal: pal,
                     onSelect: { engine.selectedChannel = info.channel },
                     onMute: { engine.toggleMute(info.channel) },
@@ -660,6 +665,7 @@ struct ProjectView: View {
 struct TrackContextSheet: View {
     let info: MIDIChannelInfo
     @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var windows: WindowManager
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
@@ -757,14 +763,68 @@ struct TrackContextSheet: View {
                 Image(systemName: "waveform")
                     .font(.system(size: 14)).foregroundStyle(pal.secondary)
                     .frame(width: 22)
-                Text("音色").font(.system(size: 14)).foregroundStyle(pal.text)
-                CapsuleTabs(
-                    options: SoundMode.allCases.map { ($0, $0.label) },
-                    selection: Binding(
-                        get: { engine.soundMode },
-                        set: { engine.setSoundMode($0) }),
-                    pal: pal)
-                    .frame(maxWidth: 190)
+                Text("本轨音色").font(.system(size: 14)).foregroundStyle(pal.text)
+                Spacer()
+                Menu {
+                    Button {
+                        engine.setChannelTimbre(info.channel, nil)
+                    } label: {
+                        Label("跟随全局",
+                              systemImage: engine.channelTimbres[info.channel]
+                                  == nil
+                                  ? "checkmark" : "arrow.triangle.branch")
+                    }
+                    Button {
+                        engine.setChannelTimbre(
+                            info.channel, PlayerEngine.noteBlockTimbreID)
+                    } label: {
+                        Label("音符盒",
+                              systemImage: engine.channelTimbres[info.channel]
+                                  == PlayerEngine.noteBlockTimbreID
+                                  ? "checkmark" : "cube")
+                    }
+                    Divider()
+                    ForEach(soundFonts.builtinLibraryItems) { item in
+                        Button {
+                            engine.setChannelTimbre(info.channel, item.id)
+                        } label: {
+                            Label(item.shortName,
+                                  systemImage:
+                                      engine.channelTimbres[info.channel]
+                                          == item.id
+                                      ? "checkmark" : "music.note")
+                        }
+                    }
+                    if !soundFonts.importedItems.isEmpty {
+                        Divider()
+                        ForEach(soundFonts.importedItems) { item in
+                            Button {
+                                engine.setChannelTimbre(info.channel, item.id)
+                            } label: {
+                                Label(item.shortName,
+                                      systemImage:
+                                          engine.channelTimbres[info.channel]
+                                              == item.id
+                                          ? "checkmark" : "music.note")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        TimbreTag(
+                            text: soundFonts.timbreLabel(
+                                forID: engine.effectiveTimbre(
+                                    for: info.channel)),
+                            pal: pal,
+                            assigned: engine.channelTimbres[info.channel]
+                                != nil)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(pal.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("本轨音色")
                 Button {
                     dismiss()
                     windows.openWindow(.soundFont)
@@ -776,7 +836,7 @@ struct TrackContextSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("打开音色窗口")
-                .help("打开音色窗口（选 SF2 音色库）")
+                .help("打开音色窗口（一键预设 / 每轨音色 / 选 SF2 音色库）")
             }
             .padding(.horizontal, 12).frame(minHeight: 44)
             .background(pal.panelAlt,
@@ -831,6 +891,8 @@ struct TrackHeaderRow: View, Equatable {
     let dimmed: Bool
     let selected: Bool
     let dragHighlighted: Bool
+    let timbreLabel: String
+    let timbreAssigned: Bool
     let pal: Palette
     let onSelect: () -> Void
     let onMute: () -> Void
@@ -845,6 +907,8 @@ struct TrackHeaderRow: View, Equatable {
             && lhs.solo == rhs.solo && lhs.dimmed == rhs.dimmed
             && lhs.selected == rhs.selected
             && lhs.dragHighlighted == rhs.dragHighlighted
+            && lhs.timbreLabel == rhs.timbreLabel
+            && lhs.timbreAssigned == rhs.timbreAssigned
             && lhs.pal.isDark == rhs.pal.isDark
     }
 
@@ -864,11 +928,9 @@ struct TrackHeaderRow: View, Equatable {
                         .foregroundStyle(dimmed ? pal.faint : pal.text)
                         .keyText(minScale: 0.75)
                         .layoutPriority(1)
-                    if width >= 260 {
-                        Text(NBInstrument.mappingLabel(for: info))
-                            .font(.system(size: 9)).foregroundStyle(pal.faint)
-                            .lineLimit(1)
-                    }
+                    TimbreTag(text: timbreLabel, pal: pal,
+                              assigned: timbreAssigned)
+                        .frame(maxWidth: width >= 260 ? 110 : 76)
                     Spacer(minLength: 2)
                     MSButton(label: "M", active: muted,
                              activeColor: pal.muteRed, pal: pal, action: onMute)

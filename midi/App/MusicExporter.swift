@@ -98,6 +98,10 @@ struct ExportOptions {
     var channelVolumes: [Int: Double] = [:]
     var syntax: CommandSyntax = .netease
     var inventoryPreset: InventoryPreset = InventoryPreset()
+    /// 多音色叠加：非鼓音符额外叠一条 layerSound（同音色不重复，
+    /// 鼓不叠加），两条音量各除以 sqrt(2) 分摊，默认关。
+    var layerEnabled: Bool = false
+    var layerSound: Sound = .bell
 }
 
 struct Estimate {
@@ -106,6 +110,9 @@ struct Estimate {
     var sizeY: Int
     var sizeZ: Int
     var events: Int
+    /// 未叠加时的命令数（layerEnabled 关时与 events 相同），
+    /// 界面据此显示叠加涨幅。
+    var baseEvents: Int = 0
 }
 
 /// 命令方块音乐导出：去重 -> 命令链 -> 布局 -> .mcstructure NBT；
@@ -137,9 +144,13 @@ enum MusicExporter {
     }
 
     /// 按静音/音色覆盖/移调/变速/通道音量变换后的事件（试听与导出共用）。
+    /// 多音色叠加开启时：非鼓且原音色 != layerSound 的音符额外展开
+    /// 一条 layerSound（pitch 按其基准音高与移调后音高重算），两条
+    /// 音量各除以 sqrt(2) 并按 2 位小数口径取整；鼓不叠加，
+    /// 同音色不重复。展开后再走既有去重（同刻同音色同音高合并）。
     static func effectiveNotes(_ song: MidiSong, _ opt: ExportOptions) -> [NoteEvent] {
         let speedFactor = opt.speed > 0.0 ? opt.speed : 1.0
-        return song.notes.filter { !opt.mutedChannels.contains($0.channel) }.map { ev in
+        let base = song.notes.filter { !opt.mutedChannels.contains($0.channel) }.map { ev in
             let sound = opt.soundOverrides[ev.channel] ?? ev.sound
             let isDrums = sound == .drums
             let shiftedMidi = isDrums ? ev.midi
@@ -162,7 +173,29 @@ enum MusicExporter {
             copy.volume = volume
             copy.pitch = pitch
             return copy
-        }.sorted { $0.gameTick < $1.gameTick } // 稳定排序，变速后仍保持时间序
+        }
+        guard opt.layerEnabled, opt.layerSound != .drums else {
+            return base.sorted { $0.gameTick < $1.gameTick }
+        }
+        var result: [NoteEvent] = []
+        result.reserveCapacity(base.count * 2)
+        for ev in base {
+            guard ev.sound != .drums, ev.sound != opt.layerSound else {
+                result.append(ev)
+                continue
+            }
+            let sharedVolume = (ev.volume / sqrt(2.0) * 100.0).rounded() / 100.0
+            var main = ev
+            main.volume = sharedVolume
+            result.append(main)
+            var layer = ev
+            layer.sound = opt.layerSound
+            layer.volume = sharedVolume
+            layer.pitch = MidiEngine.pitchFor(opt.layerSound, ev.midi)
+            result.append(layer)
+        }
+        // 稳定排序，变速/展开后仍保持时间序
+        return result.sorted { $0.gameTick < $1.gameTick }
     }
 
     private static func soundIdOf(_ ev: NoteEvent) -> String {
@@ -338,6 +371,15 @@ enum MusicExporter {
     /// 廉价估算：只做去重计数与尺寸公式，不生成结构（界面同步调用）。
     static func estimate(_ song: MidiSong, _ opt: ExportOptions) -> Estimate {
         let events = dedupCommands(effectiveNotes(song, opt), syntax: opt.syntax).count
+        let baseEvents: Int
+        if opt.layerEnabled {
+            var baseOpt = opt
+            baseOpt.layerEnabled = false
+            baseEvents = dedupCommands(effectiveNotes(song, baseOpt),
+                                       syntax: opt.syntax).count
+        } else {
+            baseEvents = events
+        }
         let blocks = events + 3
         let s = max(opt.side, 2)
         let size: [Int]
@@ -356,7 +398,8 @@ enum MusicExporter {
             size = [s, height, s]
         }
         return Estimate(blocks: blocks, sizeX: size[0], sizeY: size[1],
-                        sizeZ: size[2], events: events)
+                        sizeZ: size[2], events: events,
+                        baseEvents: baseEvents)
     }
 
     // MARK: - 小端 NBT 写入

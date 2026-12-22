@@ -43,3 +43,24 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRA
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## FluidR3 Mono GM 音色库
+
+- 作者：Frank Wen（Fluid R3），单声道转换 Michael Cowgill
+- 来源：MuseScore 2.1 仓库 `share/sound/FluidR3Mono_GM.sf3`，构建时
+  按标签下载并校验 SHA-256
+  `cfcd66d89e8386823400eca64934b14fbea7bf48ba1f00d21189af1262794ec2`，
+  再由 `midi/scripts/sf3_to_sf2.py` 解码为未压缩 SF2（采样率封顶
+  22050Hz，79,518,842 字节），不把二进制提交进仓库。
+- 许可证：MIT，完整文本见同目录 `FluidR3Mono-LICENSE.txt`。
+
+## TimGM6mb 音色库
+
+- 作者：Tim Brechbill（2004）、David Bolton（2010）
+- 版本：1.3，`TimGM6mb.sf2`（5,969,788 字节）
+- 来源：Debian 源码包 `timgm6mb-soundfont_1.3.orig.tar.gz`，构建时
+  下载并校验 SHA-256，音色库文件 SHA-256
+  `c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854`，
+  不把二进制提交进仓库。
+- 许可证：GPL-2（未修改的数据文件，源码即上述 Debian 源码包），
+  完整文本见同目录 `TimGM6mb-LICENSE.txt`。

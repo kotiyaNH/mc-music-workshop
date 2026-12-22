@@ -305,7 +305,15 @@ struct SoundFontView: View {
                         options: SoundMode.allCases.map { ($0, $0.label) },
                         selection: Binding(
                             get: { engine.soundMode },
-                            set: { engine.setSoundMode($0) }),
+                            set: { mode in
+                                // 与一键预设同一入口：超上限/加载失败
+                                // 保持原模式，胶囊自动弹回
+                                engine.applyGlobalTimbre(
+                                    mode == .noteBlock
+                                        ? PlayerEngine.noteBlockTimbreID
+                                        : soundFonts.selectedID,
+                                    store: soundFonts)
+                            }),
                         pal: pal)
                     Text(engine.soundMode == .noteBlock
                          ? "自研合成音符块音色（无游戏采样），按 GM 乐器分组映射 harp/bell/guitar/bass/flute 等，鼓组分 bd/snare/hat。"
@@ -342,25 +350,29 @@ struct SoundFontView: View {
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.85)
                                 Text(item.isBuiltin
-                                     ? "内置 · \(item.sizeText) · GeneralUser GS"
+                                     ? "内置 · \(item.sizeText)"
                                      : "自定义 · \(item.sizeText)")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if soundFonts.selectedID != item.id {
+                            if soundFonts.selectedID != item.id
+                                || engine.soundMode != .real {
                                 Button("选用") {
-                                    soundFonts.select(item)
-                                    engine.soundFontChanged()
+                                    engine.applyGlobalTimbre(
+                                        item.id, store: soundFonts)
                                 }
                                 .buttonStyle(ChipButtonStyle(pal: pal))
                                 .fixedSize()
                             }
                             if !item.isBuiltin {
                                 Button(role: .destructive) {
-                                    let wasSelected = soundFonts.selectedID == item.id
+                                    let wasSelected =
+                                        soundFonts.selectedID == item.id
                                     soundFonts.delete(item)
-                                    if wasSelected { engine.soundFontChanged() }
+                                    engine.handleSoundFontDeleted(
+                                        item.id,
+                                        wasGlobalSelected: wasSelected)
                                 } label: {
                                     Image(systemName: "trash")
                                 }
@@ -383,6 +395,8 @@ struct SoundFontView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 }
+                presetSection
+                channelTimbreSection
             }
             .padding(Layout.page)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -393,6 +407,184 @@ struct SoundFontView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(scheme == .dark ? pal.windowBG : Color.clear)
+    }
+
+    // MARK: - 03 一键预设（整曲换全局，单独指定轨不动）
+
+    private var presetSection: some View {
+        ModuleCard(number: "03", title: "一键预设", pal: pal,
+                   entranceIndex: 2) {
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104),
+                                         spacing: 8)],
+                      alignment: .leading, spacing: 8) {
+                presetCapsule(id: PlayerEngine.noteBlockTimbreID,
+                              label: "音符盒")
+                ForEach(soundFonts.builtinLibraryItems) { item in
+                    presetCapsule(id: item.id, label: item.shortName)
+                }
+                ForEach(soundFonts.importedItems) { item in
+                    presetCapsule(id: item.id, label: item.shortName)
+                }
+            }
+            Text("整曲换全局音色，单独指定过的轨保持不变。"
+                 + "同时最多加载 \(PlayerEngine.maxSoundFontCount) 套音色库"
+                 + (engine.parsed != nil
+                    ? "，当前曲目已加载 \(engine.loadedSoundFontCount())/"
+                        + "\(PlayerEngine.maxSoundFontCount) 套。"
+                    : "。"))
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        }
+    }
+
+    private func presetCapsule(id: String, label: String) -> some View {
+        let selected = engine.globalTimbreID() == id
+        return Button {
+            engine.applyGlobalTimbre(id, store: soundFonts)
+        } label: {
+            Text(label)
+                .font(.system(size: 12,
+                              weight: selected ? .semibold : .regular))
+                // 选中白底黑字（浅色靠边框与玻璃底区分）
+                .foregroundStyle(selected ? Color.black : pal.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 30)
+                .padding(.horizontal, 8)
+                .background(selected ? Color.white : pal.glassFill,
+                            in: Capsule())
+                .overlay(Capsule().stroke(
+                    selected ? pal.borderStrong : pal.border, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: - 04 每轨音色
+
+    private var channelTimbreSection: some View {
+        ModuleCard(number: "04", title: "每轨音色", pal: pal,
+                   entranceIndex: 3,
+                   trailing: {
+                       if !engine.channelTimbres.isEmpty {
+                           Button("全部跟随全局") {
+                               engine.clearChannelTimbres()
+                           }
+                           .font(.system(size: 11))
+                           .foregroundStyle(pal.secondary)
+                           .buttonStyle(.plain)
+                       }
+                   }) {
+        VStack(alignment: .leading, spacing: 6) {
+            if let parsed = engine.parsed {
+                Text("给单轨单独指定音色，其余轨跟随全局；"
+                     + "同时最多加载 \(PlayerEngine.maxSoundFontCount) 套音色库，"
+                     + "切歌自动清空指定。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                ForEach(parsed.channels) { info in
+                    channelTimbreRow(info)
+                }
+            } else {
+                Text("还没有打开曲目：先在曲库播放一首，"
+                     + "再回来给每轨单独指定音色。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+        }
+    }
+
+    private func channelTimbreRow(_ info: MIDIChannelInfo) -> some View {
+        let assigned = engine.channelTimbres[info.channel]
+        let effective = engine.effectiveTimbre(for: info.channel)
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("通道 \(info.channel + 1)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.text)
+                Text(info.instrumentName)
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(minWidth: 76, alignment: .leading)
+            TimbreTag(
+                text: assigned == nil
+                    ? "跟随 · \(soundFonts.timbreLabel(forID: effective))"
+                    : soundFonts.timbreLabel(forID: effective),
+                pal: pal, assigned: assigned != nil)
+            Spacer(minLength: 2)
+            Menu {
+                Button {
+                    engine.setChannelTimbre(info.channel, nil)
+                } label: {
+                    Label("跟随全局",
+                          systemImage: assigned == nil
+                              ? "checkmark" : "arrow.triangle.branch")
+                }
+                Button {
+                    engine.setChannelTimbre(
+                        info.channel, PlayerEngine.noteBlockTimbreID)
+                } label: {
+                    Label("音符盒",
+                          systemImage: assigned
+                              == PlayerEngine.noteBlockTimbreID
+                              ? "checkmark" : "cube")
+                }
+                Divider()
+                ForEach(soundFonts.builtinLibraryItems) { item in
+                    channelTimbreMenuItem(info.channel, item: item,
+                                          assigned: assigned)
+                }
+                if !soundFonts.importedItems.isEmpty {
+                    Divider()
+                    ForEach(soundFonts.importedItems) { item in
+                        channelTimbreMenuItem(info.channel, item: item,
+                                              assigned: assigned)
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(assigned == nil
+                         ? "跟随全局"
+                         : soundFonts.timbreLabel(forID: assigned ?? ""))
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                }
+                .foregroundStyle(pal.text)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 26)
+                .background(pal.glassFill, in: Capsule())
+                .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel(
+                "通道 \(info.channel + 1) 音色，当前"
+                + soundFonts.timbreLabel(forID: effective))
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(assigned != nil ? pal.greenSoft : pal.panelAlt,
+                    in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .stroke(pal.border, lineWidth: 1))
+    }
+
+    private func channelTimbreMenuItem(_ channel: Int,
+                                       item: SoundFontItem,
+                                       assigned: String?) -> some View {
+        Button {
+            engine.setChannelTimbre(channel, item.id)
+        } label: {
+            Label(item.shortName,
+                  systemImage: assigned == item.id
+                      ? "checkmark" : "music.note")
+        }
     }
 }
 
@@ -489,7 +681,7 @@ struct SettingsView: View {
                     Label("使用说明与快捷键",
                           systemImage: "questionmark.circle")
                 }
-                Text("内置音色库 GeneralUser GS（S. Christian Collins），构建时下载并校验哈希，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
+                Text("内置音色库 GeneralUser GS（S. Christian Collins）、FluidR3 Mono、TimGM6mb，构建时下载并校验哈希，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             } header: { ModuleHeader(number: "04", title: "关于", pal: pal) }
         }
@@ -521,7 +713,7 @@ struct HelpView: View {
                     Text("循环三态：列表 / 单曲 / 随机。后台播放与锁屏、控制中心控制可用。")
                 } header: { ModuleHeader(number: "02", title: "播放", pal: Palette(isDark: scheme == .dark)) }
                 Section {
-                    Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库，可在音色窗口导入自定义 .sf2（SF3/DLS 不支持）。")
+                    Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库（内置三套，可导入自定义 .sf2，SF3/DLS 不支持）。音色窗口可一键预设整曲换全局，也可给每轨单独指定音色，同时最多加载 3 套音色库。")
                 } header: { ModuleHeader(number: "03", title: "音色", pal: Palette(isDark: scheme == .dark)) }
                 Section {
                 Text("把曲库 MIDI 导出为国际版 .mcworld / 网易版平坦地图 zip / .mcstructure；选中曲即当前播放曲时，混音台静音/独奏/音量/移调带入导出。导出记录在工坊窗口底部，开始菜单「导出记录」直达。")

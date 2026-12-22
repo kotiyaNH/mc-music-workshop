@@ -299,10 +299,15 @@ class Synth {
         voice->auxBDecay = std::exp(-auxBRate * dt_);
     }
 
-    // 渲染 frames 帧立体声 PCM16 交织到 out（先清零该段）。
-    void render(int16_t* out, int frames) {
+    // 渲染 frames 帧立体声浮点交织到 out（软削波前口径，含主增益）。
+    // mix=false 先清零该段；mix=true 在已有浮点上累加，供多音色
+    // renderMix 把多个 TSF 句柄 + 音符盒求和后统一软削波。
+    void renderFloat(float* out, int frames, bool mix) {
         if (out == nullptr || frames <= 0) return;
-        std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+        if (!mix) {
+            std::memset(out, 0,
+                        static_cast<size_t>(frames) * 2 * sizeof(float));
+        }
         bool anyActive = false;
         for (const auto& v : voices_) {
             if (v.active) { anyActive = true; break; }
@@ -320,8 +325,25 @@ class Synth {
                 left += sample * v.panL;
                 right += sample * v.panR;
             }
-            out[i * 2] = toPcm(softClip(left * gain));
-            out[i * 2 + 1] = toPcm(softClip(right * gain));
+            out[i * 2] += left * gain;
+            out[i * 2 + 1] += right * gain;
+        }
+    }
+
+    // 渲染 frames 帧立体声 PCM16 交织到 out（先清零该段）。
+    void render(int16_t* out, int frames) {
+        if (out == nullptr || frames <= 0) return;
+        std::memset(out, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+        static thread_local float* scratch = nullptr;
+        static thread_local int scratchFrames = 0;
+        if (frames > scratchFrames) {
+            delete[] scratch;
+            scratch = new float[static_cast<size_t>(frames) * 2];
+            scratchFrames = frames;
+        }
+        renderFloat(scratch, frames, false);
+        for (int i = 0; i < frames * 2; i++) {
+            out[i] = toPcm(softClip(scratch[i]));
         }
     }
 

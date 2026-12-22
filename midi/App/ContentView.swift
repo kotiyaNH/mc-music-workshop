@@ -426,10 +426,18 @@ struct ImportBridge: ViewModifier {
             await Task.yield()
             switch mode {
             case .soundFont:
+                let previous = soundFonts.selected
                 if soundFonts.importFile(at: urls[0]) {
-                    engine.setSoundMode(.real)
-                    engine.soundFontChanged()
-                    ui.setImportStatus("音色库已导入：\(soundFonts.selected.name)")
+                    // 导入即选为全局：超 3 套上限或加载失败时
+                    // 回退原选中库，导入的库保留在列表里可再选
+                    if engine.applyGlobalTimbre(soundFonts.selectedID,
+                                               store: soundFonts) {
+                        ui.setImportStatus(
+                            "音色库已导入：\(soundFonts.selected.name)")
+                    } else {
+                        soundFonts.select(previous)
+                        ui.setImportStatus("音色库已导入但未选用，详见提示")
+                    }
                 } else {
                     // 具体原因已写入 soundFonts.errorMessage 走 Alert
                     ui.setImportStatus("音色库导入失败")
@@ -746,27 +754,39 @@ struct MenuBarView: View {
         } label: { menuLabel("音轨", icon: "square.stack.3d.up") }
     }
 
+    /// 音色菜单：与音色窗一键预设一致——音符盒 / 三套内置库 /
+    /// 已导入库整曲换全局，单独指定轨不动，超上限拒绝保持原状态。
     private var soundMenu: some View {
         Menu {
-            ForEach(SoundMode.allCases) { mode in
-                Button {
-                    engine.setSoundMode(mode)
-                } label: {
-                    Label(mode.label,
-                          systemImage: engine.soundMode == mode
-                            ? "checkmark" : "waveform")
-                }
+            Button {
+                engine.applyGlobalTimbre(PlayerEngine.noteBlockTimbreID,
+                                        store: soundFonts)
+            } label: {
+                Label("音符盒",
+                      systemImage: engine.globalTimbreID()
+                          == PlayerEngine.noteBlockTimbreID
+                          ? "checkmark" : "cube")
             }
             Divider()
-            ForEach(soundFonts.items) { item in
+            ForEach(soundFonts.builtinLibraryItems) { item in
                 Button {
-                    soundFonts.select(item)
-                    engine.setSoundMode(.real)
-                    engine.soundFontChanged()
+                    engine.applyGlobalTimbre(item.id, store: soundFonts)
                 } label: {
-                    Label(item.name,
-                          systemImage: soundFonts.selectedID == item.id
-                            ? "checkmark" : "music.note")
+                    Label(item.shortName,
+                          systemImage: engine.globalTimbreID() == item.id
+                              ? "checkmark" : "music.note")
+                }
+            }
+            if !soundFonts.importedItems.isEmpty {
+                Divider()
+                ForEach(soundFonts.importedItems) { item in
+                    Button {
+                        engine.applyGlobalTimbre(item.id, store: soundFonts)
+                    } label: {
+                        Label(item.shortName,
+                              systemImage: engine.globalTimbreID() == item.id
+                                  ? "checkmark" : "music.note")
+                    }
                 }
             }
             Divider()
@@ -946,8 +966,10 @@ struct StatusTaskBarView: View {
             }
             if let parsed = engine.parsed {
                 Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
-                Text(engine.soundMode == .noteBlock
-                     ? "音符块" : "真实乐器 · \(soundFonts.selected.name)")
+                Text(soundFonts.timbreLabel(forID: engine.globalTimbreID())
+                     + (engine.channelTimbres.isEmpty
+                        ? ""
+                        : " · \(engine.channelTimbres.count) 轨单独指定"))
                     .lineLimit(1)
                 Text(engine.loopMode.label)
                 if engine.transpose != 0 {

@@ -47,6 +47,15 @@ object NativeSynth {
     external fun soundsOff(handle: Long, channel: Int)
     // buffer 必须是 direct ByteBuffer（native 直接写，零拷贝）
     external fun render(handle: Long, buffer: ByteBuffer, offsetFrames: Int, frames: Int)
+
+    // 多音色混音：多个 TSF 句柄 + 音符盒句柄浮点求和后统一软削波
+    external fun renderMix(
+        handles: LongArray,
+        noteBlockHandle: Long,
+        buffer: ByteBuffer,
+        offsetFrames: Int,
+        frames: Int,
+    )
 }
 
 data class Song(
@@ -253,6 +262,9 @@ data class PlayerState(
     val practiceSpeedUp: Boolean = false,
     val mutedChannels: Set<Int> = emptySet(),
     val soloChannels: Set<Int> = emptySet(),
+    // 每轨音色：通道 -> "noteblock" 或音色库 id；缺省 = 跟随全局
+    // （全局 = soundMode + soundFontId）。切歌 load 时清空。
+    val channelTimbres: Map<Int, String> = emptyMap(),
     // 每轨用户音量乘子 0..1（混音台滑杆），缺省 1
     val channelUserVolumes: Map<Int, Float> = emptyMap(),
     // 每轨用户声像偏移 -1..1（混音台 Pan，叠加在曲目 CC10 之上），缺省 0
@@ -277,8 +289,8 @@ object PlayerEngine {
     // 2048 帧 ≈ 46ms/块：块太小则 JNI/write 调用频繁且抗抖动差
     private const val CHUNK_FRAMES = 2048
     private const val TAIL_SECONDS = 0.8
-    private const val SOUNDFONT_ASSET = "GeneralUser-GS.sf2"
-    private const val SOUNDFONT_BYTES = 32_319_396L
+    // 当前曲目有效音色中不同 SF2 库上限（音符盒不占名额）
+    private const val MAX_SOUND_FONTS = 3
     private const val PREFS_NAME = "midi_player"
     private const val PREF_SOUND_MODE = "sound_mode"
     private const val PREF_SOUNDFONT = "soundfont_id"
@@ -380,20 +392,31 @@ object PlayerEngine {
     @Volatile
     private var lastPosition: Double = 0.0
 
-    private var synthHandle: Long = 0L
-    // synthHandle 当前加载的是哪个音色库（与选用不一致时需重载）
-    private var loadedFontId: String? = null
+    // 多音色引擎：每套 SF2 库一个 TinySoundFont 句柄（fontId -> handle），
+    // 音符盒句柄独立；事件按通道有效音色路由，渲染 renderMix 求和。
+    // 渲染线程 dispatch 读、控制线程写，用 ConcurrentHashMap；
+    // destroy 只在渲染线程已停时做（prune/reconcile 调用方保证）。
+    private val fontHandles =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
     private var noteBlockHandle: Long = 0L
+    // renderChunk 快照（句柄集合变化时控制线程刷新，渲染线程只读引用）
+    @Volatile private var renderFontHandles: LongArray = LongArray(0)
+    @Volatile private var renderNoteBlockHandle: Long = 0L
+    // 每轨音色镜像（与 PlayerState.channelTimbres 同步，渲染线程读）
+    @Volatile
+    private var channelTimbres: Map<Int, String> = emptyMap()
 
     private lateinit var soundFontStore: SoundFontStore
     @Volatile
     private var selectedFont: SoundFontEntry? = null
-    // 预热单线程池；destroy 旧合成器前必须等预热结束（native 不持锁触页）
+    // 预热单线程池；destroy 某库句柄前必须等它自己的预热结束
+    // （native 不持锁触页），按库分别记 Future
     private val prewarmExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "midi-prewarm").apply { isDaemon = true }
     }
-    @Volatile
-    private var prewarmFuture: java.util.concurrent.Future<*>? = null
+    private val prewarmFutures =
+        java.util.concurrent.ConcurrentHashMap<
+            String, java.util.concurrent.Future<*>>()
 
     @Volatile
     private var soundMode: SoundMode = SoundMode.NOTEBLOCK
@@ -483,11 +506,14 @@ object PlayerEngine {
                     soundFontName = selectedFont!!.name,
                 )
             }
-            // 内置音色库后台预提取，首次切真实乐器不用等 32MB 拷贝
+            // 三套内置音色库后台预提取，首次切真实乐器不用等拷贝；
+            // 某套 assets 缺失（开发包）只跳过它，不影响其余
             Thread({
-                try {
-                    extractBuiltinLocked()
-                } catch (_: Exception) {
+                for (entry in soundFontStore.builtinEntries()) {
+                    try {
+                        extractBuiltinLocked(entry)
+                    } catch (_: Exception) {
+                    }
                 }
             }, "midi-sf-extract").apply { isDaemon = true }.start()
         }
@@ -496,9 +522,23 @@ object PlayerEngine {
     /** 音色库管理（列表/导入进度），UI 订阅用。 */
     fun soundFonts(): SoundFontStore = soundFontStore
 
-    /** 切换音色（音符盒/真实乐器），保持播放位置与状态，选择持久化。 */
+    /**
+     * 切换全局音色（音符盒/真实乐器），保持播放位置与状态，选择持久化。
+     * 单独指定过音色的轨不受影响；若跟随全局的轨换过去会超 3 套
+     * 上限，拒绝并提示，保持原模式。
+     */
     fun setSoundMode(mode: SoundMode) {
         if (mode == soundMode) return
+        val newGlobal = if (mode == SoundMode.NOTEBLOCK) {
+            NOTEBLOCK_TIMBRE_ID
+        } else {
+            selectedFont?.id ?: SoundFontStore.BUILTIN_ID
+        }
+        if (exceedsFontLimit(channelTimbres, newGlobal)) {
+            reportError(fontLimitMessage(channelTimbres, newGlobal))
+            return
+        }
+        val previousMode = soundMode
         soundMode = mode
         _state.update { it.copy(soundMode = mode) }
         if (::appContext.isInitialized) {
@@ -506,11 +546,28 @@ object PlayerEngine {
                 .edit().putString(PREF_SOUND_MODE, mode.name).apply()
         }
         controlExecutor.execute {
+            // 队列里排着的每轨变更可能刚改了占用：复检，超限回滚全局
+            if (soundMode == mode &&
+                exceedsFontLimit(channelTimbres, globalTimbreId())
+            ) {
+                soundMode = previousMode
+                _state.update { it.copy(soundMode = previousMode) }
+                appContext.getSharedPreferences(
+                    PREFS_NAME, Context.MODE_PRIVATE,
+                ).edit().putString(PREF_SOUND_MODE, previousMode.name).apply()
+                reportError(
+                    fontLimitMessage(channelTimbres, newGlobal)
+                )
+                return@execute
+            }
             val wasPlaying = _state.value.isPlaying
             if (wasPlaying) {
                 stopRenderThreadLocked()
                 _state.update { it.copy(isPlaying = false) }
                 startLocked(fromPosition = lastPosition)
+            } else {
+                // 切库后不再需要的句柄立即释放，不等下次播放
+                pruneUnneededHandlesLocked()
             }
         }
     }
@@ -525,6 +582,102 @@ object PlayerEngine {
 
     private fun reportError(message: String) {
         _state.update { it.copy(errorMessage = message, isPreparing = false) }
+    }
+
+    // MARK: - 多音色路由（全局 / 每轨 / 3 套上限）
+
+    /** 全局音色 id："noteblock" 或当前选中音色库 id。 */
+    private fun globalTimbreId(): String =
+        if (soundMode == SoundMode.NOTEBLOCK) {
+            NOTEBLOCK_TIMBRE_ID
+        } else {
+            selectedFont?.id ?: SoundFontStore.BUILTIN_ID
+        }
+
+    /** 通道有效音色：每轨指定优先，缺省跟随全局。 */
+    private fun effectiveTimbreId(
+        channel: Int,
+        timbres: Map<Int, String> = channelTimbres,
+        global: String = globalTimbreId(),
+    ): String = timbres[channel] ?: global
+
+    /** 当前曲目通道在给定（每轨, 全局）下用到的不同 SF2 库集合。 */
+    private fun fontIdsInUse(
+        timbres: Map<Int, String>,
+        global: String,
+    ): Set<String> {
+        val parsed = _state.value.parsed ?: return emptySet()
+        return parsed.channels
+            .map { effectiveTimbreId(it.channel, timbres, global) }
+            .filter { it != NOTEBLOCK_TIMBRE_ID }
+            .toSet()
+    }
+
+    /** 需要句柄的库集合：无曲目时只保留全局库（试听用）。 */
+    private fun neededFontIds(): Set<String> {
+        if (_state.value.parsed == null) {
+            val global = globalTimbreId()
+            return if (global == NOTEBLOCK_TIMBRE_ID) {
+                emptySet()
+            } else {
+                setOf(global)
+            }
+        }
+        return fontIdsInUse(channelTimbres, globalTimbreId())
+    }
+
+    /** 拟变更是否超 3 套上限（无曲目不超：切歌会清空每轨指定）。 */
+    private fun exceedsFontLimit(
+        timbres: Map<Int, String>,
+        global: String,
+    ): Boolean = fontIdsInUse(timbres, global).size > MAX_SOUND_FONTS
+
+    private fun fontLimitMessage(
+        timbres: Map<Int, String>,
+        global: String,
+    ): String {
+        val names = fontIdsInUse(timbres, global)
+            .joinToString("、") { timbreShortName(it) }
+        return "同时最多加载 $MAX_SOUND_FONTS 套音色库：" +
+            "这样会用到 ${fontIdsInUse(timbres, global).size} 套（$names）。" +
+            "请先把某轨改回跟随全局或音符盒，再重试。"
+    }
+
+    /** 音色 id -> 短名（标签/提示用，不依赖列表扫描完成）。 */
+    private fun timbreShortName(timbreId: String): String = when {
+        timbreId == NOTEBLOCK_TIMBRE_ID -> "音符盒"
+        SoundFontStore.builtinShortName(timbreId) != null ->
+            SoundFontStore.builtinShortName(timbreId)!!
+        timbreId.startsWith("custom:") ->
+            timbreId.removePrefix("custom:").removeSuffix(".sf2")
+        else -> timbreId
+    }
+
+    /** 通道当前路由的 TSF 句柄；音符盒通道/未加载返回 0。 */
+    private fun fontHandleForChannel(channel: Int): Long {
+        val timbre = effectiveTimbreId(channel)
+        if (timbre == NOTEBLOCK_TIMBRE_ID) return 0L
+        return fontHandles[timbre] ?: 0L
+    }
+
+    private fun isNoteBlockChannel(channel: Int): Boolean =
+        effectiveTimbreId(channel) == NOTEBLOCK_TIMBRE_ID
+
+    /** 停掉某通道正在响的音（按其有效音色路由）。 */
+    private fun soundsOffRouted(channel: Int) {
+        if (isNoteBlockChannel(channel)) {
+            if (noteBlockHandle != 0L) {
+                NoteBlockSynth.soundsOff(noteBlockHandle, channel)
+            }
+        } else {
+            val handle = fontHandleForChannel(channel)
+            if (handle != 0L) NativeSynth.soundsOff(handle, channel)
+        }
+    }
+
+    private fun updateRenderSnapshot() {
+        renderFontHandles = fontHandles.values.toLongArray()
+        renderNoteBlockHandle = noteBlockHandle
     }
 
     // MARK: - 对外控制（全部进串行队列）
@@ -545,6 +698,8 @@ object PlayerEngine {
                 val parsed = ParsedMidi.parse(data)
                 mutedChannels = emptySet()
                 soloChannels = emptySet()
+                // 每轨音色与混音台一致：切歌清空，全部跟随全局
+                channelTimbres = emptyMap()
                 userVolumes.fill(1f)
                 userPans.fill(0f)
                 abStart = null
@@ -564,6 +719,7 @@ object PlayerEngine {
                         duration = parsed.duration,
                         mutedChannels = emptySet(),
                         soloChannels = emptySet(),
+                        channelTimbres = emptyMap(),
                         channelUserVolumes = emptyMap(),
                         channelUserPans = emptyMap(),
                         abStart = null,
@@ -571,6 +727,8 @@ object PlayerEngine {
                         errorMessage = null,
                     )
                 }
+                // 上一首每轨音色占用的库若新曲不再需要，立即释放
+                pruneUnneededHandlesLocked()
                 if (autoplay) startLocked(fromPosition = startAt)
             } catch (e: Exception) {
                 reportError("打开失败：${e.message ?: "未知错误"}")
@@ -750,97 +908,76 @@ object PlayerEngine {
     }
 
     /**
-     * 钢琴卷帘琴键试听：用当前音色在指定通道触发一个音。
-     * 播放中直接混进当前合成器（不改通道乐器）；未播放时临时渲染
-     * 约 0.9 秒 PCM 播出。全部走 control 串行队列，与播放控制不竞态。
+     * 钢琴卷帘琴键试听：用该通道的有效音色（每轨指定优先，否则全局）
+     * 触发一个音。播放中直接混进对应合成器（不改通道乐器）；未播放时
+     * 临时渲染约 0.9 秒 PCM 播出。全部走 control 串行队列。
      */
     fun previewNote(channel: Int, program: Int, pitch: Int) {
         val ch = channel.coerceIn(0, 15)
         val notePitch = pitch.coerceIn(0, 127)
+        val prog = program.coerceIn(0, 127)
         controlExecutor.execute {
             try {
-                if (soundMode == SoundMode.REAL) {
-                    ensureSynthLocked()
-                } else {
+                val timbre = effectiveTimbreId(ch)
+                val fontHandle = if (timbre == NOTEBLOCK_TIMBRE_ID) {
                     ensureNoteBlockLocked()
-                    channelPrograms[ch] = program.coerceIn(0, 127)
+                    channelPrograms[ch] = prog
+                    0L
+                } else {
+                    ensureFontHandleLocked(timbre)
                 }
                 if (_state.value.isPlaying) {
                     // 播放中试听的 native 调用排队到渲染线程，不并发
                     postSynthOp {
-                    // 试听走空闲通道：旧版同通道同音高叠加双声部，
-                    // 且 600ms 后的 noteOff 会掐掉正在播的原音
-                    val used = _state.value.parsed?.channels
-                        ?.map { it.channel }?.toSet().orEmpty()
-                    val spare = (15 downTo 0).firstOrNull {
-                        it != 9 && it !in used
-                    } ?: ch
-                    if (soundMode == SoundMode.REAL && synthHandle != 0L) {
-                        if (spare != ch) {
-                            NativeSynth.setPreset(
-                                synthHandle, spare,
-                                program.coerceIn(0, 127), false,
-                            )
-                            NativeSynth.control(
-                                synthHandle, spare, 7,
-                                scaledVolumeValue(spare, 100),
-                            )
-                            NativeSynth.control(synthHandle, spare, 11, 127)
+                        // 试听走空闲通道：旧版同通道同音高叠加双声部，
+                        // 且 600ms 后的 noteOff 会掐掉正在播的原音。
+                        // 空闲通道挂在同一引擎上（同库句柄/音符盒）。
+                        val used = _state.value.parsed?.channels
+                            ?.map { it.channel }?.toSet().orEmpty()
+                        val spare = (15 downTo 0).firstOrNull {
+                            it != 9 && it !in used
+                        } ?: ch
+                        if (fontHandle != 0L) {
+                            if (spare != ch) {
+                                NativeSynth.setPreset(
+                                    fontHandle, spare, prog, false,
+                                )
+                                NativeSynth.control(
+                                    fontHandle, spare, 7,
+                                    scaledVolumeValue(spare, 100),
+                                )
+                                NativeSynth.control(fontHandle, spare, 11, 127)
+                            }
+                            val onPitch = shiftedPitch(spare, notePitch)
+                            NativeSynth.noteOn(fontHandle, spare, onPitch, 100)
+                            schedulePreviewNoteOff {
+                                if (fontHandles[timbre] == fontHandle) {
+                                    NativeSynth.noteOff(
+                                        fontHandle, spare, onPitch,
+                                    )
+                                }
+                            }
+                        } else {
+                            channelPrograms[spare] = prog
+                            noteBlockNoteOn(spare, notePitch, 100)
+                            val handle = noteBlockHandle
+                            schedulePreviewNoteOff {
+                                if (noteBlockHandle == handle && handle != 0L) {
+                                    NoteBlockSynth.noteOff(
+                                        handle, spare,
+                                        shiftedPitch(spare, notePitch),
+                                    )
+                                }
+                            }
                         }
-                        NativeSynth.noteOn(
-                            synthHandle, spare,
-                            shiftedPitch(spare, notePitch), 100,
-                        )
-                        val handle = synthHandle
-                        val offPitch = shiftedPitch(spare, notePitch)
-                        Thread({
-                            try {
-                                Thread.sleep(600)
-                            } catch (_: Exception) {
-                            }
-                            controlExecutor.execute {
-                                postSynthOp {
-                                    if (synthHandle == handle && handle != 0L) {
-                                        NativeSynth.noteOff(
-                                            handle, spare, offPitch,
-                                        )
-                                    }
-                                }
-                            }
-                        }, "midi-preview-off").apply { isDaemon = true }.start()
-                    } else if (soundMode == SoundMode.NOTEBLOCK) {
-                        channelPrograms[spare] = program.coerceIn(0, 127)
-                        noteBlockNoteOn(spare, notePitch, 100)
-                        val handle = noteBlockHandle
-                        Thread({
-                            try {
-                                Thread.sleep(600)
-                            } catch (_: Exception) {
-                            }
-                            controlExecutor.execute {
-                                postSynthOp {
-                                    if (noteBlockHandle == handle &&
-                                        handle != 0L
-                                    ) {
-                                        NoteBlockSynth.noteOff(
-                                            handle, spare,
-                                            shiftedPitch(spare, notePitch),
-                                        )
-                                    }
-                                }
-                            }
-                        }, "midi-preview-off").apply { isDaemon = true }.start()
-                    }
                     }
                     return@execute
                 }
-                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
-                    NativeSynth.setPreset(
-                        synthHandle, ch, program.coerceIn(0, 127), ch == 9,
-                    )
+                if (fontHandle != 0L) {
+                    NativeSynth.setPreset(fontHandle, ch, prog, ch == 9)
                     val raw = (channelVolumes[ch] * 127f).roundToInt()
                     NativeSynth.control(
-                        synthHandle, ch, 7, scaledVolumeValue(ch, raw),
+                        fontHandle, ch, 7, scaledVolumeValue(ch, raw),
                     )
                 }
                 val minBuffer = AudioTrack.getMinBufferSize(
@@ -868,12 +1005,12 @@ object PlayerEngine {
                 try {
                     val buffer = ByteBuffer.allocateDirect(CHUNK_FRAMES * 2 * 2)
                         .order(ByteOrder.nativeOrder())
-                    if (soundMode == SoundMode.REAL && synthHandle != 0L) {
+                    if (fontHandle != 0L) {
                         NativeSynth.noteOn(
-                            synthHandle, ch,
+                            fontHandle, ch,
                             shiftedPitch(ch, notePitch), 100,
                         )
-                    } else if (soundMode == SoundMode.NOTEBLOCK) {
+                    } else {
                         noteBlockNoteOn(ch, notePitch, 100)
                     }
                     track.play()
@@ -882,23 +1019,19 @@ object PlayerEngine {
                         if (chunk == 12) {
                             // 两模式都要 noteOff：音符盒长音不释放会
                             // 一直保持 sustain，反复试听声部叠加越来越响
-                            if (soundMode == SoundMode.REAL &&
-                                synthHandle != 0L
-                            ) {
+                            if (fontHandle != 0L) {
                                 NativeSynth.noteOff(
-                                    synthHandle, ch,
+                                    fontHandle, ch,
                                     shiftedPitch(ch, notePitch),
                                 )
-                            } else if (soundMode == SoundMode.NOTEBLOCK &&
-                                noteBlockHandle != 0L
-                            ) {
+                            } else if (noteBlockHandle != 0L) {
                                 NoteBlockSynth.noteOff(
                                     noteBlockHandle, ch,
                                     shiftedPitch(ch, notePitch),
                                 )
                             }
                         }
-                        renderChunk(soundMode, buffer, 0, CHUNK_FRAMES)
+                        renderChunk(buffer, 0, CHUNK_FRAMES)
                         buffer.clear()
                         var written = 0
                         while (written < CHUNK_FRAMES * 4) {
@@ -924,6 +1057,17 @@ object PlayerEngine {
         }
     }
 
+    /** 播放中试听 600ms 后释放（经 control 队列再排到渲染线程）。 */
+    private fun schedulePreviewNoteOff(off: () -> Unit) {
+        Thread({
+            try {
+                Thread.sleep(600)
+            } catch (_: Exception) {
+            }
+            controlExecutor.execute { postSynthOp(off) }
+        }, "midi-preview-off").apply { isDaemon = true }.start()
+    }
+
     /**
      * 移调 ±12 半音（鼓轨不移），播放中可调：先停掉旧音高正在响的音
      * 防粘音，再按新音高补触发当前长音。持久化。
@@ -942,22 +1086,23 @@ object PlayerEngine {
             postSynthOp {
             for (channel in 0 until 16) {
                 if (channel == 9) continue
-                if (synthHandle != 0L) NativeSynth.soundsOff(synthHandle, channel)
-                if (noteBlockHandle != 0L) {
-                    NoteBlockSynth.soundsOff(noteBlockHandle, channel)
-                }
+                soundsOffRouted(channel)
             }
             val parsed = _state.value.parsed
             if (_state.value.isPlaying && parsed != null) {
                 for (note in parsed.activeNotesAt(position)) {
                     if (!isAudible(note.channel)) continue
-                    if (soundMode == SoundMode.REAL && synthHandle != 0L) {
-                        NativeSynth.noteOn(
-                            synthHandle, note.channel,
-                            shiftedPitch(note.channel, note.pitch), note.velocity,
-                        )
-                    } else if (soundMode == SoundMode.NOTEBLOCK) {
+                    if (isNoteBlockChannel(note.channel)) {
                         noteBlockNoteOn(note.channel, note.pitch, note.velocity)
+                    } else {
+                        val handle = fontHandleForChannel(note.channel)
+                        if (handle != 0L) {
+                            NativeSynth.noteOn(
+                                handle, note.channel,
+                                shiftedPitch(note.channel, note.pitch),
+                                note.velocity,
+                            )
+                        }
                     }
                 }
             }
@@ -978,21 +1123,26 @@ object PlayerEngine {
         controlExecutor.execute {
             masterVolumeScheduled.set(false)
             postSynthOp {
-                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
-                    for (channel in 0 until 16) {
-                        val raw = (channelVolumes[channel] * 127f).roundToInt()
-                        NativeSynth.control(
-                            synthHandle, channel, 7,
-                            scaledVolumeValue(channel, raw),
-                        )
-                    }
-                } else if (noteBlockHandle != 0L) {
-                    // 音符盒长音也要立即跟主音量（旧版只作用于新触发音）
-                    for (channel in 0 until 16) {
-                        NoteBlockSynth.setChannelGain(
-                            noteBlockHandle, channel,
-                            effectiveNoteBlockGain(channel),
-                        )
+                // 逐通道按有效音色路由：SF2 通道缩放 CC7，
+                // 音符盒通道改增益（长音也要立即跟主音量）
+                for (channel in 0 until 16) {
+                    if (isNoteBlockChannel(channel)) {
+                        if (noteBlockHandle != 0L) {
+                            NoteBlockSynth.setChannelGain(
+                                noteBlockHandle, channel,
+                                effectiveNoteBlockGain(channel),
+                            )
+                        }
+                    } else {
+                        val handle = fontHandleForChannel(channel)
+                        if (handle != 0L) {
+                            val raw =
+                                (channelVolumes[channel] * 127f).roundToInt()
+                            NativeSynth.control(
+                                handle, channel, 7,
+                                scaledVolumeValue(channel, raw),
+                            )
+                        }
                     }
                 }
             }
@@ -1066,17 +1216,22 @@ object PlayerEngine {
         controlExecutor.execute {
             channelVolumeScheduled[channel].set(false)
             postSynthOp {
-                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
-                    val raw = (channelVolumes[channel] * 127f).roundToInt()
-                    NativeSynth.control(
-                        synthHandle, channel, 7,
-                        scaledVolumeValue(channel, raw),
-                    )
-                } else if (noteBlockHandle != 0L) {
-                    NoteBlockSynth.setChannelGain(
-                        noteBlockHandle, channel,
-                        effectiveNoteBlockGain(channel),
-                    )
+                if (isNoteBlockChannel(channel)) {
+                    if (noteBlockHandle != 0L) {
+                        NoteBlockSynth.setChannelGain(
+                            noteBlockHandle, channel,
+                            effectiveNoteBlockGain(channel),
+                        )
+                    }
+                } else {
+                    val handle = fontHandleForChannel(channel)
+                    if (handle != 0L) {
+                        val raw = (channelVolumes[channel] * 127f).roundToInt()
+                        NativeSynth.control(
+                            handle, channel, 7,
+                            scaledVolumeValue(channel, raw),
+                        )
+                    }
                 }
             }
         }
@@ -1099,14 +1254,19 @@ object PlayerEngine {
         controlExecutor.execute {
             channelPanScheduled[channel].set(false)
             postSynthOp {
-                if (soundMode == SoundMode.REAL && synthHandle != 0L) {
-                    NativeSynth.control(
-                        synthHandle, channel, 10, panCcValue(channel),
-                    )
-                } else if (noteBlockHandle != 0L) {
-                    NoteBlockSynth.setChannelPan(
-                        noteBlockHandle, channel, effectivePan(channel),
-                    )
+                if (isNoteBlockChannel(channel)) {
+                    if (noteBlockHandle != 0L) {
+                        NoteBlockSynth.setChannelPan(
+                            noteBlockHandle, channel, effectivePan(channel),
+                        )
+                    }
+                } else {
+                    val handle = fontHandleForChannel(channel)
+                    if (handle != 0L) {
+                        NativeSynth.control(
+                            handle, channel, 10, panCcValue(channel),
+                        )
+                    }
                 }
             }
         }
@@ -1139,17 +1299,13 @@ object PlayerEngine {
         position: Double,
     ) {
         if (!nowAudible) {
-            if (noteBlockHandle != 0L) {
-                NoteBlockSynth.soundsOff(noteBlockHandle, channel)
-            }
-            if (synthHandle != 0L) {
-                NativeSynth.soundsOff(synthHandle, channel)
-            }
+            soundsOffRouted(channel)
             return
         }
         if (!_state.value.isPlaying) return
         val parsed = _state.value.parsed ?: return
-        if (soundMode == SoundMode.NOTEBLOCK && noteBlockHandle != 0L) {
+        if (isNoteBlockChannel(channel)) {
+            if (noteBlockHandle == 0L) return
             for (note in parsed.activeNotesAt(position)) {
                 if (note.channel == channel) {
                     noteBlockNoteOn(
@@ -1158,14 +1314,16 @@ object PlayerEngine {
                     )
                 }
             }
-        } else if (synthHandle != 0L) {
+        } else {
+            val handle = fontHandleForChannel(channel)
+            if (handle == 0L) return
             applyChannelStateAt(
                 parsed = parsed, channel = channel, position = position,
             )
             for (note in parsed.activeNotesAt(position)) {
                 if (note.channel == channel) {
                     NativeSynth.noteOn(
-                        synthHandle, channel,
+                        handle, channel,
                         shiftedPitch(channel, note.pitch), note.velocity,
                     )
                 }
@@ -1173,29 +1331,39 @@ object PlayerEngine {
         }
     }
 
-    // MARK: - 音色库选择/删除
+    // MARK: - 音色库选择/删除/每轨音色
 
     /**
-     * 选用音色库：后台先加载成功才切换（失败保持旧库与原模式并报错）。
-     * 加载成功后一并切到真实乐器模式（调用方不要再单独 setSoundMode，
-     * 否则两次停/启渲染、位置跳动）。播放中只短暂停一次换句柄。
+     * 选用音色库作全局（一键预设的 SF2 胶囊也走这里）：先查 3 套上限、
+     * 后台加载成功才切换（失败保持旧库与原模式并报错）。加载成功后
+     * 一并切到真实乐器模式（调用方不要再单独 setSoundMode，否则两次
+     * 停/启渲染、位置跳动）。单独指定过音色的轨不动；播放中只短暂停
+     * 一次换路由，不再需要的旧库句柄释放。
      */
     fun selectSoundFont(entry: SoundFontEntry) {
         controlExecutor.execute {
-            if (entry.id == selectedFont?.id && loadedFontId == entry.id) {
-                if (soundMode != SoundMode.REAL) setSoundMode(SoundMode.REAL)
+            if (entry.id == selectedFont?.id &&
+                soundMode == SoundMode.REAL
+            ) {
                 return@execute
             }
-            _state.update { it.copy(soundFontLoading = true) }
-            val newHandle = try {
-                loadFontHandle(entry)
-            } catch (e: Exception) {
-                _state.update { it.copy(soundFontLoading = false) }
-                reportError(
-                    "音色库「${entry.name}」加载失败，已保持当前音色：" +
-                        (e.message ?: "文件损坏或不兼容")
-                )
+            if (exceedsFontLimit(channelTimbres, entry.id)) {
+                reportError(fontLimitMessage(channelTimbres, entry.id))
                 return@execute
+            }
+            if (!fontHandles.containsKey(entry.id)) {
+                _state.update { it.copy(soundFontLoading = true) }
+                try {
+                    fontHandles[entry.id] = loadFontHandle(entry)
+                    updateRenderSnapshot()
+                } catch (e: Exception) {
+                    _state.update { it.copy(soundFontLoading = false) }
+                    reportError(
+                        "音色库「${entry.name}」加载失败，已保持当前音色：" +
+                            (e.message ?: "文件损坏或不兼容")
+                    )
+                    return@execute
+                }
             }
             val wasPlaying = _state.value.isPlaying
             val resumePosition = lastPosition
@@ -1203,10 +1371,6 @@ object PlayerEngine {
                 stopRenderThreadLocked()
                 _state.update { it.copy(isPlaying = false) }
             }
-            awaitPrewarm()
-            if (synthHandle != 0L) NativeSynth.destroy(synthHandle)
-            synthHandle = newHandle
-            loadedFontId = entry.id
             selectedFont = entry
             soundMode = SoundMode.REAL
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1222,47 +1386,139 @@ object PlayerEngine {
                     soundFontLoading = false,
                 )
             }
+            pruneUnneededHandlesLocked()
             prewarmAsync()
             if (wasPlaying) startLocked(fromPosition = resumePosition)
         }
     }
 
-    /** 删除自定义音色库；若正是当前选用，先切回内置再删文件。 */
+    /**
+     * 设置每轨音色：[timbreId] 为 null = 跟随全局，"noteblock" = 音符盒，
+     * 其余为音色库 id。超 3 套上限或加载失败时拒绝并提示，保持原状态；
+     * 成功后播放中短暂停一次换路由（位置不变），旧库不再需要则释放。
+     */
+    fun setChannelTimbre(channel: Int, timbreId: String?) {
+        if (channel !in 0..15) return
+        controlExecutor.execute {
+            val parsed = _state.value.parsed ?: return@execute
+            if (parsed.channels.none { it.channel == channel }) {
+                return@execute
+            }
+            val newTimbres = if (timbreId == null) {
+                channelTimbres - channel
+            } else {
+                channelTimbres + (channel to timbreId)
+            }
+            if (newTimbres == channelTimbres) return@execute
+            if (exceedsFontLimit(newTimbres, globalTimbreId())) {
+                reportError(
+                    fontLimitMessage(newTimbres, globalTimbreId())
+                )
+                return@execute
+            }
+            if (timbreId != null && timbreId != NOTEBLOCK_TIMBRE_ID &&
+                !fontHandles.containsKey(timbreId)
+            ) {
+                val entry = entryForFontId(timbreId)
+                if (entry == null) {
+                    reportError(
+                        "音色库「${timbreShortName(timbreId)}」不存在，" +
+                            "已保持原音色"
+                    )
+                    return@execute
+                }
+                _state.update { it.copy(soundFontLoading = true) }
+                try {
+                    fontHandles[timbreId] = loadFontHandle(entry)
+                    updateRenderSnapshot()
+                } catch (e: Exception) {
+                    _state.update { it.copy(soundFontLoading = false) }
+                    reportError(
+                        "音色库「${entry.name}」加载失败，已保持原音色：" +
+                            (e.message ?: "文件损坏或不兼容")
+                    )
+                    return@execute
+                }
+                _state.update { it.copy(soundFontLoading = false) }
+            }
+            val wasPlaying = _state.value.isPlaying
+            val resumePosition = lastPosition
+            if (wasPlaying) {
+                stopRenderThreadLocked()
+                _state.update { it.copy(isPlaying = false) }
+            }
+            channelTimbres = newTimbres
+            _state.update { it.copy(channelTimbres = newTimbres) }
+            pruneUnneededHandlesLocked()
+            prewarmAsync()
+            if (wasPlaying) startLocked(fromPosition = resumePosition)
+        }
+    }
+
+    /**
+     * 删除自定义音色库：若正是全局选用，先切回内置再删文件；
+     * 每轨引用它的通道回退跟随全局。句柄释放后才删文件。
+     */
     fun deleteSoundFont(entry: SoundFontEntry) {
         if (entry.isBuiltin) return
         controlExecutor.execute {
-            if (entry.id == selectedFont?.id || entry.id == loadedFontId) {
-                val builtin = soundFontStore.builtinEntry()
-                val wasPlayingReal = _state.value.isPlaying &&
-                    soundMode == SoundMode.REAL
-                val resumePosition = lastPosition
-                val newHandle = try {
-                    loadFontHandle(builtin)
+            val wasGlobal = entry.id == selectedFont?.id
+            val referenced = channelTimbres.values.contains(entry.id)
+            if (!wasGlobal && !referenced) {
+                soundFontStore.delete(entry)
+                return@execute
+            }
+            val builtin = soundFontStore.builtinEntry()
+            // 全局切回内置前先预加载（失败也继续删，播放时再报错，
+            // 与旧版一致不让删库被内置加载问题卡住）
+            var builtinReady = fontHandles.containsKey(builtin.id)
+            if (wasGlobal && !builtinReady) {
+                try {
+                    fontHandles[builtin.id] = loadFontHandle(builtin)
+                    updateRenderSnapshot()
+                    builtinReady = true
                 } catch (_: Exception) {
-                    0L
                 }
-                if (wasPlayingReal) {
-                    stopRenderThreadLocked()
-                    _state.update { it.copy(isPlaying = false) }
-                }
-                awaitPrewarm()
-                if (synthHandle != 0L) NativeSynth.destroy(synthHandle)
-                synthHandle = newHandle
-                loadedFontId = if (newHandle != 0L) builtin.id else null
+            }
+            val routingAffected = referenced ||
+                (wasGlobal && soundMode == SoundMode.REAL)
+            val wasPlaying = _state.value.isPlaying && routingAffected
+            val resumePosition = lastPosition
+            if (wasPlaying) {
+                stopRenderThreadLocked()
+                _state.update { it.copy(isPlaying = false) }
+            }
+            if (referenced) {
+                channelTimbres = channelTimbres
+                    .filterValues { it != entry.id }
+            }
+            if (wasGlobal) {
                 selectedFont = builtin
-                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(PREF_SOUNDFONT, builtin.id).apply()
-                _state.update {
-                    it.copy(
-                        soundFontId = builtin.id,
-                        soundFontName = builtin.name,
-                    )
-                }
-                if (wasPlayingReal && newHandle != 0L) {
+                appContext.getSharedPreferences(
+                    PREFS_NAME, Context.MODE_PRIVATE,
+                ).edit().putString(PREF_SOUNDFONT, builtin.id).apply()
+            }
+            _state.update {
+                it.copy(
+                    channelTimbres = channelTimbres,
+                    soundFontId = if (wasGlobal) builtin.id else it.soundFontId,
+                    soundFontName = if (wasGlobal) {
+                        builtin.name
+                    } else {
+                        it.soundFontName
+                    },
+                )
+            }
+            // 释放被删库（及切回内置后不再需要）的句柄，再删文件
+            pruneUnneededHandlesLocked()
+            soundFontStore.delete(entry)
+            if (wasPlaying) {
+                if (wasGlobal && !builtinReady) {
+                    reportError("内置音色库加载失败，已暂停播放")
+                } else {
                     startLocked(fromPosition = resumePosition)
                 }
             }
-            soundFontStore.delete(entry)
         }
     }
 
@@ -1291,6 +1547,7 @@ object PlayerEngine {
     fun stopAndClear() {
         controlExecutor.execute {
             stopRenderThreadLocked()
+            channelTimbres = emptyMap()
             setAnchor(0.0, playing = false)
             _state.update {
                 it.copy(
@@ -1298,8 +1555,10 @@ object PlayerEngine {
                     parsed = null,
                     isPlaying = false,
                     duration = 0.0,
+                    channelTimbres = emptyMap(),
                 )
             }
+            pruneUnneededHandlesLocked()
             PlaybackService.stop(appContext)
             abandonAudioFocus()
         }
@@ -1312,13 +1571,10 @@ object PlayerEngine {
         val parsed = current.parsed ?: return
         _state.update { it.copy(isPreparing = true) }
         try {
-            if (soundMode == SoundMode.REAL) {
-                ensureSynthLocked()
-                // 换曲后预热新曲用到的采样页（已热的页触碰无代价）
-                prewarmAsync()
-            } else {
-                ensureNoteBlockLocked()
-            }
+            // 按当前曲目有效音色备齐句柄（多库 + 音符盒），
+            // 释放不再需要的库，再按库预热各自负责通道的采样页
+            reconcileHandlesLocked()
+            prewarmAsync()
         } catch (e: Exception) {
             _state.update { it.copy(isPreparing = false, isPlaying = false) }
             reportError("音色加载失败：${e.message ?: "未知错误"}")
@@ -1377,8 +1633,8 @@ object PlayerEngine {
             }
         }
         if (thread == null || !thread.isAlive) {
-            if (synthHandle != 0L) {
-                NativeSynth.reset(synthHandle)
+            for (handle in fontHandles.values) {
+                NativeSynth.reset(handle)
             }
             if (noteBlockHandle != 0L) {
                 NoteBlockSynth.reset(noteBlockHandle)
@@ -1391,6 +1647,7 @@ object PlayerEngine {
         val handle = NoteBlockSynth.create(SAMPLE_RATE)
         if (handle == 0L) throw MidiParseException("音符盒合成器初始化失败")
         noteBlockHandle = handle
+        updateRenderSnapshot()
     }
 
     /** 音符盒通道有效增益：曲目 CC7×CC11×用户音量×主音量。 */
@@ -1454,30 +1711,58 @@ object PlayerEngine {
 
     private val extractLock = Any()
 
-    /** 内置音色库从 assets 提取到 filesDir（mmap 需要真实文件）。 */
-    private fun extractBuiltinLocked(): File = synchronized(extractLock) {
-        extractBuiltinInner()
-    }
-
-    private fun extractBuiltinInner(): File {
-        val file = File(appContext.filesDir, SOUNDFONT_ASSET)
-        if (!file.exists() || file.length() != SOUNDFONT_BYTES) {
-            val tmp = File(appContext.filesDir, "$SOUNDFONT_ASSET.tmp")
-            appContext.assets.open(SOUNDFONT_ASSET).use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+    /**
+     * 内置音色库从 assets 提取到 filesDir 同名文件（mmap 需要真实文件）。
+     * 已提取且大小与 assets 一致则复用；assets 缺失/不完整抛错，
+     * 由调用方决定回退或提示，不崩。
+     */
+    private fun extractBuiltinLocked(entry: SoundFontEntry): File =
+        synchronized(extractLock) {
+            val assetName = entry.assetName
+                ?: throw MidiParseException("内置音色库缺少资源名")
+            val expected = try {
+                appContext.assets.openFd(assetName).use { it.length }
+            } catch (_: Exception) {
+                // assets 里 sf2 若被压缩 openFd 失败：GeneralUser 用已知
+                // 大小校验，其余只要求非空
+                if (entry.id == SoundFontStore.BUILTIN_ID) {
+                    SoundFontStore.BUILTIN_BYTES
+                } else {
+                    0L
+                }
             }
-            if (tmp.length() != SOUNDFONT_BYTES) {
+            val file = File(appContext.filesDir, assetName)
+            if (file.isFile && file.length() > 0 &&
+                (expected <= 0 || file.length() == expected)
+            ) {
+                return@synchronized file
+            }
+            val tmp = File(appContext.filesDir, "$assetName.tmp")
+            try {
+                appContext.assets.open(assetName).use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+            } catch (e: Exception) {
                 tmp.delete()
-                throw MidiParseException("内置音色库不完整")
+                throw MidiParseException(
+                    "内置音色库「${entry.shortName}」资源缺失或读取失败"
+                )
+            }
+            if (tmp.length() <= 0 ||
+                (expected > 0 && tmp.length() != expected)
+            ) {
+                tmp.delete()
+                throw MidiParseException(
+                    "内置音色库「${entry.shortName}」不完整"
+                )
             }
             if (file.exists()) file.delete()
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
             }
+            file
         }
-        return file
-    }
 
     /**
      * 加载一个音色库并返回 native 句柄（mmap 零拷贝，1GB+ 也不整份读）。
@@ -1485,7 +1770,7 @@ object PlayerEngine {
      */
     private fun loadFontHandle(entry: SoundFontEntry): Long {
         val file = if (entry.isBuiltin) {
-            extractBuiltinLocked()
+            extractBuiltinLocked(entry)
         } else {
             entry.file ?: throw MidiParseException("音色库文件不存在")
         }
@@ -1500,53 +1785,126 @@ object PlayerEngine {
         return handle
     }
 
-    private fun ensureSynthLocked() {
-        val wanted = selectedFont ?: soundFontStore.builtinEntry()
-        if (synthHandle != 0L && loadedFontId == wanted.id) return
-        val newHandle = try {
-            loadFontHandle(wanted)
-        } catch (e: Exception) {
-            if (wanted.isBuiltin) throw e
-            // 自定义库加载失败：回退内置并明确提示，不崩、不哑
-            val builtin = soundFontStore.builtinEntry()
-            selectedFont = builtin
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(PREF_SOUNDFONT, builtin.id).apply()
-            _state.update {
-                it.copy(soundFontId = builtin.id, soundFontName = builtin.name)
-            }
-            reportError(
-                "音色库「${wanted.name}」加载失败，已回退内置音色：" +
-                    (e.message ?: "文件损坏或不兼容")
-            )
-            loadFontHandle(builtin)
-        }
-        awaitPrewarm()
-        if (synthHandle != 0L) NativeSynth.destroy(synthHandle)
-        synthHandle = newHandle
-        loadedFontId = selectedFont?.id
-        prewarmAsync()
+    /** 按 id 找条目（列表未扫完时按持久化规则恢复）；不存在返回 null。 */
+    private fun entryForFontId(fontId: String): SoundFontEntry? {
+        soundFontStore.entries.value.firstOrNull { it.id == fontId }
+            ?.let { return it }
+        val restored = soundFontStore.entryForSavedId(fontId)
+        return if (restored.id == fontId) restored else null
     }
 
-    private fun awaitPrewarm() {
-        // 必须等预热真正结束才能 destroy 句柄：prewarm 不持锁触页，
-        // 超时后强行销毁 = use-after-free 崩溃。触页封顶 192MB，
-        // 等待有界；慢存储上宁可控制线程多等一会也不能崩
-        try {
-            prewarmFuture?.get()
-        } catch (_: Exception) {
-        }
-        prewarmFuture = null
+    /** 确保某库句柄已加载（试听用）；失败抛错由调用方提示。 */
+    private fun ensureFontHandleLocked(fontId: String): Long {
+        fontHandles[fontId]?.let { return it }
+        val entry = entryForFontId(fontId)
+            ?: throw MidiParseException(
+                "音色库「${timbreShortName(fontId)}」不存在"
+            )
+        val handle = loadFontHandle(entry)
+        fontHandles[fontId] = handle
+        updateRenderSnapshot()
+        return handle
     }
 
     /**
-     * 后台预热当前曲用到的 preset 采样页（大库缺页抖动挪出渲染线程）。
-     * 只触碰相关 preset 且 native 侧封顶 192MB，不会把整库读进内存。
+     * 释放不再需要的库句柄（awaitPrewarm 后 destroy，防残留与泄漏）。
+     * 调用方保证渲染线程已停（切歌/切库/删库/停播路径均先停渲染），
+     * 否则 destroy 与 render 并发进 native。
+     */
+    private fun pruneUnneededHandlesLocked() {
+        val needed = neededFontIds()
+        for ((fontId, handle) in fontHandles.entries.toList()) {
+            if (fontId !in needed) {
+                awaitPrewarm(fontId)
+                if (fontHandles.remove(fontId, handle)) {
+                    NativeSynth.destroy(handle)
+                }
+            }
+        }
+        updateRenderSnapshot()
+    }
+
+    /**
+     * 备齐当前曲目有效音色需要的全部句柄（音符盒 + 最多 3 套 SF2），
+     * 并释放不再需要的库。自定义库加载失败：全局选用回退内置、
+     * 每轨引用回退跟随全局，并明确提示，不崩、不哑；内置库失败抛错。
+     */
+    private fun reconcileHandlesLocked() {
+        ensureNoteBlockLocked()
+        while (true) {
+            val missing = neededFontIds() - fontHandles.keys
+            if (missing.isEmpty()) break
+            var adjusted = false
+            for (fontId in missing) {
+                val entry = entryForFontId(fontId)
+                try {
+                    if (entry == null) {
+                        throw MidiParseException("音色库文件不存在")
+                    }
+                    fontHandles[fontId] = loadFontHandle(entry)
+                } catch (e: Exception) {
+                    if (SoundFontStore.isBuiltinId(fontId)) throw e
+                    // 自定义库坏了：摘掉所有对它的引用后重试
+                    val wasGlobal = selectedFont?.id == fontId
+                    val referenced =
+                        channelTimbres.values.contains(fontId)
+                    if (referenced) {
+                        channelTimbres = channelTimbres
+                            .filterValues { it != fontId }
+                    }
+                    if (wasGlobal) {
+                        val builtin = soundFontStore.builtinEntry()
+                        selectedFont = builtin
+                        appContext.getSharedPreferences(
+                            PREFS_NAME, Context.MODE_PRIVATE,
+                        ).edit()
+                            .putString(PREF_SOUNDFONT, builtin.id).apply()
+                    }
+                    _state.update {
+                        it.copy(
+                            channelTimbres = channelTimbres,
+                            soundFontId = selectedFont?.id
+                                ?: SoundFontStore.BUILTIN_ID,
+                            soundFontName = selectedFont?.name
+                                ?: "GeneralUser GS（内置）",
+                        )
+                    }
+                    reportError(
+                        "音色库「${timbreShortName(fontId)}」加载失败，" +
+                            when {
+                                wasGlobal && referenced ->
+                                    "已回退内置音色、相关音轨改回跟随全局："
+                                wasGlobal -> "已回退内置音色："
+                                else -> "相关音轨已改回跟随全局："
+                            } + (e.message ?: "文件损坏或不兼容")
+                    )
+                    adjusted = true
+                    break
+                }
+            }
+            if (!adjusted) break
+        }
+        pruneUnneededHandlesLocked()
+    }
+
+    private fun awaitPrewarm(fontId: String) {
+        // 必须等该库预热真正结束才能 destroy 句柄：prewarm 不持锁
+        // 触页，超时后强行销毁 = use-after-free 崩溃。触页封顶
+        // 192MB，等待有界；慢存储上宁可控制线程多等一会也不能崩
+        try {
+            prewarmFutures[fontId]?.get()
+        } catch (_: Exception) {
+        }
+        prewarmFutures.remove(fontId)
+    }
+
+    /**
+     * 后台按库预热：每套库只触碰它负责通道用到的 preset 采样页
+     * （大库缺页抖动挪出渲染线程），native 侧每库封顶 192MB。
      */
     private fun prewarmAsync() {
-        val handle = synthHandle
-        val parsed = _state.value.parsed
-        if (handle == 0L || parsed == null) return
+        val parsed = _state.value.parsed ?: return
+        // 每通道 program/bank 集合（与旧版口径一致）
         val programsByChannel = mutableMapOf<Int, MutableSet<Int>>()
         val banksByChannel = mutableMapOf<Int, MutableSet<Int>>()
         for (channel in parsed.channels) {
@@ -1563,21 +1921,29 @@ object PlayerEngine {
                         .add(event.data2)
             }
         }
-        val encoded = mutableSetOf<Int>()
-        for ((channel, programs) in programsByChannel) {
-            val banks = banksByChannel[channel] ?: setOf(if (channel == 9) 128 else 0)
-            for (bank in banks) {
-                for (program in programs) {
-                    encoded.add((bank shl 8) or program)
+        for ((fontId, handle) in fontHandles.entries.toList()) {
+            val channels = parsed.channels
+                .map { it.channel }
+                .filter { effectiveTimbreId(it) == fontId }
+            if (channels.isEmpty()) continue
+            val encoded = mutableSetOf<Int>()
+            for (channel in channels) {
+                val programs = programsByChannel[channel] ?: continue
+                val banks = banksByChannel[channel]
+                    ?: setOf(if (channel == 9) 128 else 0)
+                for (bank in banks) {
+                    for (program in programs) {
+                        encoded.add((bank shl 8) or program)
+                    }
                 }
             }
-        }
-        if (encoded.isEmpty()) return
-        val array = encoded.toIntArray()
-        prewarmFuture = prewarmExecutor.submit {
-            // 句柄可能已被切换销毁：只预热仍是当前句柄的
-            if (synthHandle == handle) {
-                NativeSynth.prewarm(handle, array)
+            if (encoded.isEmpty()) continue
+            val array = encoded.toIntArray()
+            prewarmFutures[fontId] = prewarmExecutor.submit {
+                // 句柄可能已被切换销毁：只预热仍是当前句柄的
+                if (fontHandles[fontId] == handle) {
+                    NativeSynth.prewarm(handle, array)
+                }
             }
         }
     }
@@ -1614,7 +1980,6 @@ object PlayerEngine {
             .setBufferSizeInBytes(maxOf(minBuffer * 3, 32_768))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        val mode = soundMode
         if (track.state != AudioTrack.STATE_INITIALIZED) {
             track.release()
             controlExecutor.execute {
@@ -1627,7 +1992,7 @@ object PlayerEngine {
         currentTrack = track
         try {
             var position = startPosition
-            var eventIndex = applyStateAt(parsed = parsed, position = position, mode = mode)
+            var eventIndex = applyStateAt(parsed = parsed, position = position)
             // direct buffer：native 直接写、AudioTrack 直接读，全程零拷贝复用
             val buffer = ByteBuffer.allocateDirect(CHUNK_FRAMES * 2 * 2)
                 .order(ByteOrder.nativeOrder())
@@ -1681,14 +2046,14 @@ object PlayerEngine {
                     // 小片段不单独渲染（<128 帧≈3ms）：攒到够大再一次渲染，
                     // 密集事件时避免几十次小 JNI 调用；事件提前 <3ms 触发听不出
                     if (eventFrame - frameCursor >= 128) {
-                        renderChunk(mode, buffer, frameCursor, eventFrame - frameCursor)
+                        renderChunk(buffer, frameCursor, eventFrame - frameCursor)
                         frameCursor = eventFrame
                     }
-                    dispatch(event = event, mode = mode)
+                    dispatch(event = event)
                     eventIndex += 1
                 }
                 if (frameCursor < chunkFrames) {
-                    renderChunk(mode, buffer, frameCursor, chunkFrames - frameCursor)
+                    renderChunk(buffer, frameCursor, chunkFrames - frameCursor)
                 }
                 // write 阻塞到缓冲区有空位，天然限速
                 buffer.clear()
@@ -1763,14 +2128,14 @@ object PlayerEngine {
                     position = abStartAt
                     setAnchor(abStartAt, playing = true)
                     eventIndex = applyStateAt(
-                        parsed = parsed, position = abStartAt, mode = mode,
+                        parsed = parsed, position = abStartAt,
                     )
                     lastReported = -1.0
                 } else if (position >= parsed.duration + TAIL_SECONDS) {
                     if (repeatMode == RepeatMode.ONE && gen == generation) {
                         position = 0.0
                         setAnchor(0.0, playing = true)
-                        eventIndex = applyStateAt(parsed = parsed, position = 0.0, mode = mode)
+                        eventIndex = applyStateAt(parsed = parsed, position = 0.0)
                         lastReported = -1.0
                     } else {
                         break
@@ -1803,24 +2168,27 @@ object PlayerEngine {
         }
     }
 
+    /** 多音色混音渲染一小段：全部 TSF 句柄 + 音符盒求和软削波。 */
     private fun renderChunk(
-        mode: SoundMode,
         buffer: ByteBuffer,
         offsetFrames: Int,
         frames: Int,
     ) {
-        if (mode == SoundMode.REAL) {
-            NativeSynth.render(synthHandle, buffer, offsetFrames, frames)
-        } else {
-            NoteBlockSynth.render(noteBlockHandle, buffer, offsetFrames, frames)
-        }
+        NativeSynth.renderMix(
+            renderFontHandles, renderNoteBlockHandle,
+            buffer, offsetFrames, frames,
+        )
     }
 
-    /** 把合成器状态恢复到 position 处（乐器/CC/弯音/延音 + 正在响的音）。 */
-    private fun applyStateAt(parsed: ParsedMidi, position: Double, mode: SoundMode): Int {
-        if (mode == SoundMode.REAL) {
-            NativeSynth.reset(synthHandle)
-        } else {
+    /**
+     * 把各合成器状态恢复到 position 处（乐器/CC/弯音/延音 + 正在响的音），
+     * 每通道按有效音色路由到对应库句柄或音符盒。
+     */
+    private fun applyStateAt(parsed: ParsedMidi, position: Double): Int {
+        for (handle in fontHandles.values) {
+            NativeSynth.reset(handle)
+        }
+        if (noteBlockHandle != 0L) {
             NoteBlockSynth.reset(noteBlockHandle)
         }
         val programs = IntArray(16)
@@ -1843,7 +2211,7 @@ object PlayerEngine {
             }
             index += 1
         }
-        // 通道状态跟踪（两模式共用；音符盒靠它映射乐器/音量/声像/弯音）
+        // 通道状态跟踪（各音色共用；音符盒靠它映射乐器/音量/声像/弯音）
         for (channel in 0 until 16) {
             channelPrograms[channel] = programs[channel]
             channelVolumes[channel] = 100f / 127f
@@ -1858,72 +2226,87 @@ object PlayerEngine {
         for (event in pitchWheels.values) {
             trackPitchWheel(event.channel, event.data1 or (event.data2 shl 7))
         }
-        if (mode == SoundMode.REAL) {
-            for (event in bankSelects) {
-                NativeSynth.control(synthHandle, event.channel, event.data1, event.data2)
-            }
-            for (channel in 0 until 16) {
-                NativeSynth.setPreset(
-                    synthHandle, channel, programs[channel], channel == 9
-                )
-                // 显式恢复通道默认：tsf_reset 不保证清 CC 状态，
-                // 上一首/上一段的 CC11=0（用户曲结尾淡出）会残留，
-                // 单曲循环/切歌后整首没声或越来越小
-                // CC121 先发：它会把音量/表情/声像重置为合成器默认，
-                // 放在缩放后的 CC7 之后会把主音量/每轨音量冲掉
-                NativeSynth.control(synthHandle, channel, 121, 0)
+        for (event in bankSelects) {
+            val handle = fontHandleForChannel(event.channel)
+            if (handle != 0L) {
                 NativeSynth.control(
-                    synthHandle, channel, 7,
-                    scaledVolumeValue(channel, 100),
+                    handle, event.channel, event.data1, event.data2,
                 )
-                NativeSynth.control(synthHandle, channel, 11, 127)
-                NativeSynth.control(synthHandle, channel, 10, panCcValue(channel))
-                NativeSynth.control(synthHandle, channel, 64, 0)
-                NativeSynth.pitchWheel(synthHandle, channel, 8192)
             }
-            for (event in controls.values) {
-                val value = when (event.data1) {
-                    7 -> scaledVolumeValue(event.channel, event.data2)
-                    // channelPans 已由 trackControl 跟踪到此处，叠加用户 Pan
-                    10 -> panCcValue(event.channel)
-                    else -> event.data2
+        }
+        for (channel in 0 until 16) {
+            if (isNoteBlockChannel(channel)) {
+                if (noteBlockHandle != 0L) {
+                    NoteBlockSynth.setPedal(
+                        noteBlockHandle, channel, channelPedals[channel],
+                    )
+                    NoteBlockSynth.setChannelGain(
+                        noteBlockHandle, channel,
+                        effectiveNoteBlockGain(channel),
+                    )
+                    NoteBlockSynth.setChannelPan(
+                        noteBlockHandle, channel, effectivePan(channel),
+                    )
+                    NoteBlockSynth.setChannelBend(
+                        noteBlockHandle, channel, channelBends[channel],
+                    )
                 }
-                NativeSynth.control(synthHandle, event.channel, event.data1, value)
+                continue
             }
-            for (event in pitchWheels.values) {
+            val handle = fontHandleForChannel(channel)
+            if (handle == 0L) continue
+            NativeSynth.setPreset(
+                handle, channel, programs[channel], channel == 9,
+            )
+            // 显式恢复通道默认：tsf_reset 不保证清 CC 状态，
+            // 上一首/上一段的 CC11=0（用户曲结尾淡出）会残留，
+            // 单曲循环/切歌后整首没声或越来越小
+            // CC121 先发：它会把音量/表情/声像重置为合成器默认，
+            // 放在缩放后的 CC7 之后会把主音量/每轨音量冲掉
+            NativeSynth.control(handle, channel, 121, 0)
+            NativeSynth.control(
+                handle, channel, 7, scaledVolumeValue(channel, 100),
+            )
+            NativeSynth.control(handle, channel, 11, 127)
+            NativeSynth.control(handle, channel, 10, panCcValue(channel))
+            NativeSynth.control(handle, channel, 64, 0)
+            NativeSynth.pitchWheel(handle, channel, 8192)
+        }
+        for (event in controls.values) {
+            val handle = fontHandleForChannel(event.channel)
+            if (handle == 0L) continue
+            val value = when (event.data1) {
+                7 -> scaledVolumeValue(event.channel, event.data2)
+                // channelPans 已由 trackControl 跟踪到此处，叠加用户 Pan
+                10 -> panCcValue(event.channel)
+                else -> event.data2
+            }
+            NativeSynth.control(handle, event.channel, event.data1, value)
+        }
+        for (event in pitchWheels.values) {
+            val handle = fontHandleForChannel(event.channel)
+            if (handle != 0L) {
                 NativeSynth.pitchWheel(
-                    synthHandle, event.channel, event.data1 or (event.data2 shl 7)
-                )
-            }
-        } else if (noteBlockHandle != 0L) {
-            for (channel in 0 until 16) {
-                NoteBlockSynth.setPedal(
-                    noteBlockHandle, channel, channelPedals[channel],
-                )
-                NoteBlockSynth.setChannelGain(
-                    noteBlockHandle, channel,
-                    effectiveNoteBlockGain(channel),
-                )
-                NoteBlockSynth.setChannelPan(
-                    noteBlockHandle, channel, effectivePan(channel),
-                )
-                NoteBlockSynth.setChannelBend(
-                    noteBlockHandle, channel, channelBends[channel],
+                    handle, event.channel,
+                    event.data1 or (event.data2 shl 7),
                 )
             }
         }
         if (position > 0) {
             for (note in parsed.activeNotesAt(position)) {
-                if (isAudible(note.channel)) {
-                    if (mode == SoundMode.REAL) {
+                if (!isAudible(note.channel)) continue
+                if (isNoteBlockChannel(note.channel)) {
+                    noteBlockNoteOn(
+                        channel = note.channel, pitch = note.pitch,
+                        velocity = note.velocity,
+                    )
+                } else {
+                    val handle = fontHandleForChannel(note.channel)
+                    if (handle != 0L) {
                         NativeSynth.noteOn(
-                            synthHandle, note.channel,
-                            shiftedPitch(note.channel, note.pitch), note.velocity,
-                        )
-                    } else {
-                        noteBlockNoteOn(
-                            channel = note.channel, pitch = note.pitch,
-                            velocity = note.velocity,
+                            handle, note.channel,
+                            shiftedPitch(note.channel, note.pitch),
+                            note.velocity,
                         )
                     }
                 }
@@ -1949,8 +2332,10 @@ object PlayerEngine {
         channelBends[channel] = ((value - 8192) / 8192f * 2f).coerceIn(-2f, 2f)
     }
 
-    /** 单通道版状态恢复（重新打开静音通道时用）。 */
+    /** 单通道版状态恢复（重新打开静音通道时用，路由到该轨的库）。 */
     private fun applyChannelStateAt(parsed: ParsedMidi, channel: Int, position: Double) {
+        val handle = fontHandleForChannel(channel)
+        if (handle == 0L) return
         var program = 0
         val bankSelects = mutableListOf<PlayEvent>()
         val controls = mutableMapOf<Int, PlayEvent>()
@@ -1971,38 +2356,38 @@ object PlayerEngine {
             }
         }
         for (event in bankSelects) {
-            NativeSynth.control(synthHandle, channel, event.data1, event.data2)
+            NativeSynth.control(handle, channel, event.data1, event.data2)
         }
-        NativeSynth.setPreset(synthHandle, channel, program, channel == 9)
-        NativeSynth.control(synthHandle, channel, 121, 0)
-        NativeSynth.control(synthHandle, channel, 7, scaledVolumeValue(channel, 100))
-        NativeSynth.control(synthHandle, channel, 11, 127)
+        NativeSynth.setPreset(handle, channel, program, channel == 9)
+        NativeSynth.control(handle, channel, 121, 0)
+        NativeSynth.control(handle, channel, 7, scaledVolumeValue(channel, 100))
+        NativeSynth.control(handle, channel, 11, 127)
         // 本函数不走 trackControl：曲目 CC10 基准从 controls 里取再叠用户 Pan
         val basePan = controls[10]?.let {
             ((it.data2.coerceIn(0, 127) - 64) / 64f).coerceIn(-1f, 1f)
         } ?: 0f
         val panValue = ((basePan + userPans[channel]).coerceIn(-1f, 1f) + 1f)
             .times(63.5f).roundToInt().coerceIn(0, 127)
-        NativeSynth.control(synthHandle, channel, 10, panValue)
-        NativeSynth.control(synthHandle, channel, 64, 0)
-        NativeSynth.pitchWheel(synthHandle, channel, 8192)
+        NativeSynth.control(handle, channel, 10, panValue)
+        NativeSynth.control(handle, channel, 64, 0)
+        NativeSynth.pitchWheel(handle, channel, 8192)
         for (event in controls.values) {
             val value = when (event.data1) {
                 7 -> scaledVolumeValue(channel, event.data2)
                 10 -> panValue
                 else -> event.data2
             }
-            NativeSynth.control(synthHandle, channel, event.data1, value)
+            NativeSynth.control(handle, channel, event.data1, value)
         }
         val wheel = pitchWheel
         if (wheel != null) {
             NativeSynth.pitchWheel(
-                synthHandle, channel, wheel.data1 or (wheel.data2 shl 7)
+                handle, channel, wheel.data1 or (wheel.data2 shl 7)
             )
         }
     }
 
-    private fun dispatch(event: PlayEvent, mode: SoundMode) {
+    private fun dispatch(event: PlayEvent) {
         // 状态跟踪无论静音与否都更新，取消静音后乐器/音量才是对的
         when (event.kind) {
             0xC0 -> channelPrograms[event.channel] = event.data1
@@ -2022,7 +2407,7 @@ object PlayerEngine {
             )
         }
         if (!isAudible(event.channel)) return
-        if (mode == SoundMode.NOTEBLOCK) {
+        if (isNoteBlockChannel(event.channel)) {
             when (event.kind) {
                 0x90 -> if (event.data2 > 0) {
                     noteBlockNoteOn(
@@ -2081,28 +2466,30 @@ object PlayerEngine {
             }
             return
         }
+        val handle = fontHandleForChannel(event.channel)
+        if (handle == 0L) return
         when (event.kind) {
             0x90 -> if (event.data2 > 0) {
                 NativeSynth.noteOn(
-                    synthHandle, event.channel,
+                    handle, event.channel,
                     shiftedPitch(event.channel, event.data1), event.data2,
                 )
             } else {
                 NativeSynth.noteOff(
-                    synthHandle, event.channel,
+                    handle, event.channel,
                     shiftedPitch(event.channel, event.data1),
                 )
             }
             0x80 -> NativeSynth.noteOff(
-                synthHandle, event.channel,
+                handle, event.channel,
                 shiftedPitch(event.channel, event.data1),
             )
             0xC0 -> NativeSynth.setPreset(
-                synthHandle, event.channel, event.data1, event.channel == 9
+                handle, event.channel, event.data1, event.channel == 9
             )
             0xB0 -> {
                 NativeSynth.control(
-                    synthHandle, event.channel, event.data1,
+                    handle, event.channel, event.data1,
                     when (event.data1) {
                         7 -> scaledVolumeValue(event.channel, event.data2)
                         // channelPans 已在 dispatch 开头跟踪，叠加用户 Pan
@@ -2114,17 +2501,17 @@ object PlayerEngine {
                     // CC121 把合成器音量/声像重置为默认，立即补发
                     // 缩放后的 CC7 与叠加用户 Pan 的 CC10，才不被冲掉
                     NativeSynth.control(
-                        synthHandle, event.channel, 7,
+                        handle, event.channel, 7,
                         scaledVolumeValue(event.channel, 100),
                     )
                     NativeSynth.control(
-                        synthHandle, event.channel, 10,
+                        handle, event.channel, 10,
                         panCcValue(event.channel),
                     )
                 }
             }
             0xE0 -> NativeSynth.pitchWheel(
-                synthHandle, event.channel, event.data1 or (event.data2 shl 7)
+                handle, event.channel, event.data1 or (event.data2 shl 7)
             )
             // 0xD0 通道触后 / 0xA0 复音触后：TinySoundFont 不支持，忽略
         }

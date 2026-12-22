@@ -277,9 +277,17 @@ final class LibraryStore: ObservableObject {
 struct SoundFontItem: Identifiable, Hashable {
     let id: String
     let name: String
+    /// 已导入库的文件地址；内置库为 nil，靠 bundleResource 解析包内文件。
     let url: URL?
     let sizeText: String
-    var isBuiltin: Bool { url == nil }
+    /// 内置库在 App 包内的文件名（如 "GeneralUser-GS.sf2"），
+    /// 已导入库为 nil。三套内置库都不可删。
+    let bundleResource: String?
+    var isBuiltin: Bool { bundleResource != nil }
+    /// 去掉「（内置）」后缀的短名（预设胶囊 / 音轨标签用）。
+    var shortName: String {
+        name.hasSuffix("（内置）") ? String(name.dropLast(4)) : name
+    }
 }
 
 @MainActor
@@ -291,6 +299,21 @@ final class SoundFontStore: ObservableObject {
     @Published var errorMessage: String?
 
     static let builtinID = "builtin-generaluser-gs"
+    static let fluidID = "builtin-fluidr3mono"
+    static let timGMID = "builtin-timgm6mb"
+
+    /// 三套内置库（顺序即预设胶囊顺序，包内文件名与 CI 放入 App/ 的一致）。
+    static let builtinItems: [SoundFontItem] = [
+        SoundFontItem(id: builtinID, name: "GeneralUser GS（内置）",
+                      url: nil, sizeText: "约 32 MB",
+                      bundleResource: "GeneralUser-GS.sf2"),
+        SoundFontItem(id: fluidID, name: "FluidR3 Mono（内置）",
+                      url: nil, sizeText: "随包附带",
+                      bundleResource: "FluidR3Mono_GM.sf2"),
+        SoundFontItem(id: timGMID, name: "TimGM6mb（内置）",
+                      url: nil, sizeText: "随包附带",
+                      bundleResource: "TimGM6mb.sf2"),
+    ]
 
     private var directory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -312,16 +335,38 @@ final class SoundFontStore: ObservableObject {
         items.first { $0.id == selectedID } ?? items[0]
     }
 
-    /// 当前音色库文件地址；内置库在 App 包内
-    var currentURL: URL? {
-        if let url = selected.url { return url }
-        return Bundle.main.url(forResource: "GeneralUser-GS", withExtension: "sf2")
+    var builtinLibraryItems: [SoundFontItem] { items.filter(\.isBuiltin) }
+    var importedItems: [SoundFontItem] { items.filter { !$0.isBuiltin } }
+
+    func item(forID id: String) -> SoundFontItem? {
+        items.first { $0.id == id }
+    }
+
+    /// 按库 id 解析文件地址：内置库在 App 包内，已导入库在应用区。
+    func url(forID id: String) -> URL? {
+        guard let item = item(forID: id) else { return nil }
+        return url(for: item)
+    }
+
+    func url(for item: SoundFontItem) -> URL? {
+        if let url = item.url { return url }
+        guard let resource = item.bundleResource else { return nil }
+        let name = (resource as NSString).deletingPathExtension
+        let ext = (resource as NSString).pathExtension
+        return Bundle.main.url(forResource: name, withExtension: ext)
+    }
+
+    /// 当前全局选中库的文件地址（按选中库解析）。
+    var currentURL: URL? { url(for: selected) }
+
+    /// 音色 id 的显示名：音符盒 / 库短名 / 未知 id 兜底。
+    func timbreLabel(forID id: String) -> String {
+        if id == PlayerEngine.noteBlockTimbreID { return "音符盒" }
+        return item(forID: id)?.shortName ?? "未知音色库"
     }
 
     func reload() {
-        var result = [SoundFontItem(id: Self.builtinID,
-                                    name: "GeneralUser GS（内置）",
-                                    url: nil, sizeText: "约 32 MB")]
+        var result = Self.builtinItems
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         for url in files.filter({ $0.pathExtension.lowercased() == "sf2" })
@@ -332,7 +377,8 @@ final class SoundFontStore: ObservableObject {
                 name: url.deletingPathExtension().lastPathComponent,
                 url: url,
                 sizeText: ByteCountFormatter.string(fromByteCount: Int64(size),
-                                                    countStyle: .file)))
+                                                    countStyle: .file),
+                bundleResource: nil))
         }
         items = result
     }
@@ -389,7 +435,8 @@ final class SoundFontStore: ObservableObject {
     }
 
     func delete(_ item: SoundFontItem) {
-        guard let url = item.url else { return }
+        // 三套内置库不可删（UI 也不给删除按钮，这里再兜底）
+        guard !item.isBuiltin, let url = item.url else { return }
         try? FileManager.default.removeItem(at: url)
         if selectedID == item.id { selectedID = Self.builtinID }
         reload()
