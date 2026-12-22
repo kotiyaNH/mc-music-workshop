@@ -4109,9 +4109,7 @@ private fun AboutPanel() {
         ModuleCard("02", "功能", enterIndex = 1) {
             Text(
                 "五线谱窗口：选中轨实时乐谱（调号/拍号/升降号/附点），" +
-                    "播放高亮跟随、点击音符跳转、谱面可缩放、可导出 PNG。
-
-" +
+                    "播放高亮跟随、点击音符跳转、谱面可缩放、可导出 PNG。\n\n" +
                     "每轨 M 静音 / S 独奏 / 音量，点轨道头切换卷帘轨；" +
                     "点拖标尺或卷帘跳转，AB 循环、移调、主音量、歌词显示齐全。",
                 style = MaterialTheme.typography.bodyMedium,
@@ -4122,14 +4120,10 @@ private fun AboutPanel() {
             Text(
                 "音色：音符盒（自研合成，默认）/ 真实乐器（SoundFont）。" +
                     "可导入自定义 .sf2 音色库，大库走内存映射按需读采样，" +
-                    "1GB 以上也不会整份读进内存。SF3/DLS 不支持。
-
-" +
+                    "1GB 以上也不会整份读进内存。SF3/DLS 不支持。\n\n" +
                     "导入走自研 Windows 样式文件选择器（不用官方选择器），" +
                     "浏览全部目录需授权「所有文件访问」：首次打开选择器会自动" +
-                    "跳到系统设置页，打开开关后返回即可。
-
-" +
+                    "跳到系统设置页，打开开关后返回即可。\n\n" +
                     "主题跟随系统深浅，设置/视图菜单可手动切换并记住。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Win.TextDim,
@@ -4148,9 +4142,7 @@ private fun LicensePanel() {
         ModuleCard("01", "内置音色库", enterIndex = 0) {
             Text(
                 "内置音色库 GeneralUser GS v2.0.3（S. Christian Collins），" +
-                    "按其许可证随软件分发，许可证文本随包附带。
-
-" +
+                    "按其许可证随软件分发，许可证文本随包附带。\n\n" +
                     "SF2 引擎 TinySoundFont（MIT 许可证）。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Win.TextDim,

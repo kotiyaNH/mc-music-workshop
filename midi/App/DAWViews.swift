@@ -177,10 +177,92 @@ struct TransportView: View {
         }
     }
 
+    private func transportButtons(pal: Palette, narrow: Bool,
+                                  showLoopAB: Bool) -> some View {
+        HStack(spacing: 3) {
+            iconButton("backward.end.fill", label: "上一首", pal: pal) {
+                engine.onPrevious?()
+            }
+            .keyboardShortcut(.upArrow, modifiers: [])
+            Button { engine.togglePlay() } label: {
+                Group {
+                    if engine.isPreparing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(pal.onAccent)
+                    } else {
+                        Image(systemName: engine.isPlaying
+                              ? "pause.fill" : "play.fill")
+                    }
+                }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(pal.onAccent)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 36, height: 36)
+                    .background(pal.playGreen, in: Circle())
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+            .keyboardShortcut(.space, modifiers: [])
+            iconButton("stop.fill", label: "停止", pal: pal) {
+                engine.stopPlayback()
+            }
+            iconButton("forward.end.fill", label: "下一首", pal: pal) {
+                engine.onNext?()
+            }
+            .keyboardShortcut(.downArrow, modifiers: [])
+            if !narrow {
+                iconButton("gobackward.5", label: "快退 5 秒", pal: pal) {
+                    engine.seekBy(-5)
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                iconButton("goforward.5", label: "快进 5 秒", pal: pal) {
+                    engine.seekBy(5)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            }
+            if showLoopAB {
+            iconButton(engine.loopMode.icon, label: engine.loopMode.label,
+                       pal: pal, active: engine.loopMode != .list) {
+                engine.loopMode = engine.loopMode.next
+            }
+            // AB 循环：A/B 设点，红点指示已设
+            HStack(spacing: 2) {
+                abButton("A", set: engine.abA != nil, pal: pal) {
+                    engine.setABPointA()
+                }
+                abButton("B", set: engine.abB != nil, pal: pal) {
+                    engine.setABPointB()
+                }
+                if engine.abA != nil {
+                    iconButton("xmark", label: "清除 AB", pal: pal) {
+                        engine.clearAB()
+                    }
+                }
+            }
+            }
+        }
+    }
+
     /// 循环 + AB（窄屏第二行与宽屏播放键组共用）
     private func loopAB(pal: Palette) -> some View {
         HStack(spacing: 4) {
-            if showLoopAB { loopAB(pal: pal) }
+            iconButton(engine.loopMode.icon, label: engine.loopMode.label,
+                       pal: pal, active: engine.loopMode != .list) {
+                engine.loopMode = engine.loopMode.next
+            }
+            abButton("A", set: engine.abA != nil, pal: pal) {
+                engine.setABPointA()
+            }
+            abButton("B", set: engine.abB != nil, pal: pal) {
+                engine.setABPointB()
+            }
+            if engine.abA != nil {
+                iconButton("xmark", label: "清除 AB", pal: pal) {
+                    engine.clearAB()
+                }
+            }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
         .background(pal.panel, in: RoundedRectangle(cornerRadius: 14))
