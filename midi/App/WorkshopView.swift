@@ -468,36 +468,76 @@ struct WorkshopView: View {
     }
 
     var body: some View {
+        // 宽屏（≥640）两列模块、窄屏单列；GeometryReader 只取
+        // 宽度判定列数，ScrollView 负责纵向滚动（高度不锁死）。
+        GeometryReader { geo in
         ScrollViewReader { proxy in
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                songSection
-                if effectiveSong != nil {
-                    channelsSection
-                    settingsSection
-                    estimateSection
-                    exportSection
+            VStack(alignment: .leading, spacing: 12) {
+                if geo.size.width >= 640 {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            songSection
+                            if effectiveSong != nil {
+                                layoutSection
+                                namePresetSection
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if effectiveSong != nil {
+                                channelsSection
+                                estimateSection
+                                exportSection
+                            }
+                            recordsSection
+                                .id("exportRecords")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                } else {
+                    songSection
+                    if effectiveSong != nil {
+                        layoutSection
+                        namePresetSection
+                        channelsSection
+                        estimateSection
+                        exportSection
+                    }
+                    recordsSection
+                        .id("exportRecords")
                 }
-                recordsSection
-                    .id("exportRecords")
                 if let status = store.status {
-                    Text(status)
-                        .font(.system(size: 12))
-                        .foregroundStyle(
-                            status.hasPrefix("导出失败") ? pal.danger
-                                : status.hasPrefix("导出已取消")
-                                    ? pal.secondary : pal.accent)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(status.hasPrefix("导出失败") ? pal.danger
+                                  : status.hasPrefix("导出已取消")
+                                      ? pal.faint : pal.green)
+                            .frame(width: 6, height: 6)
+                        Text(status)
+                            .font(.system(size: 12))
+                            .foregroundStyle(
+                                status.hasPrefix("导出失败") ? pal.danger
+                                    : status.hasPrefix("导出已取消")
+                                        ? pal.secondary : pal.green)
+                    }
+                    .transition(.opacity)
                 }
             }
-            .padding(14)
+            .padding(Layout.page)
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.easeInOut(duration: 0.2), value: store.status)
         }
+        .scrollDismissesKeyboard(.interactively)
         .onAppear { focusRecordsIfNeeded(proxy) }
         .onChange(of: ui.workshopFocusRecords) { _, _ in
             focusRecordsIfNeeded(proxy)
         }
         }
+        }
         .background(pal.windowBG)
+        .keyboardDoneBar()
         .onAppear { store.load(song: effectiveSong) }
         .onChange(of: effectiveSong?.id) { _, _ in
             store.load(song: effectiveSong)
@@ -514,14 +554,21 @@ struct WorkshopView: View {
 
     // MARK: - 曲目
 
-    @ViewBuilder
     private var songSection: some View {
-        sectionLabel("曲目")
+        ModuleCard(number: "01", title: "曲目", pal: pal,
+                   entranceIndex: 0) {
         if let song = effectiveSong {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "cube.box.fill")
                     .font(.system(size: 22))
                     .foregroundStyle(pal.accent)
+                    .overlay(alignment: .topTrailing) {
+                        if followsMixer {
+                            Circle().fill(pal.green)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 3, y: -3)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(song.title)
                         .font(.system(size: 14, weight: .semibold))
@@ -598,6 +645,7 @@ struct WorkshopView: View {
                             in: RoundedRectangle(cornerRadius: 14))
             }
         }
+        }
     }
 
     private var songMenu: some View {
@@ -625,9 +673,8 @@ struct WorkshopView: View {
             Label("换一首", systemImage: "music.note.list")
                 .font(.system(size: 12))
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .tint(pal.accent)
+        .buttonStyle(ChipButtonStyle(pal: pal))
+        .fixedSize()
     }
 
     // MARK: - 声部与音色覆盖
@@ -635,8 +682,9 @@ struct WorkshopView: View {
     @ViewBuilder
     private var channelsSection: some View {
         if let parsed = store.parsed {
+            ModuleCard(number: "04", title: "声部", pal: pal,
+                       entranceIndex: 3) {
             VStack(alignment: .leading, spacing: 6) {
-                sectionLabel("声部")
                 Text("共 \(parsed.channels.count) 个声部 · "
                      + "\(parsed.notes.count) 个音符 · 点音色名可切换覆盖")
                     .font(.system(size: 11))
@@ -646,6 +694,7 @@ struct WorkshopView: View {
                         Text("通道 \(ch.channel + 1)")
                             .font(.system(size: 12))
                             .foregroundStyle(pal.secondary)
+                            .keyText()
                             .frame(width: 56, alignment: .leading)
                         Menu {
                             ForEach(Sound.allCases, id: \.rawValue) { sound in
@@ -667,27 +716,44 @@ struct WorkshopView: View {
                                 }
                             }
                         } label: {
-                            Text((store.soundOverrides[ch.channel]
-                                    ?? ch.defaultSound).label
-                                 + (store.soundOverrides[ch.channel] != nil
-                                        ? " *" : ""))
-                                .font(.system(size: 12))
-                                .foregroundStyle(pal.accent)
+                            HStack(spacing: 4) {
+                                if store.soundOverrides[ch.channel] != nil {
+                                    Circle().fill(pal.green)
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text((store.soundOverrides[ch.channel]
+                                        ?? ch.defaultSound).label)
+                                    .font(.system(size: 12,
+                                                  weight: store.soundOverrides[ch.channel] != nil
+                                                      ? .semibold : .regular))
+                                    .foregroundStyle(
+                                        store.soundOverrides[ch.channel] != nil
+                                            ? pal.green : pal.accent)
+                            }
                         }
-                        .frame(width: 72, alignment: .leading)
+                        .frame(width: 84, alignment: .leading)
                         Text("\(ch.noteCount) 音符")
                             .font(.system(size: 12))
                             .foregroundStyle(pal.secondary)
                         Spacer()
                     }
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(store.soundOverrides[ch.channel] != nil
+                                    ? pal.greenSoft : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 10))
+                    .animation(.easeInOut(duration: 0.2),
+                               value: store.soundOverrides[ch.channel])
                 }
+            }
             }
         }
     }
 
     // MARK: - 导出设置
 
-    private var settingsSection: some View {
+    private var layoutSection: some View {
+        ModuleCard(number: "02", title: "语法布局", pal: pal,
+                   entranceIndex: 1) {
         VStack(alignment: .leading, spacing: 10) {
             sectionLabel("命令语法")
             CapsuleTabs(
@@ -721,7 +787,7 @@ struct WorkshopView: View {
                     get: { !store.sideManual },
                     set: { if $0 { store.sideManual = false } }))
                     .labelsHidden()
-                    .tint(pal.accent)
+                    .tint(pal.green)
             }
             Slider(
                 value: Binding(
@@ -733,14 +799,23 @@ struct WorkshopView: View {
                     }),
                 in: 8...32, step: 2)
                 .tint(pal.accent)
+        }
+        }
+    }
 
+    private var namePresetSection: some View {
+        ModuleCard(number: "03", title: "名称与预置", pal: pal,
+                   entranceIndex: 2) {
+        VStack(alignment: .leading, spacing: 10) {
             sectionLabel("名称")
             TextField(effectiveSong?.title ?? "歌名", text: $store.title)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
+                .submitLabel(.next)
             TextField("结构名", text: $store.structureName)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
+                .submitLabel(.done)
             Text("歌名留空用曲目标题；结构名是结构方块里加载用的名字，"
                  + "默认 \(WorkshopStore.defaultStructureName)。")
                 .font(.system(size: 11))
@@ -750,7 +825,7 @@ struct WorkshopView: View {
             Toggle("导出世界时预置隐藏方块到背包",
                    isOn: $store.presetEnabled)
                 .font(.system(size: 12))
-                .tint(pal.accent)
+                .tint(pal.green)
             if store.presetEnabled {
                 Picker("方块", selection: $store.presetBlockId) {
                     ForEach(InventoryPreset.hiddenBlocks) { block in
@@ -766,15 +841,15 @@ struct WorkshopView: View {
                     .font(.system(size: 12))
             }
         }
+        }
     }
 
     // MARK: - 估算
 
     private var estimateSection: some View {
+        ModuleCard(number: "05", title: "估算", pal: pal,
+                   entranceIndex: 4) {
         VStack(alignment: .leading, spacing: 4) {
-            Text("实时估算")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(pal.text)
             if let estimate = store.estimate {
                 Text("命令方块约 \(estimate.blocks) 个 · 事件 \(estimate.events) 个")
                     .font(.system(size: 12))
@@ -796,16 +871,15 @@ struct WorkshopView: View {
                 .foregroundStyle(pal.secondary)
                 .padding(.top, 2)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(pal.panelAlt, in: RoundedRectangle(cornerRadius: 14))
+        }
     }
 
     // MARK: - 导出
 
     private var exportSection: some View {
+        ModuleCard(number: "06", title: "导出", pal: pal,
+                   entranceIndex: 5) {
         VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("导出")
             if let exportingLabel = store.exportingLabel {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(exportingLabel)
@@ -821,15 +895,15 @@ struct WorkshopView: View {
                         Spacer()
                         Text("\(Int(store.exportProgress * 100))%")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(pal.secondary)
+                            .foregroundStyle(pal.green)
+                            .contentTransition(.numericText())
                     }
                     Button(role: .destructive) {
                         store.cancelExport()
                     } label: {
                         Label("取消导出", systemImage: "xmark.circle")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(ChipButtonStyle(pal: pal, danger: true))
                 }
                 .padding(12)
                 .background(pal.panelAlt,
@@ -852,6 +926,8 @@ struct WorkshopView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(kind.label)
                                     .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.85)
                                     .foregroundStyle(kind == .mcworld
                                                      ? pal.onAccent : pal.text)
                                 Text(kind.detail)
@@ -871,11 +947,14 @@ struct WorkshopView: View {
                             in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                     .disabled(store.parsed == nil)
                     .opacity(store.parsed == nil ? 0.5 : 1)
                 }
             }
+        }
+        .animation(.easeInOut(duration: 0.25),
+                   value: store.exportingLabel != nil)
         }
     }
 
@@ -891,17 +970,17 @@ struct WorkshopView: View {
     }
 
     private var recordsSection: some View {
+        ModuleCard(number: "07", title: "导出记录", pal: pal,
+                   entranceIndex: 6,
+                   trailing: {
+                       if !store.exportRecords.isEmpty {
+                           Button("清空") { store.clearExportRecords() }
+                               .font(.system(size: 11))
+                               .foregroundStyle(pal.secondary)
+                               .buttonStyle(.plain)
+                       }
+                   }) {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                sectionLabel("导出记录")
-                Spacer()
-                if !store.exportRecords.isEmpty {
-                    Button("清空") { store.clearExportRecords() }
-                        .font(.system(size: 11))
-                        .foregroundStyle(pal.secondary)
-                        .buttonStyle(.plain)
-                }
-            }
             if store.exportRecords.isEmpty {
                 Text("还没有导出记录，导出成功后会记在这里（最近 10 条）。")
                     .font(.system(size: 11))
@@ -911,12 +990,13 @@ struct WorkshopView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundStyle(pal.accent)
+                            .foregroundStyle(pal.green)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(record.fileName)
                                 .font(.system(size: 12))
                                 .foregroundStyle(pal.text)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.85)
                             Text(record.kindLabel)
                                 .font(.system(size: 10))
                                 .foregroundStyle(pal.faint)
@@ -928,19 +1008,27 @@ struct WorkshopView: View {
                                 .locale(Locale(identifier: "zh_CN"))))
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(pal.faint)
+                            .fixedSize()
                     }
                     .padding(.vertical, 6)
                     .padding(.horizontal, 10)
                     .background(pal.panelAlt,
                                 in: RoundedRectangle(cornerRadius: 10))
+                    .transition(.opacity.combined(
+                        with: .move(edge: .top)))
                 }
             }
         }
+        .animation(.snappy(duration: 0.3),
+                   value: store.exportRecords.map(\.id))
+        }
     }
 
+    /// 模块内子标签：字距小标签，与 ModuleHeader 同体系降一级
     private func sectionLabel(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(pal.accent)
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(1.5)
+            .foregroundStyle(pal.secondary)
     }
 }

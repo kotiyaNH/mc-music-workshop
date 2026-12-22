@@ -34,7 +34,8 @@ enum WindowKind: String, CaseIterable, Codable, Identifiable {
     /// 每种窗口的最小尺寸（走带矮、混音台需容纳通道条）
     var minSize: CGSize {
         switch self {
-        case .transport: return CGSize(width: 300, height: 86)
+        // 标题栏 38 + 内容 66（一行控件+进度），旧 86 内容只剩 48 必裁切
+        case .transport: return CGSize(width: 320, height: 104)
         case .project: return CGSize(width: 300, height: 160)
         case .roll: return CGSize(width: 300, height: 170)
         case .score: return CGSize(width: 280, height: 190)
@@ -379,24 +380,34 @@ final class WindowManager: ObservableObject {
         }
     }
 
-    /// 拖动结束吸附：贴左/右半屏，贴顶最大化（走带只吸附不半屏）
+    /// 拖动结束吸附：贴左/右半屏，贴顶最大化（走带只吸附不半屏）。
+    /// 半屏/全宽吸附走 Point-to-Point 几何动画：frame/position/
+    /// 内容尺寸同一事务插值，尺寸位置同步、不拉伸不跳变；
+    /// 贴顶最大化复用 toggleMaximize 的 geometry 阶段动画。
     func snap(_ kind: WindowKind, in size: CGSize) {
         let rect = frame(kind, in: size)
         if kind == .transport {
             if rect.minY <= 6 {
-                setFrame(kind, CGRect(x: 0, y: 0, width: size.width,
-                                      height: rect.height), in: size)
+                withAnimation(WinMotion.pointToPoint) {
+                    setFrame(kind, CGRect(x: 0, y: 0, width: size.width,
+                                          height: rect.height), in: size)
+                }
             }
             return
         }
         if rect.minY <= 6 {
             if !state(kind).maximized { toggleMaximize(kind) }
         } else if rect.minX <= 6 {
-            setFrame(kind, CGRect(x: 0, y: 0, width: size.width / 2,
-                                  height: size.height), in: size)
+            withAnimation(WinMotion.pointToPoint) {
+                setFrame(kind, CGRect(x: 0, y: 0, width: size.width / 2,
+                                      height: size.height), in: size)
+            }
         } else if rect.maxX >= size.width - 6 {
-            setFrame(kind, CGRect(x: size.width / 2, y: 0,
-                                  width: size.width / 2, height: size.height), in: size)
+            withAnimation(WinMotion.pointToPoint) {
+                setFrame(kind, CGRect(x: size.width / 2, y: 0,
+                                      width: size.width / 2,
+                                      height: size.height), in: size)
+            }
         }
     }
 
@@ -414,10 +425,24 @@ final class WindowManager: ObservableObject {
             WindowState(relX: x, relY: y, relW: w, relH: h,
                         open: open, minimized: false, maximized: false, z: z)
         }
-        if wide && landscape {
+        if size.height < 420 {
+            // 矮桌面（手机横屏）：四窗平铺必然互相遮挡，只开
+            // 走带+音轨上下分，卷帘/混音台走任务栏按需打开。
             states = [
-                .transport: make(0, 0, 1, 0.125, open: true, z: 5),
-                .project: make(0, 0.13, 1, 0.30, open: true, z: 4),
+                .transport: make(0, 0, 1, 0.36, open: true, z: 5),
+                .project: make(0, 0.37, 1, 0.63, open: true, z: 4),
+                .roll: make(0, 0.10, 1, 0.85, open: false, z: 3),
+                .mixer: make(0, 0.10, 1, 0.85, open: false, z: 2),
+                .score: make(0.05, 0.08, 0.9, 0.88, open: false, z: 1),
+                .library: make(0.08, 0.06, 0.84, 0.9, open: false, z: 0),
+                .soundFont: make(0.08, 0.06, 0.84, 0.9, open: false, z: 0),
+                .settings: make(0.08, 0.06, 0.84, 0.9, open: false, z: 0),
+                .workshop: make(0.05, 0.05, 0.9, 0.92, open: false, z: 0),
+            ]
+        } else if wide && landscape {
+            states = [
+                .transport: make(0, 0, 1, 0.14, open: true, z: 5),
+                .project: make(0, 0.145, 1, 0.285, open: true, z: 4),
                 .roll: make(0, 0.435, 1, 0.27, open: true, z: 3),
                 .mixer: make(0, 0.71, 1, 0.29, open: true, z: 2),
                 .score: make(0.34, 0.16, 0.64, 0.72, open: false, z: 1),
@@ -428,8 +453,8 @@ final class WindowManager: ObservableObject {
             ]
         } else if size.width >= 700 {
             states = [
-                .transport: make(0, 0, 1, 0.095, open: true, z: 5),
-                .project: make(0, 0.10, 1, 0.32, open: true, z: 4),
+                .transport: make(0, 0, 1, 0.11, open: true, z: 5),
+                .project: make(0, 0.115, 1, 0.305, open: true, z: 4),
                 .roll: make(0, 0.425, 1, 0.30, open: true, z: 3),
                 .mixer: make(0, 0.73, 1, 0.27, open: true, z: 2),
                 .score: make(0.10, 0.14, 0.88, 0.66, open: false, z: 1),
@@ -566,6 +591,29 @@ struct WindowChrome: View {
                 resizeHandles(rect: rect)
             }
         }
+        .overlay(alignment: .top) {
+            // 缩放尺寸徽标：跟随 previewRect 实时宽×高，松手消失；
+            // 只动 opacity/scale，不参与布局。
+            if isResizing {
+                HStack(spacing: 5) {
+                    Circle().fill(pal.green).frame(width: 6, height: 6)
+                    Text("\(Int(rect.width)) × \(Int(rect.height))")
+                        .font(.system(size: 11, weight: .medium,
+                                      design: .monospaced))
+                        .foregroundStyle(pal.text)
+                        .contentTransition(.numericText())
+                }
+                .padding(.horizontal, 10).frame(height: 24)
+                .background(pal.panelAlt, in: Capsule())
+                .overlay(Capsule().stroke(pal.borderStrong, lineWidth: 1))
+                .padding(.top, titleHeight + 8)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(
+                    with: .scale(scale: 0.92)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18),
+                   value: isResizing)
         .shadow(color: .black.opacity(isFocused ? 0.35 : 0.18),
                 radius: isFocused ? 14 : 6, y: 4)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
@@ -668,6 +716,12 @@ struct WindowChrome: View {
 
     private func titleBar(pal: Palette, focused: Bool, rect: CGRect) -> some View {
         HStack(spacing: 5) {
+            // 聚焦绿点点缀（非绿框）：聚焦绿、未聚焦灰
+            Circle()
+                .fill(focused ? pal.green : pal.faint.opacity(0.5))
+                .frame(width: 6, height: 6)
+                .animation(reduceMotion ? nil
+                           : .easeInOut(duration: 0.2), value: focused)
             // 窗口图标弱化：无徽章底，聚焦靠明暗
             Image(systemName: kind.icon)
                 .font(.system(size: 12, weight: .medium))
@@ -678,7 +732,7 @@ struct WindowChrome: View {
                     .font(.system(size: 13,
                                   weight: focused ? .semibold : .regular))
                     .foregroundStyle(focused ? pal.text : pal.secondary)
-                    .lineLimit(1)
+                    .keyText()
                 WindowSubtitleView(kind: kind, pal: pal)
             }
             Spacer()
@@ -698,8 +752,21 @@ struct WindowChrome: View {
         .padding(.leading, 8)
         .padding(.trailing, 2)
         .frame(height: titleHeight)
-        // 标题栏纯色：聚焦/非聚焦靠明暗层级，无渐变
-        .background(focused ? pal.titleFocused : pal.titleUnfocused)
+        // 标题栏纯色：聚焦/非聚焦靠明暗层级，无渐变。
+        // 双击标题栏最大化/还原：手势挂背景层，三键按钮在上层
+        // 先消费点击，双击三键不会误触发；与拖动手势并存
+        // （双击无位移，拖动提交同框 + moved<4 不吸附）。
+        .background {
+            ZStack {
+                focused ? pal.titleFocused : pal.titleUnfocused
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        guard phase == .idle else { return }
+                        windows.toggleMaximize(kind)
+                    }
+            }
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(pal.border)
@@ -790,12 +857,14 @@ struct WindowChrome: View {
         .help(label)
     }
 
-    /// 缩放手柄：四边 + 三角。右上角不挂手柄——旧版 16×16 角手柄
-    /// 盖住 ✕ 按钮右上大半，点关闭常误触发缩放；右上缩放由上边+
-    /// 右边手柄承担。上边手柄同样避开三键区。
+    /// 缩放手柄（v2.0.12）：四边 ≥24pt、三边角 ≥28pt 好抓。
+    /// 右上角仍不挂手柄——避开标题三键区（28pt 角会盖住关闭键），
+    /// 右上缩放由上边+右边手柄承担；上边手柄同样避开三键区。
+    /// 上边/左上角手柄叠双击最大化：它们盖住标题栏上部，
+    /// 双击标题的落点多在此区，不叠加则双击被手柄吞掉。
     private func resizeHandles(rect: CGRect) -> some View {
-        let edge: CGFloat = 8
-        let corner: CGFloat = 14
+        let edge: CGFloat = 24
+        let corner: CGFloat = 28
         let buttonZone: CGFloat = 132
         let topWidth = max(1, rect.width - corner - buttonZone)
         return ZStack {
@@ -828,6 +897,13 @@ struct WindowChrome: View {
             .frame(width: max(1, width), height: max(1, height))
             .contentShape(Rectangle())
             .position(x: x, y: y)
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    guard edges.contains(.top), phase == .idle else {
+                        return
+                    }
+                    windows.toggleMaximize(kind)
+                })
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
@@ -926,7 +1002,7 @@ struct WindowSubtitleView: View {
             Text(text)
                 .font(.system(size: 10))
                 .foregroundStyle(pal.faint)
-                .lineLimit(1)
+                .keyText(minScale: 0.85)
         }
     }
 }

@@ -24,6 +24,11 @@ struct MIDIPlayerApp: App {
                 // 不再读取，不会锁死。
                 .preferredColorScheme(
                     ThemeMode(rawValue: themeModeRaw)?.colorScheme)
+                // 导航/底栏与状态栏同源：手动深/浅固定、跟随系统
+                // 传 nil 实时跟随，切换即时全界面生效。
+                .toolbarColorScheme(
+                    ThemeMode(rawValue: themeModeRaw)?.colorScheme,
+                    for: .navigationBar, .tabBar, .bottomBar)
                 .onAppear {
                     engine.soundFontURLProvider = { [weak soundFonts] in
                         soundFonts?.currentURL

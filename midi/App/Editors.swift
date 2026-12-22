@@ -11,6 +11,8 @@ struct EmptySongView: View {
         let pal = Palette(isDark: scheme == .dark)
         // 主按钮走 Palette 绿胶囊，不用系统蓝 borderedProminent；
         // 内容靠上收紧，不占满整屏居中。
+        ModuleCard(number: "01", title: "曲目", pal: pal,
+                   entranceIndex: 0) {
         VStack(spacing: 8) {
             Image(systemName: "music.note")
                 .font(.system(size: 20, weight: .medium))
@@ -22,6 +24,8 @@ struct EmptySongView: View {
                 .foregroundStyle(pal.text)
             Text("从曲库选一首，或导入 .mid / .midi 文件")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .multilineTextAlignment(.center)
+            ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 Button { windows.openWindow(.library) } label: {
                     Label("打开曲库", systemImage: "folder")
@@ -43,8 +47,33 @@ struct EmptySongView: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
             }
+            VStack(spacing: 8) {
+                Button { windows.openWindow(.library) } label: {
+                    Label("打开曲库", systemImage: "folder")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(pal.onAccent)
+                        .padding(.horizontal, 14).frame(minHeight: 32)
+                        .background(pal.playGreen, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                Button { ui.requestImport(.midi) } label: {
+                    Label("导入 MIDI", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(pal.text)
+                        .padding(.horizontal, 14).frame(minHeight: 32)
+                        .background(pal.panelAlt, in: Capsule())
+                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+            }
             .padding(.top, 2)
         }
+        .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: 420)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 28)
         .padding(.horizontal, 16)
@@ -71,7 +100,7 @@ struct TrackPicker: View {
                 Label(current.map { "\($0.channel + 1). \($0.instrumentName)" } ?? "轨道",
                       systemImage: "chevron.up.chevron.down")
                     .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
+                    .keyText(minScale: 0.8)
             }
         }
     }
@@ -212,9 +241,9 @@ struct ProjectView: View {
                                        let row = channels.firstIndex(
                                            where: { $0.channel == dragChannel }) {
                                         Rectangle()
-                                            .fill(pal.accent.opacity(0.10))
+                                            .fill(pal.accent.opacity(0.08))
                                             .overlay(Rectangle().stroke(
-                                                pal.accent, lineWidth: 1.5))
+                                                pal.borderStrong, lineWidth: 1))
                                             .frame(width: laneWidth,
                                                    height: rowHeight)
                                             .offset(y: rowHeight * CGFloat(row))
@@ -242,10 +271,11 @@ struct ProjectView: View {
                     }
                     // 音轨收进一张圆角卡：明暗层级区分窗口底
                     .background(pal.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14)
                         .stroke(pal.border, lineWidth: 1))
                     .padding(8)
+                    .moduleEntrance(1)
                 }
             }
             .background(pal.windowBG)
@@ -471,21 +501,22 @@ struct ProjectView: View {
     /// + 元信息灰字；桌面窗口不占高。
     private func songHeader(pal: Palette, parsed: ParsedMIDI) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("MC 音乐工坊")
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(3)
-                .foregroundStyle(pal.faint)
+            ModuleHeader(number: "01", title: "音轨", pal: pal)
+                .fixedSize()
+                .moduleEntrance(0)
             Text(engine.currentSong?.title ?? "未命名曲目")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(pal.text)
                 .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .allowsTightening(true)
             Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(formatTime(engine.duration))")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.secondary)
-                .lineLimit(1)
+                .keyText()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.page + 4)
         .padding(.top, 14)
         .padding(.bottom, 10)
         .background(pal.windowBG)
@@ -496,18 +527,20 @@ struct ProjectView: View {
             let narrow = geo.size.width < 560
             HStack(spacing: narrow ? 5 : 8) {
                 if !narrow {
+                    ModuleHeader(number: "01", title: "音轨", pal: pal)
+                        .fixedSize()
+                }
+                if !narrow {
                     Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
                         .font(.system(size: 11)).foregroundStyle(pal.secondary)
                         .lineLimit(1).fixedSize()
                 }
                 Spacer(minLength: 2)
                 Button("A") { engine.setABPointA() }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    .font(.system(size: 11))
+                    .buttonStyle(ChipButtonStyle(pal: pal))
                     .help("设 AB 循环 A 点")
                 Button("B") { engine.setABPointB() }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    .font(.system(size: 11))
+                    .buttonStyle(ChipButtonStyle(pal: pal))
                 if engine.abA != nil {
                     Button { engine.clearAB() } label: {
                         if narrow {
@@ -516,8 +549,7 @@ struct ProjectView: View {
                             Label("清除 AB", systemImage: "xmark.circle")
                         }
                     }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    .font(.system(size: 11))
+                    .buttonStyle(ChipButtonStyle(pal: pal))
                     .accessibilityLabel("清除 AB")
                 }
                 // 跟随开关固定尺寸：旧版窄屏被挤压成竖排两字+大开关
@@ -538,10 +570,10 @@ struct ProjectView: View {
                         .font(.system(size: 11)).foregroundStyle(pal.secondary)
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
+            .padding(.horizontal, Layout.page)
+            .frame(minHeight: 36)
         }
-        .frame(height: 28)
+        .frame(minHeight: 36)
         .background(pal.headerBG)
     }
 
@@ -636,6 +668,7 @@ struct TrackContextSheet: View {
         let pal = Palette(isDark: scheme == .dark)
         let color = Palette.channelColor(info.channel, dark: pal.isDark)
         let volume = engine.channelVolume(info.channel)
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Rectangle().fill(color).frame(width: 5, height: 40)
@@ -643,10 +676,10 @@ struct TrackContextSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("音轨 \(info.channel + 1) · \(info.instrumentName)")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(pal.text).lineLimit(1)
+                        .foregroundStyle(pal.text)
+                        .lineLimit(2).minimumScaleFactor(0.8)
                     Text("点按跳转进度 · 滑动预览 · 双指捏合缩放 · 长按拖动移轨")
                         .font(.system(size: 11)).foregroundStyle(pal.faint)
-                        .lineLimit(1)
                 }
                 Spacer()
                 Button { dismiss() } label: {
@@ -717,7 +750,7 @@ struct TrackContextSheet: View {
                 }
                 .fixedSize()
             }
-            .padding(.horizontal, 12).frame(height: 44)
+            .padding(.horizontal, 12).frame(minHeight: 44)
             .background(pal.panelAlt,
                         in: RoundedRectangle(cornerRadius: 10))
             HStack(spacing: 10) {
@@ -745,17 +778,18 @@ struct TrackContextSheet: View {
                 .accessibilityLabel("打开音色窗口")
                 .help("打开音色窗口（选 SF2 音色库）")
             }
-            .padding(.horizontal, 12).frame(height: 44)
+            .padding(.horizontal, 12).frame(minHeight: 44)
             .background(pal.panelAlt,
                         in: RoundedRectangle(cornerRadius: 10))
             menuRow(pal: pal, icon: "arrow.counterclockwise",
                     title: "恢复默认音量", checked: false) {
                 engine.resetChannelVolume(info.channel)
             }
-            Spacer(minLength: 0)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(Layout.page + 6)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .scrollDismissesKeyboard(.interactively)
         .background(pal.windowBG)
         .presentationDetents([.fraction(0.68), .large])
         .presentationDragIndicator(.visible)
@@ -777,7 +811,7 @@ struct TrackContextSheet: View {
                         .foregroundStyle(pal.accent)
                 }
             }
-            .padding(.horizontal, 12).frame(height: 44)
+            .padding(.horizontal, 12).frame(minHeight: 44)
             .background(pal.panelAlt,
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
@@ -817,18 +851,20 @@ struct TrackHeaderRow: View, Equatable {
     var body: some View {
         let color = Palette.channelColor(info.channel, dark: pal.isDark)
         HStack(spacing: 0) {
-            Rectangle().fill(color).frame(width: 4)
+            Rectangle().fill(selected ? pal.green : color)
+                .frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(String(format: "%02d", info.channel + 1))
                         .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(pal.faint)
+                        .foregroundStyle(selected ? pal.green : pal.faint)
                     Text(info.instrumentName)
                         .font(.system(size: 13,
                                       weight: selected ? .semibold : .medium))
                         .foregroundStyle(dimmed ? pal.faint : pal.text)
-                        .lineLimit(1)
-                    if width >= 200 {
+                        .keyText(minScale: 0.75)
+                        .layoutPriority(1)
+                    if width >= 260 {
                         Text(NBInstrument.mappingLabel(for: info))
                             .font(.system(size: 9)).foregroundStyle(pal.faint)
                             .lineLimit(1)
@@ -862,8 +898,9 @@ struct TrackHeaderRow: View, Equatable {
             .padding(.vertical, 4)
         }
         .frame(width: width, height: rowHeight)
-        .background(dragHighlighted ? pal.accent.opacity(0.20)
-                    : selected ? pal.accent.opacity(0.12) : pal.headerBG)
+        .background(dragHighlighted ? pal.accent.opacity(0.14)
+                    : selected ? pal.greenSoft : pal.headerBG)
+        .animation(.easeInOut(duration: 0.2), value: selected)
         .overlay(alignment: .bottom) {
             Rectangle().fill(pal.border).frame(height: 1)
         }
@@ -1138,6 +1175,13 @@ struct PianoRollView: View {
                         })
                     }
                 }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(pal.border, lineWidth: 1)
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+                .moduleEntrance(1)
             }
             .background(pal.windowBG)
         } else {
@@ -1162,23 +1206,56 @@ struct PianoRollView: View {
     }
 
     private func toolbar(pal: Palette, parsed: ParsedMIDI) -> some View {
-        HStack(spacing: 8) {
-            TrackPicker()
-            Text("音高 C\(max(0, parsed.minPitch) / 12 - 1)–C\(parsed.maxPitch / 12 - 1) · 力度蓝→红")
-                .font(.system(size: 9)).foregroundStyle(pal.faint)
-                .lineLimit(1)
-            Spacer()
-            Toggle("力度条", isOn: $showVelocity)
-                .toggleStyle(.switch).controlSize(.mini)
-                .font(.system(size: 11)).fixedSize()
-            Toggle("跟随", isOn: $follow)
-                .toggleStyle(.switch).controlSize(.mini)
-                .font(.system(size: 11)).fixedSize()
+        // 窄屏两行：旧版一行塞标题+选轨+说明+双开关+滑杆，
+        // 手机上必然溢出截断。ViewThatFits 按实际宽度选版式，
+        // 宽屏一行不浪费高度，窄屏自动两行完整显示。
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                ModuleHeader(number: "01", title: "钢琴卷帘", pal: pal)
+                TrackPicker()
+                Spacer(minLength: 8)
+                Toggle("力度条", isOn: $showVelocity)
+                    .toggleStyle(.switch).controlSize(.mini)
+                    .font(.system(size: 11)).fixedSize()
+                Toggle("跟随", isOn: $follow)
+                    .toggleStyle(.switch).controlSize(.mini)
+                    .font(.system(size: 11)).fixedSize()
+                zoomControls(pal: pal, flexible: false)
+            }
+            .padding(.horizontal, Layout.page)
+            .frame(minHeight: 36)
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 2) {
+                HStack(spacing: 8) {
+                    ModuleHeader(number: "01", title: "钢琴卷帘", pal: pal)
+                        .fixedSize()
+                    TrackPicker().layoutPriority(1)
+                    Spacer(minLength: 2)
+                    Toggle("力度条", isOn: $showVelocity)
+                        .toggleStyle(.switch).controlSize(.mini)
+                        .font(.system(size: 11)).fixedSize()
+                    Toggle("跟随", isOn: $follow)
+                        .toggleStyle(.switch).controlSize(.mini)
+                        .font(.system(size: 11)).fixedSize()
+                }
+                zoomControls(pal: pal, flexible: true)
+            }
+            .padding(.horizontal, Layout.page)
+            .padding(.vertical, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .background(pal.headerBG)
+    }
+
+    private func zoomControls(pal: Palette, flexible: Bool) -> some View {
+        HStack(spacing: 6) {
             Image(systemName: "minus.magnifyingglass")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
             Slider(value: $pxPerSecond, in: 15...260)
                 .controlSize(.mini)
-                .frame(width: 84)
+                .tint(pal.accent)
+                .frame(width: flexible ? nil : 84)
+                .frame(maxWidth: flexible ? .infinity : nil)
             Image(systemName: "plus.magnifyingglass")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
             Text("\(Int(pxPerSecond / 70 * 100))%")
@@ -1186,9 +1263,6 @@ struct PianoRollView: View {
                 .foregroundStyle(pal.faint)
                 .frame(width: 36, alignment: .leading)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(pal.headerBG)
     }
 }
 

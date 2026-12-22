@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum ThemeMode: String, CaseIterable, Identifiable {
     case system, light, dark
@@ -33,6 +34,82 @@ enum ThemeMode: String, CaseIterable, Identifiable {
         case .light: return "sun.max"
         case .dark: return "moon"
         }
+    }
+}
+
+/// 全局布局规范（治混乱：间距/圆角/栏高只此一套，各页引用，
+/// 不再 6/8/10/12/16 随手混用）：页边距 12、卡内距 12、
+/// 工具栏高 40、卡圆角 14、胶囊控件、窗口圆角 16。
+enum Layout {
+    static let page: CGFloat = 12
+    static let card: CGFloat = 12
+    static let gap: CGFloat = 8
+    static let toolbar: CGFloat = 40
+    static let cardRadius: CGFloat = 14
+    static let chipHeight: CGFloat = 32
+}
+
+extension View {
+    /// 关键文字防截断：单行 + 允许收紧/缩放（动态字体大字号、
+    /// 长曲名、窄屏时先缩字不切字）。正文段落不要用（应换行）。
+    func keyText(minScale: CGFloat = 0.75) -> some View {
+        lineLimit(1)
+            .minimumScaleFactor(minScale)
+            .allowsTightening(true)
+            .truncationMode(.tail)
+    }
+    /// 键盘上方「完成」条：搜索/输入框统一收键盘入口，
+    /// 不靠用户猜下滑手势。配合 scrollDismissesKeyboard。
+    func keyboardDoneBar() -> some View {
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil, from: nil, for: nil)
+                }
+            }
+        }
+    }
+}
+
+/// 状态栏/键盘/UIKit 弹层深浅同步：preferredColorScheme 只管
+/// SwiftUI 层，状态栏文字、键盘、文档选择器/分享面板走 window
+/// 的 overrideUserInterfaceStyle。根视图按有效 scheme 同步它，
+/// 手动深/浅与跟随系统（scheme 已解析）都一致：
+/// 深色主题 → .dark → 状态栏白字；浅色 → .light → 黑字。
+enum InterfaceStyleSync {
+    @MainActor
+    static func apply(isDark: Bool) {
+        let style: UIUserInterfaceStyle = isDark ? .dark : .light
+        for scene in UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows
+            where window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
+}
+
+/// 统一胶囊按钮样式（替代各页 .bordered 系统蓝/灰混搭）：
+/// panelAlt 底 + border 边 + 主文字；danger 时红字。
+struct ChipButtonStyle: ButtonStyle {
+    let pal: Palette
+    var danger = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(danger ? pal.danger : pal.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10)
+            .frame(minHeight: Layout.chipHeight)
+            .background(pal.panelAlt, in: Capsule())
+            .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 
@@ -71,6 +148,11 @@ struct Palette {
     // 白（浅色为黑）只给主操作与选中态；危险/静音红克制保留，
     // 独奏/循环/AB 激活态同为白底黑字（浅色反转）。
     var accent: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    /// 唯一彩色点缀（v2.0.12）：只给状态点/选中 chip/已覆盖标记/
+    /// 成功与进度，绝不做绿框/光晕/大面积填充。
+    var green: Color { isDark ? hex(0x3DDC84) : hex(0x1E9E57) }
+    /// green 低透明底：选中 chip / 已覆盖行 / 收藏选中底
+    var greenSoft: Color { green.opacity(isDark ? 0.16 : 0.12) }
     var onAccent: Color { isDark ? hex(0x111111) : .white }
     var playGreen: Color { accent } // 主操作填充（名沿旧，值已中性）
     var danger: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
@@ -228,7 +310,7 @@ enum AppInfo {
 }
 
 /// 胶囊页签（v2.0.10 美化批）：替代系统 segmented，选中胶囊
-/// playGreen 填充 + onAccent 字，未选透明；等宽平分。
+/// greenSoft 底 + green 字（v2.0.12 点缀），未选透明；等宽平分。
 /// 减弱动态效果时不播滑移动画。
 struct CapsuleTabs<Value: Hashable>: View {
     let options: [(Value, String)]
@@ -246,15 +328,15 @@ struct CapsuleTabs<Value: Hashable>: View {
                     Text(option.1)
                         .font(.system(size: 12,
                                       weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? pal.onAccent : pal.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(selected ? pal.green : pal.secondary)
+                        .keyText(minScale: 0.7)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 28)
-                        .background(selected ? pal.playGreen : Color.clear,
+                        .frame(minHeight: 28)
+                        .background(selected ? pal.greenSoft : Color.clear,
                                     in: Capsule())
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -266,24 +348,136 @@ struct CapsuleTabs<Value: Hashable>: View {
     }
 }
 
-/// 进度条：胶囊轨道 + accent 纯色填充（黑白灰，无渐变）。
+/// 进度条：胶囊轨道 + green 填充（进度=状态点缀，无渐变）。
+/// 填充用 scaleEffect 横向缩放（transform-only，不触发布局），
+/// fraction 变化平滑过渡；减弱动态效果时直接落位。
 struct GradientProgressBar: View {
     let fraction: Double
     let pal: Palette
     var height: CGFloat = 6
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(pal.panelAlt)
+        Capsule().fill(pal.panelAlt)
+            .overlay(alignment: .leading) {
                 Capsule()
-                    .fill(pal.accent)
-                    .frame(width: geo.size.width
-                           * min(1, max(0, fraction)))
+                    .fill(pal.green)
+                    .scaleEffect(x: max(0.001, min(1, max(0, fraction))),
+                                 y: 1, anchor: .leading)
             }
-        }
+            .clipShape(Capsule())
         .frame(height: height)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25),
+                   value: fraction)
         .accessibilityElement()
         .accessibilityValue("\(Int(min(1, max(0, fraction)) * 100))%")
+    }
+}
+
+// MARK: - 模块化组件（v2.0.12：每页/窗口统一模块体系）
+
+/// 模块头：绿点 + 编号 + 字距小标签标题（+ 可选尾部计数/操作）。
+/// compact=true 时只留编号+绿点（走带/工具栏等高度受限处，
+/// 标题走 accessibilityLabel，不占宽）。
+struct ModuleHeader<Trailing: View>: View {
+    let number: String
+    let title: String
+    let pal: Palette
+    var compact = false
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(pal.green).frame(width: 6, height: 6)
+            Text(number)
+                .font(.system(size: 10, weight: .semibold,
+                              design: .monospaced))
+                .foregroundStyle(pal.faint)
+            if !compact {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(2)
+                    .foregroundStyle(pal.secondary)
+                    .keyText()
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(number) \(title)")
+    }
+}
+
+extension ModuleHeader where Trailing == EmptyView {
+    init(number: String, title: String, pal: Palette,
+         compact: Bool = false) {
+        self.init(number: number, title: title, pal: pal,
+                  compact: compact) { EmptyView() }
+    }
+}
+
+/// 模块卡：编号小标签头 + 内容，统一内边距 12 / 圆角 14 /
+/// panel 底 + border 层级边框（中性边，绝无绿框/光晕）。
+/// entranceIndex 驱动交错入场（见 ModuleEntrance）。
+struct ModuleCard<Content: View, Trailing: View>: View {
+    let number: String
+    let title: String
+    let pal: Palette
+    var entranceIndex = 0
+    @ViewBuilder var trailing: () -> Trailing
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ModuleHeader(number: number, title: title, pal: pal) {
+                trailing()
+            }
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(pal.panel, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .stroke(pal.border, lineWidth: 1))
+        .moduleEntrance(entranceIndex)
+    }
+}
+
+extension ModuleCard where Trailing == EmptyView {
+    init(number: String, title: String, pal: Palette,
+         entranceIndex: Int = 0,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(number: number, title: title, pal: pal,
+                  entranceIndex: entranceIndex,
+                  trailing: { EmptyView() }, content: content)
+    }
+}
+
+/// 模块交错入场：opacity + 上移 8pt（transform-only）。
+/// 基础延迟 0.26s 对齐窗口 Direct Entrance（250ms）——
+/// 窗口先落位、模块再依次浮现，不与窗口缩放叠帧抢戏；
+/// 手机页切换（220ms）同理衔接。减弱动态效果时直接显示。
+struct ModuleEntrance: ViewModifier {
+    let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 8)
+            .onAppear {
+                guard !reduceMotion, !shown else { return }
+                withAnimation(.easeOut(duration: 0.32)
+                    .delay(0.26 + Double(min(index, 8)) * 0.045)) {
+                    shown = true
+                }
+            }
+    }
+}
+
+extension View {
+    func moduleEntrance(_ index: Int) -> some View {
+        modifier(ModuleEntrance(index: index))
     }
 }

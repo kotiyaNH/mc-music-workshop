@@ -31,40 +31,43 @@ struct ScoreView: View {
             let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
                               : min(totalPages - 1, max(0, manualPage))
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    TrackPicker()
-                    Spacer()
-                    Button {
-                        follow = false
-                        manualPage = max(0, page - 1)
-                    } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    Text("第 \(page + 1)/\(totalPages) 页")
-                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
-                    Button {
-                        follow = false
-                        manualPage = min(totalPages - 1, page + 1)
-                    } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    Toggle("跟随", isOn: $follow)
-                        .toggleStyle(.switch).controlSize(.mini)
-                        .font(.system(size: 11))
-                    Slider(value: $zoom, in: 0.6...2.0)
-                        .frame(width: 80)
-                    Text("\(Int(zoom * 100))%")
-                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
-                        .frame(width: 38, alignment: .leading)
-                    Button {
-                        exportPNG(parsed: parsed, page: page,
-                                  measuresPerPage: measuresPerPage, pal: pal)
-                    } label: {
-                        Label("导出 PNG", systemImage: "square.and.arrow.up")
-                            .font(.system(size: 11))
+                // 窄屏两行完整显示（旧版一行塞选轨+翻页+跟随+
+                // 缩放+导出，手机必溢出）；宽屏一行。
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        ModuleHeader(number: "01", title: "五线谱", pal: pal)
+                        TrackPicker()
+                        Spacer(minLength: 8)
+                        pageControls(pal: pal, page: page,
+                                     totalPages: totalPages)
+                        zoomControls(pal: pal, flexible: false)
+                        exportButton(parsed: parsed, page: page,
+                                     measuresPerPage: measuresPerPage,
+                                     pal: pal, iconOnly: false)
                     }
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .padding(.horizontal, Layout.page)
+                    .frame(minHeight: 36)
+                    .fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: 2) {
+                        HStack(spacing: 8) {
+                            ModuleHeader(number: "01", title: "五线谱",
+                                         pal: pal).fixedSize()
+                            TrackPicker().layoutPriority(1)
+                            Spacer(minLength: 2)
+                            exportButton(parsed: parsed, page: page,
+                                         measuresPerPage: measuresPerPage,
+                                         pal: pal, iconOnly: true)
+                        }
+                        HStack(spacing: 8) {
+                            pageControls(pal: pal, page: page,
+                                         totalPages: totalPages)
+                            zoomControls(pal: pal, flexible: true)
+                        }
+                    }
+                    .padding(.horizontal, Layout.page)
+                    .padding(.vertical, 4)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
+                .frame(maxWidth: .infinity)
                 .background(pal.headerBG)
                 Divider()
                 ScoreCanvas(parsed: parsed, channel: engine.selectedChannel,
@@ -74,6 +77,13 @@ struct ScoreView: View {
                     engine.seek(to: time)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(pal.border, lineWidth: 1)
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+                .moduleEntrance(1)
             }
             .sheet(item: $shareImage) { item in
                 ShareSheet(items: [item.image])
@@ -81,6 +91,62 @@ struct ScoreView: View {
         } else {
             EmptySongView()
         }
+    }
+
+    private func pageControls(pal: Palette, page: Int,
+                              totalPages: Int) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                follow = false
+                manualPage = max(0, page - 1)
+            } label: { Image(systemName: "chevron.left") }
+            .buttonStyle(ChipButtonStyle(pal: pal))
+            .accessibilityLabel("上一页")
+            Text("第 \(page + 1)/\(totalPages) 页")
+                .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .keyText().fixedSize()
+                .contentTransition(.numericText())
+                .animation(.easeInOut(duration: 0.25), value: page)
+            Button {
+                follow = false
+                manualPage = min(totalPages - 1, page + 1)
+            } label: { Image(systemName: "chevron.right") }
+            .buttonStyle(ChipButtonStyle(pal: pal))
+            .accessibilityLabel("下一页")
+            Toggle("跟随", isOn: $follow)
+                .toggleStyle(.switch).controlSize(.mini)
+                .font(.system(size: 11)).fixedSize()
+        }
+    }
+
+    private func zoomControls(pal: Palette, flexible: Bool) -> some View {
+        HStack(spacing: 6) {
+            Slider(value: $zoom, in: 0.6...2.0)
+                .controlSize(.mini)
+                .tint(pal.accent)
+                .frame(width: flexible ? nil : 80)
+                .frame(maxWidth: flexible ? .infinity : nil)
+            Text("\(Int(zoom * 100))%")
+                .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .frame(width: 38, alignment: .leading)
+        }
+    }
+
+    private func exportButton(parsed: ParsedMIDI, page: Int,
+                              measuresPerPage: Int, pal: Palette,
+                              iconOnly: Bool) -> some View {
+        Button {
+            exportPNG(parsed: parsed, page: page,
+                      measuresPerPage: measuresPerPage, pal: pal)
+        } label: {
+            if iconOnly {
+                Image(systemName: "square.and.arrow.up")
+            } else {
+                Label("导出 PNG", systemImage: "square.and.arrow.up")
+            }
+        }
+        .buttonStyle(ChipButtonStyle(pal: pal))
+        .accessibilityLabel("导出 PNG")
     }
 
     @MainActor
@@ -102,11 +168,18 @@ struct ScoreView: View {
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
+    @Environment(\.colorScheme) private var scheme
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: items,
+                                          applicationActivities: nil)
+        vc.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        return vc
     }
     func updateUIViewController(_ controller: UIActivityViewController,
-                                context: Context) {}
+                                context: Context) {
+        controller.overrideUserInterfaceStyle =
+            scheme == .dark ? .dark : .light
+    }
 }
 
 // MARK: - 谱面绘制

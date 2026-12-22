@@ -1,11 +1,17 @@
 package ci.kz.kotiya.midiplayer
 
 import android.util.Base64
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -54,16 +61,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 // MC 工坊面板：配色对齐播放器壳黑白灰调色板（深浅跟随主题）。
 private val WsBg: Color get() = Win.Panel
-private val WsPanel: Color get() = Win.PanelHigh
 private val WsPanelHigh: Color get() = Win.ButtonBg
 private val WsBorder: Color get() = Win.Border
 private val WsText: Color get() = Win.TextMain
 private val WsDim: Color get() = Win.TextDim
-private val WsAccent: Color get() = Win.Accent
-private val WsSelectedBg: Color get() = Win.SelectedBg
+private val WsGreen: Color get() = Win.Green
+private val WsGreenSoft: Color get() = Win.GreenSoft
 private val WsDanger: Color get() = Win.Danger
 
 /** 与旧 MC 工坊一致的结构名默认值。 */
@@ -335,14 +342,10 @@ internal fun WorkshopPanel(
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().background(WsBg)
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // ---- 当前曲目 ----
-        WsSection("工坊曲目") {
+    // 模块化（v2.0.12）：五编号模块卡，宽屏（≥640dp）两列、窄屏单列；
+    // 各 section 抽成本地 @Composable lambda 再分列，功能逻辑不变
+    val section01: @Composable () -> Unit = {
+        WsSection("01", "工坊曲目", 0) {
             if (song == null) {
                 Text(
                     "尚未选曲：先在曲库打开一首，或在下方列表点选。",
@@ -352,7 +355,7 @@ internal fun WorkshopPanel(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(8.dp)
-                            .background(WsAccent, CircleShape),
+                            .background(WsGreen, CircleShape),
                     )
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
@@ -361,7 +364,10 @@ internal fun WorkshopPanel(
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(song.subtitle, color = WsDim, fontSize = 12.sp)
+                        Text(
+                            song.subtitle, color = WsDim, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     if (picked != null && currentSong != null &&
                         picked.id != currentSong.id
@@ -389,7 +395,7 @@ internal fun WorkshopPanel(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isSel) WsSelectedBg else WsPanelHigh,
+                                    if (isSel) WsGreenSoft else WsPanelHigh,
                                 )
                                 .clickable(enabled = !exporting) {
                                     pickedId = item.id
@@ -399,22 +405,29 @@ internal fun WorkshopPanel(
                         ) {
                             Text(
                                 item.title,
-                                color = if (isSel) WsAccent else WsText,
+                                color = if (isSel) WsGreen else WsText,
+                                fontWeight = if (isSel) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                },
                                 fontSize = 13.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
                                 item.subtitle, color = WsDim, fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             }
         }
-
-        // ---- 声部 ----
-        WsSection("声部") {
+    }
+    val section02: @Composable () -> Unit = {
+        WsSection("02", "声部", 1) {
             val current = parsed
             if (current == null) {
                 Text(
@@ -444,12 +457,19 @@ internal fun WorkshopPanel(
                         Text(
                             effectiveSound.label +
                                 if (soundOverrides.containsKey(ch.channel)) {
-                                    " *"
+                                    " ●已覆盖"
                                 } else {
                                     ""
                                 },
-                            color = WsAccent, fontSize = 12.sp,
-                            modifier = Modifier.width(72.dp)
+                            color = if (
+                                soundOverrides.containsKey(ch.channel)
+                            ) {
+                                WsGreen
+                            } else {
+                                WsText
+                            },
+                            fontSize = 12.sp,
+                            modifier = Modifier.width(104.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = !exporting) {
                                     val all = Sound.entries
@@ -475,16 +495,16 @@ internal fun WorkshopPanel(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "点音色名可循环切换该声部音色（* 为已覆盖）。" +
+                    "点音色名可循环切换该声部音色（绿色 ●已覆盖 为已覆盖）。" +
                         "防爆音为引擎内建：同刻同音色音符按能量合并、" +
                         "音量封顶 1.0，多声部叠加不会爆音。",
                     color = WsDim, fontSize = 12.sp,
                 )
             }
         }
-
-        // ---- 混音台带入 ----
-        WsSection("混音台带入") {
+    }
+    val section03: @Composable () -> Unit = {
+        WsSection("03", "混音台带入", 2) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -533,9 +553,9 @@ internal fun WorkshopPanel(
                 )
             }
         }
-
-        // ---- 导出设置 ----
-        WsSection("导出设置") {
+    }
+    val section04: @Composable () -> Unit = {
+        WsSection("04", "导出设置", 3) {
             Text("命令语法", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -589,6 +609,7 @@ internal fun WorkshopPanel(
             if (presetEnabled) {
                 Spacer(Modifier.height(6.dp))
                 Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -624,13 +645,13 @@ internal fun WorkshopPanel(
                     "估算：命令块 ${est.blocks} 个 · 事件 ${est.events} 条 · " +
                         "占地 ${est.sizeX}×${est.sizeY}×${est.sizeZ}（边长 $side）"
                 },
-                color = if (est == null) WsDim else WsAccent,
+                color = if (est == null) WsDim else WsGreen,
                 fontSize = 13.sp,
             )
         }
-
-        // ---- 导出 ----
-        WsSection("导出") {
+    }
+    val section05: @Composable () -> Unit = {
+        WsSection("05", "导出", 4) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (kind in WsExportKind.entries) {
                     WsExportButton(
@@ -664,6 +685,13 @@ internal fun WorkshopPanel(
                         stage, color = WsDim, fontSize = 12.sp,
                         modifier = Modifier.weight(1f),
                     )
+                    Text(
+                        "${(progress * 100).roundToInt()}%",
+                        color = WsGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
                     WsChip("取消", selected = false) { exportJob?.cancel() }
                 }
             }
@@ -674,29 +702,56 @@ internal fun WorkshopPanel(
                     color = when {
                         it.startsWith("导出失败") -> WsDanger
                         it.startsWith("导出已取消") -> WsDim
-                        else -> WsAccent
+                        else -> WsGreen
                     },
                     fontSize = 12.sp,
                 )
             }
         }
     }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(WsBg)
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+    ) {
+        if (maxWidth >= 640.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    section01()
+                    section02()
+                    section03()
+                }
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    section04()
+                    section05()
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                section01()
+                section02()
+                section03()
+                section04()
+                section05()
+            }
+        }
+    }
 }
 
 @Composable
-private fun WsSection(title: String, content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(WsPanel)
-            .border(1.dp, WsBorder, RoundedCornerShape(14.dp))
-            .padding(12.dp),
-    ) {
-        Text(
-            title, color = WsAccent, fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(8.dp))
+private fun WsSection(
+    number: String,
+    title: String,
+    enterIndex: Int,
+    content: @Composable () -> Unit,
+) {
+    ModuleCard(number, title, enterIndex = enterIndex) {
         content()
     }
 }
@@ -708,20 +763,36 @@ private fun WsChip(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed && enabled) 0.95f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "chipScale",
+    )
     Box(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(if (selected) WsSelectedBg else WsPanelHigh)
+        Modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        }
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) WsGreenSoft else WsPanelHigh)
             .border(
                 1.dp,
-                if (selected) WsAccent else WsBorder,
+                if (selected) WsGreen.copy(alpha = 0.55f) else WsBorder,
                 RoundedCornerShape(50),
             )
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+            ) { onClick() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Text(
             label,
-            color = if (!enabled) WsDim else if (selected) WsAccent else WsText,
+            color = if (!enabled) WsDim else if (selected) WsGreen else WsText,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             fontSize = 13.sp,
         )
     }
@@ -734,24 +805,46 @@ private fun WsExportButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed && enabled) 0.98f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "exportScale",
+    )
     Box(
-        modifier.clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) WsSelectedBg else WsPanelHigh)
-            .border(
-                1.dp,
-                if (enabled) WsAccent else WsBorder,
-                RoundedCornerShape(12.dp),
-            )
-            .clickable(enabled = enabled) { onClick() }
+        modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        }
+            .clip(RoundedCornerShape(14.dp))
+            .background(WsPanelHigh)
+            .border(1.dp, WsBorder, RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+            ) { onClick() }
             .padding(horizontal = 8.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            color = if (enabled) WsAccent else WsDim,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                Modifier.size(6.dp).background(
+                    if (enabled) WsGreen else WsDim.copy(alpha = 0.4f),
+                    CircleShape,
+                ),
+            )
+            Text(
+                label,
+                color = if (enabled) WsText else WsDim,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
     }
 }

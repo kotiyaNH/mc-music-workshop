@@ -31,13 +31,23 @@ struct ContentView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .background(pal.chrome)
+        // 背景铺满安全区外（状态栏/刘海/灵动岛/横屏左右/Home 条
+        // 区域同色），内容仍在安全区内不被遮。旧版背景只到安全区
+        // 边缘 + 状态栏无条件隐藏，深色下顶部露白、状态栏不自适应。
+        .background { pal.chrome.ignoresSafeArea() }
         .foregroundStyle(pal.text)
         .tint(pal.accent)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35),
                    value: scheme)
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
+        // 状态栏常显且随主题：preferredColorScheme（App 层）定
+        // SwiftUI 深浅，这里再同步 window override，状态栏文字
+        // 深色白字/浅色黑字，手动与跟随系统都即时生效。
+        .statusBarHidden(false)
+        .persistentSystemOverlays(.automatic)
+        .onAppear { InterfaceStyleSync.apply(isDark: scheme == .dark) }
+        .onChange(of: scheme) { _, newScheme in
+            InterfaceStyleSync.apply(isDark: newScheme == .dark)
+        }
         .modifier(ImportBridge())
         .overlay {
             if showStartMenu { startMenuOverlay }
@@ -49,13 +59,14 @@ struct ContentView: View {
                         .font(.system(size: 11, weight: .semibold))
                     Text(status)
                         .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
+                        .keyText(minScale: 0.8)
                 }
                 .foregroundStyle(pal.text)
-                .padding(.horizontal, 14).frame(height: 34)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 34)
+                .frame(maxWidth: 520)
                 .background(pal.panelAlt, in: Capsule())
-                .overlay(Capsule().stroke(pal.accent.opacity(0.5),
-                                          lineWidth: 1))
+                .overlay(Capsule().stroke(pal.borderStrong, lineWidth: 1))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
                 .padding(.bottom, 56)
                 .allowsHitTesting(false)
@@ -89,12 +100,22 @@ struct ContentView: View {
             PhoneTopBarView()
             LyricBarView()
             WindowContentView(kind: ui.phoneTab, isDark: scheme == .dark)
+                .id(ui.phoneTab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(pal.windowBG)
-            Divider()
-            TransportView()
-                .frame(height: 86)
-            PhoneBottomNavView()
+                .transition(.opacity.combined(
+                    with: .scale(scale: 0.985)))
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22),
+                           value: ui.phoneTab)
+            // 走带+底栏不被键盘顶起挤压内容：键盘盖住它们，
+            // 搜索/输入区靠滚动避让（各页 scrollDismissesKeyboard）。
+            VStack(spacing: 0) {
+                Divider()
+                TransportView()
+                    .frame(height: 118)
+                PhoneBottomNavView()
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
     }
 
@@ -121,13 +142,15 @@ struct ContentView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { closeStartMenu() }
                 startMenuPanel(
-                    width: min(560, geo.size.width - 16),
-                    height: min(440, max(280, geo.size.height - 72)))
+                    width: min(560, max(280, geo.size.width - 16)),
+                    height: min(440, max(240, geo.size.height - 64)))
                     .padding(.leading, 8)
                     .padding(.bottom, 56) // 任务栏 48 + 间隔 8
                     .transition(reduceMotion ? .opacity
-                                : .move(edge: .bottom)
-                                    .combined(with: .opacity))
+                                : .scale(scale: 0.96,
+                                         anchor: .bottomLeading)
+                                    .combined(with: .opacity)
+                                    .combined(with: .move(edge: .bottom)))
             }
         }
     }
@@ -164,14 +187,14 @@ struct ContentView: View {
             Divider()
             // 中间窗口列表
             VStack(alignment: .leading, spacing: 4) {
-                Text("窗口")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(pal.faint)
+                ModuleHeader(number: "01", title: "窗口", pal: pal)
                     .padding(.horizontal, 8).padding(.top, 10)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 2) {
-                        ForEach(WindowKind.allCases) { kind in
+                        ForEach(Array(WindowKind.allCases.enumerated()),
+                                id: \.element.id) { index, kind in
                             startWindowRow(kind)
+                                .moduleEntrance(index)
                         }
                     }
                 }
@@ -180,9 +203,7 @@ struct ContentView: View {
             .padding(.horizontal, 6)
             // 右侧磁贴
             VStack(alignment: .leading, spacing: 8) {
-                Text("常用")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(pal.faint)
+                ModuleHeader(number: "02", title: "常用", pal: pal)
                     .padding(.top, 10)
                 Button {
                     ui.requestImport(.midi)
@@ -193,42 +214,43 @@ struct ContentView: View {
                             .font(.system(size: 20, weight: .semibold))
                         Text("导入 MIDI")
                             .font(.system(size: 17, weight: .semibold))
+                            .keyText()
                     }
                     .foregroundStyle(pal.onAccent)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(pal.playGreen,
-                                in: RoundedRectangle(cornerRadius: 10))
+                                in: RoundedRectangle(cornerRadius: 14))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 HStack(spacing: 8) {
-                    startTile("收藏", icon: "star") {
+                    startTile("收藏", icon: "star", entranceIndex: 1) {
                         ui.libraryFavoritesOnly = true
                         windows.openWindow(.library)
                         closeStartMenu()
                     }
-                    startTile("最近", icon: "clock.arrow.circlepath") {
+                    startTile("最近", icon: "clock.arrow.circlepath", entranceIndex: 2) {
                         ui.libraryFavoritesOnly = false
                         windows.openWindow(.library)
                         closeStartMenu()
                     }
                 }
                 HStack(spacing: 8) {
-                    startTile("重置布局", icon: "rectangle.3.group") {
+                    startTile("重置布局", icon: "rectangle.3.group", entranceIndex: 3) {
                         windows.resetLayout(for: desktopSize)
                         closeStartMenu()
                     }
-                    startTile("使用说明", icon: "questionmark.circle") {
+                    startTile("使用说明", icon: "questionmark.circle", entranceIndex: 4) {
                         ui.showHelp = true
                         closeStartMenu()
                     }
                 }
                 HStack(spacing: 8) {
-                    startTile("MC工坊", icon: "cube.box") {
+                    startTile("MC工坊", icon: "cube.box", entranceIndex: 5) {
                         windows.openWindow(.workshop)
                         closeStartMenu()
                     }
-                    startTile("导出记录", icon: "clock.arrow.circlepath") {
+                    startTile("导出记录", icon: "clock.arrow.circlepath", entranceIndex: 6) {
                         ui.workshopFocusRecords = true
                         windows.openWindow(.workshop)
                         closeStartMenu()
@@ -253,11 +275,13 @@ struct ContentView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(active ? pal.accent : pal.secondary)
+                .foregroundStyle(active ? pal.green : pal.secondary)
                 .frame(width: 38, height: 38)
+                .background(active ? pal.greenSoft : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
         .help(label)
     }
@@ -271,7 +295,7 @@ struct ContentView: View {
             HStack(spacing: 9) {
                 Image(systemName: kind.icon)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(visible ? pal.accent : pal.secondary)
+                    .foregroundStyle(visible ? pal.green : pal.secondary)
                     .frame(width: 22)
                 Text(kind.title)
                     .font(.system(size: 14,
@@ -280,18 +304,19 @@ struct ContentView: View {
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if visible {
-                    Circle().fill(pal.accent).frame(width: 6, height: 6)
+                    Circle().fill(pal.green).frame(width: 6, height: 6)
                 }
             }
             .padding(.horizontal, 8).frame(height: 40)
-            .background(visible ? pal.panelAlt : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 8))
+            .background(visible ? pal.greenSoft : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 14))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
     private func startTile(_ title: String, icon: String,
+                           entranceIndex: Int = 0,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 7) {
@@ -301,16 +326,17 @@ struct ContentView: View {
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(pal.text)
-                    .lineLimit(1)
+                    .keyText(minScale: 0.8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(pal.panelAlt,
-                        in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10)
+                        in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14)
                 .stroke(pal.border, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .moduleEntrance(entranceIndex)
     }
 }
 
@@ -521,8 +547,9 @@ struct MenuBarView: View {
                 Button { ui.requestImport(.midi) } label: {
                     Label("导入 MIDI", systemImage: "square.and.arrow.down")
                         .font(.system(size: 13, weight: .semibold))
+                        .keyText()
                         .foregroundStyle(pal.onAccent)
-                        .padding(.horizontal, 14).frame(height: 34)
+                        .padding(.horizontal, 14).frame(minHeight: 34)
                         .background(pal.playGreen, in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -555,9 +582,10 @@ struct MenuBarView: View {
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 12, weight: .medium))
             Text(title).font(.system(size: 13, weight: .medium))
+                .keyText()
         }
         .foregroundStyle(pal.accent)
-            .padding(.horizontal, 12).frame(height: 34)
+            .padding(.horizontal, 12).frame(minHeight: 34)
             .background(pal.panelAlt, in: Capsule())
             .overlay(Capsule().stroke(pal.border, lineWidth: 1))
             .contentShape(Capsule())
@@ -815,14 +843,16 @@ struct LyricBarView: View {
                 .font(.system(size: 11)).foregroundStyle(pal.accent)
             if let current = lyric.current {
                 Text(current)
-                    .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    .font(.system(size: 14, weight: .semibold))
+                    .keyText(minScale: 0.85)
+                    .layoutPriority(1)
             } else {
                 Image(systemName: "music.note")
                     .font(.system(size: 12)).foregroundStyle(pal.faint)
             }
             if let next = lyric.next {
                 Text(next).font(.system(size: 11))
-                    .foregroundStyle(pal.secondary).lineLimit(1)
+                    .foregroundStyle(pal.secondary).keyText()
             }
             Spacer()
         }
@@ -855,11 +885,12 @@ struct StatusTaskBarView: View {
                     Image(systemName: "square.grid.2x2.fill")
                         .font(.system(size: 15, weight: .semibold))
                     Text("开始").font(.system(size: 13, weight: .semibold))
+                        .keyText()
                 }
                 .foregroundStyle(showStartMenu ? pal.onAccent : pal.accent)
                 .padding(.horizontal, 12).frame(height: 38)
                 .background(showStartMenu ? pal.playGreen : pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 10))
+                            in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 10)
                     .stroke(pal.border, lineWidth: 1))
                 .contentShape(Rectangle())
@@ -894,6 +925,9 @@ struct StatusTaskBarView: View {
     private var statusText: some View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
+                Circle()
+                    .fill(engine.isPlaying ? pal.green : pal.faint)
+                    .frame(width: 6, height: 6)
                 Image(systemName: engine.parsed == nil ? "checkmark.circle"
                       : engine.isPlaying ? "play.fill" : "pause.fill")
                     .font(.system(size: 10))
@@ -927,11 +961,11 @@ struct StatusTaskBarView: View {
                         .font(.system(size: 12))
                     Text(kind.title)
                         .font(.system(size: 11))
-                        .lineLimit(1)
+                        .keyText(minScale: 0.8)
                 }
-                .foregroundStyle(isFocused ? pal.onAccent : pal.text)
+                .foregroundStyle(isFocused ? pal.green : pal.text)
                 Rectangle()
-                    .fill(state.open && !isFocused ? pal.accent : Color.clear)
+                    .fill(state.open ? pal.green : Color.clear)
                     .frame(width: 10, height: 2)
             }
             .padding(.horizontal, 12)
@@ -941,7 +975,7 @@ struct StatusTaskBarView: View {
                 // 不再逐个瞬时换色；减弱动态时直接落位
                 Capsule().fill(pal.panelAlt)
                 if isFocused {
-                    Capsule().fill(pal.playGreen)
+                    Capsule().fill(pal.greenSoft)
                         .matchedGeometryEffect(id: "taskbarSelection",
                                                in: taskbarNS)
                 }
@@ -962,10 +996,12 @@ struct PhoneTopBarView: View {
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
+    @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
     var body: some View {
         HStack(spacing: 8) {
+            Circle().fill(pal.green).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
                 Text("MC 音乐工坊")
                     .font(.system(size: 10, weight: .semibold))
@@ -975,21 +1011,52 @@ struct PhoneTopBarView: View {
                 Text(engine.currentSong?.title ?? "未打开曲目")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(pal.text)
-                    .lineLimit(1)
+                    .keyText(minScale: 0.8)
             }
             Spacer(minLength: 4)
             Button { ui.requestImport(.midi) } label: {
                 Label("导入 MIDI", systemImage: "square.and.arrow.down")
                     .font(.system(size: 13, weight: .semibold))
+                    .keyText()
                     .foregroundStyle(pal.onAccent)
-                    .padding(.horizontal, 14).frame(height: 34)
+                    .padding(.horizontal, 14).frame(minHeight: 34)
                     .background(pal.playGreen, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
+            // 次级入口收敛到一处：五线谱/音色手机底栏放不下，
+            // 旧版手机上根本打不开；主题/帮助也归这里，不再散落。
+            Menu {
+                Button { ui.phoneTab = .score } label: {
+                    Label("五线谱", systemImage: "music.note.list")
+                }
+                Button { ui.phoneTab = .soundFont } label: {
+                    Label("音色", systemImage: "waveform")
+                }
+                Divider()
+                Menu("深浅模式") {
+                    ForEach(ThemeMode.allCases) { mode in
+                        Button { themeModeRaw = mode.rawValue } label: {
+                            Label(mode.label,
+                                  systemImage: themeModeRaw == mode.rawValue
+                                      ? "checkmark" : mode.icon)
+                        }
+                    }
+                }
+                Button { ui.showHelp = true } label: {
+                    Label("使用说明", systemImage: "questionmark.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(pal.secondary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多：五线谱、音色、深浅模式、使用说明")
         }
         .padding(.horizontal, 12)
-        .frame(height: 52)
+        .frame(minHeight: 52)
         .background(pal.chrome)
         .overlay(alignment: .bottom) {
             Rectangle().fill(pal.border).frame(height: 1)
@@ -1011,24 +1078,41 @@ struct PhoneBottomNavView: View {
     private let tabs: [WindowKind] = [
         .project, .roll, .mixer, .library, .workshop, .settings,
     ]
+    @Namespace private var navNS
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(tabs) { kind in
                 let selected = ui.phoneTab == kind
                 Button {
-                    ui.phoneTab = kind
+                    // 与页面切换同一事务/曲线，选中态与内容同步落位
+                    withAnimation(reduceMotion ? nil
+                                  : .snappy(duration: 0.22)) {
+                        ui.phoneTab = kind
+                    }
                 } label: {
-                    Text(kind.title)
-                        .font(.system(size: 13,
-                                      weight: selected ? .bold : .regular))
-                        .lineLimit(1)
-                        .foregroundStyle(selected ? pal.text : pal.faint)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .contentShape(Rectangle())
+                    VStack(spacing: 3) {
+                        Text(kind.title)
+                            .font(.system(size: 13,
+                                          weight: selected ? .bold : .regular))
+                            .keyText(minScale: 0.75)
+                            .foregroundStyle(selected ? pal.green : pal.faint)
+                        Circle()
+                            .fill(selected ? pal.green : Color.clear)
+                            .frame(width: 5, height: 5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 46)
+                    .background {
+                        if selected {
+                            Capsule().fill(pal.greenSoft)
+                                .matchedGeometryEffect(
+                                    id: "phoneNavSelection", in: navNS)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

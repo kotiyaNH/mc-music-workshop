@@ -38,10 +38,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,10 +49,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -214,6 +212,8 @@ internal data class WinPalette(
     val keyBlack: Color,
     val keyLabel: Color,
     val playhead: Color,
+    val green: Color,
+    val greenSoft: Color,
 )
 
 private val WinDarkPalette = WinPalette(
@@ -248,6 +248,9 @@ private val WinDarkPalette = WinPalette(
     keyBlack = Color(0xFF1E1E1E),
     keyLabel = Color(0xFF8A8A8A),
     playhead = Color(0xFFE8A09A),
+    // 绿色点缀（v2.0.12 模块化）：只给状态点/选中/已覆盖，无绿框无光晕
+    green = Color(0xFF3DDC84),
+    greenSoft = Color(0xFF3DDC84).copy(alpha = 0.14f),
 )
 
 private val WinLightPalette = WinPalette(
@@ -282,6 +285,8 @@ private val WinLightPalette = WinPalette(
     keyBlack = Color(0xFF222222),
     keyLabel = Color(0xFF777777),
     playhead = Color(0xFFC65B5B),
+    green = Color(0xFF1E9E57),
+    greenSoft = Color(0xFF1E9E57).copy(alpha = 0.12f),
 )
 
 internal object Win {
@@ -316,12 +321,118 @@ internal object Win {
     val KeyBlack: Color get() = palette.keyBlack
     val KeyLabel: Color get() = palette.keyLabel
     val Playhead: Color get() = palette.playhead
+    val Green: Color get() = palette.green
+    val GreenSoft: Color get() = palette.greenSoft
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
     val OnAccent: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
     val Danger: Color get() = if (isDark) Color(0xFFF2A9B8) else palette.closeHover
 }
 
+
+
+/**
+ * 模块化设计语言（v2.0.12）：每页/窗口由编号模块卡组成——
+ * 编号小标签（字距 + 绿点）+ 标题 + 内容，统一间距 12 / 圆角 14 /
+ * 边框层级（卡 PanelHigh + Border，内层控件 ButtonBg + ButtonBorder）。
+ * 黑白灰为底，绿色只点缀状态点/选中/已覆盖标记，无绿框无光晕。
+ * 入场交错动画只动 graphicsLayer alpha/translationY；基础延迟
+ * 140ms 与窗口开合动画（250ms）衔接，窗口先落位、模块再依次浮现；
+ * 系统动画缩放为 0（rememberReduceMotion）时直接显示、无位移。
+ */
+@Composable
+internal fun ModuleHeader(
+    number: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+) {
+    Row(
+        modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            Modifier.size(6.dp).background(
+                if (active) Win.Green else Win.TextDisabled.copy(alpha = 0.5f),
+                CircleShape,
+            ),
+        )
+        Text(
+            number,
+            color = Win.Green,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 1.5.sp,
+            maxLines = 1,
+        )
+        Text(
+            title,
+            color = Win.TextMain,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Box(Modifier.weight(1f).height(1.dp).background(Win.Border))
+    }
+}
+
+/** 模块入场交错：淡入 + 上移 18px，index 越大越晚（上限封顶防长列表拖沓）。 */
+@Composable
+internal fun ModuleEnter(
+    index: Int,
+    modifier: Modifier = Modifier,
+    baseDelayMs: Long = 140L,
+    stepMs: Long = 45L,
+    content: @Composable () -> Unit,
+) {
+    val reduceMotion = rememberReduceMotion()
+    val enter = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (enter.value < 1f) {
+            delay(baseDelayMs + index.coerceIn(0, 8) * stepMs)
+            enter.animateTo(1f, tween(260))
+        }
+    }
+    Box(
+        modifier.graphicsLayer {
+            alpha = enter.value
+            translationY = (1f - enter.value) * 18f
+        },
+    ) {
+        content()
+    }
+}
+
+/** 编号模块卡：模块头 + 内容。fillHeight 时卡片撑满父级高度（列表类模块）。 */
+@Composable
+internal fun ModuleCard(
+    number: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    enterIndex: Int = 0,
+    fillHeight: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModuleEnter(enterIndex, modifier) {
+        Column(
+            Modifier.then(
+                if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            )
+                .clip(RoundedCornerShape(14.dp))
+                .background(Win.PanelHigh)
+                .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
+                .padding(12.dp),
+        ) {
+            ModuleHeader(number, title)
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}
 
 /** 简洁矢量图标种类（Canvas 线条自绘，不用 emoji/字符充当图标）。 */
 internal enum class WinIconKind {
@@ -1579,17 +1690,17 @@ private fun MidiPlayerApp(
     }
 
     val scheme = MaterialTheme.colorScheme
-    // 根布局：Surface 提供 contentColor=onBackground（v0.1.4 黑字黑底修复），
-    // insets padding 让 Windows 标题栏落在状态栏下方不重叠。
+    // 根布局：Surface 提供 contentColor=onBackground（v0.1.4 黑字黑底修复）。
+    // safeDrawingPadding = 系统栏 + 刘海/挖孔 + 键盘(IME) 并集避让：
+    // 全屏沉浸时系统栏 inset 为 0 只避挖孔；键盘弹起时整体上移不遮
+    // 搜索框；横屏挖孔在侧边同样避让，不与状态/导航/底栏重叠。
     Surface(
         color = scheme.background,
         contentColor = scheme.onBackground,
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(
-            Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars)
-                .windowInsetsPadding(WindowInsets.displayCutout)
+            Modifier.fillMaxSize().safeDrawingPadding(),
         ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 840.dp
@@ -1683,13 +1794,22 @@ private fun MidiPlayerApp(
                             Modifier.weight(1f).fillMaxWidth()
                                 .background(Win.LaneOdd),
                         ) {
+                            // 页切换与底部导航选中态同步：同一 phoneWin
+                            // 驱动，页面淡入上移、导航绿点/字色同帧过渡
+                            key(phoneWin) {
+                            ModuleEnter(
+                                0,
+                                Modifier.fillMaxSize(),
+                                baseDelayMs = 0L,
+                                stepMs = 0L,
+                            ) {
                             when (phoneWin) {
                                 WinId.TRANSPORT -> Column(
                                     Modifier.fillMaxSize()
                                         .verticalScroll(rememberScrollState())
                                         .padding(horizontal = 20.dp, vertical = 20.dp),
                                     verticalArrangement =
-                                        Arrangement.spacedBy(14.dp),
+                                        Arrangement.spacedBy(12.dp),
                                 ) {
                                     // 播放页大标题：字距小标签 + 曲名大字 + 元信息灰字
                                     Text(
@@ -1719,10 +1839,10 @@ private fun MidiPlayerApp(
                                     )
                                     Box(
                                         Modifier.fillMaxWidth().height(148.dp)
-                                            .clip(RoundedCornerShape(20.dp))
+                                            .clip(RoundedCornerShape(14.dp))
                                             .border(
                                                 1.dp, Win.Border,
-                                                RoundedCornerShape(20.dp),
+                                                RoundedCornerShape(14.dp),
                                             ),
                                     ) {
                                         WindowContent(
@@ -1785,16 +1905,17 @@ private fun MidiPlayerApp(
                                 WinId.LIBRARY, WinId.SOUND,
                                 WinId.SETTINGS, WinId.ABOUT,
                                 WinId.LICENSE -> Box(
-                                    Modifier.fillMaxSize()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    Modifier.fillMaxSize(),
                                 ) {
                                     WindowContent(phoneWin, isWide = false)
                                 }
                                 else -> WindowContent(phoneWin, isWide = false)
                             }
+                            }
+                            }
                         }
                         ProgressRow(state = state)
-                        // 底部导航：纯文字，选中白（主文字）未选灰，无图标无底色
+                        // 底部导航：纯文字 + 选中绿点，与页切换动画同步
                         Row(
                             Modifier.fillMaxWidth().height(58.dp)
                                 .background(Win.MenuBar)
@@ -1829,21 +1950,48 @@ private fun MidiPlayerApp(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        label,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (selected) {
-                                            FontWeight.Bold
-                                        } else {
-                                            FontWeight.Normal
-                                        },
-                                        color = if (selected) {
+                                    val navColor by animateColorAsState(
+                                        if (selected) {
                                             Win.TextMain
                                         } else {
                                             Win.TextDim
                                         },
-                                        maxLines = 1,
+                                        tween(180),
+                                        label = "navColor",
                                     )
+                                    val navDot by animateFloatAsState(
+                                        if (selected) 1f else 0f,
+                                        tween(180),
+                                        label = "navDot",
+                                    )
+                                    Column(
+                                        horizontalAlignment =
+                                            Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            label,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (selected) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            },
+                                            color = navColor,
+                                            maxLines = 1,
+                                        )
+                                        Box(
+                                            Modifier.padding(top = 3.dp)
+                                                .size(5.dp)
+                                                .graphicsLayer {
+                                                    alpha = navDot
+                                                    scaleX = navDot
+                                                    scaleY = navDot
+                                                }
+                                                .background(
+                                                    Win.Green, CircleShape,
+                                                ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2289,6 +2437,11 @@ internal fun TitleBarButton(
         pressed -> Win.SelectedBg
         else -> Win.ButtonBg
     }
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.92f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "captionScale",
+    )
     Box(
         Modifier.width(44.dp).height(36.dp)
             .semantics { contentDescription = description }
@@ -2302,6 +2455,10 @@ internal fun TitleBarButton(
     ) {
         Box(
             Modifier.width(30.dp).height(24.dp)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .background(bg, shape)
                 .border(
                     1.dp,
@@ -2355,11 +2512,26 @@ internal fun WinCapsuleTabs(
                 if (selected) Win.Accent else Color.Transparent,
                 tween(180), label = "tabBg",
             )
+            val tabInteraction = remember { MutableInteractionSource() }
+            val tabPressed by tabInteraction.collectIsPressedAsState()
+            val tabScale by animateFloatAsState(
+                if (tabPressed) 0.96f else 1f,
+                spring(dampingRatio = 0.6f, stiffness = 600f),
+                label = "tabScale",
+            )
             Box(
-                Modifier.weight(1f).height(34.dp)
+                Modifier.weight(1f).heightIn(min = 34.dp)
+                    .graphicsLayer {
+                        scaleX = tabScale
+                        scaleY = tabScale
+                    }
                     .clip(RoundedCornerShape(50))
                     .background(bg)
-                    .clickable(role = Role.Tab) { onSelect(index) }
+                    .clickable(
+                        interactionSource = tabInteraction,
+                        indication = null,
+                        role = Role.Tab,
+                    ) { onSelect(index) }
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2380,22 +2552,27 @@ internal fun WinCapsuleTabs(
     }
 }
 
-/** 细进度线（确定进度）：3dp 中性填充 + 灰轨道。 */
+/** 细进度线（确定进度）：3dp 绿填充 + 灰轨道，分数变化平滑过渡不跳格。 */
 @Composable
 internal fun WinGradientProgress(
     fraction: Float,
     modifier: Modifier = Modifier,
 ) {
+    val animated by animateFloatAsState(
+        fraction.coerceIn(0f, 1f),
+        tween(200),
+        label = "progressFraction",
+    )
     Box(
         modifier.height(3.dp)
             .clip(RoundedCornerShape(50))
             .background(Win.ButtonBg),
     ) {
         Box(
-            Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f))
+            Modifier.fillMaxWidth(animated)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(50))
-                .background(Win.Accent),
+                .background(Win.Green),
         )
     }
 }
@@ -2554,8 +2731,8 @@ private fun WinToolbar(
     Row(
         Modifier.fillMaxWidth().background(Win.MenuBar)
             .padding(horizontal = 14.dp, vertical = 5.dp)
-            .background(Win.PanelHigh, RoundedCornerShape(16.dp))
-            .border(1.dp, Win.Border, RoundedCornerShape(16.dp))
+            .background(Win.PanelHigh, RoundedCornerShape(14.dp))
+            .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
             .then(
                 if (wideToolbar) Modifier
                 else Modifier.horizontalScroll(rememberScrollState())
@@ -2833,6 +3010,58 @@ private fun DateClock() {
  * （音符块默认 / 真实乐器 / 自定义 SF2）+ 移调/倍速/主音量 + 导入/曲库入口。
  * 窄宽横向滚动，不挤压 LCD。
  */
+
+/**
+ * 走带模块组：横向窄条里用左侧编号小栏（绿点+编号+组名）代替顶部
+ * 模块头，高度与播放键齐平不挤压；卡面 Panel + Border + 圆角 14。
+ */
+@Composable
+private fun TransportGroup(
+    number: String,
+    title: String,
+    enterIndex: Int,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    ModuleEnter(enterIndex) {
+        Row(
+            Modifier.clip(RoundedCornerShape(14.dp))
+                .background(Win.Panel)
+                .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(
+                Modifier.width(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    Modifier.size(5.dp)
+                        .background(Win.Green, CircleShape),
+                )
+                Text(
+                    number,
+                    color = Win.Green,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.sp,
+                    maxLines = 1,
+                )
+                Text(
+                    title,
+                    color = Win.TextDim,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.sp,
+                    maxLines = 1,
+                )
+            }
+            content()
+        }
+    }
+}
+
 @Composable
 private fun TransportPanel(
     state: PlayerState,
@@ -2845,10 +3074,11 @@ private fun TransportPanel(
     Row(
         Modifier.fillMaxSize().background(Win.ToolBar)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        TransportGroup("01", "播放", 0) {
         WinToolButton(
             label = "",
             icon = WinIconKind.PREV,
@@ -2875,7 +3105,11 @@ private fun TransportPanel(
             enabled = hasSong,
             onClick = { PlayerEngine.next() },
         )
+        }
+        TransportGroup("02", "显示", 1) {
         TransportDisplay(state = state)
+        }
+        TransportGroup("03", "循环", 2) {
         WinToolButton(
             label = "循环·" + when (state.repeatMode) {
                 RepeatMode.LIST -> "列表"
@@ -2903,6 +3137,8 @@ private fun TransportPanel(
                 onClick = { PlayerEngine.clearAb() },
             )
         }
+        }
+        TransportGroup("04", "音色", 3) {
         // 音色切换：音符块（默认）/ 真实乐器（内置 SF2）/ 自定义 SF2（开音色窗选/导入）
         WinToolButton(
             label = "音符块",
@@ -2921,6 +3157,8 @@ private fun TransportPanel(
                 state.soundFontId != SoundFontStore.BUILTIN_ID,
             onClick = onOpenSound,
         )
+        }
+        TransportGroup("05", "演奏", 4) {
         WinToolButton(
             label = "移调 −",
             enabled = state.transpose > -12,
@@ -2928,7 +3166,7 @@ private fun TransportPanel(
         )
         Text(
             if (state.transpose > 0) "+${state.transpose}" else "${state.transpose}",
-            color = if (state.transpose != 0) Win.AccentBright else Win.TextDim,
+            color = if (state.transpose != 0) Win.Green else Win.TextDim,
             fontFamily = FontFamily.Monospace,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
@@ -2961,6 +3199,8 @@ private fun TransportPanel(
             fontSize = 11.sp,
             maxLines = 1,
         )
+        }
+        TransportGroup("06", "打开", 5) {
         WinToolButton(label = "导入 MIDI", icon = WinIconKind.IMPORT, onClick = onImportMidi)
         WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
         WinToolButton(label = "搜索", icon = WinIconKind.SEARCH, onClick = { onOpenWindow(WinId.LIBRARY) })
@@ -2968,6 +3208,7 @@ private fun TransportPanel(
         WinToolButton(label = "混音台", icon = WinIconKind.MIXER, onClick = { onOpenWindow(WinId.MIXER) })
         WinToolButton(label = "音轨", icon = WinIconKind.TRACKS, onClick = { onOpenWindow(WinId.PROJECT) })
         WinToolButton(label = "卷帘", icon = WinIconKind.PIANO, onClick = { onOpenWindow(WinId.ROLL) })
+        }
     }
 }
 
@@ -3003,7 +3244,7 @@ private fun TransportDisplay(state: PlayerState) {
         "C"
     }
     Row(
-        Modifier.height(44.dp)
+        Modifier.heightIn(min = 44.dp)
             .background(Win.DisplayBg, RoundedCornerShape(12.dp))
             .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
             .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -3107,7 +3348,7 @@ private fun WinToolButton(
         transparentBg -> Color.Transparent
         !enabled -> Win.Panel
         primary -> accentBg ?: Win.Accent
-        selected -> Win.SelectedBg
+        selected -> Win.GreenSoft
         else -> Win.ButtonBg
     }
     // v2.0.4 动画：底色渐变 + 按压缩放回弹
@@ -3123,13 +3364,17 @@ private fun WinToolButton(
         !enabled -> Win.TextDisabled
         // 主操作：深色近白底配近黑字、浅色近黑底配白字
         primary -> Win.OnAccent
-        selected -> Win.SelectedFg
+        selected -> Win.Green
         else -> Win.TextMain
     }
     val shape = if (circular) CircleShape else RoundedCornerShape(50)
     Box(
         Modifier.then(
-            if (circular) Modifier.size(44.dp) else Modifier.height(36.dp),
+            if (circular) {
+                Modifier.size(44.dp)
+            } else {
+                Modifier.heightIn(min = 36.dp)
+            },
         )
             .graphicsLayer {
                 scaleX = pressScale
@@ -3140,7 +3385,7 @@ private fun WinToolButton(
                 1.dp,
                 when {
                     circular && enabled -> Color.Transparent
-                    selected -> Win.ButtonBorder
+                    selected -> Win.Green.copy(alpha = 0.55f)
                     else -> Win.ButtonBorder
                 },
                 shape,
@@ -3239,7 +3484,11 @@ private fun LibraryPanel(
         }
         filtered.forEach { add("all" to it) }
     }
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ModuleCard("01", "搜索与导入", enterIndex = 0) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query,
@@ -3251,7 +3500,7 @@ private fun LibraryPanel(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Win.PanelHigh,
                     unfocusedContainerColor = Win.PanelHigh,
-                    focusedBorderColor = Win.AccentBright,
+                    focusedBorderColor = Win.Green,
                     unfocusedBorderColor = Win.ButtonBorder,
                     focusedTextColor = Win.TextMain,
                     unfocusedTextColor = Win.TextMain,
@@ -3268,10 +3517,16 @@ private fun LibraryPanel(
             Spacer(Modifier.width(8.dp))
             WinToolButton(label = "导入 MIDI…", icon = WinIconKind.IMPORT, onClick = onImportMidi)
         }
-        Spacer(Modifier.height(10.dp))
+        }
+        ModuleCard(
+            "02", "曲目 · ${songs.size} 首",
+            modifier = Modifier.weight(1f),
+            enterIndex = 1,
+            fillHeight = true,
+        ) {
         if (rows.isEmpty()) {
             Box(
-                Modifier.fillMaxWidth().height(160.dp),
+                Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -3285,7 +3540,7 @@ private fun LibraryPanel(
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = 460.dp)
+                Modifier.weight(1f).fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
                     .background(Win.LaneEven)
@@ -3311,7 +3566,7 @@ private fun LibraryPanel(
                         }
                     }
                     Column(
-                        Modifier.graphicsLayer {
+                        Modifier.animateItem().graphicsLayer {
                             alpha = enter.value
                             translationY = (1f - enter.value) * 24f
                         },
@@ -3321,7 +3576,8 @@ private fun LibraryPanel(
                             row,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Win.TextDim,
+                            letterSpacing = 1.sp,
+                            color = Win.Green,
                             modifier = Modifier.padding(
                                 horizontal = 14.dp, vertical = 8.dp,
                             ),
@@ -3364,7 +3620,7 @@ private fun LibraryPanel(
                                 Modifier.size(40.dp)
                                     .background(
                                         if (selected) {
-                                            Win.SelectedBg
+                                            Win.GreenSoft
                                         } else {
                                             Win.ButtonBg
                                         },
@@ -3380,7 +3636,7 @@ private fun LibraryPanel(
                                     },
                                     null,
                                     tint = if (selected) {
-                                        Win.SelectedFg
+                                        Win.Green
                                     } else {
                                         Win.TextMain
                                     },
@@ -3404,7 +3660,7 @@ private fun LibraryPanel(
                                             "收藏"
                                         },
                                         tint = if (song.id in favorites) {
-                                            Win.AccentBright
+                                            Win.Green
                                         } else {
                                             Win.TextDim
                                         },
@@ -3423,7 +3679,7 @@ private fun LibraryPanel(
                         },
                         colors = ListItemDefaults.colors(
                             containerColor = if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
+                                Win.GreenSoft
                             } else {
                                 Color.Transparent
                             },
@@ -3436,6 +3692,7 @@ private fun LibraryPanel(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -3450,15 +3707,11 @@ private fun SoundPanel(
     onDeleteFont: (SoundFontEntry) -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            "音色模式",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = Win.TextMain,
-        )
+        ModuleCard("01", "音色模式", enterIndex = 0) {
         WinCapsuleTabs(
             labels = listOf("音符盒", "真实乐器"),
             selectedIndex = if (state.soundMode == SoundMode.REAL) 1 else 0,
@@ -3506,27 +3759,23 @@ private fun SoundPanel(
         }
         if (state.transpose != 0) {
             TextButton(onClick = { PlayerEngine.setTranspose(0) }) {
-                Text("恢复原调")
+                Text("恢复原调", color = Win.Green)
             }
         }
-        HorizontalDivider(color = Win.Border)
+        }
+        ModuleCard("02", "音色库", enterIndex = 1) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "音色库",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Win.TextMain,
-                )
-                Text(
-                    "真实乐器模式使用选中的库；支持 .sf2，大库走内存映射。" +
-                        "SF3/DLS 不支持。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Win.TextDim,
-                )
-            }
+            Text(
+                "真实乐器模式使用选中的库；支持 .sf2，大库走内存映射。" +
+                    "SF3/DLS 不支持。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Win.TextDim,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
             WinToolButton(label = "导入 .sf2…", onClick = onImportFont)
         }
+        Spacer(Modifier.height(10.dp))
         if (importState.importingName != null) {
             Text(
                 "导入「${importState.importingName}」" +
@@ -3547,7 +3796,7 @@ private fun SoundPanel(
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().height(8.dp)
                         .clip(RoundedCornerShape(50)),
-                    color = Win.Accent,
+                    color = Win.Green,
                     trackColor = Win.ButtonBg,
                 )
             }
@@ -3572,7 +3821,16 @@ private fun SoundPanel(
                             entry.name,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            color = Win.TextMain,
+                            fontWeight = if (state.soundFontId == entry.id) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            color = if (state.soundFontId == entry.id) {
+                                Win.Green
+                            } else {
+                                Win.TextMain
+                            },
                         )
                     },
                     supportingContent = {
@@ -3599,7 +3857,7 @@ private fun SoundPanel(
                     },
                     colors = ListItemDefaults.colors(
                         containerColor = if (state.soundFontId == entry.id) {
-                            MaterialTheme.colorScheme.secondaryContainer
+                            Win.GreenSoft
                         } else {
                             Color.Transparent
                         },
@@ -3612,6 +3870,7 @@ private fun SoundPanel(
                 )
                 HorizontalDivider(color = Win.Border)
             }
+        }
         }
     }
 }
@@ -3629,14 +3888,17 @@ private fun SettingsPanel(
     onResetLayout: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        ModuleCard("01", "外观与窗口", enterIndex = 0) {
         Text(
             "主题（Windows 11 深/浅）",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = Win.TextMain,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            color = Win.TextDim,
+            modifier = Modifier.padding(vertical = 4.dp),
         )
         run {
             val modes = listOf(
@@ -3648,8 +3910,7 @@ private fun SettingsPanel(
                 labels = modes.map { it.second },
                 selectedIndex = modes.indexOfFirst { it.first == themeMode }
                     .coerceAtLeast(0),
-                modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) { index -> onThemeModeChange(modes[index].first) }
         }
         Spacer(Modifier.height(8.dp))
@@ -3703,12 +3964,14 @@ private fun SettingsPanel(
             checked = fullscreen,
             onToggle = onToggleFullscreen,
         )
+        }
+        ModuleCard("02", "播放", enterIndex = 1) {
         Text(
             "播放顺序",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = Win.TextMain,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            color = Win.TextDim,
+            modifier = Modifier.padding(vertical = 4.dp),
         )
         run {
             val modes = listOf(
@@ -3721,8 +3984,7 @@ private fun SettingsPanel(
                 selectedIndex = modes.indexOfFirst {
                     it.first == state.repeatMode
                 }.coerceAtLeast(0),
-                modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) { index -> PlayerEngine.setRepeatMode(modes[index].first) }
         }
         Spacer(Modifier.height(8.dp))
@@ -3732,12 +3994,14 @@ private fun SettingsPanel(
             checked = state.practiceSpeedUp,
             onToggle = { PlayerEngine.setPracticeSpeedUp(!state.practiceSpeedUp) },
         )
+        }
+        ModuleCard("03", "定时与权限", enterIndex = 2) {
         Text(
             "睡眠定时",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = Win.TextMain,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            color = Win.TextDim,
+            modifier = Modifier.padding(vertical = 4.dp),
         )
         run {
             val options = listOf<Int?>(null, 15, 30, 45, 60)
@@ -3745,8 +4009,7 @@ private fun SettingsPanel(
                 labels = options.map { if (it == null) "关闭" else "${it}分" },
                 selectedIndex = options.indexOf(state.sleepMinutes)
                     .coerceAtLeast(0),
-                modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) { index -> PlayerEngine.setSleepTimer(options[index]) }
         }
         Spacer(Modifier.height(8.dp))
@@ -3788,6 +4051,7 @@ private fun SettingsPanel(
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         )
+        }
     }
 }
 
@@ -3813,52 +4077,93 @@ private fun SettingRow(
 
 @Composable
 private fun AboutPanel() {
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: ""
+    }
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            "MC音乐工坊 v2.0.9",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = Win.TextMain,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "Windows 11 电脑端全面模拟：标题栏、菜单栏、工具栏、浮动窗口桌面、" +
-                "底部任务栏。工程/钢琴卷帘/五线谱/曲库/音色/设置都是" +
-                "可拖动、八方向缩放、最小化/最大化的窗口，布局自动保存，" +
-                "视图菜单可重置。\n\n" +
+        ModuleCard("01", "关于应用", enterIndex = 0) {
+            Text(
+                "MC音乐工坊 v$versionName",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Win.TextMain,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Windows 11 电脑端全面模拟：标题栏、菜单栏、工具栏、浮动窗口桌面、" +
+                    "底部任务栏。工程/钢琴卷帘/五线谱/曲库/音色/设置都是" +
+                    "可拖动、八方向缩放、最小化/最大化的窗口，布局自动保存，" +
+                    "视图菜单可重置。双击标题栏最大化/还原，拖动松手吸附桌面边缘。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Win.TextDim,
+            )
+        }
+        ModuleCard("02", "功能", enterIndex = 1) {
+            Text(
                 "五线谱窗口：选中轨实时乐谱（调号/拍号/升降号/附点），" +
-                "播放高亮跟随、点击音符跳转、谱面可缩放、可导出 PNG。\n\n" +
-                "每轨 M 静音 / S 独奏 / 音量，点轨道头切换卷帘轨；" +
-                "点拖标尺或卷帘跳转，AB 循环、移调、主音量、歌词显示齐全。\n\n" +
+                    "播放高亮跟随、点击音符跳转、谱面可缩放、可导出 PNG。
+
+" +
+                    "每轨 M 静音 / S 独奏 / 音量，点轨道头切换卷帘轨；" +
+                    "点拖标尺或卷帘跳转，AB 循环、移调、主音量、歌词显示齐全。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Win.TextDim,
+            )
+        }
+        ModuleCard("03", "音色与导入", enterIndex = 2) {
+            Text(
                 "音色：音符盒（自研合成，默认）/ 真实乐器（SoundFont）。" +
-                "可导入自定义 .sf2 音色库，大库走内存映射按需读采样，" +
-                "1GB 以上也不会整份读进内存。SF3/DLS 不支持。\n\n" +
-                "导入走自研 Windows 样式文件选择器（不用官方选择器），" +
-                "浏览全部目录需授权「所有文件访问」：首次打开选择器会自动" +
-                "跳到系统设置页，打开开关后返回即可。\n\n" +
-                "主题跟随系统深浅，设置/视图菜单可手动切换并记住。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Win.TextDim,
-        )
+                    "可导入自定义 .sf2 音色库，大库走内存映射按需读采样，" +
+                    "1GB 以上也不会整份读进内存。SF3/DLS 不支持。
+
+" +
+                    "导入走自研 Windows 样式文件选择器（不用官方选择器），" +
+                    "浏览全部目录需授权「所有文件访问」：首次打开选择器会自动" +
+                    "跳到系统设置页，打开开关后返回即可。
+
+" +
+                    "主题跟随系统深浅，设置/视图菜单可手动切换并记住。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Win.TextDim,
+            )
+        }
     }
 }
 
 @Composable
 private fun LicensePanel() {
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            "内置音色库 GeneralUser GS v2.0.3（S. Christian Collins），" +
-                "按其许可证随软件分发，许可证文本随包附带。\n\n" +
-                "SF2 引擎 TinySoundFont（MIT 许可证）。\n\n" +
+        ModuleCard("01", "内置音色库", enterIndex = 0) {
+            Text(
+                "内置音色库 GeneralUser GS v2.0.3（S. Christian Collins），" +
+                    "按其许可证随软件分发，许可证文本随包附带。
+
+" +
+                    "SF2 引擎 TinySoundFont（MIT 许可证）。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Win.TextDim,
+            )
+        }
+        ModuleCard("02", "声明", enterIndex = 1) {
+            Text(
                 "音符盒音色为程序合成，不含任何游戏原版采样或贴图；" +
-                "界面为 Windows 桌面风格模拟，不含微软素材。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Win.TextDim,
-        )
+                    "界面为 Windows 桌面风格模拟，不含微软素材。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Win.TextDim,
+            )
+        }
     }
 }
 
@@ -3873,12 +4178,14 @@ private fun EmptyProject(
     ) {
         Column(
             Modifier.widthIn(max = 420.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(Win.PanelHigh)
-                .border(1.dp, Win.Border, RoundedCornerShape(16.dp))
-                .padding(horizontal = 24.dp, vertical = 22.dp),
+                .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
+                .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            ModuleHeader("01", "开始使用", Modifier.fillMaxWidth())
+            Spacer(Modifier.height(14.dp))
             Icon(
                 Icons.Filled.Piano, null,
                 tint = Win.TextDim,
@@ -3988,8 +4295,8 @@ private fun ProgressSlider(
         valueRange = 0f..duration.toFloat(),
         enabled = enabled,
         colors = SliderDefaults.colors(
-            thumbColor = Win.Accent,
-            activeTrackColor = Win.Accent,
+            thumbColor = Win.Green,
+            activeTrackColor = Win.Green,
             inactiveTrackColor = Win.ButtonBorder,
             disabledThumbColor = Win.TextDisabled,
             disabledActiveTrackColor = Win.ButtonBorder,
@@ -3998,7 +4305,7 @@ private fun ProgressSlider(
         thumb = {
             Box(
                 Modifier.size(12.dp).background(
-                    if (enabled) Win.Accent else Win.TextDisabled,
+                    if (enabled) Win.Green else Win.TextDisabled,
                     CircleShape,
                 ),
             )
@@ -4020,7 +4327,7 @@ private fun ProgressSlider(
                 Box(
                     Modifier.fillMaxWidth(fraction).fillMaxHeight()
                         .background(
-                            if (enabled) Win.Accent else Win.ButtonBorder,
+                            if (enabled) Win.Green else Win.ButtonBorder,
                         ),
                 )
             }
@@ -4177,10 +4484,10 @@ private fun TracksArea(
     Box(Modifier.fillMaxSize().background(Win.LaneOdd)) {
     // 音轨收进一张圆角卡：编号灰字、波形灰阶、静音/独奏胶囊
     Column(
-        Modifier.fillMaxSize().padding(8.dp)
-            .clip(RoundedCornerShape(16.dp))
+        Modifier.fillMaxSize().padding(12.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(Win.Panel)
-            .border(1.dp, Win.Border, RoundedCornerShape(16.dp)),
+            .border(1.dp, Win.Border, RoundedCornerShape(14.dp)),
     ) {
         Row(Modifier.fillMaxWidth().height(32.dp)) {
             Box(
@@ -4190,14 +4497,32 @@ private fun TracksArea(
                     .padding(start = 14.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(
-                    "音轨 · ${parsed.channels.size} 轨 · ${parsed.notes.size} 音符",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Win.TextMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        Modifier.size(6.dp)
+                            .background(Win.Green, CircleShape),
+                    )
+                    Text(
+                        "01",
+                        color = Win.Green,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.5.sp,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "音轨 · ${parsed.channels.size} 轨 · ${parsed.notes.size} 音符",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Win.TextMain,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             RulerCanvas(
                 parsed = parsed,
@@ -4213,6 +4538,7 @@ private fun TracksArea(
         LazyColumn(Modifier.weight(1f)) {
             items(orderedChannels, key = { it.channel }) { channelInfo ->
                 val ch = channelInfo.channel
+                Box(Modifier.animateItem()) {
                 TrackRow(
                     parsed = parsed,
                     channelInfo = channelInfo,
@@ -4258,6 +4584,7 @@ private fun TracksArea(
                         dragDy = 0f
                     },
                 )
+                }
             }
         }
     }
@@ -4508,7 +4835,7 @@ private fun TrackRow(
         // 点按选中、长按弹音轨菜单（M/S/滑杆子控件优先响应）
         Row(
             Modifier.width(headWidth).fillMaxHeight()
-                .background(if (selected) Win.PanelHigh else Win.Panel)
+                .background(if (selected) Win.GreenSoft else Win.Panel)
                 .border(
                     1.dp,
                     if (selected) Win.ButtonBorder else Win.Border,
@@ -4538,7 +4865,12 @@ private fun TrackRow(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
-                                color = Win.TextDisabled,
+                                letterSpacing = 1.sp,
+                                color = if (selected) {
+                                    Win.Green
+                                } else {
+                                    Win.TextDisabled
+                                },
                                 maxLines = 1,
                             )
                             Spacer(Modifier.width(6.dp))
@@ -4577,8 +4909,8 @@ private fun TrackRow(
                     MsButton(
                         label = "S",
                         selected = solo,
-                        selectedBg = Win.Accent,
-                        selectedFg = Win.OnAccent,
+                        selectedBg = Win.GreenSoft,
+                        selectedFg = Win.Green,
                         onClick = { PlayerEngine.setSolo(channel, !solo) },
                     )
                 }
@@ -4631,9 +4963,20 @@ private fun MsButton(
     selectedFg: Color,
     onClick: () -> Unit,
 ) {
-    // 静音/独奏胶囊：独奏选中白底黑字，静音选中保留克制红（状态色）
+    // 静音/独奏胶囊：独奏选中绿底绿字，静音选中保留克制红（状态色）
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.9f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "msScale",
+    )
     Box(
         Modifier.size(width = 30.dp, height = 24.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .background(
                 if (selected) selectedBg else Win.ButtonBg,
                 RoundedCornerShape(50),
@@ -4643,7 +4986,11 @@ private fun MsButton(
                 if (selected) Color.Transparent else Win.ButtonBorder,
                 RoundedCornerShape(50),
             )
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -4687,7 +5034,20 @@ private fun PianoRollEditor(
                 .border(1.dp, Win.Border)
                 .padding(start = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
+            Box(
+                Modifier.size(6.dp).background(Win.Green, CircleShape),
+            )
+            Text(
+                "01",
+                color = Win.Green,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.5.sp,
+                maxLines = 1,
+            )
             Text(
                 "钢琴卷帘 — " + if (channelInfo != null) {
                     "%02d %s（点琴键试听 · 点网格跳转）".format(
@@ -4777,7 +5137,7 @@ private fun PianoRollEditor(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    "力度\nVelocity",
+                    "02 力度\nVelocity",
                     fontSize = 9.sp,
                     color = Win.TextDim,
                     lineHeight = 11.sp,
@@ -5561,8 +5921,8 @@ private fun MeterCanvas(
                 seg >= lit -> Win.GridLine.copy(alpha = 0.35f)
                 !audible -> Win.TextDim
                 fraction > 0.85f -> Color(0xFFE08A8A)
-                fraction > 0.65f -> Win.TextMain
-                else -> Win.TextDim
+                fraction > 0.65f -> Win.Green
+                else -> Win.Green.copy(alpha = 0.55f)
             }
             if (vertical) {
                 val segH = size.height / segments
@@ -5603,13 +5963,22 @@ private fun MixerPanel(
     BoxWithConstraints(Modifier.fillMaxSize().background(Win.LaneOdd)) {
         val compact = maxHeight < 150.dp
         val stripWidth = if (maxWidth < 560.dp) 78.dp else 94.dp
+        Column(Modifier.fillMaxSize()) {
+        if (!compact) {
+            ModuleHeader(
+                "01",
+                "通道条 · ${parsed.channels.size} 轨 + Master",
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
         Row(
-            Modifier.fillMaxSize()
+            Modifier.weight(1f).fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            for (channelInfo in parsed.channels) {
+            for ((stripIndex, channelInfo) in parsed.channels.withIndex()) {
                 val channel = channelInfo.channel
                 val muted = channel in state.mutedChannels
                 val solo = channel in state.soloChannels
@@ -5617,8 +5986,12 @@ private fun MixerPanel(
                     (state.soloChannels.isEmpty() || solo)
                 val volume = state.channelUserVolumes[channel] ?: 1f
                 val pan = state.channelUserPans[channel] ?: 0f
+                ModuleEnter(
+                    stripIndex,
+                    Modifier.width(stripWidth).fillMaxHeight(),
+                ) {
                 Column(
-                    Modifier.width(stripWidth).fillMaxHeight()
+                    Modifier.fillMaxSize()
                         .background(
                             if (channel == selectedChannel) {
                                 Win.PanelHigh
@@ -5645,14 +6018,35 @@ private fun MixerPanel(
                             .background(trackColor(channel))
                     )
                     Spacer(Modifier.height(3.dp))
-                    Text(
-                        "%02d %s".format(channel + 1, channelInfo.instrumentName),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (audible) Win.TextMain else Win.TextDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            Modifier.size(5.dp).background(
+                                if (channel == selectedChannel) {
+                                    Win.Green
+                                } else {
+                                    Color.Transparent
+                                },
+                                CircleShape,
+                            ),
+                        )
+                        Text(
+                            "%02d %s".format(
+                                channel + 1, channelInfo.instrumentName,
+                            ),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                channel == selectedChannel -> Win.Green
+                                audible -> Win.TextMain
+                                else -> Win.TextDim
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (!compact) {
                         Text(
                             "Pan " + when {
@@ -5701,8 +6095,8 @@ private fun MixerPanel(
                         MsButton(
                             label = "S",
                             selected = solo,
-                            selectedBg = Win.Accent,
-                            selectedFg = Win.OnAccent,
+                            selectedBg = Win.GreenSoft,
+                            selectedFg = Win.Green,
                             onClick = {
                                 PlayerEngine.setSolo(channel, !solo)
                             },
@@ -5738,6 +6132,7 @@ private fun MixerPanel(
                         maxLines = 1,
                     )
                 }
+                }
             }
             // Master 通道条
             val audibleChannels = parsed.channels
@@ -5748,8 +6143,12 @@ private fun MixerPanel(
                             ch in state.soloChannels)
                 }
                 .toSet()
+            ModuleEnter(
+                parsed.channels.size,
+                Modifier.width(stripWidth).fillMaxHeight(),
+            ) {
             Column(
-                Modifier.width(stripWidth).fillMaxHeight()
+                Modifier.fillMaxSize()
                     .background(Win.PanelHigh, RoundedCornerShape(14.dp))
                     .border(1.dp, Win.ButtonBorder, RoundedCornerShape(14.dp))
                     .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -5760,13 +6159,22 @@ private fun MixerPanel(
                         .background(Win.TextMain)
                 )
                 Spacer(Modifier.height(3.dp))
-                Text(
-                    "Master",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Win.TextMain,
-                    maxLines = 1,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        Modifier.size(5.dp)
+                            .background(Win.Green, CircleShape),
+                    )
+                    Text(
+                        "Master",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Win.TextMain,
+                        maxLines = 1,
+                    )
+                }
                 if (!compact) {
                     Text(
                         "Pan C",
@@ -5813,6 +6221,8 @@ private fun MixerPanel(
                     maxLines = 1,
                 )
             }
+            }
+        }
         }
     }
 }
@@ -5915,6 +6325,24 @@ private fun EmptyWindowHint(text: String) {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(
+                    Modifier.size(6.dp)
+                        .background(Win.Green, CircleShape),
+                )
+                Text(
+                    "暂无内容",
+                    color = Win.TextDim,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             Box(
                 Modifier.size(44.dp)
                     .clip(RoundedCornerShape(14.dp))
@@ -5950,6 +6378,7 @@ private class WindowDragState {
     val preCommitEff = FloatArray(4)
     var cumXPx = 0f
     var cumYPx = 0f
+    var snapJob: Job? = null
     var geomJobs: List<Job> = emptyList()
     var prevMaximized: Boolean? = null
 }
@@ -5993,6 +6422,7 @@ private fun FloatingWindow(
     val density = LocalDensity.current
     val focusedState = rememberUpdatedState(focused)
     val onEnterFinishedRef = rememberUpdatedState(onEnterFinished)
+    val onToggleMaximizeRef = rememberUpdatedState(onToggleMaximize)
     val onExitFinishedRef = rememberUpdatedState(onExitFinished)
     val scope = rememberCoroutineScope()
     // 分屏窄宽时桌面可能小于最小窗口：coerceIn(min>max) 会直接抛
@@ -6089,7 +6519,10 @@ private fun FloatingWindow(
         if (!drag.active) drag.active = true
     }
     fun beginDrag() {
-        // 起手取消最大化几何动画，从当前显示几何绝对拖动
+        // 起手取消最大化几何动画与未完成的吸附动画，
+        // 从当前显示几何绝对拖动
+        drag.snapJob?.cancel()
+        drag.snapJob = null
         drag.geomJobs.forEach { it.cancel() }
         drag.geomJobs = emptyList()
         val start = displayedGeom()
@@ -6100,21 +6533,63 @@ private fun FloatingWindow(
         drag.pendingCommit = false
         onFocus()
     }
-    fun commitDrag() {
+    fun commitDrag(snapMove: Boolean = false) {
         if (!drag.active) return
+        fun doCommit() {
+            val g = drag.latestGeom
+            effGeomRef.value.copyInto(drag.preCommitEff)
+            // 先提交占比、保留拖动几何，等 eff 生效后在几何 effect 里清，
+            // 避免先清后提交的一帧回弹到旧位置
+            drag.pendingCommit = true
+            onChange(
+                winStateRef.value.copy(
+                    x = g[0] / deskWidthDp,
+                    y = g[1] / deskHeightDp,
+                    w = g[2] / deskWidthDp,
+                    h = g[3] / deskHeightDp,
+                ),
+            )
+        }
+        if (!snapMove) {
+            doCommit()
+            return
+        }
+        // 边缘吸附：松手时贴近桌面边缘 ≤16dp 对齐（只对齐不最大化，
+        // 防误触）；吸附动画走拖动几何逐帧插值（layout 阶段读取），
+        // 尺寸不变、内容不拉伸，动画结束才提交占比与显示位置同步。
         val g = drag.latestGeom
-        effGeomRef.value.copyInto(drag.preCommitEff)
-        // 先提交占比、保留拖动几何，等 eff 生效后在几何 effect 里清，
-        // 避免先清后提交的一帧回弹到旧位置
-        drag.pendingCommit = true
-        onChange(
-            winStateRef.value.copy(
-                x = g[0] / deskWidthDp,
-                y = g[1] / deskHeightDp,
-                w = g[2] / deskWidthDp,
-                h = g[3] / deskHeightDp,
-            ),
-        )
+        var tx = g[0]
+        var ty = g[1]
+        if (abs(tx) <= 16f) tx = 0f
+        if (abs(tx + g[2] - deskWidthDp) <= 16f) tx = deskWidthDp - g[2]
+        if (abs(ty) <= 16f) ty = 0f
+        if (abs(ty + g[3] - deskHeightDp) <= 16f) ty = deskHeightDp - g[3]
+        tx = clampX(tx, g[2])
+        ty = clampY(ty)
+        if (tx == g[0] && ty == g[1]) {
+            doCommit()
+            return
+        }
+        if (reduceMotion) {
+            applyDragGeom(tx, ty, g[2], g[3])
+            doCommit()
+            return
+        }
+        val fromX = g[0]
+        val fromY = g[1]
+        val snapW = g[2]
+        val snapH = g[3]
+        drag.snapJob = scope.launch {
+            Animatable(0f).animateTo(1f, tween(160)) {
+                applyDragGeom(
+                    fromX + (tx - fromX) * value,
+                    fromY + (ty - fromY) * value,
+                    snapW,
+                    snapH,
+                )
+            }
+            doCommit()
+        }
     }
     fun cancelDrag() {
         drag.pendingCommit = false
@@ -6326,7 +6801,7 @@ private fun FloatingWindow(
             // 标题栏：微渐变 + 图标徽章 + 标题/副标题，拖动移动
             // （最大化时不可拖）
             Row(
-                Modifier.fillMaxWidth().height(42.dp)
+                Modifier.fillMaxWidth().heightIn(min = 42.dp)
                     .background(winTitleBarBrush(focused))
                     .pointerInput(
                         winState.maximized,
@@ -6337,7 +6812,7 @@ private fun FloatingWindow(
                         if (winState.maximized) return@pointerInput
                         detectDragGestures(
                             onDragStart = { beginDrag() },
-                            onDragEnd = { commitDrag() },
+                            onDragEnd = { commitDrag(snapMove = true) },
                             onDragCancel = { cancelDrag() },
                         ) { change, dragAmount ->
                             change.consume()
@@ -6362,10 +6837,28 @@ private fun FloatingWindow(
                             )
                         }
                     }
+                    .pointerInput(Unit) {
+                        // 双击标题栏最大化/还原：与拖动共存（独立手势
+                        // 检测器并行），三键子控件消费事件不误触
+                        detectTapGestures(
+                            onDoubleTap = { onToggleMaximizeRef.value() },
+                        )
+                    }
                     .padding(start = 8.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // 聚焦绿点点缀（非聚焦灰点），无绿框无光晕
+                Box(
+                    Modifier.size(6.dp).background(
+                        if (focused) {
+                            Win.Green
+                        } else {
+                            Win.TextDisabled.copy(alpha = 0.5f)
+                        },
+                        CircleShape,
+                    ),
+                )
                 Box(
                     Modifier.size(26.dp)
                         .clip(RoundedCornerShape(8.dp))
@@ -6416,7 +6909,9 @@ private fun FloatingWindow(
                 content()
             }
         }
-        // 八方向缩放手柄（边缘 10dp、角 18dp），最大化时禁用
+        // 八方向缩放手柄（边缘 24dp、角 32dp），最大化时禁用；
+        // 上边避开标题三键区、右上角下移至标题栏下方、
+        // 左右边内缩避开角与标题栏，热区够大又不盖按钮
         if (!winState.maximized) {
             val edges = remember {
                 listOf(
@@ -6434,7 +6929,6 @@ private fun FloatingWindow(
             for ((edgeIndex, edge) in edges.withIndex()) {
                 val isCorner = (edge[0] + edge[2] > 0) &&
                     (edge[1] + edge[3] > 0)
-                val handleDp = if (isCorner) 18.dp else 10.dp
                 Box(
                     Modifier
                         .align(
@@ -6449,21 +6943,30 @@ private fun FloatingWindow(
                                     Alignment.BottomEnd
                                 edge[0] > 0 -> Alignment.CenterStart
                                 edge[2] > 0 -> Alignment.CenterEnd
-                                edge[1] > 0 -> Alignment.TopCenter
-                                else -> Alignment.BottomCenter
+                                edge[1] > 0 -> Alignment.TopStart
+                                else -> Alignment.BottomStart
                             },
                         )
                         .then(
-                            if (edge[0] + edge[2] > 0 &&
-                                edge[1] + edge[3] == 0f
-                            ) {
-                                Modifier.width(handleDp).fillMaxHeight()
-                            } else if (edge[1] + edge[3] > 0 &&
-                                edge[0] + edge[2] == 0f
-                            ) {
-                                Modifier.fillMaxWidth().height(handleDp)
-                            } else {
-                                Modifier.size(handleDp)
+                            when {
+                                // 右上角下移标题栏（42dp）下方，
+                                // 不盖最小化/最大化/关闭三键
+                                edge[2] > 0 && edge[1] > 0 ->
+                                    Modifier.padding(top = 42.dp)
+                                        .size(32.dp)
+                                isCorner -> Modifier.size(32.dp)
+                                edge[0] > 0 || edge[2] > 0 ->
+                                    Modifier.padding(
+                                        top = 46.dp, bottom = 32.dp,
+                                    ).width(24.dp).fillMaxHeight()
+                                edge[1] > 0 ->
+                                    // 上边右侧避开三键区（3×44+边距）
+                                    Modifier.padding(
+                                        start = 32.dp, end = 140.dp,
+                                    ).fillMaxWidth().height(24.dp)
+                                else ->
+                                    Modifier.padding(horizontal = 32.dp)
+                                        .fillMaxWidth().height(24.dp)
                             },
                         )
                         .pointerInput(
@@ -6533,6 +7036,10 @@ private fun FloatingWindow(
                 )
             }
         }
+        // 拖动/缩放/吸附时尺寸徽标（宽×高 dp），与几何同步
+        if (dragActive) {
+            WindowSizeBadge(drag)
+        }
         // 退出动画期间吞掉全部触摸（Win11 关闭/最小化中窗口不响应），
         // 防止动画中点到内容或重复点标题栏按钮
         if (exitKind != null) {
@@ -6548,6 +7055,36 @@ private fun FloatingWindow(
                             }
                         }
                     },
+            )
+        }
+    }
+}
+
+/** 尺寸徽标：独立叶子读拖动几何，只重组徽标本身不牵连窗口内容。 */
+@Composable
+private fun WindowSizeBadge(drag: WindowDragState) {
+    Box(
+        Modifier.fillMaxSize().padding(top = 48.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(50))
+                .background(Win.PanelHigh)
+                .border(1.dp, Win.Border, RoundedCornerShape(50))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier.size(6.dp).background(Win.Green, CircleShape),
+            )
+            Text(
+                "${drag.gw.roundToInt()} × ${drag.gh.roundToInt()} dp",
+                color = Win.TextMain,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
             )
         }
     }
@@ -6586,6 +7123,14 @@ private fun WinStartMenu(
     onExportHistory: () -> Unit,
 ) {
     if (!expanded) return
+    // 展开动画：自左下（开始按钮方向）缩放淡入，行/磁贴随后交错
+    val menuReduceMotion = rememberReduceMotion()
+    val menuEnter = remember {
+        Animatable(if (menuReduceMotion) 1f else 0f)
+    }
+    LaunchedEffect(Unit) {
+        if (menuEnter.value < 1f) menuEnter.animateTo(1f, tween(220))
+    }
     val density = LocalDensity.current
     val config = LocalConfiguration.current
     val menuWidth = min(580, config.screenWidthDp - 12).dp
@@ -6606,6 +7151,13 @@ private fun WinStartMenu(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             shadowElevation = 12.dp,
             modifier = Modifier.width(menuWidth).height(menuHeight)
+                .graphicsLayer {
+                    alpha = menuEnter.value
+                    translationY = (1f - menuEnter.value) * 36f
+                    scaleX = 0.98f + 0.02f * menuEnter.value
+                    scaleY = 0.98f + 0.02f * menuEnter.value
+                    transformOrigin = TransformOrigin(0f, 1f)
+                }
                 .border(
                     1.dp, Win.Border,
                     RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
@@ -6639,30 +7191,31 @@ private fun WinStartMenu(
                     Modifier.weight(1.05f).fillMaxHeight()
                         .padding(start = 14.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
                 ) {
-                    Text(
-                        "窗口",
-                        color = Win.TextDim,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    ModuleHeader("01", "窗口", Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     Column(
                         Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        for (id in listOf(
+                        for ((rowIndex, id) in listOf(
                             WinId.TRANSPORT, WinId.PROJECT, WinId.ROLL,
                             WinId.MIXER, WinId.SCORE, WinId.LIBRARY,
                             WinId.SOUND, WinId.SETTINGS, WinId.WORKSHOP,
-                        )) {
+                        ).withIndex()) {
                             val st = windows[id]
                             val isOpen = st?.open == true && !st.minimized
+                            ModuleEnter(
+                                rowIndex,
+                                Modifier.fillMaxWidth(),
+                                baseDelayMs = 60L,
+                                stepMs = 30L,
+                            ) {
                             Row(
                                 Modifier.fillMaxWidth().height(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(
                                         if (focusedWin == id && isOpen) {
-                                            Win.SelectedBg
+                                            Win.GreenSoft
                                         } else {
                                             Win.PanelHigh
                                         },
@@ -6674,7 +7227,7 @@ private fun WinStartMenu(
                             ) {
                                 WinVectorIcon(
                                     winIcon(id),
-                                    tint = if (isOpen) Win.AccentBright else Win.TextDim,
+                                    tint = if (isOpen) Win.Green else Win.TextDim,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Text(
@@ -6682,14 +7235,16 @@ private fun WinStartMenu(
                                     color = Win.TextMain,
                                     fontSize = 14.sp,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (isOpen) {
                                     Box(
                                         Modifier.size(6.dp)
-                                            .background(Win.Accent, CircleShape),
+                                            .background(Win.Green, CircleShape),
                                     )
                                 }
+                            }
                             }
                         }
                     }
@@ -6699,14 +7254,15 @@ private fun WinStartMenu(
                     Modifier.weight(1f).fillMaxHeight()
                         .padding(start = 8.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
                 ) {
-                    Text(
-                        "常用",
-                        color = Win.TextDim,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    ModuleHeader("02", "常用", Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     // 导入 MIDI 大磁贴
+                    ModuleEnter(
+                        0,
+                        Modifier.fillMaxWidth(),
+                        baseDelayMs = 60L,
+                        stepMs = 30L,
+                    ) {
                     Box(
                         Modifier.fillMaxWidth().height(92.dp)
                             .clip(RoundedCornerShape(12.dp))
@@ -6731,6 +7287,7 @@ private fun WinStartMenu(
                             )
                         }
                     }
+                    }
                     Spacer(Modifier.height(8.dp))
                     val tiles = listOf(
                         Triple(WinIconKind.STAR, "收藏") { libraryFavoritesOnlyState.value = true; onOpenWindow(WinId.LIBRARY) },
@@ -6742,14 +7299,23 @@ private fun WinStartMenu(
                         Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (rowTiles in tiles.chunked(2)) {
+                        for ((tileRow, rowTiles) in
+                            tiles.chunked(2).withIndex()) {
                             Row(
                                 Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                for ((icon, label, action) in rowTiles) {
+                                for ((tileCol, tile) in
+                                    rowTiles.withIndex()) {
+                                    val (icon, label, action) = tile
+                                    ModuleEnter(
+                                        1 + tileRow * 2 + tileCol,
+                                        Modifier.weight(1f).fillMaxHeight(),
+                                        baseDelayMs = 60L,
+                                        stepMs = 30L,
+                                    ) {
                                     Box(
-                                        Modifier.weight(1f).fillMaxHeight()
+                                        Modifier.fillMaxSize()
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(Win.PanelHigh)
                                             .clickable { act(action) },
@@ -6772,6 +7338,7 @@ private fun WinStartMenu(
                                             )
                                         }
                                     }
+                                    }
                                 }
                             }
                         }
@@ -6789,16 +7356,31 @@ private fun StartRailButton(
     selected: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.9f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "railScale",
+    )
     Box(
         Modifier.size(44.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Win.SelectedBg else Color.Transparent)
-            .clickable(onClick = onClick),
+            .background(if (selected) Win.GreenSoft else Color.Transparent)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         WinVectorIcon(
             icon,
-            tint = if (selected) Win.TextMain else Win.TextDim,
+            tint = if (selected) Win.Green else Win.TextDim,
             modifier = Modifier.size(22.dp),
         )
     }
@@ -6960,11 +7542,23 @@ private fun ScoreWindowContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Box(
+                Modifier.size(6.dp).background(Win.Green, CircleShape),
+            )
+            Text(
+                "01",
+                color = Win.Green,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.5.sp,
+                maxLines = 1,
+            )
             Text(
                 if (channelInfo != null) {
-                    "${channelInfo.channel + 1} ${channelInfo.instrumentName}"
+                    "五线谱 · ${channelInfo.channel + 1} ${channelInfo.instrumentName}"
                 } else {
-                    "无音轨"
+                    "五线谱 · 无音轨"
                 },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,

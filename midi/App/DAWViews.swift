@@ -17,13 +17,17 @@ struct MSButton: View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(active ? (label == "M" ? Color.white : pal.onAccent) : pal.secondary)
+                .foregroundStyle(active
+                    ? (label == "M" ? Color.white : pal.green)
+                    : pal.secondary)
                 .frame(width: 26, height: 20)
-                .background(active ? activeColor : pal.panelAlt, in: Capsule())
+                .background(active
+                    ? (label == "M" ? activeColor : pal.greenSoft)
+                    : pal.panelAlt, in: Capsule())
                 .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label == "M" ? "静音" : "独奏")
     }
 }
@@ -113,6 +117,8 @@ struct TransportView: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
     @State private var seekDragValue: Double?
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var themeMode: ThemeMode {
         ThemeMode(rawValue: themeModeRaw) ?? .system
@@ -121,108 +127,65 @@ struct TransportView: View {
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         GeometryReader { geo in
+            // 三档布局，任何宽度都不横向溢出/挤压截断：
+            // 宽屏一行（桌面窗口）；窄屏三行（手机常驻 118pt）：
+            // 播放键+LCD+主题 / 进度 / 循环·AB·音色；
+            // 窄且矮（小桌面窗口）两行，只留播放+进度+主题，
+            // 次级功能走菜单/设置，不硬塞。
             let narrow = geo.size.width < 640
-            VStack(spacing: 0) {
-                HStack(spacing: narrow ? 4 : 6) {
-                    transportButtons(pal: pal, narrow: narrow)
-                    lcd(pal: pal, narrow: narrow)
-                    if !narrow { speedTranspose(pal: pal) }
-                    soundSwitch(pal: pal, narrow: narrow)
-                    Spacer(minLength: 2)
-                    iconButton("folder", label: "曲库", pal: pal) {
-                        windows.openWindow(.library)
-                    }
+            let tall = geo.size.height >= 100
+            VStack(spacing: narrow ? 4 : 0) {
+                HStack(spacing: narrow ? 6 : 8) {
                     if !narrow {
-                        iconButton("music.note.list", label: "五线谱", pal: pal) {
-                            windows.openWindow(.score)
-                        }
-                        iconButton("slider.vertical.3", label: "混音台", pal: pal) {
-                            windows.openWindow(.mixer)
-                        }
+                        ModuleHeader(number: "01", title: "走带",
+                                     pal: pal)
+                            .fixedSize()
                     }
-                    iconButton("square.and.arrow.down", label: "导入 MIDI",
-                               pal: pal) { ui.requestImport(.midi) }
-                    // 三态循环 跟随→浅→深→跟随：旧二态按当前深浅
-                    // 反转，一点就把默认跟随锁死成手动模式且回不去。
+                    transportButtons(pal: pal, narrow: narrow,
+                                     showLoopAB: !narrow)
+                    lcd(pal: pal, narrow: narrow)
+                        .layoutPriority(1)
+                    if !narrow { speedTranspose(pal: pal) }
+                    if !narrow { soundSwitch(pal: pal, narrow: false) }
+                    Spacer(minLength: 2)
+                    // 入口收敛：曲库/五线谱/混音台/导入在任务栏、
+                    // 菜单条、手机顶栏/底栏已有，走带不再重复一排图标
+                    // （旧版窄屏总宽远超屏宽，整行被挤压截断）。
                     iconButton(themeMode.icon,
                                label: "深浅模式：\(themeMode.label)，点按切换",
                                pal: pal) {
                         themeModeRaw = themeMode.next.rawValue
                     }
                 }
-                .padding(.horizontal, 6)
-                .frame(height: 40)
-                Spacer(minLength: 0)
+                .padding(.horizontal, Layout.page)
+                .frame(minHeight: 40)
+                if narrow && tall {
+                    HStack(spacing: 6) {
+                        loopAB(pal: pal)
+                        Spacer(minLength: 2)
+                        soundSwitch(pal: pal, narrow: true)
+                    }
+                    .padding(.horizontal, Layout.page)
+                    .frame(minHeight: 32)
+                }
+                if !narrow { Spacer(minLength: 0) }
                 seekRow(pal: pal, narrow: narrow)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: narrow ? .center : .top)
             .background(pal.chrome)
         }
     }
 
-    private func transportButtons(pal: Palette, narrow: Bool) -> some View {
-        HStack(spacing: 3) {
-            iconButton("backward.end.fill", label: "上一首", pal: pal) {
-                engine.onPrevious?()
-            }
-            .keyboardShortcut(.upArrow, modifiers: [])
-            Button { engine.togglePlay() } label: {
-                Group {
-                    if engine.isPreparing {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(pal.onAccent)
-                    } else {
-                        Image(systemName: engine.isPlaying
-                              ? "pause.fill" : "play.fill")
-                    }
-                }
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(pal.onAccent)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 36, height: 36)
-                    .background(pal.playGreen, in: Circle())
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
-            .keyboardShortcut(.space, modifiers: [])
-            iconButton("stop.fill", label: "停止", pal: pal) {
-                engine.stopPlayback()
-            }
-            iconButton("forward.end.fill", label: "下一首", pal: pal) {
-                engine.onNext?()
-            }
-            .keyboardShortcut(.downArrow, modifiers: [])
-            if !narrow {
-                iconButton("gobackward.5", label: "快退 5 秒", pal: pal) {
-                    engine.seekBy(-5)
-                }
-                .keyboardShortcut(.leftArrow, modifiers: [])
-                iconButton("goforward.5", label: "快进 5 秒", pal: pal) {
-                    engine.seekBy(5)
-                }
-                .keyboardShortcut(.rightArrow, modifiers: [])
-            }
-            iconButton(engine.loopMode.icon, label: engine.loopMode.label,
-                       pal: pal, active: engine.loopMode != .list) {
-                engine.loopMode = engine.loopMode.next
-            }
-            // AB 循环：A/B 设点，红点指示已设
-            HStack(spacing: 2) {
-                abButton("A", set: engine.abA != nil, pal: pal) {
-                    engine.setABPointA()
-                }
-                abButton("B", set: engine.abB != nil, pal: pal) {
-                    engine.setABPointB()
-                }
-                if engine.abA != nil {
-                    iconButton("xmark", label: "清除 AB", pal: pal) {
-                        engine.clearAB()
-                    }
-                }
-            }
+    /// 循环 + AB（窄屏第二行与宽屏播放键组共用）
+    private func loopAB(pal: Palette) -> some View {
+        HStack(spacing: 4) {
+            if showLoopAB { loopAB(pal: pal) }
         }
+        .padding(.horizontal, 4).padding(.vertical, 2)
+        .background(pal.panel, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .stroke(pal.border, lineWidth: 1))
     }
 
     private func abButton(_ label: String, set: Bool, pal: Palette,
@@ -230,23 +193,44 @@ struct TransportView: View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundStyle(set ? pal.onAccent : pal.secondary)
+                .foregroundStyle(set ? pal.green : pal.secondary)
                 .frame(width: 26, height: 28)
-                .background(set ? pal.loopYellow : pal.panelAlt, in: Capsule())
+                .background(set ? pal.greenSoft : pal.panelAlt, in: Capsule())
                 .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .help("设 AB 循环 \(label) 点（当前位置）")
     }
 
     private func lcd(pal: Palette, narrow: Bool) -> some View {
         let bbt = engine.barBeatTick
-        return HStack(spacing: narrow ? 8 : 14) {
-            lcdField(String(format: "%d.%d.%d", bbt.bar, bbt.beat, bbt.tick),
-                     caption: "小节.拍.tick", pal: pal, big: true)
-            lcdField(String(format: "%.2f", engine.bpm), caption: "BPM",
-                     pal: pal, big: true)
+        return HStack(spacing: narrow ? 6 : 14) {
+            Circle()
+                .fill(engine.isPlaying ? pal.green : pal.faint)
+                .frame(width: 7, height: 7)
+                .opacity(engine.isPlaying && !reduceMotion
+                         ? (pulse ? 0.35 : 1) : 1)
+                .animation(engine.isPlaying && !reduceMotion
+                           ? .easeInOut(duration: 0.9)
+                               .repeatForever(autoreverses: true)
+                           : .default, value: pulse)
+                .onAppear { pulse = true }
+                .accessibilityLabel(engine.isPlaying ? "播放中" : "已暂停")
+            if narrow {
+                // 窄屏 LCD 只留时间+BPM：小节.tick 长串是整行
+                // 溢出主因，完整信息宽屏/音轨页都有。
+                lcdField(formatTimeTenths(engine.position),
+                         caption: "时间", pal: pal, big: true)
+                lcdField(String(format: "%.0f", engine.bpm),
+                         caption: "BPM", pal: pal, big: true)
+            } else {
+                lcdField(String(format: "%d.%d.%d",
+                                bbt.bar, bbt.beat, bbt.tick),
+                         caption: "小节.拍.tick", pal: pal, big: true)
+                lcdField(String(format: "%.2f", engine.bpm),
+                         caption: "BPM", pal: pal, big: true)
+            }
             if !narrow {
                 lcdField(engine.parsed?.timeSignatureText ?? "4/4",
                          caption: "拍号", pal: pal)
@@ -256,11 +240,11 @@ struct TransportView: View {
                          pal: pal)
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 36)
+        .padding(.horizontal, narrow ? 8 : 10)
+        .frame(minHeight: 36)
         .background(pal.displayBG)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(pal.borderStrong))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(pal.borderStrong))
     }
 
     private func lcdField(_ value: String, caption: String, pal: Palette,
@@ -270,11 +254,11 @@ struct TransportView: View {
                 .font(.system(size: big ? 17 : 14, weight: .semibold,
                               design: .monospaced))
                 .foregroundStyle(pal.displayText)
-                .lineLimit(1)
+                .keyText(minScale: 0.7)
             Text(caption)
                 .font(.system(size: 9))
                 .foregroundStyle(pal.displayDim)
-                .lineLimit(1)
+                .keyText(minScale: 0.7)
         }
     }
 
@@ -368,12 +352,12 @@ struct TransportView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(engine.soundMode == .real
                                      && !soundFonts.selected.isBuiltin
-                                     ? pal.onAccent : pal.text)
+                                     ? pal.green : pal.text)
                     .padding(.horizontal, 7)
                     .frame(height: 26)
                     .background(engine.soundMode == .real
                                 && !soundFonts.selected.isBuiltin
-                                ? pal.playGreen : Color.clear,
+                                ? pal.greenSoft : Color.clear,
                                 in: Capsule())
             }
             .help("自定义 SF2 音色库")
@@ -392,14 +376,15 @@ struct TransportView: View {
                 Text(label)
             }
             .font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? pal.onAccent : pal.text)
+            .keyText(minScale: 0.8)
+                .foregroundStyle(active ? pal.green : pal.text)
                 .padding(.horizontal, 7)
                 .frame(height: 26)
-                .background(active ? pal.playGreen : Color.clear,
+                .background(active ? pal.greenSoft : Color.clear,
                             in: Capsule())
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
 
     private func iconButton(_ icon: String, label: String, pal: Palette,
@@ -408,14 +393,14 @@ struct TransportView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(active ? pal.onAccent : pal.text)
+                .foregroundStyle(active ? pal.green : pal.text)
                 .frame(width: 34, height: 32)
-                .background(active ? pal.accent : pal.panelAlt)
+                .background(active ? pal.greenSoft : pal.panelAlt)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
         .help(label)
     }
@@ -441,11 +426,17 @@ struct TransportView: View {
                         .offset(x: width * start)
                 }
                 Capsule()
-                    .fill(pal.accent)
+                    .fill(pal.green)
                     .frame(width: width * fraction, height: 3)
                 Circle()
-                    .fill(pal.accent)
+                    .fill(pal.green)
                     .frame(width: 9, height: 9)
+                    .scaleEffect(seekDragValue != nil && !reduceMotion
+                                 ? 1.45 : 1)
+                    .animation(reduceMotion ? nil
+                               : .spring(response: 0.25,
+                                         dampingFraction: 0.7),
+                               value: seekDragValue != nil)
                     .offset(x: max(0, width * fraction - 4.5))
             }
             .frame(maxHeight: .infinity)
@@ -492,8 +483,9 @@ struct TransportView: View {
             if let a = engine.abA {
                 Text("AB \(formatTime(a))–\(engine.abB.map(formatTime) ?? "…")")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(pal.loopYellow)
-                    .lineLimit(1)
+                    .foregroundStyle(pal.green)
+                    .keyText(minScale: 0.8)
+                    .fixedSize()
             }
             if !narrow {
                 HStack(spacing: 3) {
@@ -514,13 +506,15 @@ struct TransportView: View {
                 }
                 .help("主音量")
             }
-            Text(engine.currentSong?.title ?? "")
-                .font(.system(size: 11)).foregroundStyle(pal.faint)
-                .lineLimit(1)
-                .frame(maxWidth: 180, alignment: .leading)
+            if !narrow {
+                Text(engine.currentSong?.title ?? "")
+                    .font(.system(size: 11)).foregroundStyle(pal.faint)
+                    .keyText(minScale: 0.85)
+                    .frame(maxWidth: 180, alignment: .leading)
+            }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 18)
+        .padding(.horizontal, Layout.page)
+        .frame(minHeight: 22)
     }
 }
 
@@ -535,26 +529,30 @@ struct MixerView: View {
         if let parsed = engine.parsed {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Image(systemName: "slider.vertical.3")
-                        .font(.system(size: 11)).foregroundStyle(pal.accent)
-                    Text("混音台 · \(parsed.channels.count) 通道")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(pal.secondary)
+                    ModuleHeader(number: "01", title: "混音台",
+                                 pal: pal) {
+                        Text("\(parsed.channels.count) 通道")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(pal.faint)
+                    }
+                    .fixedSize()
                     Spacer()
                     Button { engine.clearMuteSolo() } label: {
                         Label("清除 M/S", systemImage: "speaker.slash")
                     }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    .font(.system(size: 11))
+                    .buttonStyle(ChipButtonStyle(pal: pal))
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
+                .padding(.horizontal, Layout.page)
+                .frame(minHeight: 36)
                 .background(pal.headerBG)
                 Divider()
                 GeometryReader { geo in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 4) {
-                        ForEach(parsed.channels) { info in
+                // 矮窗口（横屏/小窗）纵向也可滚，通道条不被压扁截断
+                ScrollView([.horizontal, .vertical],
+                           showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 6) {
+                        ForEach(Array(parsed.channels.enumerated()),
+                                id: \.element.channel) { index, info in
                             ChannelStrip(
                                 info: info,
                                 volume: engine.channelVolume(info.channel),
@@ -582,10 +580,12 @@ struct MixerView: View {
                                         commit: commit)
                                 })
                             .equatable()
+                            .moduleEntrance(index)
                         }
                         masterStrip(pal: pal)
+                            .moduleEntrance(parsed.channels.count)
                     }
-                    .frame(height: max(120, geo.size.height - 12))
+                    .frame(height: max(200, geo.size.height - 12))
                     .padding(6)
                 }
                 }
@@ -598,10 +598,10 @@ struct MixerView: View {
 
     private func masterStrip(pal: Palette) -> some View {
         VStack(spacing: 4) {
-            Capsule().fill(pal.text).frame(height: 4)
+            Capsule().fill(pal.green).frame(width: 18, height: 4)
             Text("Master")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(pal.text).lineLimit(1)
+                .foregroundStyle(pal.text).keyText()
             Text("主输出")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
             Text(dbText(engine.masterVolume))
@@ -624,8 +624,8 @@ struct MixerView: View {
         .frame(width: 82)
         .frame(maxHeight: .infinity)
         .background(pal.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(pal.borderStrong))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(pal.borderStrong))
     }
 }
 
@@ -657,11 +657,13 @@ struct ChannelStrip: View, Equatable {
     var body: some View {
         let color = Palette.channelColor(info.channel, dark: pal.isDark)
         VStack(spacing: 4) {
-            Capsule().fill(color).frame(height: 4)
+            Capsule().fill(selected ? pal.green : color)
+                .frame(width: selected ? 18 : nil, height: 4)
+                .frame(maxWidth: .infinity)
             Text(info.instrumentName)
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                 .foregroundStyle(dimmed ? pal.faint : pal.text)
-                .lineLimit(1)
+                .keyText(minScale: 0.75)
             Text("CH \(info.channel + 1) · \(info.noteCount) 音")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
                 .lineLimit(1)
@@ -701,11 +703,12 @@ struct ChannelStrip: View, Equatable {
         .padding(5)
         .frame(width: 82)
         .frame(maxHeight: .infinity)
-        .background(selected ? pal.accent.opacity(0.10) : pal.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12)
-            .stroke(selected ? pal.accent : pal.border,
-                    lineWidth: selected ? 1.5 : 1))
+        .background(selected ? pal.greenSoft : pal.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .stroke(selected ? pal.borderStrong : pal.border,
+                    lineWidth: 1))
+        .animation(.easeInOut(duration: 0.2), value: selected)
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
     }

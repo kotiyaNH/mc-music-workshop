@@ -35,13 +35,92 @@ struct LibraryView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ModuleHeader(number: "01",
+                         title: ui.libraryFavoritesOnly ? "收藏" : "曲库",
+                         pal: pal) {
+                Text("\(filtered.count) 首")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(pal.faint)
+            }
+            .padding(.horizontal, 12).padding(.top, 10)
+            .moduleEntrance(0)
+            // 窄屏搜索行上下分：搜索框独占一行，收藏/导入一行，
+            // 不把搜索框挤成一条缝（旧版小屏显示不全主因之一）。
+            ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
+                searchField(pal: pal).frame(minWidth: 180)
+                libraryActions(pal: pal).fixedSize()
+            }
+            VStack(spacing: 8) {
+                searchField(pal: pal)
+                HStack(spacing: 8) {
+                    libraryActions(pal: pal)
+                    Spacer(minLength: 0)
+                }
+            }
+            }
+            .padding(Layout.page - 2)
+            .moduleEntrance(1)
+            Divider()
+            List {
+                if !recentSongs.isEmpty {
+                    Section {
+                        ForEach(Array(recentSongs.enumerated()),
+                                id: \.element.id) { index, song in
+                            songRow(song, staggerIndex: index)
+                                .id("recent-\(song.id)")
+                        }
+                    } header: {
+                        ModuleHeader(number: "02", title: "最近播放",
+                                     pal: pal)
+                    }
+                }
+                if !filtered.isEmpty {
+                    Section {
+                        ForEach(Array(filtered.enumerated()),
+                                id: \.element.id) { index, song in
+                            songRow(song, staggerIndex: index)
+                                .id("all-\(song.id)")
+                        }
+                    } header: {
+                        ModuleHeader(number: "03", title: "我的曲目",
+                                     pal: pal) {
+                            Text("\(filtered.count)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(pal.faint)
+                        }
+                    }
+                }
+                if filtered.isEmpty {
+                    Text(!search.isEmpty
+                         ? "没有匹配「\(search)」的曲目"
+                         : ui.libraryFavoritesOnly
+                            ? "还没有收藏的曲目，点曲目右侧星标收藏"
+                            : "曲库为空，点「导入 MIDI」添加")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .listStyle(.inset)
+            .scrollDismissesKeyboard(.interactively)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3),
+                       value: filtered.map(\.id))
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3),
+                       value: ui.libraryFavoritesOnly)
+            .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
+            .background(scheme == .dark ? pal.windowBG : Color.clear)
+        }
+        .background(scheme == .dark ? pal.windowBG : Color.clear)
+        .keyboardDoneBar()
+    }
+
+    private func searchField(pal: Palette) -> some View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField("搜索曲目", text: $search)
                         .textFieldStyle(.plain)
                         .autocorrectionDisabled()
+                        .submitLabel(.search)
                     if !search.isEmpty {
                         Button {
                             search = ""
@@ -53,9 +132,13 @@ struct LibraryView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 32)
+                .frame(minHeight: 36)
                 .background(pal.panelAlt, in: Capsule())
                 .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+    }
+
+    private func libraryActions(pal: Palette) -> some View {
+        HStack(spacing: 8) {
                 Button {
                     ui.libraryFavoritesOnly.toggle()
                 } label: {
@@ -63,13 +146,12 @@ struct LibraryView: View {
                           ? "star.fill" : "star")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ui.libraryFavoritesOnly
-                                         ? pal.loopYellow : pal.text)
+                                         ? pal.green : pal.text)
                         .padding(.horizontal, 12).frame(height: 32)
-                        .background(pal.panelAlt, in: Capsule())
-                        .overlay(Capsule().stroke(
-                            ui.libraryFavoritesOnly
-                                ? pal.loopYellow.opacity(0.6) : pal.border,
-                            lineWidth: 1))
+                        .background(ui.libraryFavoritesOnly
+                                        ? pal.greenSoft : pal.panelAlt,
+                                    in: Capsule())
+                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
@@ -84,44 +166,7 @@ struct LibraryView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
-            }
-            .padding(10)
-            Divider()
-            List {
-                if !recentSongs.isEmpty {
-                    Section("最近播放") {
-                        // 同一首歌也出现在下面分区，id 带分区前缀防身份冲突
-                        ForEach(Array(recentSongs.enumerated()),
-                                id: \.element.id) { index, song in
-                            songRow(song, staggerIndex: index)
-                                .id("recent-\(song.id)")
-                        }
-                    }
-                }
-                if !filtered.isEmpty {
-                    Section("我的曲目（\(filtered.count)）") {
-                        ForEach(Array(filtered.enumerated()),
-                                id: \.element.id) { index, song in
-                            songRow(song, staggerIndex: index)
-                                .id("all-\(song.id)")
-                        }
-                    }
-                }
-                if filtered.isEmpty {
-                    Text(!search.isEmpty
-                         ? "没有匹配「\(search)」的曲目"
-                         : ui.libraryFavoritesOnly
-                            ? "还没有收藏的曲目，点曲目右侧星标收藏"
-                            : "曲库为空，点「导入 MIDI」添加")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .listStyle(.inset)
-            // 深色纯黑底（系统 List 默认深灰带色调）；浅色保持原样
-            .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
-            .background(scheme == .dark ? pal.windowBG : Color.clear)
         }
-        .background(scheme == .dark ? pal.windowBG : Color.clear)
     }
 
     private func songRow(_ song: Song, staggerIndex: Int = 0) -> some View {
@@ -134,15 +179,23 @@ struct LibraryView: View {
                         ? "speaker.wave.2.fill" : "music.note")
                     .foregroundStyle(isCurrent ? pal.accent : .secondary)
                     .frame(width: 22)
+                    .overlay(alignment: .topTrailing) {
+                        if isCurrent {
+                            Circle().fill(pal.green)
+                                .frame(width: 6, height: 6)
+                                .offset(x: 2, y: -2)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title)
                         .font(.system(size: 14,
                                       weight: isCurrent ? .semibold : .regular))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .keyText(minScale: 0.85)
                     Text(song.subtitle)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .keyText(minScale: 0.85)
                     let resumeAt = memory.resumePosition(
                         id: song.id, duration: song.duration)
                     if resumeAt > 0, !isCurrent {
@@ -158,7 +211,7 @@ struct LibraryView: View {
                     Image(systemName: memory.isFavorite(song.id)
                           ? "star.fill" : "star")
                         .foregroundStyle(memory.isFavorite(song.id)
-                                         ? pal.loopYellow : pal.faint)
+                                         ? pal.green : pal.faint)
                         .contentTransition(.symbolEffect(.replace))
                         .symbolEffect(.bounce,
                                       value: memory.isFavorite(song.id))
@@ -171,7 +224,8 @@ struct LibraryView: View {
                 if isCurrent {
                     Text(engine.isPlaying ? "播放中" : "已打开")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(pal.accent)
+                        .foregroundStyle(pal.green)
+                        .keyText().fixedSize()
                 }
             }
             .contentShape(Rectangle())
@@ -217,7 +271,7 @@ private struct StaggerIn: ViewModifier {
             .onAppear {
                 guard !reduceMotion, index < 12, !shown else { return }
                 withAnimation(.easeOut(duration: 0.3)
-                    .delay(Double(index) * 0.035)) {
+                    .delay(0.26 + Double(index) * 0.035)) {
                     shown = true
                 }
             }
@@ -237,8 +291,9 @@ struct SoundFontView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                ModuleCard(number: "01", title: "音色模式", pal: pal,
+                           entranceIndex: 0) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("音色模式").font(.system(size: 13, weight: .semibold))
                     CapsuleTabs(
                         options: SoundMode.allCases.map { ($0, $0.label) },
                         selection: Binding(
@@ -250,10 +305,11 @@ struct SoundFontView: View {
                          : "真实乐器：用 SF2 音色库演奏全部 128 种 GM 乐器与鼓组。")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                Divider()
+                }
+                ModuleCard(number: "02", title: "SF2 音色库", pal: pal,
+                           entranceIndex: 1) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("SF2 音色库").font(.system(size: 13, weight: .semibold))
                         Spacer()
                         Button {
                             ui.requestImport(.soundFont)
@@ -272,9 +328,12 @@ struct SoundFontView: View {
                             Image(systemName: soundFonts.selectedID == item.id
                                     ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(soundFonts.selectedID == item.id
-                                                 ? pal.accent : .secondary)
+                                                 ? pal.green : .secondary)
+                                .contentTransition(.symbolEffect(.replace))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name).font(.system(size: 14))
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.85)
                                 Text(item.isBuiltin
                                      ? "内置 · \(item.sizeText) · GeneralUser GS"
                                      : "自定义 · \(item.sizeText)")
@@ -287,8 +346,8 @@ struct SoundFontView: View {
                                     soundFonts.select(item)
                                     engine.soundFontChanged()
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonStyle(ChipButtonStyle(pal: pal))
+                                .fixedSize()
                             }
                             if !item.isBuiltin {
                                 Button(role: .destructive) {
@@ -298,21 +357,34 @@ struct SoundFontView: View {
                                 } label: {
                                     Image(systemName: "trash")
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonStyle(ChipButtonStyle(pal: pal,
+                                                             danger: true))
+                                .fixedSize()
+                                .accessibilityLabel("删除音色库")
                             }
                         }
                         .padding(10)
-                        .background(scheme == .dark ? pal.panelAlt
-                            : Color.secondary.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .background(soundFonts.selectedID == item.id
+                                        ? pal.greenSoft : pal.panelAlt,
+                                    in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14)
+                            .stroke(pal.border, lineWidth: 1))
+                        .transition(.opacity.combined(
+                            with: .move(edge: .top)))
                     }
                     Text("支持 .sf2；SF3（Ogg 压缩采样）与 DLS 不支持，导入时会明确报错。切换音色库保留播放位置，加载失败自动保持原音色。")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
+                }
             }
-            .padding(10)
+            .padding(Layout.page)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.snappy(duration: 0.3),
+                       value: soundFonts.items.map(\.id))
+            .animation(.easeInOut(duration: 0.2),
+                       value: soundFonts.selectedID)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(scheme == .dark ? pal.windowBG : Color.clear)
     }
 }
@@ -330,7 +402,7 @@ struct SettingsView: View {
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         Form {
-            Section("外观") {
+            Section {
                 CapsuleTabs(
                     options: ThemeMode.allCases.map { ($0.rawValue, $0.label) },
                     selection: $themeModeRaw, pal: pal)
@@ -341,8 +413,8 @@ struct SettingsView: View {
                 } label: {
                     Label("重置窗口布局", systemImage: "rectangle.3.group")
                 }
-            }
-            Section("播放") {
+            } header: { ModuleHeader(number: "01", title: "外观", pal: pal) }
+            Section {
                 Picker("循环模式", selection: $engine.loopMode) {
                     ForEach(LoopMode.allCases) { mode in
                         Label(mode.label, systemImage: mode.icon).tag(mode)
@@ -386,8 +458,8 @@ struct SettingsView: View {
                         Text("\(m) 分钟").tag(m)
                     }
                 }
-            }
-            Section("恢复默认") {
+            } header: { ModuleHeader(number: "02", title: "播放", pal: pal) }
+            Section {
                 Button {
                     // 一键恢复（v2.0.5）：窗口布局 + 主题跟随系统 +
                     // 倍速 1.0×，立即生效；不动曲库/收藏/播放记忆。
@@ -402,8 +474,8 @@ struct SettingsView: View {
                 }
                 Text("恢复窗口布局、主题（跟随系统）与倍速（1.0×）；曲库、收藏与播放记忆不受影响。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            Section("关于") {
+            } header: { ModuleHeader(number: "03", title: "恢复默认", pal: pal) }
+            Section {
                 LabeledContent("版本", value: AppInfo.version)
                 LabeledContent("曲库", value: "\(library.songs.count) 首")
                 Button { ui.showHelp = true } label: {
@@ -412,9 +484,11 @@ struct SettingsView: View {
                 }
                 Text("内置音色库 GeneralUser GS（S. Christian Collins），构建时下载并校验哈希，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
+            } header: { ModuleHeader(number: "04", title: "关于", pal: pal) }
         }
+        .tint(pal.green)
         .formStyle(.grouped)
+        .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
         .background(scheme == .dark ? pal.windowBG : Color.clear)
     }
@@ -428,31 +502,33 @@ struct HelpView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("窗口操作") {
+                Section {
                     Text("走带/音轨/钢琴卷帘/五线谱/混音台/曲库/MC 工坊等面板都是窗口：拖标题栏自由移动，拖四边/四角自由缩放，贴左右边缘半屏、贴顶最大化。默认按专业 DAW 平铺，视图菜单可重置布局。")
                     Text("标题栏三键：最小化到任务栏、最大化/还原、关闭窗口（不退出应用，任务栏或开始菜单可重新打开）。手机竖屏混音台默认收起，点任务栏「混音台」展开。")
                     Text("最小化全部窗口在视图菜单；点任务栏或开始菜单恢复窗口。")
                     Text("布局按桌面占比保存，旋转/分屏自动适配；视图菜单或设置可重置布局。手机竖屏为单窗口全屏+底部导航（音轨/卷帘/混音台/曲库/工坊/设置），走带常驻导航上方；横屏恢复多窗口桌面。")
-                }
-                Section("播放") {
+                } header: { ModuleHeader(number: "01", title: "窗口操作", pal: Palette(isDark: scheme == .dark)) }
+                Section {
                     Text("音轨区：点按任意位置跳转进度；左右滑动滚动时间轴快速预览；双指捏合缩放轨道显示长度；长按后拖动移动音轨顺序；长按松手（未拖动）打开音轨菜单（音量/静音/独奏/移调/音色/恢复默认音量）。卷帘点按跳转，五线谱点音符跳转；卷帘左侧琴键点按试听，音符颜色为力度蓝→红。")
                     Text("每轨 M 静音 / S 独奏 / 音量滑杆 / 电平表，音量单独按轨调节、实时生效；混音台可调 Pan 声像与推子；移调 ±12（鼓不移）；走带 A/B 点设 AB 循环（灰色循环区）。")
                     Text("循环三态：列表 / 单曲 / 随机。后台播放与锁屏、控制中心控制可用。")
-                }
-                Section("音色") {
+                } header: { ModuleHeader(number: "02", title: "播放", pal: Palette(isDark: scheme == .dark)) }
+                Section {
                     Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库，可在音色窗口导入自定义 .sf2（SF3/DLS 不支持）。")
-                }
-                Section("MC 工坊") {
+                } header: { ModuleHeader(number: "03", title: "音色", pal: Palette(isDark: scheme == .dark)) }
+                Section {
                 Text("把曲库 MIDI 导出为国际版 .mcworld / 网易版平坦地图 zip / .mcstructure；选中曲即当前播放曲时，混音台静音/独奏/音量/移调带入导出。导出记录在工坊窗口底部，开始菜单「导出记录」直达。")
-            }
-            Section("快捷键（外接键盘）") {
+            } header: { ModuleHeader(number: "04", title: "MC 工坊", pal: Palette(isDark: scheme == .dark)) }
+            Section {
                     Text("空格 播放/暂停 · ←/→ 快退/快进 5 秒 · ↑/↓ 上一首/下一首")
-                }
+                } header: { ModuleHeader(number: "05", title: "快捷键（外接键盘）", pal: Palette(isDark: scheme == .dark)) }
             }
             .scrollContentBackground(scheme == .dark ? .hidden : .automatic)
             .background(scheme == .dark
                         ? Palette(isDark: true).windowBG : Color.clear)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("使用说明")
+            .toolbarColorScheme(scheme, for: .navigationBar)
             .toolbar {
                 Button("完成") { dismiss() }
             }
