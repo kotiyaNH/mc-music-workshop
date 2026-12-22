@@ -555,7 +555,7 @@ struct WindowChrome: View {
         .overlay(
             RoundedRectangle(cornerRadius: corner)
                 .stroke(interacting || isFocused
-                            ? pal.accent.opacity(interacting ? 1 : 0.85)
+                            ? pal.borderStrong
                             : pal.border,
                         lineWidth: interacting ? 2 : isFocused ? 1.5 : 1)
         )
@@ -566,8 +566,6 @@ struct WindowChrome: View {
                 resizeHandles(rect: rect)
             }
         }
-        .shadow(color: isFocused ? pal.focusGlow : .clear,
-                radius: isFocused ? 18 : 0, y: 0)
         .shadow(color: .black.opacity(isFocused ? 0.35 : 0.18),
                 radius: isFocused ? 14 : 6, y: 4)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
@@ -709,7 +707,7 @@ struct WindowChrome: View {
             startPoint: .top, endPoint: .bottom))
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(focused ? pal.accent.opacity(0.35) : pal.border)
+                .fill(pal.border)
                 .frame(height: 1)
         }
         .contentShape(Rectangle())

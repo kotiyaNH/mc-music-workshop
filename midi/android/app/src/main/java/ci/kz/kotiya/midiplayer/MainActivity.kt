@@ -6283,16 +6283,8 @@ private fun FloatingWindow(
                 },
                 shape = shape,
                 clip = false,
-                ambientColor = if (focused || dragActive) {
-                    Win.Accent.copy(alpha = 0.35f)
-                } else {
-                    Color.Black.copy(alpha = 0.35f)
-                },
-                spotColor = if (focused || dragActive) {
-                    Win.Accent.copy(alpha = 0.55f)
-                } else {
-                    Color.Black.copy(alpha = 0.35f)
-                },
+                ambientColor = Color.Black.copy(alpha = 0.35f),
+                spotColor = Color.Black.copy(alpha = 0.35f),
             )
             .background(Win.Panel, shape)
             .border(
@@ -6301,11 +6293,7 @@ private fun FloatingWindow(
                     focused -> 1.5.dp
                     else -> 1.dp
                 },
-                color = when {
-                    dragActive -> Win.AccentBright
-                    focused -> Win.AccentBright.copy(alpha = 0.9f)
-                    else -> Win.Border
-                },
+                color = if (dragActive || focused) Win.ButtonBorder else Win.Border,
                 shape = shape,
             )
             .clip(shape)
