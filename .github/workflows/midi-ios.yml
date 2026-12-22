@@ -1,0 +1,52 @@
+name: Build MIDI Player unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "midi/App/**"
+      - "midi/project.yml"
+      - ".github/workflows/midi-ios.yml"
+jobs:
+  build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: midi
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: |
+          ls /Applications | grep Xcode || true
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
+      - name: Fetch GeneralUser GS soundfont
+        run: |
+          curl -L --fail -o App/GeneralUser-GS.sf2 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2
+          echo "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe  App/GeneralUser-GS.sf2" | shasum -a 256 -c -
+          cp GeneralUser-GS-LICENSE.txt App/GeneralUser-GS-LICENSE.txt
+      - name: Generate icon and project
+        run: |
+          brew install xcodegen
+          python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
+          python3 scripts/make_icon.py App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project MIDIPlayer.xcodeproj -scheme MIDIPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify bundle contents
+        run: |
+          APP=build/Build/Products/Release-iphoneos/MIDIPlayer.app
+          test -f "$APP/GeneralUser-GS.sf2"
+          test -f "$APP/GeneralUser-GS-LICENSE.txt"
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MIDIPlayer.app Payload/
+          zip -r midi-player-ios-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: midi-player-ios
+          path: midi/midi-player-ios-unsigned.ipa
