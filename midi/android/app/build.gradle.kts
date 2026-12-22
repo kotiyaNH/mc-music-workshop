@@ -31,8 +31,8 @@ android {
         applicationId = "ci.kz.kotiya.midiplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 32
-        versionName = "26.3.9"
+        versionCode = 33
+        versionName = "26.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

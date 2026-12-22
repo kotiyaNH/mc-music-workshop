@@ -22,10 +22,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
@@ -100,6 +96,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -152,6 +150,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -256,11 +255,13 @@ private val WinDarkPalette = WinPalette(
     lyricBg = Color(0xFF141414),
     lyricFg = Color(0xFFD8D8D8),
     closeHover = Color(0xFFA94F63),
-    laneEven = Color(0xFF0A0A0A),
-    laneOdd = Color(0xFF000000),
+    laneEven = Color(0xFF101013),
+    laneOdd = Color(0xFF0B0B0E),
     gridLine = Color(0xFF262626),
-    rollWhiteRow = Color(0xFF141414),
-    rollBlackRow = Color(0xFF000000),
+    // 黑键行提亮（26.4.0）：纯黑与窗口底糊成一片，抬到
+    // #17171B、白键行同步抬到 #1F1F24 保明暗差
+    rollWhiteRow = Color(0xFF1F1F24),
+    rollBlackRow = Color(0xFF17171B),
     keyWhite = Color(0xFFF2F2F2),
     keyBlack = Color(0xFF1E1E1E),
     keyLabel = Color(0xFF8A8A8A),
@@ -273,14 +274,16 @@ private val WinDarkPalette = WinPalette(
 private val WinLightPalette = WinPalette(
     // 浅色：黑白灰反转，白底 + 近黑 accent（主操作/选中黑底白字）
     isDark = false,
-    titleBar = Color(0xFFF7F7F7),
-    menuBar = Color(0xFFF0F0F0),
-    toolBar = Color(0xFFF7F7F7),
-    panel = Color.White.copy(alpha = 0.55f),
-    panelHigh = Color.White.copy(alpha = 0.65f),
-    buttonBg = Color.White.copy(alpha = 0.70f),
-    buttonBorder = Color.Black.copy(alpha = 0.10f),
-    border = Color.Black.copy(alpha = 0.08f),
+    // 浅色层级（26.4.0）：旧版 panel/button 都是白半透明叠白底，
+    // 层级几乎看不见；按钮改黑 5.5% 压暗、面板白更实、边框加深
+    titleBar = Color(0xFFF2F2F5),
+    menuBar = Color(0xFFECECF0),
+    toolBar = Color(0xFFF2F2F5),
+    panel = Color.White.copy(alpha = 0.62f),
+    panelHigh = Color.White.copy(alpha = 0.80f),
+    buttonBg = Color.Black.copy(alpha = 0.055f),
+    buttonBorder = Color.Black.copy(alpha = 0.13f),
+    border = Color.Black.copy(alpha = 0.11f),
     textMain = Color(0xFF111111),
     textDim = Color(0xFF555555),
     textDisabled = Color(0xFF8A8A8A),
@@ -288,7 +291,7 @@ private val WinLightPalette = WinPalette(
     displayText = Color(0xFF111111),
     accent = Color(0xFF111111),
     accentBright = Color(0xFF000000),
-    selectedBg = Color(0xFFE4E4E4),
+    selectedBg = Color(0xFFDEDEE4),
     selectedFg = Color(0xFF111111),
     lyricBg = Color(0xFFF7F7F7),
     lyricFg = Color(0xFF333333),
@@ -297,7 +300,7 @@ private val WinLightPalette = WinPalette(
     laneOdd = Color(0xFFF7F7F7),
     gridLine = Color(0xFFE6E6E6),
     rollWhiteRow = Color(0xFFFFFFFF),
-    rollBlackRow = Color(0xFFF0F0F0),
+    rollBlackRow = Color(0xFFE7E7EC),
     keyWhite = Color(0xFFFFFFFF),
     keyBlack = Color(0xFF222222),
     keyLabel = Color(0xFF777777),
@@ -343,7 +346,7 @@ internal object Win {
     /** 玻璃填充/顶部高光（26.3.0）：深色白玻璃、浅色白玻璃更实。 */
     val GlassFill: Color
         get() = if (isDark) Color.White.copy(alpha = 0.07f)
-                else Color.Black.copy(alpha = 0.045f)
+                else Color.Black.copy(alpha = 0.06f)
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
                 else Color.Black.copy(alpha = 0.10f)
@@ -352,10 +355,12 @@ internal object Win {
      *  API <31 无 RenderEffect，底色加深到 72% 保可读。 */
     val WindowGlass: Color
         get() {
-            val a = if (android.os.Build.VERSION.SDK_INT >= 31) {
-                0.40f
-            } else {
-                0.72f
+            // 模糊 0% 真关（26.4.0）：不画模糊层且底色升到
+            // 94% 不透明，不再是"关了还糊、底还透"
+            val a = when {
+                DesktopStore.config.blurPercent <= 0f -> 0.94f
+                android.os.Build.VERSION.SDK_INT >= 31 -> 0.40f
+                else -> 0.72f
             }
             return if (isDark) Color(0xFF0B0B0D).copy(alpha = a)
             else Color.White.copy(alpha = a)
@@ -365,6 +370,18 @@ internal object Win {
     val CardFill: Color
         get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.60f)
                 else Color.White.copy(alpha = 0.60f)
+    /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
+     *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
+    val SelectedSoft: Color get() = palette.greenSoft
+    /** 悬浮条玻璃（任务栏/菜单栏/工具栏）：比窗口玻璃更实，
+     *  浮在桌面/页面底上保文字对比（无真模糊层可用）。 */
+    val BarGlass: Color
+        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.78f)
+                else Color.White.copy(alpha = 0.78f)
+    /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
+    val DialogGlass: Color
+        get() = if (isDark) Color(0xFF16161A).copy(alpha = 0.92f)
+                else Color.White.copy(alpha = 0.92f)
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
     val OnAccent: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
@@ -372,6 +389,24 @@ internal object Win {
 }
 
 
+
+/** 圆角五档标尺（26.4.0）：窗 20 / 卡 26 / 内 14 / 小 10 / 胶囊 50%。
+ *  新代码一律引用这里，旧散值逐步归档（12/15/16/18 已并入内/窗）。 */
+internal object WinRadius {
+    const val WindowDp = 20f
+    const val CardDp = 26f
+    const val InnerDp = 14f
+    const val SmallDp = 10f
+    val Window = RoundedCornerShape(20.dp)
+    val Card = RoundedCornerShape(26.dp)
+    val Inner = WinRadius.Inner
+    val Small = WinRadius.Small
+    val Capsule = WinRadius.Capsule
+}
+
+/** 按压反馈统一（26.4.0）：所有可按控件缩到 0.96 回弹，
+ *  不再 0.90/0.92/0.95/0.96 各写各的。 */
+internal const val WIN_PRESS_SCALE = 0.96f
 
 /**
  * 真背景模糊（26.3.9）：桌面层（环境光背景 + 图标 + 小部件）
@@ -381,6 +416,23 @@ internal object Win {
  * API <31（minSdk 26）无 RenderEffect：不画模糊层，底色自动
  * 加深到 72%（见 Win.WindowGlass）。
  */
+/** 窗口可见性（G 性能）：最小化/被上层窗口完全遮挡时为 false，
+ *  内容里的帧时钟与进度订阅据此停跑，不再为看不见的窗口逐帧
+ *  重绘/重组；桌面小部件被最大化窗口盖住时同样置 false。
+ *  窗口外（进度行/任务栏/手机单页）默认 true。 */
+internal val LocalWinVisible = compositionLocalOf { true }
+
+/** 进度订阅下沉（G 性能）：只有真正需要进度的叶子组件调用；
+ *  窗口不可见时不订阅 positionFlow，返回静态快照，还原/露出
+ *  时重新订阅并立即拿到当前进度。 */
+@Composable
+internal fun rememberPositionState(): State<Double> =
+    if (LocalWinVisible.current) {
+        PlayerEngine.positionFlow.collectAsState()
+    } else {
+        remember { mutableStateOf(PlayerEngine.positionFlow.value) }
+    }
+
 internal object WinBackdrop {
     var layer: GraphicsLayer? = null
     /** 桌面层内容变化标记（图标/小部件/主题）：按需重录，
@@ -388,10 +440,17 @@ internal object WinBackdrop {
      *  即可在变化时自动失效重绘。 */
     val dirty = androidx.compose.runtime.mutableStateOf(true)
     /** 桌面层录制版本：窗口模糊缓存按版本失效（桌面先画
-     *  清 dirty，窗口靠版本号感知内容已换）。 */
-    var version = 0
+     *  清 dirty，窗口靠版本号感知内容已换）。26.4.0 改
+     *  snapshot state：旧版普通 var，窗口 draw 阶段读不到
+     *  变化通知，桌面换内容后模糊层留旧影子不刷新。 */
+    val version = androidx.compose.runtime.mutableStateOf(0)
     var recordedW = 0
     var recordedH = 0
+    /** 桌面区在屏幕中的顶部偏移（dp，layout 阶段写入）：
+     *  开始菜单等桌面外浮层算模糊采样偏移时要扣掉它，
+     *  否则采样位置整体下移一个菜单栏+工具栏的高度。 */
+    var desktopTopDp = 0f
+    var desktopLeftDp = 0f
 }
 
 @Composable
@@ -399,52 +458,103 @@ internal fun Modifier.winBackdropBlur(
     offsetXDp: () -> Float,
     offsetYDp: () -> Float,
     cornerDp: Float,
+    // G 性能：非聚焦窗口不重录（只重绘已录图层，聚焦时按
+    // 缓存比对自动补录一次）；拖动中降半径+降采样+偏移量化
+    focused: Boolean = true,
+    dragging: () -> Boolean = { false },
 ): Modifier {
     if (android.os.Build.VERSION.SDK_INT < 31) return this
+    // 模糊 0% 真关：连 GraphicsLayer 都不建、不录制
+    if (DesktopStore.config.blurPercent <= 0f) return this
     val blurLayer = rememberGraphicsLayer()
-    // blurLayer 缓存：几何/半径没变且桌面没变就不重录，
-    // 只重绘已录图层（拖动时几何变才重录）
-    val cache = remember { FloatArray(6) { Float.NaN } }
+    // blurLayer 缓存：几何/半径/采样没变且桌面没变就不重录，
+    // 只重绘已录图层。cache: ox/oy/w/h/radius/version/scale
+    val cache = remember { FloatArray(7) { Float.NaN } }
+    // 裁剪 Path 预分配复用：尺寸/圆角没变不重建、不分配
+    val clip = remember { Path() }
+    val clipGeom = remember { FloatArray(3) { Float.NaN } }
     return this.drawBehind {
         val source = WinBackdrop.layer ?: return@drawBehind
+        val isDragging = dragging()
         // 半径封顶 40px：再大只糊不增质感且费 GPU
-        val radius = minOf(
+        // 半径随百分比线性（旧版有 18px 下限，滑到低档也
+        // 降不下去）；12% 默认 ≈26px，封顶 40px。
+        // 拖动中半径降到 40%（下限 8px）：移动中糊一点无感，
+        // BlurEffect 采样面积随半径平方降；松手自动恢复重录。
+        val fullRadius = minOf(
             40f,
-            maxOf(18f, DesktopStore.config.blurPercent * 2.2f) * density,
+            DesktopStore.config.blurPercent * 2.2f * density,
         )
-        blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
-        val path = Path().apply {
-            addRoundRect(
+        val radius = if (isDragging) {
+            maxOf(8f, fullRadius * 0.4f)
+        } else {
+            fullRadius
+        }
+        // 录制降采样：静止 0.5（像素减 3/4），拖动 0.25 再减 3/4
+        val recordScale = if (isDragging) 0.25f else 0.5f
+        val cornerPx = cornerDp * density
+        if (clipGeom[0] != size.width || clipGeom[1] != size.height ||
+            clipGeom[2] != cornerPx
+        ) {
+            clipGeom[0] = size.width
+            clipGeom[1] = size.height
+            clipGeom[2] = cornerPx
+            clip.reset()
+            clip.addRoundRect(
                 RoundRect(
                     0f, 0f, size.width, size.height,
-                    CornerRadius(cornerDp * density, cornerDp * density),
+                    CornerRadius(cornerPx, cornerPx),
                 ),
             )
         }
-        clipPath(path) {
-            val ox = offsetXDp() * density
-            val oy = offsetYDp() * density
-            val stale = cache[5] != WinBackdrop.version.toFloat() ||
+        clipPath(clip) {
+            // 拖动中采样偏移量化到 16px 网格：模糊背景错位
+            // ≤8px 无感，慢拖时多帧命中缓存免重录
+            val rawOx = offsetXDp() * density
+            val rawOy = offsetYDp() * density
+            val ox = if (isDragging) {
+                kotlin.math.round(rawOx / 16f) * 16f
+            } else {
+                rawOx
+            }
+            val oy = if (isDragging) {
+                kotlin.math.round(rawOy / 16f) * 16f
+            } else {
+                rawOy
+            }
+            val sizeChanged = cache[2] != size.width ||
+                cache[3] != size.height
+            val stale = sizeChanged ||
+                cache[5] != WinBackdrop.version.value.toFloat() ||
                 kotlin.math.abs(cache[0] - ox) > 1f ||
                 kotlin.math.abs(cache[1] - oy) > 1f ||
-                cache[2] != size.width || cache[3] != size.height ||
-                cache[4] != radius
-            if (stale) {
+                cache[4] != radius || cache[6] != recordScale
+            // 非聚焦不重录（尺寸变了除外：旧图层尺寸对不上会
+            // 拉伸/裁切，必须补录）；桌面换内容/半径变化等
+            // 聚焦后再按 stale 比对补录一次，不留永久旧影。
+            if (stale && (focused || sizeChanged)) {
                 cache[0] = ox; cache[1] = oy
                 cache[2] = size.width; cache[3] = size.height
                 cache[4] = radius
-                cache[5] = WinBackdrop.version.toFloat()
-                // 0.5 降采样录制：模糊结果无损感知，录制像素减 3/4
+                cache[5] = WinBackdrop.version.value.toFloat()
+                cache[6] = recordScale
+                // BlurEffect 只在半径真变时新建，不逐帧分配
+                blurLayer.renderEffect =
+                    BlurEffect(radius, radius, TileMode.Clamp)
                 blurLayer.record {
                     withTransform({
-                        scale(0.5f, 0.5f, Offset.Zero)
+                        scale(recordScale, recordScale, Offset.Zero)
                         translate(-ox, -oy)
                     }) {
                         drawLayer(source)
                     }
                 }
             }
-            withTransform({ scale(2f, 2f, Offset.Zero) }) {
+            // 按已录图层的实际采样倍率放大回窗口尺寸
+            // （非聚焦跳过重录时倍率可能是旧值，必须用缓存的）
+            val drawScale = 1f /
+                (cache[6].takeIf { it > 0f } ?: recordScale)
+            withTransform({ scale(drawScale, drawScale, Offset.Zero) }) {
                 drawLayer(blurLayer)
             }
         }
@@ -474,7 +584,8 @@ internal fun ModuleHeader(
     ) {
         Box(
             Modifier.size(6.dp).background(
-                if (active) Win.Green else Win.TextDisabled.copy(alpha = 0.5f),
+                // 模块头点改灰（26.4.0）：绿只留真状态点
+                if (active) Win.TextDim else Win.TextDisabled.copy(alpha = 0.5f),
                 CircleShape,
             ),
         )
@@ -542,14 +653,14 @@ internal fun ModuleCard(
             Modifier.then(
                 if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             )
-                .clip(RoundedCornerShape(26.dp))
+                .clip(WinRadius.Card)
                 .background(Win.CardFill)
                 .border(
                     1.dp,
                     Brush.verticalGradient(
                         listOf(Win.GlassHighlight, Color.Transparent),
                     ),
-                    RoundedCornerShape(26.dp),
+                    WinRadius.Card,
                 )
                 .padding(12.dp),
         ) {
@@ -567,11 +678,11 @@ internal fun StatTiles(tiles: List<Pair<String, String>>, enterIndex: Int = 0) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tiles.forEach { (value, label) ->
                 Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                    Modifier.weight(1f).clip(WinRadius.Inner)
                         .background(Win.CardFill)
                         .border(1.dp, Brush.verticalGradient(
                             listOf(Win.GlassHighlight, Color.Transparent)),
-                            RoundedCornerShape(18.dp))
+                            WinRadius.Inner)
                         .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -916,10 +1027,11 @@ private fun saveLayout(context: android.content.Context, windows: Map<WinId, Win
 }
 
 private fun loadLayout(context: android.content.Context): Map<WinId, WinState>? {
+    val prefs = context.getSharedPreferences(
+        "midi_player", android.content.Context.MODE_PRIVATE,
+    )
+    val raw = prefs.getString("window_layout", null) ?: return null
     return try {
-        val raw = context.getSharedPreferences(
-            "midi_player", android.content.Context.MODE_PRIVATE,
-        ).getString("window_layout", null) ?: return null
         val root = org.json.JSONObject(raw)
         val result = mutableMapOf<WinId, WinState>()
         for (id in WinId.entries) {
@@ -927,11 +1039,17 @@ private fun loadLayout(context: android.content.Context): Map<WinId, WinState>? 
             fun finite(key: String, fallback: Double): Float =
                 obj.optDouble(key, fallback)
                     .takeIf { it.isFinite() }?.toFloat() ?: fallback.toFloat()
+            // 出屏钳制（26.4.0）：旧版 x+w / y+h 可达 2.0，
+            // 换小屏/旋转后窗口大半在屏外找不回；y 钳到
+            // 底边不超桌面，x 至少留 8% 标题栏可抓
+            val lw = finite("w", 0.5).coerceIn(0.1f, 1f)
+            val lh = finite("h", 0.5).coerceIn(0.1f, 1f)
             result[id] = WinState(
-                x = finite("x", 0.05).coerceIn(-0.5f, 1f),
-                y = finite("y", 0.05).coerceIn(0f, 1f),
-                w = finite("w", 0.5).coerceIn(0.1f, 1f),
-                h = finite("h", 0.5).coerceIn(0.1f, 1f),
+                x = finite("x", 0.05).coerceIn(-lw + 0.08f, 0.92f),
+                y = finite("y", 0.05)
+                    .coerceIn(0f, (1f - lh).coerceAtLeast(0f)),
+                w = lw,
+                h = lh,
                 open = obj.optBoolean("open", true),
                 minimized = obj.optBoolean("min", false),
                 maximized = obj.optBoolean("max", false),
@@ -950,6 +1068,9 @@ private fun loadLayout(context: android.content.Context): Map<WinId, WinState>? 
             result
         }
     } catch (_: Exception) {
+        // 损坏布局先备份 .bak（不覆盖旧备份），再回默认布局；
+        // 默认布局随后由 saveLayout 防抖写回，不冲掉备份
+        CorruptDataBackup.backup(prefs, "window_layout", raw)
         null
     }
 }
@@ -1073,7 +1194,8 @@ private fun AppTheme(
             onErrorContainer = Color(0xFFF9DEDC),
             background = Color(0xFF000000),
             onBackground = Color(0xFFF2F2F2),
-            surface = Color(0xFF0A0A0A),
+            // 对话框/菜单玻璃（26.4.0）：surface 系 92% 不透明
+            surface = Color(0xFF16161A).copy(alpha = 0.92f),
             onSurface = Color(0xFFF2F2F2),
             surfaceVariant = Color(0xFF1E1E1E),
             onSurfaceVariant = Color(0xFFB8B8B8),
@@ -1088,9 +1210,9 @@ private fun AppTheme(
             surfaceDim = Color(0xFF000000),
             surfaceContainerLowest = Color(0xFF000000),
             surfaceContainerLow = Color(0xFF0A0A0A),
-            surfaceContainer = Color(0xFF141414),
-            surfaceContainerHigh = Color(0xFF1E1E1E),
-            surfaceContainerHighest = Color(0xFF262626),
+            surfaceContainer = Color(0xFF17171B).copy(alpha = 0.92f),
+            surfaceContainerHigh = Color(0xFF1C1C21).copy(alpha = 0.94f),
+            surfaceContainerHighest = Color(0xFF222228).copy(alpha = 0.96f),
         )
     } else {
         lightColorScheme(
@@ -1112,7 +1234,7 @@ private fun AppTheme(
             onErrorContainer = Color(0xFF410E0B),
             background = Color(0xFFF0F0F0),
             onBackground = Color(0xFF111111),
-            surface = Color(0xFFFFFFFF),
+            surface = Color.White.copy(alpha = 0.92f),
             onSurface = Color(0xFF111111),
             surfaceVariant = Color(0xFFF0F0F0),
             onSurfaceVariant = Color(0xFF555555),
@@ -1127,18 +1249,20 @@ private fun AppTheme(
             surfaceDim = Color(0xFFE8E8E8),
             surfaceContainerLowest = Color(0xFFFFFFFF),
             surfaceContainerLow = Color(0xFFF7F7F7),
-            surfaceContainer = Color(0xFFF0F0F0),
-            surfaceContainerHigh = Color(0xFFE8E8E8),
-            surfaceContainerHighest = Color(0xFFE0E0E0),
+            surfaceContainer = Color.White.copy(alpha = 0.92f),
+            surfaceContainerHigh = Color(0xFFF4F4F7).copy(alpha = 0.94f),
+            surfaceContainerHighest = Color(0xFFECECF0).copy(alpha = 0.96f),
         )
     }
     // 统一页面语言：胶囊按钮/菜单 + 大圆角卡片（预览定版）。
+    // 圆角五档标尺（26.4.0）：小10/内14/窗20/卡26/卡26，
+    // 对话框（extraLarge）与卡片同档 26，菜单（medium）走窗档
     val shapes = Shapes(
-        extraSmall = RoundedCornerShape(12.dp),
-        small = RoundedCornerShape(16.dp),
-        medium = RoundedCornerShape(22.dp),
-        large = RoundedCornerShape(28.dp),
-        extraLarge = RoundedCornerShape(32.dp),
+        extraSmall = WinRadius.Small,
+        small = WinRadius.Inner,
+        medium = WinRadius.Window,
+        large = WinRadius.Card,
+        extraLarge = WinRadius.Card,
     )
     // 整体紧凑约 90%：密度缩放，控件/行高/字号一起缩小一点点；
     // 原 40dp 触控目标缩后 36dp，不小于 36dp 热区。
@@ -1290,13 +1414,40 @@ private fun MidiPlayerApp(
         }
         bringToFront(id)
     }
+    // 焦点恢复（26.4.0）：关/最小化一发起就把焦点落到剩余
+    // 最上层可见窗口，不等退出动画播完（旧版动画期间任务栏
+    // 还选中正在消失的窗口）；中途取消退出时 openWindow
+    // 的 bringToFront 会把焦点拿回来。
+    fun focusFallback(excluding: WinId) {
+        if (focusedWin != excluding) return
+        windows?.entries
+            ?.filter {
+                it.key != excluding && it.value.open &&
+                    !it.value.minimized &&
+                    it.key !in closingWindows &&
+                    it.key !in minimizingWindows
+            }
+            ?.maxByOrNull { it.value.z }
+            ?.let { focusedWin = it.key }
+    }
     fun requestCloseWindow(id: WinId) {
         if (id in closingWindows || id in minimizingWindows) return
         val st = windows?.get(id) ?: return
-        if (!st.open || st.minimized) return
+        if (!st.open) return
+        if (st.minimized) {
+            // 最小化窗口直接关（隐藏模块时走这里）：旧版直接
+            // return，隐藏了还留在任务栏，入口不统一
+            updateWindow(id) {
+                it.copy(open = false, minimized = false,
+                    maximized = false)
+            }
+            focusFallback(id)
+            return
+        }
         openingWindows = openingWindows - id
         restoringWindows = restoringWindows - id
         closingWindows = closingWindows + id
+        focusFallback(id)
     }
     fun requestMinimizeWindow(id: WinId) {
         if (id in closingWindows || id in minimizingWindows) return
@@ -1305,6 +1456,7 @@ private fun MidiPlayerApp(
         openingWindows = openingWindows - id
         restoringWindows = restoringWindows - id
         minimizingWindows = minimizingWindows + id
+        focusFallback(id)
     }
     // 退出动画播完才提交：关闭清 maximized，最小化只隐藏保几何；
     // 焦点落到剩余最上层可见窗口，避免任务栏还选中已消失的窗口。
@@ -1321,12 +1473,7 @@ private fun MidiPlayerApp(
                 updateWindow(id) { it.copy(minimized = true) }
             }
         }
-        if (focusedWin == id) {
-            windows?.entries
-                ?.filter { it.key != id && it.value.open && !it.value.minimized }
-                ?.maxByOrNull { it.value.z }
-                ?.let { focusedWin = it.key }
-        }
+        focusFallback(id)
     }
     fun toggleWindow(id: WinId) {
         if (phonePortrait) {
@@ -1488,9 +1635,15 @@ private fun MidiPlayerApp(
     fun importFontPicker() { pickerMode = PickerMode.SOUNDFONT }
     fun exportScorePicker() { pickerMode = PickerMode.SAVE }
 
-    // MC 工坊导出：面板生成字节后暂存，复用 SAVE 选择器落盘。
+    // MC 工坊导出（G 性能流式不常驻）：面板生成的 ByteArray
+    // 不进组合状态常驻，收到即分块落缓存临时文件，状态里只
+    // 留 File+文件名；选择器落盘时流式拷贝，取消/完成即删。
     var workshopExport by remember {
-        mutableStateOf<Pair<ByteArray, String>?>(null)
+        mutableStateOf<Pair<java.io.File, String>?>(null)
+    }
+    fun discardWorkshopExport() {
+        workshopExport?.first?.delete()
+        workshopExport = null
     }
     // 注入存档副本：选择器选中的解密存档 zip + 时间戳（防重复触发）
     var workshopSavePick by remember {
@@ -1502,22 +1655,30 @@ private fun MidiPlayerApp(
     }
     var exportHistoryOpen by remember { mutableStateOf(false) }
     fun recordExport(kind: String, fileName: String) {
-        val updated = (listOf(
-            ExportRecord(kind, fileName, System.currentTimeMillis()),
-        ) + exportHistory).take(20)
-        exportHistory = updated
-        saveExportHistory(context, updated)
+        // 唯一写入方 ExportHistoryStore：读最新落盘再追加，
+        // 不用内存旧列表覆盖工坊刚写的记录
+        exportHistory = ExportHistoryStore.record(context, kind, fileName)
+            .map { ExportRecord(it.kind, it.fileName, it.timeMs) }
     }
     fun exportWorkshopTo(file: java.io.File) {
         val pending = workshopExport ?: return
         workshopExport = null
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { file.writeBytes(pending.first) }
+                withContext(Dispatchers.IO) {
+                    // 流式拷贝（64KB 缓冲），大导出不整包进内存
+                    pending.first.inputStream().use { input ->
+                        file.outputStream().use { output ->
+                            input.copyTo(output, 64 * 1024)
+                        }
+                    }
+                }
                 recordExport("MC 工坊", file.name)
                 snackbar.showSnackbar("已导出：${file.name}")
             } catch (e: Exception) {
                 errorMessage = "工坊导出失败：${e.message ?: "未知错误"}"
+            } finally {
+                pending.first.delete()
             }
         }
     }
@@ -1884,9 +2045,35 @@ private fun MidiPlayerApp(
                         PickerMode.WORKSHOP_SAVE
                 },
                 onExport = { bytes, fileName ->
-                    workshopExport =
-                        bytes to fileName
-                    pickerMode = PickerMode.SAVE
+                    // 字节分块落缓存后即释放引用，状态只留文件；
+                    // 落盘完成才开 SAVE 选择器
+                    scope.launch {
+                        try {
+                            val tmp = withContext(Dispatchers.IO) {
+                                val f = java.io.File.createTempFile(
+                                    "workshop-export-", ".tmp",
+                                    context.cacheDir,
+                                )
+                                f.outputStream().use { out ->
+                                    var off = 0
+                                    while (off < bytes.size) {
+                                        val n = min(
+                                            64 * 1024, bytes.size - off,
+                                        )
+                                        out.write(bytes, off, n)
+                                        off += n
+                                    }
+                                }
+                                f
+                            }
+                            discardWorkshopExport()
+                            workshopExport = tmp to fileName
+                            pickerMode = PickerMode.SAVE
+                        } catch (e: Exception) {
+                            errorMessage = "工坊导出失败：" +
+                                (e.message ?: "未知错误")
+                        }
+                    }
                 },
             )
         }
@@ -1929,12 +2116,12 @@ private fun MidiPlayerApp(
                         ) {
                             Box(
                                 Modifier.size(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .clip(WinRadius.Small)
                                     .background(Win.PanelHigh)
                                     .border(
                                         1.dp,
                                         Win.Border,
-                                        RoundedCornerShape(9.dp),
+                                        WinRadius.Small,
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2042,10 +2229,10 @@ private fun MidiPlayerApp(
                                     )
                                     Box(
                                         Modifier.fillMaxWidth().height(148.dp)
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(WinRadius.Inner)
                                             .border(
                                                 1.dp, Win.Border,
-                                                RoundedCornerShape(14.dp),
+                                                WinRadius.Inner,
                                             ),
                                     ) {
                                         WindowContent(
@@ -2120,9 +2307,19 @@ private fun MidiPlayerApp(
                         ProgressRow(state = state)
                         // 底部导航：纯文字 + 选中绿点，与页切换动画同步
                         Row(
-                            Modifier.fillMaxWidth().height(58.dp)
-                                .background(Win.MenuBar)
-                                .border(1.dp, Win.Border)
+                            Modifier.fillMaxWidth()
+                                .padding(
+                                    start = 12.dp, end = 12.dp,
+                                    top = 4.dp, bottom = 10.dp,
+                                )
+                                .height(54.dp)
+                                .shadow(16.dp, WinRadius.Capsule)
+                                .clip(WinRadius.Capsule)
+                                .background(Win.BarGlass)
+                                .border(
+                                    1.dp, Win.GlassHighlight,
+                                    WinRadius.Capsule,
+                                )
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2191,7 +2388,7 @@ private fun MidiPlayerApp(
                                                     scaleY = navDot
                                                 }
                                                 .background(
-                                                    Win.Green, CircleShape,
+                                                    Win.TextMain, CircleShape,
                                                 ),
                                         )
                                     }
@@ -2280,8 +2477,45 @@ private fun MidiPlayerApp(
                             // 26.3.9 录入 GraphicsLayer 供窗口真模糊
                             val backdropLayer = rememberGraphicsLayer()
                             SideEffect { WinBackdrop.layer = backdropLayer }
+                            // 离开组合清引用（26.4.0）：旧版不清，
+                            // 窗口模糊会去画已释放的 GraphicsLayer
+                            // 有崩溃风险；只清自己那份防误清新层
+                            DisposableEffect(backdropLayer) {
+                                onDispose {
+                                    if (WinBackdrop.layer ===
+                                        backdropLayer
+                                    ) {
+                                        WinBackdrop.layer = null
+                                        WinBackdrop.recordedW = 0
+                                        WinBackdrop.recordedH = 0
+                                        WinBackdrop.dirty.value = true
+                                    }
+                                }
+                            }
+                            // 桌面内容真变化才重录（26.4.0 修每帧
+                            // 重录）：旧版组合里无条件置 dirty，
+                            // 小部件进度每帧重组 -> 整层桌面 +
+                            // 全部窗口模糊每帧重录，性能反噬。
+                            // 进度条在模糊里看不清，不跟进度；
+                            // 配置/主题/曲名/播放态变化才重录，
+                            // 图标拖动落位走 config 变化覆盖。
+                            LaunchedEffect(
+                                DesktopStore.config,
+                                Win.isDark,
+                                state.currentSong?.id,
+                                state.isPlaying,
+                            ) {
+                                WinBackdrop.dirty.value = true
+                            }
                             Box(
                                 Modifier.fillMaxSize()
+                                    .onGloballyPositioned { coords ->
+                                        val pos = coords.positionInRoot()
+                                        WinBackdrop.desktopTopDp =
+                                            pos.y / backdropDensity.density
+                                        WinBackdrop.desktopLeftDp =
+                                            pos.x / backdropDensity.density
+                                    }
                                     .background(
                                         Brush.radialGradient(
                                             colors = if (Win.isDark) {
@@ -2312,14 +2546,24 @@ private fun MidiPlayerApp(
                                         WinBackdrop.recordedH =
                                             size.height.toInt()
                                         WinBackdrop.dirty.value = false
-                                        WinBackdrop.version++
+                                        WinBackdrop.version.value++
                                     }
-                                    drawLayer(backdropLayer)
+                                    // 活层直绘（26.4.0）：旧版画缓存层，
+                                    // dirty 不置位时拖图标/小部件进度
+                                    // 视觉冻结；现在录制只供窗口模糊
+                                    // 采样，桌面本身永远画活内容，
+                                    // 重录仅发生在 dirty 的那一帧。
+                                    drawContent()
                                 },
                             ) {
-                                SideEffect { WinBackdrop.dirty.value = true }
                                 DesktopLayer(
                                     onOpenWindow = { openWindow(it) },
+                                    // 有最大化窗口盖住桌面时小部件
+                                    // 停进度订阅（G 性能）
+                                    covered = wins.values.any {
+                                        it.open && !it.minimized &&
+                                            it.maximized
+                                    },
                                 )
                             }
                             // 桌面壁纸式提示（无窗口且图标关时）
@@ -2350,13 +2594,72 @@ private fun MidiPlayerApp(
                             }
                             for ((id, winState) in wins.entries
                                 .sortedBy { it.value.z }) {
-                                if (!winState.open || winState.minimized) {
+                                // 最小化保状态（26.4.0）：只跳过
+                                // 已关闭；最小化保持组合（滚动/
+                                // 输入/局部状态不丢），由
+                                // FloatingWindow alpha=0+吞触摸隐藏
+                                if (!winState.open) {
                                     continue
                                 }
                                 // key(id) 必需：bringToFront 改 z 后排序
                                 // 变化，没有 key 时 remember 状态
                                 // （拖动几何/滚动/动画）按位置串到别的
                                 // 窗口，是拖动抖动/跳位的根因之一。
+                                // 完全遮挡判定（G 性能）：上层可见
+                                // 窗口矩形完整盖住本窗（最大化=
+                                // 全屏）即停 tick/进度订阅
+                                val occluded = wins.entries.any {
+                                    (otherId, other) ->
+                                    otherId != id && other.open &&
+                                        !other.minimized &&
+                                        other.z > winState.z &&
+                                        run {
+                                            val ox = if (other.maximized) {
+                                                0f
+                                            } else {
+                                                other.x
+                                            }
+                                            val oy = if (other.maximized) {
+                                                0f
+                                            } else {
+                                                other.y
+                                            }
+                                            val ow = if (other.maximized) {
+                                                1f
+                                            } else {
+                                                other.w
+                                            }
+                                            val oh = if (other.maximized) {
+                                                1f
+                                            } else {
+                                                other.h
+                                            }
+                                            val wx = if (winState.maximized) {
+                                                0f
+                                            } else {
+                                                winState.x
+                                            }
+                                            val wy = if (winState.maximized) {
+                                                0f
+                                            } else {
+                                                winState.y
+                                            }
+                                            val ww = if (winState.maximized) {
+                                                1f
+                                            } else {
+                                                winState.w
+                                            }
+                                            val wh = if (winState.maximized) {
+                                                1f
+                                            } else {
+                                                winState.h
+                                            }
+                                            ox <= wx + 0.001f &&
+                                                oy <= wy + 0.001f &&
+                                                ox + ow >= wx + ww - 0.001f &&
+                                                oy + oh >= wy + wh - 0.001f
+                                        }
+                                }
                                 key(id) {
                                 FloatingWindow(
                                     title = id.title,
@@ -2370,7 +2673,10 @@ private fun MidiPlayerApp(
                                     winState = winState,
                                     deskWidthDp = deskW.value,
                                     deskHeightDp = deskH.value,
-                                    focused = focusedWin == id,
+                                    focused = focusedWin == id &&
+                                        !winState.minimized,
+                                    minimized = winState.minimized,
+                                    visible = !occluded,
                                     enterKind = when (id) {
                                         in restoringWindows ->
                                             WinEnterKind.RESTORE
@@ -2463,9 +2769,9 @@ private fun MidiPlayerApp(
                 Row(
                     Modifier.align(Alignment.BottomCenter)
                         .padding(bottom = 72.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(WinRadius.Capsule)
                         .background(Win.PanelHigh)
-                        .border(1.dp, Win.ButtonBorder, RoundedCornerShape(50))
+                        .border(1.dp, Win.ButtonBorder, WinRadius.Capsule)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2485,7 +2791,7 @@ private fun MidiPlayerApp(
             mode = mode,
             onDismiss = {
                 pickerMode = null
-                workshopExport = null
+                discardWorkshopExport()
             },
             suggestedName = workshopExport?.second
                 ?: ((state.currentSong?.title ?: "乐谱") + "-乐谱.png"),
@@ -2654,8 +2960,8 @@ private fun MidiPlayerApp(
             dismissButton = {
                 if (exportHistory.isNotEmpty()) {
                     TextButton(onClick = {
+                        ExportHistoryStore.clear(context)
                         exportHistory = emptyList()
-                        saveExportHistory(context, emptyList())
                     }) { Text("清空记录") }
                 }
             },
@@ -2672,40 +2978,8 @@ private data class ExportRecord(
 
 private fun loadExportHistory(
     context: android.content.Context,
-): List<ExportRecord> = try {
-    val raw = context.getSharedPreferences(
-        "midi_player", android.content.Context.MODE_PRIVATE,
-    ).getString("export_history", null) ?: return emptyList()
-    val array = org.json.JSONArray(raw)
-    List(array.length()) { index ->
-        val obj = array.getJSONObject(index)
-        ExportRecord(
-            kind = obj.optString("kind", "导出"),
-            fileName = obj.optString("name", ""),
-            timeMs = obj.optLong("time", 0L),
-        )
-    }.filter { it.fileName.isNotBlank() }
-} catch (_: Exception) {
-    emptyList()
-}
-
-private fun saveExportHistory(
-    context: android.content.Context,
-    records: List<ExportRecord>,
-) {
-    val array = org.json.JSONArray()
-    for (record in records) {
-        array.put(
-            org.json.JSONObject()
-                .put("kind", record.kind)
-                .put("name", record.fileName)
-                .put("time", record.timeMs),
-        )
-    }
-    context.getSharedPreferences(
-        "midi_player", android.content.Context.MODE_PRIVATE,
-    ).edit().putString("export_history", array.toString()).apply()
-}
+): List<ExportRecord> = ExportHistoryStore.load(context)
+    .map { ExportRecord(it.kind, it.fileName, it.timeMs) }
 
 // MARK: - Windows 标题栏 / 菜单栏 / 工具栏 / 状态栏
 
@@ -2720,7 +2994,7 @@ internal fun TitleBarButton(
     // 最小化/最大化灰底，关闭红底红字（深浅走 Win 调色板）。
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val shape = RoundedCornerShape(7.dp)
+    val shape = WinRadius.Small
     val bg = when {
         closeStyle && pressed -> Win.CloseHover.copy(alpha = 0.42f)
         closeStyle -> Win.CloseHover.copy(alpha = if (Win.isDark) 0.26f else 0.16f)
@@ -2790,9 +3064,9 @@ internal fun WinCapsuleTabs(
     onSelect: (Int) -> Unit,
 ) {
     Row(
-        modifier.clip(RoundedCornerShape(50))
+        modifier.clip(WinRadius.Capsule)
             .background(Win.PanelHigh)
-            .border(1.dp, Win.Border, RoundedCornerShape(50))
+            .border(1.dp, Win.Border, WinRadius.Capsule)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -2805,7 +3079,7 @@ internal fun WinCapsuleTabs(
             val tabInteraction = remember { MutableInteractionSource() }
             val tabPressed by tabInteraction.collectIsPressedAsState()
             val tabScale by animateFloatAsState(
-                if (tabPressed) 0.96f else 1f,
+                if (tabPressed) WIN_PRESS_SCALE else 1f,
                 spring(dampingRatio = 0.6f, stiffness = 600f),
                 label = "tabScale",
             )
@@ -2815,7 +3089,7 @@ internal fun WinCapsuleTabs(
                         scaleX = tabScale
                         scaleY = tabScale
                     }
-                    .clip(RoundedCornerShape(50))
+                    .clip(WinRadius.Capsule)
                     .background(bg)
                     .clickable(
                         interactionSource = tabInteraction,
@@ -2855,13 +3129,13 @@ internal fun WinGradientProgress(
     )
     Box(
         modifier.height(3.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(WinRadius.Capsule)
             .background(Win.ButtonBg),
     ) {
         Box(
             Modifier.fillMaxWidth(animated)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(50))
+                .clip(WinRadius.Capsule)
                 .background(Win.Accent),
         )
     }
@@ -2899,11 +3173,11 @@ internal fun LatestMenu(
         Surface(
             color = scheme.surfaceContainerHigh,
             contentColor = scheme.onSurface,
-            shape = RoundedCornerShape(16.dp),
-            tonalElevation = 3.dp,
-            shadowElevation = 8.dp,
+            shape = WinRadius.Window,
+            tonalElevation = 0.dp,
+            shadowElevation = 16.dp,
             modifier = Modifier.widthIn(min = 252.dp, max = 368.dp)
-                .border(1.dp, scheme.outlineVariant, RoundedCornerShape(16.dp)),
+                .border(1.dp, Win.GlassHighlight, WinRadius.Window),
         ) {
             Column(
                 Modifier.heightIn(max = 520.dp)
@@ -2914,10 +3188,10 @@ internal fun LatestMenu(
                 entries.forEach { entry ->
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(WinRadius.Inner)
                             .background(
                                 if (entry.checked) {
-                                    scheme.secondaryContainer
+                                    Win.SelectedSoft
                                 } else {
                                     Color.Transparent
                                 }
@@ -2947,7 +3221,7 @@ internal fun LatestMenu(
                             color = when {
                                 !entry.enabled ->
                                     scheme.onSurface.copy(alpha = 0.38f)
-                                entry.checked -> scheme.onSecondaryContainer
+                                entry.checked -> Win.TextMain
                                 else -> scheme.onSurface
                             },
                             modifier = Modifier.weight(1f),
@@ -2958,7 +3232,7 @@ internal fun LatestMenu(
                             Spacer(Modifier.width(12.dp))
                             Icon(
                                 Icons.Filled.Check, "已选",
-                                tint = scheme.onSecondaryContainer,
+                                tint = Win.TextMain,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -2980,14 +3254,14 @@ private fun WinMenu(
         Box(
             Modifier.height(34.dp)
                 .padding(horizontal = 3.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(WinRadius.Capsule)
                 .background(
                     animateColorAsState(
                         if (expanded) Win.SelectedBg else Win.ButtonBg,
                         tween(180), label = "menuBg",
                     ).value,
                 )
-                .border(1.dp, Win.ButtonBorder, RoundedCornerShape(50))
+                .border(1.dp, Win.ButtonBorder, WinRadius.Capsule)
                 .clickable { expanded = true }
                 .padding(horizontal = 15.dp),
             contentAlignment = Alignment.Center,
@@ -3020,10 +3294,12 @@ private fun WinToolbar(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val wideToolbar = maxWidth >= 640.dp
     Row(
-        Modifier.fillMaxWidth().background(Win.MenuBar)
-            .padding(horizontal = 14.dp, vertical = 5.dp)
-            .background(Win.PanelHigh, RoundedCornerShape(14.dp))
-            .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .shadow(8.dp, WinRadius.Capsule)
+            .clip(WinRadius.Capsule)
+            .background(Win.BarGlass)
+            .border(1.dp, Win.GlassHighlight, WinRadius.Capsule)
             .then(
                 if (wideToolbar) Modifier
                 else Modifier.horizontalScroll(rememberScrollState())
@@ -3033,11 +3309,21 @@ private fun WinToolbar(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         WinToolButton(label = "导入 MIDI", icon = WinIconKind.IMPORT, primary = true, onClick = onImportMidi)
-        WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
-        WinToolButton(label = "音色库", icon = WinIconKind.SOUND, onClick = { onOpenWindow(WinId.SOUND) })
-        WinToolButton(label = "收藏", icon = WinIconKind.STAR, onClick = { libraryFavoritesOnlyState.value = true; onOpenWindow(WinId.LIBRARY) })
-        WinToolButton(label = "最近", icon = WinIconKind.CLOCK, onClick = { libraryFavoritesOnlyState.value = false; onOpenWindow(WinId.LIBRARY) })
-        WinToolButton(label = "MC 工坊", icon = WinIconKind.WORKSHOP, onClick = { onOpenWindow(WinId.WORKSHOP) })
+        // 隐藏模块入口统一（26.4.0）：工具栏与桌面/开始菜单/
+        // 视图菜单同一口径，隐藏后入口全消失（设置永不隐藏）
+        if (!DesktopStore.isHidden(WinId.LIBRARY)) {
+            WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
+        }
+        if (!DesktopStore.isHidden(WinId.SOUND)) {
+            WinToolButton(label = "音色库", icon = WinIconKind.SOUND, onClick = { onOpenWindow(WinId.SOUND) })
+        }
+        if (!DesktopStore.isHidden(WinId.LIBRARY)) {
+            WinToolButton(label = "收藏", icon = WinIconKind.STAR, onClick = { libraryFavoritesOnlyState.value = true; onOpenWindow(WinId.LIBRARY) })
+            WinToolButton(label = "最近", icon = WinIconKind.CLOCK, onClick = { libraryFavoritesOnlyState.value = false; onOpenWindow(WinId.LIBRARY) })
+        }
+        if (!DesktopStore.isHidden(WinId.WORKSHOP)) {
+            WinToolButton(label = "MC 工坊", icon = WinIconKind.WORKSHOP, onClick = { onOpenWindow(WinId.WORKSHOP) })
+        }
         WinToolButton(label = "设置", icon = WinIconKind.SETTINGS, onClick = { onOpenWindow(WinId.SETTINGS) })
         // 右侧状态信息填空（此前工具条右半边全空）；窄屏不显示
         if (wideToolbar) Text(
@@ -3085,11 +3371,27 @@ private fun WinMenuBar(
     val hasSong = state.currentSong != null
     fun winOpen(id: WinId): Boolean =
         windows[id]?.let { it.open && !it.minimized } == true
+    // 隐藏模块入口统一：菜单里的窗口项隐藏后整项消失
+    fun winEntry(id: WinId, label: String, icon: WinIconKind): MenuEntry? =
+        if (DesktopStore.isHidden(id)) {
+            null
+        } else {
+            MenuEntry(label, checked = winOpen(id), icon = icon) {
+                onToggleWindow(id)
+            }
+        }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val showClock = maxWidth >= 780.dp
     Row(
-        Modifier.fillMaxWidth().height(50.dp).background(Win.MenuBar)
-            .padding(start = 14.dp, end = 6.dp),
+        // 菜单栏悬浮玻璃（26.4.0）：与任务栏同语言
+        Modifier.fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+            .height(50.dp)
+            .shadow(10.dp, WinRadius.Window)
+            .clip(WinRadius.Window)
+            .background(Win.BarGlass)
+            .border(1.dp, Win.GlassHighlight, WinRadius.Window)
+            .padding(start = 8.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
       Row(
@@ -3168,16 +3470,10 @@ private fun WinMenuBar(
                 },
                 MenuEntry("放大时间线", icon = WinIconKind.SEARCH) { onZoom(1.4f) },
                 MenuEntry("缩小时间线", icon = WinIconKind.SEARCH) { onZoom(1f / 1.4f) },
-                MenuEntry("钢琴卷帘窗口", checked = winOpen(WinId.ROLL), icon = WinIconKind.PIANO) {
-                    onToggleWindow(WinId.ROLL)
-                },
-                MenuEntry("混音台窗口", checked = winOpen(WinId.MIXER), icon = WinIconKind.MIXER) {
-                    onToggleWindow(WinId.MIXER)
-                },
-                MenuEntry("五线谱窗口", checked = winOpen(WinId.SCORE), icon = WinIconKind.SCORE) {
-                    onToggleWindow(WinId.SCORE)
-                },
-            ),
+                winEntry(WinId.ROLL, "钢琴卷帘窗口", WinIconKind.PIANO),
+                winEntry(WinId.MIXER, "混音台窗口", WinIconKind.MIXER),
+                winEntry(WinId.SCORE, "五线谱窗口", WinIconKind.SCORE),
+            ).filterNotNull(),
         )
         WinMenu(
             "音色(S)",
@@ -3188,7 +3484,13 @@ private fun WinMenuBar(
                 MenuEntry(
                     "真实乐器",
                     checked = state.soundMode == SoundMode.REAL, icon = WinIconKind.SOUND) { PlayerEngine.setSoundMode(SoundMode.REAL) },
-                MenuEntry("音色库管理…", icon = WinIconKind.SOUND) { onOpenWindow(WinId.SOUND) },
+                if (DesktopStore.isHidden(WinId.SOUND)) {
+                    null
+                } else {
+                    MenuEntry("音色库管理…", icon = WinIconKind.SOUND) {
+                        onOpenWindow(WinId.SOUND)
+                    }
+                },
                 MenuEntry("导入 .sf2 音色库…", icon = WinIconKind.IMPORT) { onImportFont() },
                 MenuEntry("移调 +1", state.transpose < 12) {
                     PlayerEngine.setTranspose(state.transpose + 1)
@@ -3199,43 +3501,27 @@ private fun WinMenuBar(
                 MenuEntry("恢复原调", state.transpose != 0, icon = WinIconKind.RESET) {
                     PlayerEngine.setTranspose(0)
                 },
-            ),
+            ).filterNotNull(),
         )
         WinMenu(
             "视图(V)",
-            listOf(
-                MenuEntry("走带窗口", checked = winOpen(WinId.TRANSPORT), icon = WinIconKind.PLAY) {
-                    onToggleWindow(WinId.TRANSPORT)
-                },
-                MenuEntry("音轨窗口", checked = winOpen(WinId.PROJECT), icon = WinIconKind.TRACKS) {
-                    onToggleWindow(WinId.PROJECT)
-                },
-                MenuEntry("混音台窗口", checked = winOpen(WinId.MIXER), icon = WinIconKind.MIXER) {
-                    onToggleWindow(WinId.MIXER)
-                },
-                MenuEntry("钢琴卷帘窗口", checked = winOpen(WinId.ROLL), icon = WinIconKind.PIANO) {
-                    onToggleWindow(WinId.ROLL)
-                },
-                MenuEntry("五线谱窗口", checked = winOpen(WinId.SCORE), icon = WinIconKind.SCORE) {
-                    onToggleWindow(WinId.SCORE)
-                },
-                MenuEntry("曲库窗口", checked = winOpen(WinId.LIBRARY), icon = WinIconKind.LIBRARY) {
-                    onToggleWindow(WinId.LIBRARY)
-                },
-                MenuEntry("音色窗口", checked = winOpen(WinId.SOUND), icon = WinIconKind.SOUND) {
-                    onToggleWindow(WinId.SOUND)
-                },
-                MenuEntry("设置窗口", checked = winOpen(WinId.SETTINGS), icon = WinIconKind.SETTINGS) {
-                    onToggleWindow(WinId.SETTINGS)
-                },
-                MenuEntry("MC 工坊窗口", checked = winOpen(WinId.WORKSHOP), icon = WinIconKind.WORKSHOP) {
-                    onToggleWindow(WinId.WORKSHOP)
-                },
+            listOfNotNull(
+                winEntry(WinId.TRANSPORT, "走带窗口", WinIconKind.PLAY),
+                winEntry(WinId.PROJECT, "音轨窗口", WinIconKind.TRACKS),
+                winEntry(WinId.MIXER, "混音台窗口", WinIconKind.MIXER),
+                winEntry(WinId.ROLL, "钢琴卷帘窗口", WinIconKind.PIANO),
+                winEntry(WinId.SCORE, "五线谱窗口", WinIconKind.SCORE),
+                winEntry(WinId.LIBRARY, "曲库窗口", WinIconKind.LIBRARY),
+                winEntry(WinId.SOUND, "音色窗口", WinIconKind.SOUND),
+                winEntry(WinId.SETTINGS, "设置窗口", WinIconKind.SETTINGS),
+                winEntry(WinId.WORKSHOP, "MC 工坊窗口", WinIconKind.WORKSHOP),
                 MenuEntry("重置窗口布局", icon = WinIconKind.RESET) { onResetLayout() },
-                MenuEntry("跟随播放头", checked = followPlayhead, icon = WinIconKind.PLAY) {
+                MenuEntry(
+                    "跟随播放头", checked = followPlayhead, icon = WinIconKind.PLAY) {
                     onToggleFollow()
                 },
-                MenuEntry("全屏", checked = fullscreen) {
+                MenuEntry(
+                    "全屏", checked = fullscreen) {
                     onToggleFullscreen()
                 },
                 MenuEntry(
@@ -3315,9 +3601,9 @@ private fun TransportGroup(
 ) {
     ModuleEnter(enterIndex) {
         Row(
-            Modifier.clip(RoundedCornerShape(14.dp))
+            Modifier.clip(WinRadius.Inner)
                 .background(Win.Panel)
-                .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
+                .border(1.dp, Win.Border, WinRadius.Inner)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3329,7 +3615,7 @@ private fun TransportGroup(
             ) {
                 Box(
                     Modifier.size(5.dp)
-                        .background(Win.Green, CircleShape),
+                        .background(Win.TextDim, CircleShape),
                 )
                 Text(
                     number,
@@ -3385,6 +3671,8 @@ private fun TransportPanel(
             enabled = hasSong && !state.isPreparing,
             primary = true,
             circular = true,
+            // 呼吸只在播放时跑（G 性能按需建动画）
+            breathe = state.isPlaying,
             onClick = onTogglePlay,
         )
         WinToolButton(
@@ -3483,7 +3771,7 @@ private fun TransportPanel(
         Slider(
             value = state.masterVolume,
             onValueChange = { PlayerEngine.setMasterVolume(it) },
-            valueRange = 0f..1f,
+            valueRange = PlayerEngine.MIN_VOLUME..1f,
             modifier = Modifier.width(96.dp).height(28.dp),
         )
         Text(
@@ -3496,12 +3784,22 @@ private fun TransportPanel(
         }
         TransportGroup("06", "打开", 5) {
         WinToolButton(label = "导入 MIDI", icon = WinIconKind.IMPORT, onClick = onImportMidi)
-        WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
-        WinToolButton(label = "搜索", icon = WinIconKind.SEARCH, onClick = { onOpenWindow(WinId.LIBRARY) })
-        WinToolButton(label = "五线谱", icon = WinIconKind.SCORE, onClick = { onOpenWindow(WinId.SCORE) })
-        WinToolButton(label = "混音台", icon = WinIconKind.MIXER, onClick = { onOpenWindow(WinId.MIXER) })
-        WinToolButton(label = "音轨", icon = WinIconKind.TRACKS, onClick = { onOpenWindow(WinId.PROJECT) })
-        WinToolButton(label = "卷帘", icon = WinIconKind.PIANO, onClick = { onOpenWindow(WinId.ROLL) })
+        if (!DesktopStore.isHidden(WinId.LIBRARY)) {
+            WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
+            WinToolButton(label = "搜索", icon = WinIconKind.SEARCH, onClick = { onOpenWindow(WinId.LIBRARY) })
+        }
+        if (!DesktopStore.isHidden(WinId.SCORE)) {
+            WinToolButton(label = "五线谱", icon = WinIconKind.SCORE, onClick = { onOpenWindow(WinId.SCORE) })
+        }
+        if (!DesktopStore.isHidden(WinId.MIXER)) {
+            WinToolButton(label = "混音台", icon = WinIconKind.MIXER, onClick = { onOpenWindow(WinId.MIXER) })
+        }
+        if (!DesktopStore.isHidden(WinId.PROJECT)) {
+            WinToolButton(label = "音轨", icon = WinIconKind.TRACKS, onClick = { onOpenWindow(WinId.PROJECT) })
+        }
+        if (!DesktopStore.isHidden(WinId.ROLL)) {
+            WinToolButton(label = "卷帘", icon = WinIconKind.PIANO, onClick = { onOpenWindow(WinId.ROLL) })
+        }
         }
     }
 }
@@ -3510,7 +3808,7 @@ private fun TransportPanel(
  *  叶子订阅低频进度（约 4 次/秒），不触发整屏重组。 */
 @Composable
 private fun TransportDisplay(state: PlayerState) {
-    val position by PlayerEngine.positionFlow.collectAsState()
+    val position by rememberPositionState()
     val parsed = state.parsed
     var barBeat = "1.1.1"
     if (parsed != null && parsed.beatTimes.isNotEmpty()) {
@@ -3539,8 +3837,8 @@ private fun TransportDisplay(state: PlayerState) {
     }
     Row(
         Modifier.heightIn(min = 44.dp)
-            .background(Win.DisplayBg, RoundedCornerShape(12.dp))
-            .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
+            .background(Win.DisplayBg, WinRadius.Inner)
+            .border(1.dp, Win.Border, WinRadius.Inner)
             .padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -3636,21 +3934,26 @@ private fun WinToolButton(
     transparentBg: Boolean = false,
     // 圆形主按钮（走带播放键）：44dp 圆，白底黑字（浅色反转）
     circular: Boolean = false,
+    // 呼吸开关（G 性能）：仅播放键在播放时传 true，其余按钮
+    // 与暂停态一律不建动画、不注册帧回调
+    breathe: Boolean = false,
     onClick: () -> Unit,
 ) {
     val bgTarget = when {
         transparentBg -> Color.Transparent
         !enabled -> Win.Panel
         primary -> accentBg ?: Win.Accent
-        selected -> Win.GreenSoft
+        selected -> Win.SelectedSoft
         else -> Win.ButtonBg
     }
     // v2.0.4 动画：底色渐变 + 按压缩放回弹
     val bg by animateColorAsState(bgTarget, tween(180), label = "btnBg")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        if (pressed && enabled) 0.96f else 1f,
+    // 状态对象本身传到 graphicsLayer 在 draw 阶段读，
+    // 动画逐帧只失效图层、不重组按钮内容
+    val pressScale = animateFloatAsState(
+        if (pressed && enabled) WIN_PRESS_SCALE else 1f,
         spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "btnScale",
     )
@@ -3661,20 +3964,28 @@ private fun WinToolButton(
         selected -> Win.TextMain
         else -> Win.TextMain
     }
-    // 播放键呼吸（26.3.1）：圆形主按钮缓慢缩放，减弱动态时停
+    // 播放键呼吸（26.3.1，G 性能按需建）：旧版每个按钮都建
+    // rememberInfiniteTransition 且逐帧重组；现仅圆形主按钮
+    // 在播放（breathe=true）且未减弱动态时才启动往返动画，
+    // 暂停/禁用/普通按钮零帧回调。值在 graphicsLayer 读。
     val breatheReduce = rememberReduceMotion()
-    val breatheTransition = rememberInfiniteTransition(label = "breathe")
-    val breatheValue by breatheTransition.animateFloat(
-        1f, 1.06f,
-        infiniteRepeatable(tween(900), AnimRepeatMode.Reverse),
-        label = "breatheScale",
-    )
-    val breathe = if (circular && primary && enabled && !breatheReduce) {
-        breatheValue
-    } else {
-        1f
+    val breatheActive = circular && primary && enabled &&
+        breathe && !breatheReduce
+    val breatheAnim = remember { Animatable(1f) }
+    LaunchedEffect(breatheActive) {
+        if (!breatheActive) {
+            // 平滑回落到 1 后停帧，不瞬跳
+            if (breatheAnim.value != 1f) {
+                breatheAnim.animateTo(1f, tween(180))
+            }
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            breatheAnim.animateTo(1.06f, tween(900))
+            breatheAnim.animateTo(1f, tween(900))
+        }
     }
-    val shape = if (circular) CircleShape else RoundedCornerShape(50)
+    val shape = if (circular) CircleShape else WinRadius.Capsule
     Box(
         Modifier.then(
             if (circular) {
@@ -3684,8 +3995,9 @@ private fun WinToolButton(
             },
         )
             .graphicsLayer {
-                scaleX = pressScale * breathe
-                scaleY = pressScale * breathe
+                val s = pressScale.value * breatheAnim.value
+                scaleX = s
+                scaleY = s
             }
             .background(bg, shape)
             .border(
@@ -3816,7 +4128,7 @@ private fun LibraryPanel(
                 placeholder = { Text("搜索曲目") },
                 leadingIcon = { Icon(Icons.Filled.Search, null) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = WinRadius.Inner,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Win.PanelHigh,
                     unfocusedContainerColor = Win.PanelHigh,
@@ -3861,8 +4173,8 @@ private fun LibraryPanel(
         } else {
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
+                    .clip(WinRadius.Inner)
+                    .border(1.dp, Win.Border, WinRadius.Inner)
                     .background(Win.LaneEven)
             ) {
                 itemsIndexed(
@@ -3940,11 +4252,11 @@ private fun LibraryPanel(
                                 Modifier.size(40.dp)
                                     .background(
                                         if (selected) {
-                                            Win.GreenSoft
+                                            Win.SelectedSoft
                                         } else {
                                             Win.ButtonBg
                                         },
-                                        RoundedCornerShape(14.dp),
+                                        WinRadius.Inner,
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -3999,13 +4311,13 @@ private fun LibraryPanel(
                         },
                         colors = ListItemDefaults.colors(
                             containerColor = if (selected) {
-                                Win.GreenSoft
+                                Win.SelectedSoft
                             } else {
                                 Color.Transparent
                             },
                         ),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(WinRadius.Small)
                             .clickable { onPlaySong(song) },
                     )
                     HorizontalDivider(color = Win.Border)
@@ -4040,13 +4352,13 @@ private fun globalTimbreLabel(state: PlayerState): String =
 @Composable
 private fun TimbreTag(text: String, highlighted: Boolean) {
     Box(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(if (highlighted) Win.GreenSoft else Win.ButtonBg)
+        Modifier.clip(WinRadius.Capsule)
+            .background(if (highlighted) Win.SelectedSoft else Win.ButtonBg)
             .border(
                 1.dp,
                 if (highlighted) Win.ButtonBorder
                 else Win.ButtonBorder,
-                RoundedCornerShape(50),
+                WinRadius.Capsule,
             )
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
@@ -4076,7 +4388,7 @@ private fun PresetCapsule(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        if (pressed) 0.95f else 1f,
+        if (pressed) WIN_PRESS_SCALE else 1f,
         spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "presetScale",
     )
@@ -4085,12 +4397,12 @@ private fun PresetCapsule(
             scaleX = pressScale
             scaleY = pressScale
         }
-            .clip(RoundedCornerShape(50))
+            .clip(WinRadius.Capsule)
             .background(if (selected) Color.White else Win.ButtonBg)
             .border(
                 1.dp,
                 if (selected) Win.Border else Win.ButtonBorder,
-                RoundedCornerShape(50),
+                WinRadius.Capsule,
             )
             .clickable(
                 interactionSource = interaction,
@@ -4158,9 +4470,9 @@ private fun ChannelTimbreRow(
         }
         Box {
             Box(
-                Modifier.clip(RoundedCornerShape(50))
+                Modifier.clip(WinRadius.Capsule)
                     .background(Win.ButtonBg)
-                    .border(1.dp, Win.ButtonBorder, RoundedCornerShape(50))
+                    .border(1.dp, Win.ButtonBorder, WinRadius.Capsule)
                     .clickable { menuExpanded = true }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
@@ -4261,7 +4573,7 @@ private fun SoundPanel(
         Slider(
             value = state.masterVolume,
             onValueChange = { PlayerEngine.setMasterVolume(it) },
-            valueRange = 0f..1f,
+            valueRange = PlayerEngine.MIN_VOLUME..1f,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("移调（鼓轨不移）", Modifier.weight(1f), color = Win.TextMain)
@@ -4326,7 +4638,7 @@ private fun SoundPanel(
             } else {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth().height(8.dp)
-                        .clip(RoundedCornerShape(50)),
+                        .clip(WinRadius.Capsule),
                     color = Win.TextMain,
                     trackColor = Win.ButtonBg,
                 )
@@ -4341,8 +4653,8 @@ private fun SoundPanel(
         }
         Column(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
+                .clip(WinRadius.Inner)
+                .border(1.dp, Win.Border, WinRadius.Inner)
                 .background(Win.LaneEven)
         ) {
             soundFonts.forEach { entry ->
@@ -4428,7 +4740,7 @@ private fun SoundPanel(
                                 } else {
                                     LinearProgressIndicator(
                                         Modifier.fillMaxWidth().height(8.dp)
-                                            .clip(RoundedCornerShape(50)),
+                                            .clip(WinRadius.Capsule),
                                         color = Win.TextMain,
                                         trackColor = Win.ButtonBg,
                                     )
@@ -4481,13 +4793,13 @@ private fun SoundPanel(
                     },
                     colors = ListItemDefaults.colors(
                         containerColor = if (state.soundFontId == entry.id) {
-                            Win.GreenSoft
+                            Win.SelectedSoft
                         } else {
                             Color.Transparent
                         },
                     ),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(WinRadius.Small)
                         .clickable { onRowClick() },
                 )
                 HorizontalDivider(color = Win.Border)
@@ -4669,9 +4981,9 @@ private fun EmptyProject(
     ) {
         Column(
             Modifier.widthIn(max = 420.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(WinRadius.Inner)
                 .background(Win.PanelHigh)
-                .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
+                .border(1.dp, Win.Border, WinRadius.Inner)
                 .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -4709,7 +5021,7 @@ private fun EmptyProject(
 /** 当前歌词行（叶子组件订阅低频进度，不重组整页）。 */
 @Composable
 private fun LyricLineView(parsed: ParsedMidi) {
-    val position by PlayerEngine.positionFlow.collectAsState()
+    val position by rememberPositionState()
     val lyrics = parsed.lyrics
     var index = lyrics.binarySearchBy(position) { it.time }
     index = if (index >= 0) index else -index - 2
@@ -4810,7 +5122,7 @@ private fun ProgressSlider(
             }
             Box(
                 Modifier.fillMaxWidth().height(3.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(WinRadius.Capsule)
                     .background(
                         if (enabled) Win.ButtonBorder else Win.Border,
                     ),
@@ -4835,7 +5147,7 @@ private fun TimelineScrollbar(
     onManualScroll: (Double) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val position by PlayerEngine.positionFlow.collectAsState()
+    val position by rememberPositionState()
     var barWidthPx by remember { mutableIntStateOf(0) }
     // 窗口秒数必须按 lane 宽度算（与标尺/lane 一致），
     // 按滚动条自身宽度算会让翻页位置与画面错位
@@ -4976,9 +5288,9 @@ private fun TracksArea(
     // 音轨收进一张圆角卡：编号灰字、波形灰阶、静音/独奏胶囊
     Column(
         Modifier.fillMaxSize().padding(12.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(WinRadius.Inner)
             .background(Win.Panel)
-            .border(1.dp, Win.Border, RoundedCornerShape(14.dp)),
+            .border(1.dp, Win.Border, WinRadius.Inner),
     ) {
         Row(Modifier.fillMaxWidth().height(32.dp)) {
             Box(
@@ -4994,7 +5306,7 @@ private fun TracksArea(
                 ) {
                     Box(
                         Modifier.size(6.dp)
-                            .background(Win.Green, CircleShape),
+                            .background(Win.TextDim, CircleShape),
                     )
                     Text(
                         "01",
@@ -5123,10 +5435,10 @@ private fun TrackContextMenu(
                     .coerceIn(0f, 0.3f),
             ),
             contentColor = Win.TextMain,
-            shape = RoundedCornerShape(16.dp),
+            shape = WinRadius.Window,
             shadowElevation = 12.dp,
             modifier = Modifier.widthIn(min = 300.dp, max = 360.dp)
-                .border(1.dp, Win.Border, RoundedCornerShape(16.dp)),
+                .border(1.dp, Win.Border, WinRadius.Window),
         ) {
             Column(
                 Modifier.padding(16.dp),
@@ -5160,7 +5472,7 @@ private fun TrackContextMenu(
                         onValueChange = {
                             PlayerEngine.setChannelVolume(channel, it)
                         },
-                        valueRange = 0f..1f,
+                        valueRange = PlayerEngine.MIN_VOLUME..1f,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
@@ -5209,7 +5521,7 @@ private fun TrackContextMenu(
                 ) { PlayerEngine.setSolo(channel, !solo) }
                 Row(
                     Modifier.fillMaxWidth().height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(WinRadius.Inner)
                         .background(Win.PanelHigh)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -5274,7 +5586,7 @@ private fun TrackMenuRow(
 ) {
     Row(
         Modifier.fillMaxWidth().height(44.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(WinRadius.Inner)
             .background(if (checked) Win.SelectedBg else Win.PanelHigh)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -5330,7 +5642,7 @@ private fun TrackRow(
         // 点按选中、长按弹音轨菜单（M/S/滑杆子控件优先响应）
         Row(
             Modifier.width(headWidth).fillMaxHeight()
-                .background(if (selected) Win.GreenSoft else Win.Panel)
+                .background(if (selected) Win.SelectedSoft else Win.Panel)
                 .border(
                     1.dp,
                     if (selected) Win.ButtonBorder else Win.Border,
@@ -5423,7 +5735,7 @@ private fun TrackRow(
                     MsButton(
                         label = "S",
                         selected = solo,
-                        selectedBg = Win.GreenSoft,
+                        selectedBg = Win.SelectedSoft,
                         selectedFg = Win.TextMain,
                         onClick = { PlayerEngine.setSolo(channel, !solo) },
                     )
@@ -5444,7 +5756,7 @@ private fun TrackRow(
                         onValueChange = {
                             PlayerEngine.setChannelVolume(channel, it)
                         },
-                        valueRange = 0f..1f,
+                        valueRange = PlayerEngine.MIN_VOLUME..1f,
                         modifier = Modifier.weight(1f).height(24.dp),
                     )
                 }
@@ -5481,7 +5793,7 @@ private fun MsButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        if (pressed) 0.9f else 1f,
+        if (pressed) WIN_PRESS_SCALE else 1f,
         spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "msScale",
     )
@@ -5493,12 +5805,12 @@ private fun MsButton(
             }
             .background(
                 if (selected) selectedBg else Win.ButtonBg,
-                RoundedCornerShape(50),
+                WinRadius.Capsule,
             )
             .border(
                 1.dp,
                 if (selected) Color.Transparent else Win.ButtonBorder,
-                RoundedCornerShape(50),
+                WinRadius.Capsule,
             )
             .clickable(
                 interactionSource = interaction,
@@ -5551,7 +5863,7 @@ private fun PianoRollEditor(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Box(
-                Modifier.size(6.dp).background(Win.Green, CircleShape),
+                Modifier.size(6.dp).background(Win.TextDim, CircleShape),
             )
             Text(
                 "01",
@@ -5685,8 +5997,8 @@ private fun VelocityCanvas(
     modifier: Modifier = Modifier,
 ) {
     val channel = channelInfo.channel
-    val tick = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
-    val posTick by PlayerEngine.positionFlow.collectAsState()
+    val tickState = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
+    val posState = rememberPositionState()
     Canvas(
         modifier
             .pointerInput(view, parsed.duration) {
@@ -5703,8 +6015,8 @@ private fun VelocityCanvas(
                 }
             }
     ) {
-        @Suppress("UNUSED_EXPRESSION") tick
-        @Suppress("UNUSED_EXPRESSION") posTick
+        @Suppress("UNUSED_EXPRESSION") tickState.value
+        @Suppress("UNUSED_EXPRESSION") posState.value
         val laneWidth = size.width.toInt()
         val start = view.viewStart(laneWidth, parsed.duration)
         val end = start + view.windowSeconds(laneWidth)
@@ -5758,9 +6070,9 @@ private fun PianoKeysCanvas(
     hiPitch: Int,
     modifier: Modifier = Modifier,
 ) {
-    val tick = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
+    val tickState = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
     // 暂停 seek 时帧时钟停、StateFlow 等值不发射，靠低频进度叶子订阅刷新
-    val posTick by PlayerEngine.positionFlow.collectAsState()
+    val posState = rememberPositionState()
     val accent = Win.Accent
     val keyLabelColor = Win.KeyLabel
     val labelPaint = remember(keyLabelColor) {
@@ -5786,8 +6098,8 @@ private fun PianoKeysCanvas(
             }
         }
     ) {
-        @Suppress("UNUSED_EXPRESSION") tick
-        @Suppress("UNUSED_EXPRESSION") posTick
+        @Suppress("UNUSED_EXPRESSION") tickState.value
+        @Suppress("UNUSED_EXPRESSION") posState.value
         val rows = hiPitch - loPitch + 1
         val rowHeight = size.height / rows
         val pos = PlayerEngine.positionNow()
@@ -5852,8 +6164,8 @@ private fun PianoRollCanvas(
     val muted = channel in state.mutedChannels
     val audible = !muted &&
         (state.soloChannels.isEmpty() || channel in state.soloChannels)
-    val tick = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
-    val posTick by PlayerEngine.positionFlow.collectAsState()
+    val tickState = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
+    val posState = rememberPositionState()
     val corner = remember { CornerRadius(2f, 2f) }
     Canvas(
         modifier
@@ -5869,8 +6181,8 @@ private fun PianoRollCanvas(
                 }
             }
     ) {
-        @Suppress("UNUSED_EXPRESSION") tick
-        @Suppress("UNUSED_EXPRESSION") posTick
+        @Suppress("UNUSED_EXPRESSION") tickState.value
+        @Suppress("UNUSED_EXPRESSION") posState.value
         val rows = hiPitch - loPitch + 1
         val rowHeight = size.height / rows
         val laneWidth = size.width.toInt()
@@ -5954,18 +6266,27 @@ private fun PianoRollCanvas(
 
 // MARK: - Canvas 内容（标尺 / lane / 电平，只画可见窗口）
 
-/** 帧时钟：只驱动 Canvas 重绘（状态在 draw 阶段读取），不重组整屏。 */
+/**
+ * 帧时钟（G 性能）：返回 State 对象，调用方在 Canvas draw
+ * 阶段读 .value，只失效绘制不重组（旧版返回 Long 值，逐帧
+ * 重组整个 Canvas 组件）。窗口最小化/被遮挡时停帧回调，
+ * 还原/露出自动恢复。
+ */
 @Composable
-private fun rememberFrameTick(active: Boolean, frameMillis: Long): Long {
-    var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(active) {
-        if (!active) return@LaunchedEffect
+private fun rememberFrameTick(
+    active: Boolean,
+    frameMillis: Long,
+): State<Long> {
+    val tick = remember { mutableLongStateOf(0L) }
+    val visible = LocalWinVisible.current
+    LaunchedEffect(active, visible) {
+        if (!active || !visible) return@LaunchedEffect
         var last = 0L
         while (isActive) {
             withFrameMillis { frameTime ->
                 if (frameTime - last >= frameMillis) {
                     last = frameTime
-                    tick = frameTime
+                    tick.longValue = frameTime
                 }
             }
         }
@@ -5981,8 +6302,8 @@ private fun RulerCanvas(
     onSeek: (Double) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tick = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
-    val posTick by PlayerEngine.positionFlow.collectAsState()
+    val tickState = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
+    val posState = rememberPositionState()
     val labelColor = Win.TextDim
     val textPaint = remember(labelColor) {
         Paint().apply {
@@ -6005,8 +6326,8 @@ private fun RulerCanvas(
                 }
             }
     ) {
-        @Suppress("UNUSED_EXPRESSION") tick
-        @Suppress("UNUSED_EXPRESSION") posTick
+        @Suppress("UNUSED_EXPRESSION") tickState.value
+        @Suppress("UNUSED_EXPRESSION") posState.value
         val laneWidth = size.width.toInt()
         val start = view.viewStart(laneWidth, parsed.duration)
         val end = start + view.windowSeconds(laneWidth)
@@ -6099,8 +6420,8 @@ private fun LaneCanvas(
     val muted = channel in state.mutedChannels
     val audible = !muted &&
         (state.soloChannels.isEmpty() || channel in state.soloChannels)
-    val tick = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
-    val posTick by PlayerEngine.positionFlow.collectAsState()
+    val tickState = rememberFrameTick(active = state.isPlaying, frameMillis = 33)
+    val posState = rememberPositionState()
     val corner = remember { CornerRadius(2f, 2f) }
     val laneBg = if (channel % 2 == 0) Win.LaneEven else Win.LaneOdd
     // 片段块起止预计算（每帧只读，不全扫音符）
@@ -6293,8 +6614,8 @@ private fun LaneCanvas(
                 }
             }
     ) {
-        @Suppress("UNUSED_EXPRESSION") tick
-        @Suppress("UNUSED_EXPRESSION") posTick
+        @Suppress("UNUSED_EXPRESSION") tickState.value
+        @Suppress("UNUSED_EXPRESSION") posState.value
         val laneWidth = size.width.toInt()
         val start = view.viewStart(laneWidth, parsed.duration)
         val end = start + view.windowSeconds(laneWidth)
@@ -6386,9 +6707,9 @@ private fun MeterCanvas(
     vertical: Boolean = false,
     audibleChannels: Set<Int>? = null,
 ) {
-    val tick = rememberFrameTick(active = isPlaying, frameMillis = 66)
+    val tickState = rememberFrameTick(active = isPlaying, frameMillis = 66)
     Canvas(modifier.background(Win.DisplayBg)) {
-        @Suppress("UNUSED_EXPRESSION") tick
+        @Suppress("UNUSED_EXPRESSION") tickState.value
         var level = 0f
         if (parsed != null && isPlaying) {
             val pos = PlayerEngine.positionNow()
@@ -6512,7 +6833,7 @@ private fun MixerPanel(
                             } else {
                                 Win.Panel
                             },
-                            RoundedCornerShape(14.dp),
+                            WinRadius.Inner,
                         )
                         .border(
                             1.dp,
@@ -6521,7 +6842,7 @@ private fun MixerPanel(
                             } else {
                                 Win.Border
                             },
-                            RoundedCornerShape(14.dp),
+                            WinRadius.Inner,
                         )
                         .clickable { onSelectChannel(channel) }
                         .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -6539,7 +6860,7 @@ private fun MixerPanel(
                         Box(
                             Modifier.size(5.dp).background(
                                 if (channel == selectedChannel) {
-                                    Win.Green
+                                    Win.TextMain
                                 } else {
                                     Color.Transparent
                                 },
@@ -6609,7 +6930,7 @@ private fun MixerPanel(
                         MsButton(
                             label = "S",
                             selected = solo,
-                            selectedBg = Win.GreenSoft,
+                            selectedBg = Win.SelectedSoft,
                             selectedFg = Win.TextMain,
                             onClick = {
                                 PlayerEngine.setSolo(channel, !solo)
@@ -6663,8 +6984,8 @@ private fun MixerPanel(
             ) {
             Column(
                 Modifier.fillMaxSize()
-                    .background(Win.PanelHigh, RoundedCornerShape(14.dp))
-                    .border(1.dp, Win.ButtonBorder, RoundedCornerShape(14.dp))
+                    .background(Win.PanelHigh, WinRadius.Inner)
+                    .border(1.dp, Win.ButtonBorder, WinRadius.Inner)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -6679,7 +7000,7 @@ private fun MixerPanel(
                 ) {
                     Box(
                         Modifier.size(5.dp)
-                            .background(Win.Green, CircleShape),
+                            .background(Win.TextDim, CircleShape),
                     )
                     Text(
                         "Master",
@@ -6761,12 +7082,11 @@ private fun VerticalFader(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     if (size.height > 0) {
-                        // 点按底部不直接归零（误触静音）：点按钳制
-                        // 最低 0.05；真要静音用拖动拖到 0（会话内
-                        // 生效，引擎侧近零值不落盘，重启不静音）
+                        // 推子下限统一 0.05（26.4.0）：点按/拖动/
+                        // 横滑杆/落盘同一口径，真静音用 M 静音键
                         currentCallback.value(
                             (1f - offset.y / size.height)
-                                .coerceIn(0.05f, 1f)
+                                .coerceIn(PlayerEngine.MIN_VOLUME, 1f)
                         )
                     }
                 }
@@ -6777,7 +7097,7 @@ private fun VerticalFader(
                     if (size.height > 0) {
                         currentCallback.value(
                             (currentValue.value - dragAmount / size.height)
-                                .coerceIn(0f, 1f)
+                                .coerceIn(PlayerEngine.MIN_VOLUME, 1f)
                         )
                     }
                 }
@@ -6849,7 +7169,7 @@ private fun EmptyWindowHint(text: String) {
             ) {
                 Box(
                     Modifier.size(6.dp)
-                        .background(Win.Green, CircleShape),
+                        .background(Win.TextDim, CircleShape),
                 )
                 Text(
                     "暂无内容",
@@ -6863,9 +7183,9 @@ private fun EmptyWindowHint(text: String) {
             Spacer(Modifier.height(10.dp))
             Box(
                 Modifier.size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(WinRadius.Inner)
                     .background(Win.PanelHigh)
-                    .border(1.dp, Win.Border, RoundedCornerShape(14.dp)),
+                    .border(1.dp, Win.Border, WinRadius.Inner),
                 contentAlignment = Alignment.Center,
             ) {
                 WinVectorIcon(
@@ -6926,6 +7246,9 @@ private fun FloatingWindow(
     deskWidthDp: Float,
     deskHeightDp: Float,
     focused: Boolean,
+    minimized: Boolean = false,
+    // 被上层窗口完全遮挡时 false：内容停 tick/进度订阅
+    visible: Boolean = true,
     enterKind: WinEnterKind?,
     exitKind: WinExitKind?,
     onEnterFinished: () -> Unit,
@@ -6952,9 +7275,11 @@ private fun FloatingWindow(
         val hi = deskWidthDp - 80f
         return if (lo <= hi) x.coerceIn(lo, hi) else hi
     }
-    fun clampY(y: Float): Float {
-        val hi = deskHeightDp - 40f
-        return if (hi >= 0f) y.coerceIn(0f, hi) else 0f
+    // 出屏钳制（26.4.0）：底边不许超桌面（旧版只钳标题栏
+    // 位置，窗口下半截可拖出屏外）；高度超桌面时顶边贴 0
+    fun clampY(y: Float, h: Float): Float {
+        val hi = max(0f, deskHeightDp - h)
+        return y.coerceIn(0f, hi)
     }
     val effW = if (winState.maximized) {
         deskWidthDp
@@ -6974,7 +7299,7 @@ private fun FloatingWindow(
     val effY = if (winState.maximized) {
         0f
     } else {
-        clampY(winState.y * deskHeightDp)
+        clampY(winState.y * deskHeightDp, effH)
     }
     // 显示几何（最大化/还原动画插值；非动画时与 eff 同步）。
     // 只在 layout 阶段读 .value，动画不触发重组。
@@ -7086,7 +7411,7 @@ private fun FloatingWindow(
         if (abs(ty) <= 16f) ty = 0f
         if (abs(ty + g[3] - deskHeightDp) <= 16f) ty = deskHeightDp - g[3]
         tx = clampX(tx, g[2])
-        ty = clampY(ty)
+        ty = clampY(ty, g[3])
         if (tx == g[0] && ty == g[1]) {
             doCommit()
             return
@@ -7191,7 +7516,7 @@ private fun FloatingWindow(
     }
     // 进入/退出动画：exit 优先；中途取消退出（exitKind 变 null 且
     // enterKind 出现）时 animateTo 被取消、finish 不回调，反向播回。
-    LaunchedEffect(enterKind, exitKind) {
+    LaunchedEffect(enterKind, exitKind, minimized) {
         when (exitKind) {
             WinExitKind.CLOSE -> {
                 val jobs = listOf(
@@ -7241,19 +7566,44 @@ private fun FloatingWindow(
                     onEnterFinishedRef.value()
                 }
                 null -> {
-                    // 无进入/退出动画（含重置布局清掉动画集合、
-                    // 动画被中途取消）：立即回满格，防窗口卡在
-                    // 半透明/缩放/偏移的中间态
-                    winAlpha.snapTo(1f)
-                    winScale.snapTo(1f)
-                    winOffsetY.snapTo(0f)
+                    // 无进入/退出动画：可见窗口回满格防卡中间态；
+                    // 最小化窗口停在最小化姿态（alpha0/缩放0.8/
+                    // 下移），还原时 RESTORE 从这里反向播回，
+                    // 而不是先 snap 满格再瞬间出现
+                    if (minimized) {
+                        winAlpha.snapTo(0f)
+                        winScale.snapTo(if (reduceMotion) 1f else 0.8f)
+                        winOffsetY.snapTo(
+                            if (reduceMotion) 0f else minimizeOffsetDp,
+                        )
+                    } else {
+                        winAlpha.snapTo(1f)
+                        winScale.snapTo(1f)
+                        winOffsetY.snapTo(0f)
+                    }
                 }
             }
         }
     }
-    val shape = RoundedCornerShape(if (winState.maximized) 0.dp else 16.dp)
+    val shape = if (winState.maximized) {
+        RoundedCornerShape(0.dp)
+    } else {
+        WinRadius.Window
+    }
     // 拖动/缩放高亮只读 active 布尔：起手/松手各重组一次，不逐帧
     val dragActive = drag.active
+    // 阴影过渡（26.4.0）：聚焦/拖动切换时阴影平滑涨落，
+    // 不再 4/16/22dp 瞬时跳变
+    val shadowDp by animateDpAsState(
+        when {
+            minimized -> 0.dp
+            dragActive -> 22.dp
+            focused -> 16.dp
+            else -> 4.dp
+        },
+        tween(220),
+        label = "winShadow",
+    )
     // 最小化/还原绕底边中心收缩（向任务栏），打开/关闭绕中心
     val originY = if (
         exitKind == WinExitKind.MINIMIZE ||
@@ -7288,25 +7638,38 @@ private fun FloatingWindow(
                 scaleX = winScale.value
                 scaleY = winScale.value
                 // 非聚焦整体变暗去光晕，聚焦全亮
-                alpha = winAlpha.value * (if (focused) 1f else 0.93f)
+                alpha = if (minimized) {
+                    0f
+                } else {
+                    winAlpha.value * (if (focused) 1f else 0.93f)
+                }
                 translationY = winOffsetY.value * densityPx
                 transformOrigin = TransformOrigin(0.5f, originY)
             }
             .shadow(
-                elevation = when {
-                    dragActive -> 22.dp
-                    focused -> 16.dp
-                    else -> 4.dp
-                },
+                elevation = shadowDp,
                 shape = shape,
                 clip = false,
                 ambientColor = Color.Black.copy(alpha = 0.35f),
                 spotColor = Color.Black.copy(alpha = 0.35f),
             )
-            .winBackdropBlur(
-                offsetXDp = { displayedGeom()[0] },
-                offsetYDp = { displayedGeom()[1] },
-                cornerDp = if (winState.maximized) 0f else 16f,
+            .then(
+                // 最小化不录模糊（看不见还费 GPU）
+                if (minimized) {
+                    Modifier
+                } else {
+                    Modifier.winBackdropBlur(
+                        offsetXDp = { displayedGeom()[0] },
+                        offsetYDp = { displayedGeom()[1] },
+                        cornerDp = if (winState.maximized) {
+                            0f
+                        } else {
+                            WinRadius.WindowDp
+                        },
+                        focused = focused,
+                        dragging = { drag.active },
+                    )
+                },
             )
             .background(Win.WindowGlass, shape)
             .border(
@@ -7379,6 +7742,7 @@ private fun FloatingWindow(
                                 clampY(
                                     start[1] +
                                         drag.cumYPx / density.density,
+                                    start[3],
                                 ),
                                 start[2],
                                 start[3],
@@ -7432,7 +7796,12 @@ private fun FloatingWindow(
                 Spacer(Modifier.width(19.dp * 3 + 8.dp * 2))
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                content()
+                // 最小化保组合但停订阅；遮挡同理（G 性能）
+                CompositionLocalProvider(
+                    LocalWinVisible provides (visible && !minimized),
+                ) {
+                    content()
+                }
             }
         }
         // 八方向缩放手柄（边缘 24dp、角 32dp），最大化时禁用；
@@ -7477,23 +7846,27 @@ private fun FloatingWindow(
                             when {
                                 // 26.3.7：上角都下移标题栏下方，
                                 // 标题栏只拖动不 resize（真机误触发）
+                                // 热区收窄（26.4.0）：角 36->28、
+                                // 边 24->14、底 24->14，减少盖
+                                // 内容（滚动条/边缘按钮）；点按
+                                // 本就穿透到内容，只有拖动才抢
                                 edge[1] > 0 && isCorner ->
                                     Modifier.padding(top = 42.dp)
-                                        .size(36.dp)
-                                isCorner -> Modifier.size(36.dp)
+                                        .size(28.dp)
+                                isCorner -> Modifier.size(28.dp)
                                 edge[0] > 0 || edge[2] > 0 ->
                                     Modifier.padding(
-                                        top = 42.dp, bottom = 36.dp,
-                                    ).width(24.dp).fillMaxHeight()
+                                        top = 42.dp, bottom = 28.dp,
+                                    ).width(14.dp).fillMaxHeight()
                                 edge[1] > 0 ->
                                     // 上边只留顶部 8dp 窄条，标题栏
                                     // 主体只拖动不 resize（26.3.7）
                                     Modifier.padding(
-                                        start = 112.dp, end = 36.dp,
+                                        start = 112.dp, end = 28.dp,
                                     ).fillMaxWidth().height(8.dp)
                                 else ->
-                                    Modifier.padding(horizontal = 36.dp)
-                                        .fillMaxWidth().height(24.dp)
+                                    Modifier.padding(horizontal = 28.dp)
+                                        .fillMaxWidth().height(14.dp)
                             },
                         )
                         .pointerInput(
@@ -7562,7 +7935,7 @@ private fun FloatingWindow(
                                     }
                                 }
                                 nx = clampX(nx, nw)
-                                ny = clampY(ny)
+                                ny = clampY(ny, nh)
                                 applyDragGeom(nx, ny, nw, nh)
                             }
                         },
@@ -7594,10 +7967,10 @@ private fun FloatingWindow(
         }
         // 退出动画期间吞掉全部触摸（Win11 关闭/最小化中窗口不响应），
         // 防止动画中点到内容或重复点标题栏按钮
-        if (exitKind != null) {
+        if (exitKind != null || minimized) {
             Box(
                 Modifier.fillMaxSize()
-                    .pointerInput(exitKind) {
+                    .pointerInput(exitKind, minimized) {
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(
@@ -7620,15 +7993,15 @@ private fun WindowSizeBadge(drag: WindowDragState) {
         contentAlignment = Alignment.TopCenter,
     ) {
         Row(
-            Modifier.clip(RoundedCornerShape(50))
+            Modifier.clip(WinRadius.Capsule)
                 .background(Win.PanelHigh)
-                .border(1.dp, Win.Border, RoundedCornerShape(50))
+                .border(1.dp, Win.Border, WinRadius.Capsule)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
-                Modifier.size(6.dp).background(Win.Green, CircleShape),
+                Modifier.size(6.dp).background(Win.TextDim, CircleShape),
             )
             Text(
                 "${drag.gw.roundToInt()} × ${drag.gh.roundToInt()} dp",
@@ -7742,17 +8115,13 @@ private fun WinStartMenu(
         Surface(
             color = Win.WindowGlass,
             contentColor = Win.TextMain,
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            shadowElevation = 12.dp,
+            // 四角圆角 26（26.4.0 悬浮式，不再贴底直角）
+            shape = WinRadius.Card,
+            shadowElevation = 18.dp,
             modifier = Modifier.width(menuWidth).height(menuHeight)
-                .winBackdropBlur(
-                    offsetXDp = { 0f },
-                    offsetYDp = {
-                        (config.screenHeightDp - 54 -
-                            menuHeight.value).coerceAtLeast(0f)
-                    },
-                    cornerDp = 16f,
-                )
+                // graphicsLayer 必须在模糊之前（26.4.0 修错位）：
+                // 旧版模糊在外层不跟动画变换，面板动、模糊影
+                // 子停在终点，展开动画全程错位
                 .graphicsLayer {
                     alpha = menuEnter.value
                     translationY = (1f - menuEnter.value) * 36f
@@ -7760,10 +8129,25 @@ private fun WinStartMenu(
                     scaleY = 0.98f + 0.02f * menuEnter.value
                     transformOrigin = TransformOrigin(0f, 1f)
                 }
-                .border(
-                    1.dp, Win.Border,
-                    RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                ),
+                .winBackdropBlur(
+                    // 采样偏移 = 菜单在桌面层坐标系的位置：
+                    // 菜单左缘≈悬浮任务栏内边距 20dp，顶缘=
+                    // 屏高-任务栏占用72-菜单高，再扣桌面区
+                    // 顶部偏移（旧版没扣，采样整体下移约
+                    // 菜单栏+工具栏高度）
+                    offsetXDp = {
+                        (20f - WinBackdrop.desktopLeftDp)
+                            .coerceAtLeast(0f)
+                    },
+                    offsetYDp = {
+                        (config.screenHeightDp - 72 -
+                            menuHeight.value -
+                            WinBackdrop.desktopTopDp)
+                            .coerceAtLeast(0f)
+                    },
+                    cornerDp = WinRadius.CardDp,
+                )
+                .border(1.dp, Win.GlassHighlight, WinRadius.Card),
         ) {
             Row(Modifier.fillMaxSize()) {
                 // 左侧窄图标栏
@@ -7777,15 +8161,19 @@ private fun WinStartMenu(
                     StartRailButton(WinIconKind.START, "开始", selected = true) {
                         onDismiss()
                     }
-                    StartRailButton(WinIconKind.LIBRARY, "曲库") {
-                        act { onOpenWindow(WinId.LIBRARY) }
+                    if (!DesktopStore.isHidden(WinId.LIBRARY)) {
+                        StartRailButton(WinIconKind.LIBRARY, "曲库") {
+                            act { onOpenWindow(WinId.LIBRARY) }
+                        }
                     }
                     StartRailButton(WinIconKind.SETTINGS, "设置") {
                         act { onOpenWindow(WinId.SETTINGS) }
                     }
                     Spacer(Modifier.weight(1f))
-                    StartRailButton(WinIconKind.INFO, "关于") {
-                        act { onOpenWindow(WinId.ABOUT) }
+                    if (!DesktopStore.isHidden(WinId.ABOUT)) {
+                        StartRailButton(WinIconKind.INFO, "关于") {
+                            act { onOpenWindow(WinId.ABOUT) }
+                        }
                     }
                 }
                 // 中间窗口列表
@@ -7815,10 +8203,10 @@ private fun WinStartMenu(
                             ) {
                             Row(
                                 Modifier.fillMaxWidth().height(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(WinRadius.Inner)
                                     .background(
                                         if (focusedWin == id && isOpen) {
-                                            Win.GreenSoft
+                                            Win.SelectedSoft
                                         } else {
                                             Win.CardFill
                                         },
@@ -7842,6 +8230,7 @@ private fun WinStartMenu(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (isOpen) {
+                                    // 真状态点：已打开保留绿
                                     Box(
                                         Modifier.size(6.dp)
                                             .background(Win.Green, CircleShape),
@@ -7868,7 +8257,7 @@ private fun WinStartMenu(
                     ) {
                     Box(
                         Modifier.fillMaxWidth().height(92.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(WinRadius.Inner)
                             .background(Win.Accent)
                             .clickable { act { onImportMidi() } },
                         contentAlignment = Alignment.Center,
@@ -7919,7 +8308,7 @@ private fun WinStartMenu(
                                     ) {
                                     Box(
                                         Modifier.fillMaxSize()
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(WinRadius.Inner)
                                             .background(Win.CardFill)
                                             .clickable { act(action) },
                                         contentAlignment = Alignment.Center,
@@ -7962,7 +8351,7 @@ private fun StartRailButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        if (pressed) 0.9f else 1f,
+        if (pressed) WIN_PRESS_SCALE else 1f,
         spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "railScale",
     )
@@ -7972,8 +8361,8 @@ private fun StartRailButton(
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Win.GreenSoft else Color.Transparent)
+            .clip(WinRadius.Inner)
+            .background(if (selected) Win.SelectedSoft else Color.Transparent)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -8004,11 +8393,19 @@ private fun WinTaskBar(
     onExportHistory: () -> Unit,
 ) {
     var startOpen by remember { mutableStateOf(false) }
-    // 时钟只留菜单行一处，任务栏状态不再重复日期时间
+    // 任务栏悬浮玻璃胶囊（26.4.0）：四边留白浮在桌面上，
+    // 与菜单栏/工具栏同 BarGlass 语言
+    Box(
+        Modifier.fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+    ) {
     Row(
-        Modifier.fillMaxWidth().height(48.dp).background(Win.MenuBar)
-            .border(1.dp, Win.Border)
-            .padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().height(52.dp)
+            .shadow(16.dp, WinRadius.Capsule)
+            .clip(WinRadius.Capsule)
+            .background(Win.BarGlass)
+            .border(1.dp, Win.GlassHighlight, WinRadius.Capsule)
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -8060,8 +8457,8 @@ private fun WinTaskBar(
                 Box(
                     Modifier.offset { indicatorOffset }
                         .width(indicatorWidth).height(36.dp)
-                        .background(Win.SelectedBg, RoundedCornerShape(50))
-                        .border(1.dp, Win.ButtonBorder, RoundedCornerShape(50)),
+                        .background(Win.SelectedBg, WinRadius.Capsule)
+                        .border(1.dp, Win.ButtonBorder, WinRadius.Capsule),
                 )
             }
             Row(
@@ -8118,6 +8515,7 @@ private fun WinTaskBar(
             modifier = Modifier.widthIn(max = 280.dp),
         )
     }
+    }
 }
 
 /** 五线谱窗口内容：缩放/跟随/导出 + Canvas 自绘乐谱，点击音符跳转。 */
@@ -8139,7 +8537,7 @@ private fun ScoreWindowContent(
     var areaWidthPx by remember { mutableIntStateOf(0) }
     var areaHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val tick = rememberFrameTick(active = state.isPlaying, frameMillis = 50)
+    val tickState = rememberFrameTick(active = state.isPlaying, frameMillis = 50)
     Column(Modifier.fillMaxSize().background(Win.LaneOdd)) {
         Row(
             Modifier.fillMaxWidth().height(40.dp)
@@ -8151,7 +8549,7 @@ private fun ScoreWindowContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
-                Modifier.size(6.dp).background(Win.Green, CircleShape),
+                Modifier.size(6.dp).background(Win.TextDim, CircleShape),
             )
             Text(
                 "01",
@@ -8246,7 +8644,7 @@ private fun ScoreWindowContent(
                     }
                 },
         ) {
-            @Suppress("UNUSED_EXPRESSION") tick
+            @Suppress("UNUSED_EXPRESSION") tickState.value
             val widthDp = with(density) { size.width.toDp().value }
             val windowSeconds = (widthDp / (64f * scale)).toDouble()
                 .coerceIn(4.0, 60.0)

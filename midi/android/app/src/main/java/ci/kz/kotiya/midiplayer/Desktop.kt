@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -122,7 +122,14 @@ internal object DesktopStore {
         if (appContext != null) return
         appContext = context.applicationContext
         config = load()
+        if (corruptedOnLoad) {
+            corruptedOnLoad = false
+            // 原文已备份 .bak，这里把默认配置写回落盘
+            update(DesktopConfig())
+        }
     }
+
+    private var corruptedOnLoad = false
 
     private fun load(): DesktopConfig {
         val raw = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -173,6 +180,11 @@ internal object DesktopStore {
                 elegantMotion = root.optBoolean("motion", true),
             )
         } catch (_: Exception) {
+            // 损坏先备份 .bak（不覆盖旧备份）再回默认，
+            // init 随即把默认写回，不无声冲掉原文
+            appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                ?.let { CorruptDataBackup.backup(it, KEY, raw) }
+            corruptedOnLoad = true
             DesktopConfig()
         }
     }
@@ -270,7 +282,11 @@ internal object DesktopStore {
 // MARK: - 桌面层（图标 + 小部件，窗口之下）
 
 @Composable
-internal fun DesktopLayer(onOpenWindow: (WinId) -> Unit) {
+internal fun DesktopLayer(
+    onOpenWindow: (WinId) -> Unit,
+    // 最大化窗口盖住桌面时 true：小部件停进度订阅（G 性能）
+    covered: Boolean = false,
+) {
     val config = DesktopStore.config
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val deskW = maxWidth
@@ -309,12 +325,16 @@ internal fun DesktopLayer(onOpenWindow: (WinId) -> Unit) {
             }
         }
         if (config.showWidget) {
-            NowPlayingWidget(
-                onOpenTransport = { onOpenWindow(WinId.TRANSPORT) },
-                modifier = Modifier.align(Alignment.TopEnd)
-                    .padding(top = 14.dp, end = 14.dp)
-                    .width(minOf(320.dp, maxOf(230.dp, deskW * 0.34f))),
-            )
+            CompositionLocalProvider(LocalWinVisible provides !covered) {
+                NowPlayingWidget(
+                    onOpenTransport = { onOpenWindow(WinId.TRANSPORT) },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(top = 14.dp, end = 14.dp)
+                        .width(
+                            minOf(320.dp, maxOf(230.dp, deskW * 0.34f)),
+                        ),
+                )
+            }
         }
     }
 }
@@ -340,7 +360,7 @@ private fun DesktopIcon(
     val iconPressed by iconInteraction.collectIsPressedAsState()
     val iconScale by animateFloatAsState(
         when {
-            iconPressed -> 0.92f
+            iconPressed -> WIN_PRESS_SCALE
             iconHovered -> 1.07f
             else -> 1f
         },
@@ -389,12 +409,14 @@ private fun DesktopIcon(
                         scaleX = iconScale
                         scaleY = iconScale
                     }
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Win.CardFill)
+                    .clip(WinRadius.Inner)
+                    .background(
+                        if (selected) Win.SelectedSoft else Win.CardFill,
+                    )
                     .border(
                         1.dp,
                         if (selected) Win.ButtonBorder else Win.GlassHighlight,
-                        RoundedCornerShape(15.dp),
+                        WinRadius.Inner,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -438,14 +460,15 @@ private fun NowPlayingWidget(
     onOpenTransport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 状态订阅只留低频字段（曲名/播放态/时长）；进度下沉到
+    // 时间文字与进度条两个叶子，不再整卡逐 tick 重组
     val state by PlayerEngine.state.collectAsState()
-    val position by PlayerEngine.positionFlow.collectAsState()
     Column(
         modifier
-            .shadow(12.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .shadow(16.dp, WinRadius.Card)
+            .clip(WinRadius.Card)
             .background(Win.WindowGlass)
-            .border(1.dp, Win.GlassHighlight, RoundedCornerShape(20.dp))
+            .border(1.dp, Win.GlassHighlight, WinRadius.Card)
             .padding(13.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -465,12 +488,7 @@ private fun NowPlayingWidget(
                 letterSpacing = 2.sp,
             )
             Spacer(Modifier.weight(1f))
-            Text(
-                "${formatTime(position)} / ${formatTime(state.duration)}",
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                color = Win.TextDisabled,
-            )
+            WidgetTimeText(duration = state.duration)
         }
         Text(
             state.currentSong?.title ?: "未打开曲目",
@@ -480,20 +498,7 @@ private fun NowPlayingWidget(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        LinearProgressIndicator(
-            progress = {
-                if (state.duration > 0) {
-                    (position / state.duration).toFloat()
-                        .coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(4.dp)
-                .clip(RoundedCornerShape(50)),
-            color = Win.Accent,
-            trackColor = Win.GlassFill,
-        )
+        WidgetProgressBar(duration = state.duration)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(38.dp).clip(CircleShape)
@@ -529,4 +534,35 @@ private fun NowPlayingWidget(
             )
         }
     }
+}
+
+/** 小部件时间文字（叶子订阅进度；桌面被盖住时停订阅）。 */
+@Composable
+private fun WidgetTimeText(duration: Double) {
+    val position by rememberPositionState()
+    Text(
+        "${formatTime(position)} / ${formatTime(duration)}",
+        fontSize = 10.sp,
+        fontFamily = FontFamily.Monospace,
+        color = Win.TextDisabled,
+    )
+}
+
+/** 小部件进度条（叶子订阅进度；桌面被盖住时停订阅）。 */
+@Composable
+private fun WidgetProgressBar(duration: Double) {
+    val position by rememberPositionState()
+    LinearProgressIndicator(
+        progress = {
+            if (duration > 0) {
+                (position / duration).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        },
+        modifier = Modifier.fillMaxWidth().height(4.dp)
+            .clip(WinRadius.Capsule),
+        color = Win.Accent,
+        trackColor = Win.GlassFill,
+    )
 }

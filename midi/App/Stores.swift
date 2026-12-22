@@ -108,6 +108,19 @@ final class PlaybackMemory: ObservableObject {
         save()
     }
 
+    /// 曲库扫描后清掉不存在曲目的残留（回收站原路径保留）。
+    func pruneUnknown(validIDs: Set<String>) {
+        let fav = favorites.intersection(validIDs)
+        let played = lastPlayed.filter { validIDs.contains($0.key) }
+        let res = resume.filter { validIDs.contains($0.key) }
+        guard fav != favorites || played != lastPlayed
+                || res != resume else { return }
+        favorites = fav
+        lastPlayed = played
+        resume = res
+        save()
+    }
+
     func recentIDs(limit: Int = 5) -> [String] {
         lastPlayed.sorted { $0.value > $1.value }
             .prefix(limit).map(\.key)
@@ -135,9 +148,12 @@ final class LibraryStore: ObservableObject {
 
     func reload() {
         var result: [Song] = []
-        let files = (try? FileManager.default.contentsOfDirectory(
+        // 扫描失败绝不清空曲库与收藏/断点/每轨音色：
+        // 保留旧数据，下次扫描成功再对齐（同安卓）
+        guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return }
         let midiFiles = files
             .filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
             .sorted {
@@ -164,6 +180,15 @@ final class LibraryStore: ObservableObject {
         let alive = Set(midiFiles.map(\.path))
         songCache = songCache.filter { alive.contains($0.key) }
         songs = result
+        // 收藏/最近/断点/每轨音色只清真不存在的曲目；
+        // 回收站里的按原路径保留，恢复后不丢
+        var known = alive
+        for trashed in trashFiles() {
+            known.insert(directory
+                .appendingPathComponent(trashOriginalName(trashed)).path)
+        }
+        PlaybackMemory.shared.pruneUnknown(validIDs: known)
+        ChannelTimbreStore.pruneUnknown(validIDs: known)
     }
 
     private static func makeSong(url: URL) -> Song? {
@@ -274,10 +299,121 @@ final class LibraryStore: ObservableObject {
         return result
     }
 
+    // 回收站：删曲只移入 directory/trash/（时间戳前缀防重名），
+    // 可在设置「文件与存储」恢复或清空，与安卓同规则。
+    // 收藏/最近/断点/每轨音色保留，恢复时随路径迁移。
+    private var trashDirectory: URL {
+        let dir = directory.appendingPathComponent(
+            "trash", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func trashOriginalName(_ trashed: URL) -> String {
+        trashed.lastPathComponent.replacingOccurrences(
+            of: "^\\d+_", with: "", options: .regularExpression)
+    }
+
+    func trashTitle(_ trashed: URL) -> String {
+        (trashOriginalName(trashed) as NSString)
+            .deletingPathExtension
+    }
+
+    func trashFiles() -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: trashDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey]))
+            ?? []
+        return files
+            .filter { ["mid", "midi"].contains(
+                $0.pathExtension.lowercased()) }
+            .sorted {
+                let a = (try? $0.resourceValues(
+                    forKeys: [.contentModificationDateKey])
+                    .contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(
+                    forKeys: [.contentModificationDateKey])
+                    .contentModificationDate) ?? .distantPast
+                return a > b
+            }
+    }
+
     func delete(song: Song) {
-        try? FileManager.default.removeItem(at: song.url)
-        PlaybackMemory.shared.clear(id: song.id)
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        var dest = trashDirectory.appendingPathComponent(
+            "\(stamp)_\(song.url.lastPathComponent)")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            let base = dest.deletingPathExtension().lastPathComponent
+            dest = trashDirectory.appendingPathComponent(
+                "\(base) \(counter).\(dest.pathExtension)")
+            counter += 1
+        }
+        // 移入失败宁可留在曲库，也不直接删文件
+        do {
+            try FileManager.default.moveItem(at: song.url, to: dest)
+        } catch {
+            do {
+                try FileManager.default.copyItem(at: song.url, to: dest)
+                try FileManager.default.removeItem(at: song.url)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                return
+            }
+        }
+        songCache.removeValue(forKey: song.url.path)
         reload()
+    }
+
+    /// 从回收站恢复一首（同名自动加序号并迁移记忆/每轨音色）。
+    @discardableResult
+    func restoreTrash(_ trashed: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: trashed.path)
+        else { return false }
+        let original = trashOriginalName(trashed)
+        var dest = directory.appendingPathComponent(original)
+        var counter = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            let base = (original as NSString).deletingPathExtension
+            let ext = (original as NSString).pathExtension
+            dest = directory.appendingPathComponent(
+                "\(base) \(counter).\(ext.isEmpty ? "mid" : ext)")
+            counter += 1
+        }
+        do {
+            try FileManager.default.moveItem(at: trashed, to: dest)
+        } catch {
+            do {
+                try FileManager.default.copyItem(at: trashed, to: dest)
+                try FileManager.default.removeItem(at: trashed)
+            } catch {
+                return false
+            }
+        }
+        let originalPath = directory
+            .appendingPathComponent(original).path
+        if dest.path != originalPath {
+            PlaybackMemory.shared.migrate(
+                from: originalPath, to: dest.path)
+            ChannelTimbreStore.migrate(
+                from: originalPath, to: dest.path)
+        }
+        reload()
+        return true
+    }
+
+    /// 清空回收站（真删文件），返回删除个数。
+    @discardableResult
+    func emptyTrash() -> Int {
+        var removed = 0
+        for file in trashFiles() {
+            if (try? FileManager.default.removeItem(at: file)) != nil {
+                removed += 1
+            }
+        }
+        if removed > 0 { reload() }
+        return removed
     }
 
     /// 重命名曲目文件（26.3.7 文件管理）：清洗非法字符、
@@ -309,6 +445,7 @@ final class LibraryStore: ObservableObject {
             return nil
         }
         PlaybackMemory.shared.migrate(from: song.id, to: dest.path)
+        ChannelTimbreStore.migrate(from: song.id, to: dest.path)
         songCache.removeValue(forKey: song.url.path)
         reload()
         return songs.first { $0.id == dest.path }
@@ -982,5 +1119,173 @@ final class SoundFontStore: ObservableObject {
         try? FileManager.default.removeItem(at: url)
         if selectedID == item.id { selectedID = Self.fallbackID }
         reload()
+    }
+}
+
+
+// MARK: - 数据层单一数据源（损坏备份 / 每轨音色 / 导出记录）
+
+/// 损坏 JSON 备份：解析失败先备份到 `<key>.bak` 再写默认；
+/// 已有 .bak 永不覆盖，不同原文另存带时间戳的备份键。
+enum CorruptDataBackup {
+    static func backup(key: String, data: Data) {
+        guard !data.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        let first = "\(key).bak"
+        if let existing = defaults.data(forKey: first) {
+            if existing == data { return }
+            var candidate = "\(key).bak.\(Int(Date().timeIntervalSince1970 * 1000))"
+            var counter = 2
+            while let other = defaults.data(forKey: candidate),
+                  other != data {
+                candidate = "\(key).bak.\(Int(Date().timeIntervalSince1970 * 1000))-\(counter)"
+                counter += 1
+            }
+            if defaults.data(forKey: candidate) == data { return }
+            defaults.set(data, forKey: candidate)
+        } else {
+            defaults.set(data, forKey: first)
+        }
+    }
+}
+
+/// 每轨音色落盘：songID -> {通道: 音色 id}，一首一份。
+/// 切歌恢复（引擎校验后生效）；删库全曲剥除；重命名/恢复
+/// 改名随曲迁移；真删后 prune。损坏备份 .bak 后写空对象。
+enum ChannelTimbreStore {
+    private static let key = "channelTimbresV1"
+
+    private static func loadRoot() -> [String: [String: String]] {
+        guard let data = UserDefaults.standard.data(forKey: key)
+        else { return [:] }
+        if let decoded = try? JSONDecoder().decode(
+            [String: [String: String]].self, from: data) {
+            return decoded
+        }
+        CorruptDataBackup.backup(key: key, data: data)
+        UserDefaults.standard.set(Data("{}".utf8), forKey: key)
+        return [:]
+    }
+
+    private static func saveRoot(_ root: [String: [String: String]]) {
+        if let data = try? JSONEncoder().encode(root) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func load(songID: String) -> [Int: String] {
+        guard let perSong = loadRoot()[songID] else { return [:] }
+        var result: [Int: String] = [:]
+        for (channelKey, timbre) in perSong {
+            if let channel = Int(channelKey),
+               (0...15).contains(channel), !timbre.isEmpty {
+                result[channel] = timbre
+            }
+        }
+        return result
+    }
+
+    static func save(songID: String, timbres: [Int: String]) {
+        var root = loadRoot()
+        if timbres.isEmpty {
+            root.removeValue(forKey: songID)
+        } else {
+            root[songID] = Dictionary(uniqueKeysWithValues:
+                timbres.filter { (0...15).contains($0.key)
+                    && !$0.value.isEmpty }
+                    .map { (String($0.key), $0.value) })
+            if root[songID]?.isEmpty == true {
+                root.removeValue(forKey: songID)
+            }
+        }
+        saveRoot(root)
+    }
+
+    static func migrate(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        var root = loadRoot()
+        guard let from = root.removeValue(forKey: oldID) else { return }
+        var to = root[newID] ?? [:]
+        for (channel, timbre) in from where to[channel] == nil {
+            to[channel] = timbre
+        }
+        root[newID] = to
+        saveRoot(root)
+    }
+
+    static func removeFont(_ fontID: String) {
+        var root = loadRoot()
+        var changed = false
+        for songID in Array(root.keys) {
+            let before = root[songID] ?? [:]
+            let after = before.filter { $0.value != fontID }
+            if after.count != before.count {
+                changed = true
+                if after.isEmpty {
+                    root.removeValue(forKey: songID)
+                } else {
+                    root[songID] = after
+                }
+            }
+        }
+        if changed { saveRoot(root) }
+    }
+
+    static func pruneUnknown(validIDs: Set<String>) {
+        var root = loadRoot()
+        let before = root.count
+        root = root.filter { validIDs.contains($0.key) }
+        if root.count != before { saveRoot(root) }
+    }
+}
+
+/// 导出记录（开始菜单/设置/工坊共用同一份，最近 20 条）。
+struct WorkshopExportRecord: Codable, Identifiable {
+    var id = UUID()
+    let fileName: String
+    let kindLabel: String
+    let date: Date
+}
+
+/// 导出记录唯一写入方：工坊追加、设置/工坊清空都经这里；
+/// 损坏时备份 .bak 后写回空数组。
+@MainActor
+enum ExportRecordStore {
+    private static let key = "workshopExportRecords"
+    private static let maxRecords = 20
+
+    static func load() -> [WorkshopExportRecord] {
+        guard let data = UserDefaults.standard.data(forKey: key)
+        else { return [] }
+        if let decoded = try? JSONDecoder().decode(
+            [WorkshopExportRecord].self, from: data) {
+            return decoded
+        }
+        CorruptDataBackup.backup(key: key, data: data)
+        UserDefaults.standard.set(Data("[]".utf8), forKey: key)
+        return []
+    }
+
+    @discardableResult
+    static func record(fileName: String,
+                       kindLabel: String) -> [WorkshopExportRecord] {
+        var records = load()
+        records.insert(WorkshopExportRecord(
+            fileName: fileName, kindLabel: kindLabel, date: Date()),
+            at: 0)
+        records = Array(records.prefix(maxRecords))
+        if let data = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+        return records
+    }
+
+    static func clear() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           (try? JSONDecoder().decode(
+               [WorkshopExportRecord].self, from: data)) == nil {
+            CorruptDataBackup.backup(key: key, data: data)
+        }
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }

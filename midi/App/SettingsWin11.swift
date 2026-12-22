@@ -192,6 +192,7 @@ private struct AppearanceSettings: View {
     @EnvironmentObject private var windows: WindowManager
     @AppStorage("themeModeV3") private var themeModeRaw =
         ThemeMode.system.rawValue
+    @State private var resetConfirm: String?
 
     var body: some View {
         SettingsCard(number: "01", title: "主题", pal: pal) {
@@ -237,21 +238,39 @@ private struct AppearanceSettings: View {
         }
         SettingsCard(number: "03", title: "布局", pal: pal) {
             Button {
-                windows.resetLayout(for: windows.lastDesktopSize)
-                windows.openWindow(.settings)
+                resetConfirm = "layout"
             } label: {
                 Label("重置窗口布局", systemImage: "rectangle.3.group")
                     .font(.system(size: 13.5, weight: .medium))
             }
             .buttonStyle(.plain).foregroundStyle(pal.text)
             Button {
-                desktop.resetDesktop()
+                resetConfirm = "desktop"
             } label: {
                 Label("恢复默认桌面（图标/小部件/模块）",
                       systemImage: "arrow.counterclockwise")
                     .font(.system(size: 13.5, weight: .medium))
             }
             .buttonStyle(.plain).foregroundStyle(pal.text)
+        }
+        .confirmationDialog("确认重置？", isPresented: Binding(
+            get: { resetConfirm != nil },
+            set: { if !$0 { resetConfirm = nil } }),
+                            titleVisibility: .visible) {
+            Button("重置", role: .destructive) {
+                if resetConfirm == "layout" {
+                    windows.resetLayout(for: windows.lastDesktopSize)
+                    windows.openWindow(.settings)
+                } else {
+                    desktop.resetDesktop()
+                }
+                resetConfirm = nil
+            }
+            Button("取消", role: .cancel) { resetConfirm = nil }
+        } message: {
+            Text(resetConfirm == "layout"
+                 ? "窗口位置/大小恢复默认平铺，曲库与播放设置不受影响。"
+                 : "桌面图标、小部件与模块隐藏状态恢复默认，用户模块快捷方式会被清掉。")
         }
     }
 }
@@ -329,7 +348,9 @@ private struct PlaybackSettings: View {
 private struct SoundSettings: View {
     let pal: Palette
     @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var windows: WindowManager
+    @State private var deleteFontTarget: SoundFontItem?
 
     var body: some View {
         SettingsCard(number: "01", title: "默认音色库", pal: pal) {
@@ -360,7 +381,7 @@ private struct SoundSettings: View {
                     }
                     if item.isDownloaded {
                         Button(role: .destructive) {
-                            soundFonts.deleteDownloaded(item)
+                            deleteFontTarget = item
                         } label: {
                             Image(systemName: "trash")
                                 .foregroundStyle(pal.danger)
@@ -380,6 +401,30 @@ private struct SoundSettings: View {
             .buttonStyle(.plain).foregroundStyle(pal.text)
             Text("基础包只带 TimGM6mb；大库按需下载、SHA-256 校验、本地缓存离线可用。")
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
+        }
+        .confirmationDialog("删除已下载音色库？", isPresented: Binding(
+            get: { deleteFontTarget != nil },
+            set: { if !$0 { deleteFontTarget = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let item = deleteFontTarget {
+                    // 先删文件（store 内全局回退 TimGM6mb），
+                    // 再通知引擎剥每轨引用并重建，不绕过回退
+                    let wasSelected = soundFonts.selectedID == item.id
+                    soundFonts.deleteDownloaded(item)
+                    engine.handleSoundFontDeleted(
+                        item.id, wasGlobalSelected: wasSelected)
+                }
+                deleteFontTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteFontTarget = nil }
+        } message: {
+            Text(deleteFontTarget.map {
+                "将删除「\($0.shortName)」的下载文件，之后要用需重新下载。"
+                    + (soundFonts.selectedID == $0.id
+                       ? "它正是当前音色库，会先切回随包 TimGM6mb，指定过它的音轨改回跟随全局。"
+                       : "指定过它的音轨会改回跟随全局。")
+            } ?? "")
         }
     }
 }
@@ -542,14 +587,22 @@ private struct FileSettings: View {
     @State private var renameText = ""
     @State private var deleteTarget: Song?
     @State private var statusText: String?
+    @State private var trashTick = 0
+    @State private var emptyTrashConfirm = false
+    @State private var clearRecordsConfirm = false
+    @State private var deleteFontsConfirm = false
 
     private var exportRecords: [WorkshopExportRecord] {
-        guard let data = UserDefaults.standard.data(
-                forKey: "workshopExportRecords"),
-              let records = try? JSONDecoder().decode(
-                [WorkshopExportRecord].self, from: data)
-        else { return [] }
-        return records
+        ExportRecordStore.load()
+    }
+
+    private var trashFiles: [URL] {
+        _ = trashTick
+        return library.trashFiles()
+    }
+
+    private var downloadedFonts: [SoundFontItem] {
+        soundFonts.items.filter(\.isDownloaded)
     }
 
     var body: some View {
@@ -588,7 +641,42 @@ private struct FileSettings: View {
                 }
             }
         }
-        SettingsCard(number: "02", title: "导出记录", pal: pal) {
+        SettingsCard(number: "02", title: "回收站", pal: pal) {
+            if trashFiles.isEmpty {
+                Text("回收站是空的。删除的曲目先移入这里，可恢复。")
+                    .font(.system(size: 12)).foregroundStyle(pal.faint)
+            }
+            ForEach(trashFiles, id: \.path) { trashed in
+                HStack(spacing: 9) {
+                    Text(library.trashTitle(trashed))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(pal.text).lineLimit(1)
+                    Spacer()
+                    Button("恢复") {
+                        let title = library.trashTitle(trashed)
+                        statusText = library.restoreTrash(trashed)
+                            ? "已恢复「\(title)」到曲库"
+                            : "恢复失败，文件还在回收站"
+                        trashTick += 1
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(pal.text).buttonStyle(.plain)
+                }
+            }
+            if !trashFiles.isEmpty {
+                Button(role: .destructive) {
+                    emptyTrashConfirm = true
+                } label: {
+                    Text("清空回收站（\(trashFiles.count) 首）")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(pal.danger)
+                }
+                .buttonStyle(.plain)
+                Text("清空后文件真删，不可恢复。")
+                    .font(.system(size: 11)).foregroundStyle(pal.faint)
+            }
+        }
+        SettingsCard(number: "03", title: "导出记录", pal: pal) {
             if exportRecords.isEmpty {
                 Text("还没有导出记录。")
                     .font(.system(size: 12)).foregroundStyle(pal.faint)
@@ -609,9 +697,7 @@ private struct FileSettings: View {
                     }
                 }
                 Button(role: .destructive) {
-                    UserDefaults.standard.removeObject(
-                        forKey: "workshopExportRecords")
-                    statusText = "导出记录已清空"
+                    clearRecordsConfirm = true
                 } label: {
                     Text("清空导出记录")
                         .font(.system(size: 13, weight: .semibold))
@@ -620,13 +706,9 @@ private struct FileSettings: View {
                 .buttonStyle(.plain)
             }
         }
-        SettingsCard(number: "03", title: "缓存", pal: pal) {
+        SettingsCard(number: "04", title: "缓存与音色库", pal: pal) {
+            // 临时文件与已下载大库分开清：清缓存不连带删大库
             Button {
-                var removed = 0
-                for item in soundFonts.items where item.isDownloaded {
-                    soundFonts.deleteDownloaded(item)
-                    removed += 1
-                }
                 let tmp = FileManager.default.temporaryDirectory
                 if let files = try? FileManager.default
                     .contentsOfDirectory(atPath: tmp.path) {
@@ -635,16 +717,25 @@ private struct FileSettings: View {
                             at: tmp.appendingPathComponent(name))
                     }
                 }
-                statusText = removed > 0
-                    ? "已清理 \(removed) 个已下载音色库与临时文件"
-                    : "临时文件已清理（无已下载音色库）"
+                statusText = "临时文件已清理（音色库与曲库不受影响）"
             } label: {
-                Label("清理缓存（已下载音色库 + 临时文件）",
-                      systemImage: "trash")
+                Label("只清临时文件", systemImage: "trash")
                     .font(.system(size: 13.5, weight: .medium))
             }
             .buttonStyle(.plain).foregroundStyle(pal.text)
-            Text("清理后大音色库需重新下载；曲库与收藏不受影响。")
+            Text("只删系统临时目录文件，不动音色库与曲库。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+            Button(role: .destructive) {
+                deleteFontsConfirm = true
+            } label: {
+                Text("删除已下载音色库（\(downloadedFonts.count) 个）")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(downloadedFonts.isEmpty
+                                     ? pal.faint : pal.danger)
+            }
+            .buttonStyle(.plain)
+            .disabled(downloadedFonts.isEmpty)
+            Text("删除后大音色库需重新下载；内置 TimGM6mb、曲库与收藏不受影响。")
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
             if let statusText {
                 Text(statusText)
@@ -669,17 +760,64 @@ private struct FileSettings: View {
                 renameTarget = nil
             }
         }
-        .confirmationDialog("删除这首曲目？", isPresented: Binding(
+        .confirmationDialog("移入回收站？", isPresented: Binding(
             get: { deleteTarget != nil },
             set: { if !$0 { deleteTarget = nil } }),
                             titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let song = deleteTarget { library.delete(song: song) }
+            Button("移入回收站", role: .destructive) {
+                if let song = deleteTarget {
+                    library.delete(song: song)
+                    trashTick += 1
+                }
                 deleteTarget = nil
             }
             Button("取消", role: .cancel) { deleteTarget = nil }
         } message: {
-            Text(deleteTarget.map { "「\($0.title)」将从曲库删除。" } ?? "")
+            Text(deleteTarget.map {
+                "「\($0.title)」将移入回收站，可在上方回收站恢复或清空。"
+            } ?? "")
+        }
+        .confirmationDialog("清空回收站？", isPresented:
+                            $emptyTrashConfirm,
+                            titleVisibility: .visible) {
+            Button("清空", role: .destructive) {
+                let removed = library.emptyTrash()
+                trashTick += 1
+                statusText = "回收站已清空（\(removed) 首）"
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("回收站里 \(trashFiles.count) 首曲目将被真删，不可恢复。")
+        }
+        .confirmationDialog("清空导出记录？", isPresented:
+                            $clearRecordsConfirm,
+                            titleVisibility: .visible) {
+            Button("清空", role: .destructive) {
+                ExportRecordStore.clear()
+                statusText = "导出记录已清空"
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只清记录列表，已导出的文件不受影响。")
+        }
+        .confirmationDialog("删除已下载音色库？", isPresented:
+                            $deleteFontsConfirm,
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                var removed = 0
+                for item in downloadedFonts {
+                    let wasSelected = soundFonts.selectedID == item.id
+                    soundFonts.deleteDownloaded(item)
+                    engine.handleSoundFontDeleted(
+                        item.id, wasGlobalSelected: wasSelected)
+                    removed += 1
+                }
+                statusText = "已删除 \(removed) 个已下载音色库"
+                    + "（正在用的已回退 TimGM6mb）"
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除 \(downloadedFonts.count) 个已下载音色库，之后要用需重新下载。正在用的会先切回随包 TimGM6mb，指定过它们的音轨改回跟随全局。临时文件、曲库与收藏不受影响。")
         }
     }
 }
@@ -688,8 +826,10 @@ private struct FileSettings: View {
 
 private struct WorkshopSettings: View {
     let pal: Palette
+    // 与工坊共用唯一键 commandStyle；从未设置时默认网易
+    // 旧语法，与工坊口径一致（不显示假的「跟随」）
     @AppStorage("commandStyle") private var commandStyleRaw =
-        CommandStyle.follow.rawValue
+        CommandStyle.netease.rawValue
     @EnvironmentObject private var windows: WindowManager
 
     var body: some View {

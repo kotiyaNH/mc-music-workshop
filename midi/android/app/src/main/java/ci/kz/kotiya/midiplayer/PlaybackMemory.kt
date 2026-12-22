@@ -25,18 +25,26 @@ object PlaybackMemory {
         prefs = p
         _favorites.value = p.getStringSet("favSongs", emptySet())
             ?.toSet() ?: emptySet()
-        _lastPlayed.value = decode(p.getString("lastPlayedSongs", null))
-        _resume.value = decode(p.getString("resumeSongs", null))
+        _lastPlayed.value = decode(p, "lastPlayedSongs")
+        _resume.value = decode(p, "resumeSongs")
     }
 
-    private fun decode(raw: String?): Map<String, Double> {
+    private fun decode(
+        prefs: android.content.SharedPreferences,
+        key: String,
+    ): Map<String, Double> {
+        val raw = prefs.getString(key, null)
         if (raw.isNullOrBlank()) return emptyMap()
         return try {
             val obj = JSONObject(raw)
             val result = mutableMapOf<String, Double>()
-            for (key in obj.keys()) result[key] = obj.optDouble(key, 0.0)
+            for (k in obj.keys()) result[k] = obj.optDouble(k, 0.0)
             result
         } catch (_: Exception) {
+            // 损坏先备份 .bak（不覆盖旧备份）再写默认空对象，
+            // 不让后续 save() 把坏原文无声冲掉
+            CorruptDataBackup.backup(prefs, key, raw)
+            prefs.edit().putString(key, "{}").apply()
             emptyMap()
         }
     }

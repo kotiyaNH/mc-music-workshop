@@ -1,10 +1,11 @@
 package ci.kz.kotiya.midiplayer.workshop
 
-import java.io.ByteArrayInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.min
 import kotlin.math.round
@@ -88,6 +89,29 @@ data class Estimate(
     val baseEvents: Int = events,
 )
 
+
+/** 模拟器方块（26.4.0）：与导出同一 buildBlocks+layoutPositions 口径。 */
+data class SimBlock(
+    val index: Int,
+    val x: Int, val y: Int, val z: Int,
+    val blockName: String,
+    val command: String,
+    /** 本块触发的绝对游戏刻（累计 TickDelay）。 */
+    val tick: Int,
+    /** 本块发声的音符（去重合并后口径，gamerule/title 块为空）。 */
+    val notes: List<NoteEvent>,
+)
+
+/** 模拟器整塔：方块链 + 按钮 + 尺寸 + 总刻数。 */
+data class Simulation(
+    val blocks: List<SimBlock>,
+    val buttonX: Int, val buttonY: Int, val buttonZ: Int,
+    val sizeX: Int, val sizeY: Int, val sizeZ: Int,
+    val totalTicks: Int,
+    val syntax: CommandSyntax,
+    val layout: LayoutKind,
+)
+
 /**
  * 命令方块音乐导出：去重 -> 命令链 -> 布局 -> .mcstructure NBT；
  * 平坦地图 zip 与注入解密存档副本（LevelDB 新表 + MANIFEST 追加）。
@@ -104,7 +128,10 @@ object MusicExporter {
      * 顶层正好 y=255。超过则游戏会静默截断塔顶（命令链断裂），
      * 必须在导出时明确报错，不能导出坏塔。
      */
-    private const val MAX_TOWER_HEIGHT = 246
+    const val MAX_TOWER_HEIGHT = 246
+
+    /** 塔高接近上限的预警线（估算界面提示长曲已自动放大边长）。 */
+    const val TOWER_HEIGHT_WARN = 220
 
     private data class CmdBlock(
         val blockName: String,
@@ -134,7 +161,11 @@ object MusicExporter {
      */
     fun effectiveNotes(song: MidiSong, opt: ExportOptions): List<NoteEvent> {
         val speedFactor = if (opt.speed > 0.0) opt.speed else 1.0
-        val base = song.notes.filter { it.channel !in opt.mutedChannels }.map { ev ->
+        // 音量归零（原曲力度 0 / 通道音量拉到 0）不生成命令：
+        // volume<=0 的 playsound 本就无声，只白占命令方块。
+        val base = song.notes.filter {
+            it.channel !in opt.mutedChannels && it.volume > 0.0
+        }.map { ev ->
             val override = opt.soundOverrides[ev.channel]
             val sound = override ?: ev.sound
             val isDrums = sound == Sound.DRUMS
@@ -158,7 +189,9 @@ object MusicExporter {
             )
         }
         if (!opt.layerEnabled) {
-            return base.sortedBy { it.gameTick } // 稳定排序，变速后仍保持时间序
+            // 通道音量倍率乘完可能归零（小音量取整到 0.00），同样滤掉
+            return base.filter { it.volume > 0.0 }
+                .sortedBy { it.gameTick } // 稳定排序，变速后仍保持时间序
         }
         val layered = ArrayList<NoteEvent>(base.size * 2)
         for (ev in base) {
@@ -176,7 +209,49 @@ object MusicExporter {
                 )
             )
         }
-        return layered.sortedBy { it.gameTick }
+        // 叠加分摊取整后归零的同样不导出
+        return layered.filter { it.volume > 0.0 }.sortedBy { it.gameTick }
+    }
+
+    /**
+     * 文件名净化（曲名/存档名 -> 文件名基底）：非法字符与控制字符
+     * 换下划线，首尾空格/点去掉（防 ".." 路径穿越与隐藏文件），
+     * 按 UTF-8 字节截断防超长文件名，空则回落 fallback。
+     */
+    fun sanitizeFileBase(raw: String, fallback: String): String {
+        val cleaned = raw.map { ch ->
+            if (ch in "\\/:*?\"<>|" || ch.code < 0x20 || ch.code == 0x7F) {
+                '_'
+            } else {
+                ch
+            }
+        }.joinToString("").trim().trim('.', ' ')
+        val reserved = setOf(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5",
+            "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+            "LPT6", "LPT7", "LPT8", "LPT9",
+        )
+        var out = if (cleaned.uppercase(Locale.US) in reserved) {
+            cleaned + "_"
+        } else {
+            cleaned
+        }
+        // 基底最多 120 字节，给后缀与扩展名留余量（文件名上限 255）
+        while (out.toByteArray(Charsets.UTF_8).size > 120) {
+            out = out.dropLast(1)
+        }
+        out = out.trim('.', ' ')
+        return out.ifBlank { fallback }
+    }
+
+    /** 命令内曲名净化：换行/控制字符会截断 title 命令，换空格。 */
+    private fun sanitizeCommandTitle(raw: String): String {
+        val cleaned = raw.map { ch ->
+            if (ch.code < 0x20 || ch.code == 0x7F) ' ' else ch
+        }.joinToString("").trim()
+        return cleaned.ifBlank { "音乐" }
     }
 
     private fun soundIdOf(ev: NoteEvent): String =
@@ -229,9 +304,10 @@ object MusicExporter {
             groups[key] = if (existing == null) ev to ev.volume * ev.volume
             else existing.first to existing.second + ev.volume * ev.volume
         }
-        return groups.values.map { (ev, energy) ->
+        return groups.values.mapNotNull { (ev, energy) ->
             val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
-            ev.gameTick to commandOf(ev, vol, syntax)
+            // 合并取整后音量归零的命令不导出（无声白占块）
+            if (vol <= 0.0) null else ev.gameTick to commandOf(ev, vol, syntax)
         }
     }
 
@@ -251,7 +327,13 @@ object MusicExporter {
                 0, 0, 0,
             ),
         )
-        blocks.add(CmdBlock("minecraft:chain_command_block", "title @a title ♪ ${opt.title} ♪", 1, 2, 0))
+        blocks.add(
+            CmdBlock(
+                "minecraft:chain_command_block",
+                "title @a title ♪ ${sanitizeCommandTitle(opt.title)} ♪",
+                1, 2, 0,
+            ),
+        )
         var prev = 0
         for ((tick, cmd) in commands) {
             blocks.add(CmdBlock("minecraft:chain_command_block", cmd, 1, 2, tick - prev))
@@ -267,17 +349,110 @@ object MusicExporter {
         return blocks
     }
 
-    /** 自动边长：目标高度不超过约 20 层（与 Python 版一致）。 */
+
+    /**
+     * 构建模拟数据（26.4.0 MC 模拟器）：复用 buildBlocks 的命令链与
+     * layoutPositions 的真实坐标，模拟看到的塔 = 导出的塔。
+     * 音符按 dedupCommands 同一去重键合并（同刻同音色同音高留一条，
+     * 音量能量叠加封顶 1），逐块挂到对应命令块上供发声。
+     */
+    fun buildSimulation(song: MidiSong, opt: ExportOptions): Simulation {
+        val blocks = buildBlocks(song, opt)
+        val (positions, button, size) = layoutPositions(blocks.size, opt)
+        // 去重音符与命令一一对应：buildBlocks 中间段即 dedupCommands 顺序
+        val notes = effectiveNotes(song, opt)
+        val groups = LinkedHashMap<Triple<Int, String, String>, Pair<NoteEvent, Double>>()
+        for (ev in notes) {
+            val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
+            val existing = groups[key]
+            groups[key] = if (existing == null) ev to ev.volume * ev.volume
+            else existing.first to existing.second + ev.volume * ev.volume
+        }
+        // 与 dedupCommands 同口径：合并音量归零的不占命令块，
+        // 否则模拟音符与命令块错位
+        val dedupedNotes = groups.values.mapNotNull { (ev, energy) ->
+            val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
+            if (vol <= 0.0) null else ev.copy(volume = vol)
+        }
+        var tick = 0
+        val simBlocks = blocks.mapIndexed { i, block ->
+            tick += block.delay
+            val pos = positions[i]
+            // 0=gamerule 1=title 中间=音符命令 末=结束 title
+            val blockNotes = if (i in 2 until blocks.size - 1) {
+                listOfNotNull(dedupedNotes.getOrNull(i - 2))
+            } else {
+                emptyList()
+            }
+            SimBlock(
+                index = i, x = pos.x, y = pos.y, z = pos.z,
+                blockName = block.blockName, command = block.command,
+                tick = tick, notes = blockNotes,
+            )
+        }
+        return Simulation(
+            blocks = simBlocks,
+            buttonX = button.x, buttonY = button.y, buttonZ = button.z,
+            sizeX = size[0], sizeY = size[1], sizeZ = size[2],
+            totalTicks = tick,
+            syntax = opt.syntax, layout = opt.layout,
+        )
+    }
+
+    /**
+     * 螺旋塔高：每升 1 格正好放 s 个块（s-1 步横移 + 1 步上升），
+     * 高 = ceil(blocks / s)，小曲因按钮占 y=1 至少 2。
+     */
+    private fun spiralHeight(blocks: Int, side: Int): Int =
+        maxOf(2, (blocks + side - 1) / side)
+
+    /** 塔高不超过上限所需的最小边长（螺旋取偶数与界面口径一致）。 */
+    private fun minSideForTower(blocks: Int, layout: LayoutKind): Int =
+        if (layout == LayoutKind.SPIRAL) {
+            // ceil(blocks / 246) 再向上取偶数，至少 8
+            val need = (blocks + MAX_TOWER_HEIGHT - 1) / MAX_TOWER_HEIGHT
+            maxOf(8, if (need % 2 == 0) need else need + 1)
+        } else {
+            var s = 2
+            while ((blocks + s * s - 1) / (s * s) > MAX_TOWER_HEIGHT) s += 2
+            s
+        }
+
+    /**
+     * 实际布局边长：用户/自动边长太小会让长曲塔高超限必失败时，
+     * 自动放大到塔高 <= 上限（估算与布局共用，界面显示的尺寸
+     * 即实际导出尺寸，不再出现估算能过、导出报错）。
+     */
+    fun effectiveSide(blocks: Int, opt: ExportOptions): Int {
+        val chosen = opt.side.coerceAtLeast(2)
+        val adjusted = if (opt.layout == LayoutKind.DENSE &&
+            chosen % 2 != 0
+        ) {
+            chosen + 1
+        } else {
+            chosen
+        }
+        return maxOf(adjusted, minSideForTower(blocks, opt.layout))
+    }
+
+    /**
+     * 自动边长：紧凑目标高度不超过约 20 层（与 Python 版一致）；
+     * 螺旋默认 8，长曲按块数放大到塔高 <= 上限（旧版固定 8，
+     * 超约 1968 块必超高失败）。
+     */
     fun autoSide(blocks: Int, layout: LayoutKind): Int {
-        if (layout == LayoutKind.SPIRAL) return 8
+        if (layout == LayoutKind.SPIRAL) {
+            return minSideForTower(blocks, layout)
+        }
         for (s in intArrayOf(8, 12, 16, 20, 24, 32)) {
             if ((blocks + s * s - 1) / (s * s) <= 20) return s
         }
-        return 32
+        return maxOf(32, minSideForTower(blocks, layout))
     }
 
     private fun layoutPositions(count: Int, opt: ExportOptions): Triple<List<Pos>, Pos, IntArray> {
-        val s = opt.side.coerceAtLeast(2)
+        // 长曲自动放大边长，塔高必 <= 上限，不再导出时才失败
+        val s = effectiveSide(count, opt)
         val positions = ArrayList<Pos>(count)
         val button: Pos
         val size: IntArray
@@ -362,21 +537,12 @@ object MusicExporter {
             events
         }
         val blocks = events + 3
-        val s = opt.side.coerceAtLeast(2)
+        // 与布局同一实际边长（长曲自动放大），sizeX 即实际边长
+        val s = effectiveSide(blocks, opt)
         val size = if (opt.layout == LayoutKind.DENSE) {
             intArrayOf(s, (blocks + s * s - 1) / (s * s), s + 1)
         } else {
-            // 螺旋：每边 s-1 步升 1 格，模拟计数求高
-            var placed = 1
-            var height = 1
-            while (placed < blocks) {
-                placed += (s - 1)
-                if (placed >= blocks) break
-                placed += 1
-                height++
-            }
-            // 与布局一致：螺旋按钮占 y=1，小曲 sizeY 至少 2
-            intArrayOf(s, maxOf(2, height), s)
+            intArrayOf(s, spiralHeight(blocks, s), s)
         }
         return Estimate(blocks, size[0], size[1], size[2], events, baseEvents)
     }
@@ -1415,7 +1581,244 @@ object MusicExporter {
         return out.toByteArray()
     }
 
-    // ---------- 注入解密存档副本 ----------
+    // ---------- 注入解密存档副本（流式） ----------
+
+    /**
+     * 流式注入：ZipFile 随机访问逐条处理，原存档只读不整读进内存
+     * （旧版整包 ByteArray + 全部条目 + 输出三份常驻，大存档易 OOM）。
+     * 内存里只留 CURRENT/MANIFEST、单张存活表与新模板；其余条目
+     * 64KB 分块原样拷贝到输出 zip。输出先写 [outFile]，失败删半成品。
+     */
+    fun injectIntoSaveZipToFile(
+        saveFile: File,
+        outFile: File,
+        song: MidiSong,
+        opt: ExportOptions,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit = {},
+    ) {
+        require(saveFile.canonicalPath != outFile.canonicalPath) {
+            "注入输出不能覆盖原存档"
+        }
+        outFile.parentFile?.mkdirs()
+        try {
+            injectStreaming(
+                saveFile, outFile, song, opt, onProgress, checkCancelled,
+            )
+        } catch (e: Exception) {
+            outFile.delete()
+            throw e
+        }
+    }
+
+    private fun injectStreaming(
+        saveFile: File,
+        outFile: File,
+        song: MidiSong,
+        opt: ExportOptions,
+        onProgress: ExportProgress,
+        checkCancelled: () -> Unit,
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        fun readEntryBytes(
+            zip: java.util.zip.ZipFile,
+            entry: ZipEntry,
+        ): ByteArray {
+            val out = ByteArrayOutputStream()
+            zip.getInputStream(entry).use { input ->
+                while (true) {
+                    checkCancelled()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                }
+            }
+            return out.toByteArray()
+        }
+        java.util.zip.ZipFile(saveFile).use { zip ->
+            // 条目索引：同名只留最后一条（与旧版 Map 口径一致），
+            // 只存条目元数据，不读内容
+            val lastIndex = HashMap<String, Int>()
+            val all = ArrayList<ZipEntry>()
+            val enumeration = zip.entries()
+            while (enumeration.hasMoreElements()) {
+                val entry = enumeration.nextElement()
+                if (entry.isDirectory) continue
+                lastIndex[entry.name] = all.size
+                all.add(entry)
+            }
+            val entries = all.filterIndexed { index, entry ->
+                lastIndex[entry.name] == index
+            }
+            val byName = entries.associateBy { it.name }
+            val dbPrefix = when {
+                byName.containsKey("db/CURRENT") -> "db/"
+                else -> entries.firstOrNull {
+                    it.name.endsWith("db/CURRENT")
+                }?.name?.removeSuffix("CURRENT")
+                    ?: throw IllegalArgumentException(
+                        "存档里找不到 db/CURRENT，不是解密存档",
+                    )
+            }
+            // WAL 检查：db/*.log 非空说明还有未落盘到 SSTable 的记录，
+            // 本注入只扫 .ldb/.sst、不回放 WAL，直接注入会丢这部分
+            // 数据甚至损坏存档。拒绝注入，让用户先正常退出游戏。
+            val walName = entries.firstOrNull { entry ->
+                entry.size > 0 && entry.name.startsWith(dbPrefix) &&
+                    !entry.name.removePrefix(dbPrefix).contains('/') &&
+                    entry.name.lowercase(Locale.US).endsWith(".log")
+            }?.name?.removePrefix(dbPrefix)
+            require(walName == null) {
+                "存档数据库还有未落盘的日志（db/$walName 非空），" +
+                    "直接注入可能丢数据或损坏存档，已拒绝注入。" +
+                    "请先在游戏里打开这个存档，正常保存退出后，" +
+                    "再重新导出/解密存档，然后重试注入。"
+            }
+            val template = buildStructure(song, opt, { p, stage ->
+                onProgress(p * 0.45f, stage)
+            }, checkCancelled)
+            val manifestName = String(
+                readEntryBytes(zip, byName.getValue(dbPrefix + "CURRENT")),
+                Charsets.UTF_8,
+            ).trim()
+            require(
+                manifestName.isNotEmpty() &&
+                    !manifestName.contains('/') &&
+                    !manifestName.contains('\\') &&
+                    manifestName != "..",
+            ) { "存档 CURRENT 指向的 MANIFEST 名不合法" }
+            val manifestEntry = byName[dbPrefix + manifestName]
+                ?: throw IllegalArgumentException("存档缺少 MANIFEST 文件")
+            val manifestBytes = readEntryBytes(zip, manifestEntry)
+            val info = LevelDb.parseManifest(manifestBytes)
+            val maxExisting = entries
+                .filter { it.name.startsWith(dbPrefix) }
+                .mapNotNull {
+                    LevelDb.fileNumberOf(it.name.removePrefix(dbPrefix))
+                }
+                .maxOrNull() ?: 0L
+            val newFileNum = maxOf(info.nextFile, maxExisting + 1)
+            // 扫描存活表最大 sequence（逐表读、读完即弃），避免与
+            // 已有记录冲突；开预置时顺带找最新 seq 的本地玩家记录。
+            var maxSeq = info.lastSequence
+            var latestPlayer: ByteArray? = null
+            var latestPlayerSeq = -1L
+            for (num in info.liveTables) {
+                checkCancelled()
+                val tableEntry = byName[
+                    dbPrefix + String.format(Locale.US, "%06d.ldb", num)
+                ] ?: byName[
+                    dbPrefix + String.format(Locale.US, "%06d.sst", num)
+                ] ?: continue
+                val tableBytes = readEntryBytes(zip, tableEntry)
+                if (opt.inventoryPreset.enabled) {
+                    for ((ikey, value) in LevelDb.readTable(tableBytes)) {
+                        if (ikey.size < 8) continue
+                        var tag = 0L
+                        for (i in 0..7) {
+                            tag = tag or
+                                ((ikey[ikey.size - 8 + i].toLong() and 0xFF)
+                                    shl (8 * i))
+                        }
+                        val recordSeq = tag ushr 8
+                        if (recordSeq > maxSeq) maxSeq = recordSeq
+                        val isPlayer =
+                            ikey.size == LOCAL_PLAYER_KEY.size + 8 &&
+                                LOCAL_PLAYER_KEY.indices.all {
+                                    ikey[it] == LOCAL_PLAYER_KEY[it]
+                                }
+                        if (isPlayer && (tag and 0xFF) == 1L &&
+                            recordSeq > latestPlayerSeq
+                        ) {
+                            latestPlayerSeq = recordSeq
+                            latestPlayer = value
+                        }
+                    }
+                } else {
+                    maxSeq = maxOf(
+                        maxSeq, LevelDb.maxSequenceInTable(tableBytes),
+                    )
+                }
+            }
+            onProgress(0.62f, "扫描原存档数据库…")
+            checkCancelled()
+            val key = "structuretemplate_${opt.structureName}"
+                .toByteArray(Charsets.UTF_8)
+            val records = ArrayList<Pair<ByteArray, ByteArray>>()
+            records.add(key to template)
+            if (opt.inventoryPreset.enabled) {
+                // 有玩家记录就字节级保留未知字段只换背包格；没有就
+                // 合成默认玩家。解析失败放弃预置，继续原注入。
+                val playerRecord = try {
+                    val existing = latestPlayer
+                    if (existing == null) {
+                        buildDefaultPlayer(song, opt)
+                    } else {
+                        patchPlayerInventory(existing, song, opt)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (playerRecord != null) {
+                    records.add(LOCAL_PLAYER_KEY to playerRecord)
+                }
+            }
+            val seq = maxSeq + 1
+            onProgress(0.66f, "打包数据库…")
+            val table = LevelDb.buildTable(records, seqStart = seq) { f ->
+                onProgress(0.66f + 0.16f * f, "打包数据库…")
+            }
+            val edit = LevelDb.buildVersionEdit(
+                nextFile = newFileNum + 1,
+                lastSequence = seq + records.size - 1,
+                fileNum = newFileNum,
+                fileSize = table.bytes.size.toLong(),
+                smallest = table.smallest,
+                largest = table.largest,
+            )
+            val newManifest = LevelDb.appendLogRecord(manifestBytes, edit)
+            val newTableName = dbPrefix +
+                String.format(Locale.US, "%06d.ldb", newFileNum)
+            checkCancelled()
+            onProgress(0.85f, "压缩存档 zip…")
+            val totalBytes = entries.sumOf { maxOf(0L, it.size) }
+                .coerceAtLeast(1L)
+            var copiedBytes = 0L
+            ZipOutputStream(
+                BufferedOutputStream(FileOutputStream(outFile)),
+            ).apply { setLevel(1) }.use { outZip ->
+                for (entry in entries) {
+                    checkCancelled()
+                    outZip.putNextEntry(ZipEntry(entry.name))
+                    if (entry.name == dbPrefix + manifestName) {
+                        outZip.write(newManifest)
+                    } else {
+                        zip.getInputStream(entry).use { input ->
+                            while (true) {
+                                checkCancelled()
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                outZip.write(buffer, 0, n)
+                                copiedBytes += n
+                                onProgress(
+                                    0.85f + 0.14f *
+                                        (copiedBytes.toFloat() / totalBytes),
+                                    "压缩存档 zip…",
+                                )
+                            }
+                        }
+                    }
+                    outZip.closeEntry()
+                }
+                outZip.putNextEntry(ZipEntry(newTableName))
+                outZip.write(table.bytes)
+                outZip.closeEntry()
+            }
+        }
+        onProgress(1f, "导出完成")
+    }
+
+    /** 旧 ByteArray 入口（兼容保留）：经临时文件走流式实现。 */
     fun injectIntoSaveZip(
         saveZip: ByteArray,
         song: MidiSong,
@@ -1423,133 +1826,18 @@ object MusicExporter {
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
-        // 解开存档 zip（保留全部条目原样，只动 db/）
-        val entries = LinkedHashMap<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(saveZip)).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) entries[entry.name] = zip.readBytes()
-                entry = zip.nextEntry
-            }
+        val input = File.createTempFile("ws-inject-in", ".zip")
+        val output = File.createTempFile("ws-inject-out", ".zip")
+        try {
+            input.writeBytes(saveZip)
+            injectIntoSaveZipToFile(
+                input, output, song, opt, onProgress, checkCancelled,
+            )
+            return output.readBytes()
+        } finally {
+            input.delete()
+            output.delete()
         }
-        val dbPrefix = when {
-            entries.containsKey("db/CURRENT") -> "db/"
-            else -> entries.keys.firstOrNull { it.endsWith("db/CURRENT") }
-                ?.removeSuffix("CURRENT")
-                ?: throw IllegalArgumentException("存档里找不到 db/CURRENT，不是解密存档")
-        }
-        // WAL 检查：db/*.log 非空说明还有未落盘到 SSTable 的记录，
-        // 本注入只扫 .ldb/.sst、不回放 WAL，直接注入会丢这部分数据
-        // 甚至损坏存档。拒绝注入，让用户先正常退出游戏再重新导出。
-        val walName = entries.entries.firstOrNull { (name, data) ->
-            data.isNotEmpty() && name.startsWith(dbPrefix) &&
-                !name.removePrefix(dbPrefix).contains('/') &&
-                name.lowercase(Locale.US).endsWith(".log")
-        }?.key?.removePrefix(dbPrefix)
-        require(walName == null) {
-            "存档数据库还有未落盘的日志（db/$walName 非空），" +
-                "直接注入可能丢数据或损坏存档，已拒绝注入。" +
-                "请先在游戏里打开这个存档，正常保存退出后，" +
-                "再重新导出/解密存档，然后重试注入。"
-        }
-        val template = buildStructure(song, opt, { p, stage ->
-            onProgress(p * 0.45f, stage)
-        }, checkCancelled)
-        val manifestName = String(entries[dbPrefix + "CURRENT"]!!, Charsets.UTF_8).trim()
-        val manifestBytes = entries[dbPrefix + manifestName]
-            ?: throw IllegalArgumentException("存档缺少 MANIFEST 文件")
-        val info = LevelDb.parseManifest(manifestBytes)
-        val maxExisting = entries.keys
-            .filter { it.startsWith(dbPrefix) }
-            .mapNotNull { LevelDb.fileNumberOf(it.removePrefix(dbPrefix)) }
-            .maxOrNull() ?: 0L
-        val newFileNum = maxOf(info.nextFile, maxExisting + 1)
-        // 扫描存活表最大 sequence，避免与已有记录冲突；
-        // 开预置时顺带找最新 seq 的本地玩家记录（内部键为
-        // userkey 加 8 字节小端 tag，seq 为 tag 右移 8 位，
-        // tag 低字节为类型，1 表示有效值、0 表示删除标记）。
-        var maxSeq = info.lastSequence
-        var latestPlayer: ByteArray? = null
-        var latestPlayerSeq = -1L
-        for (num in info.liveTables) {
-            val tableBytes = entries[dbPrefix + String.format(Locale.US, "%06d.ldb", num)]
-                ?: entries[dbPrefix + String.format(Locale.US, "%06d.sst", num)]
-                ?: continue
-            if (opt.inventoryPreset.enabled) {
-                for ((ikey, value) in LevelDb.readTable(tableBytes)) {
-                    if (ikey.size < 8) continue
-                    var tag = 0L
-                    for (i in 0..7) {
-                        tag = tag or
-                            ((ikey[ikey.size - 8 + i].toLong() and 0xFF) shl (8 * i))
-                    }
-                    val recordSeq = tag ushr 8
-                    if (recordSeq > maxSeq) maxSeq = recordSeq
-                    val isPlayer = ikey.size == LOCAL_PLAYER_KEY.size + 8 &&
-                        LOCAL_PLAYER_KEY.indices.all { ikey[it] == LOCAL_PLAYER_KEY[it] }
-                    if (isPlayer && (tag and 0xFF) == 1L &&
-                        recordSeq > latestPlayerSeq
-                    ) {
-                        latestPlayerSeq = recordSeq
-                        latestPlayer = value
-                    }
-                }
-            } else {
-                maxSeq = maxOf(maxSeq, LevelDb.maxSequenceInTable(tableBytes))
-            }
-        }
-        onProgress(0.62f, "扫描原存档数据库…")
-        checkCancelled()
-        val key = "structuretemplate_${opt.structureName}".toByteArray(Charsets.UTF_8)
-        val records = ArrayList<Pair<ByteArray, ByteArray>>()
-        records.add(key to template)
-        if (opt.inventoryPreset.enabled) {
-            // 有玩家记录就字节级保留未知字段只换背包格；没有就合成默认玩家。
-            // 解析失败（例如 scriptData 跳读对不上）放弃预置，
-            // 不让导出失败，继续原注入。
-            val playerRecord = try {
-                val existing = latestPlayer
-                if (existing == null) {
-                    buildDefaultPlayer(song, opt)
-                } else {
-                    patchPlayerInventory(existing, song, opt)
-                }
-            } catch (_: Exception) {
-                null
-            }
-            if (playerRecord != null) {
-                records.add(LOCAL_PLAYER_KEY to playerRecord)
-            }
-        }
-        val seq = maxSeq + 1
-        onProgress(0.66f, "打包数据库…")
-        val table = LevelDb.buildTable(records, seqStart = seq) { f ->
-            onProgress(0.66f + 0.16f * f, "打包数据库…")
-        }
-        val edit = LevelDb.buildVersionEdit(
-            nextFile = newFileNum + 1,
-            // buildTable 按排序从 seq 起逐条递增，末条 seq 为此值
-            //（关闭预置或放弃预置时只有模板一条，等于 seq，字节不变）。
-            lastSequence = seq + records.size - 1,
-            fileNum = newFileNum,
-            fileSize = table.bytes.size.toLong(),
-            smallest = table.smallest,
-            largest = table.largest,
-        )
-        entries[dbPrefix + String.format(Locale.US, "%06d.ldb", newFileNum)] = table.bytes
-        entries[dbPrefix + manifestName] = LevelDb.appendLogRecord(manifestBytes, edit)
-        checkCancelled()
-        onProgress(0.85f, "压缩存档 zip…")
-        val out = ByteArrayOutputStream()
-        ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
-            for ((name, data) in entries) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(data)
-                zip.closeEntry()
-            }
-        }
-        onProgress(1f, "导出完成")
-        return out.toByteArray()
     }
 }
 

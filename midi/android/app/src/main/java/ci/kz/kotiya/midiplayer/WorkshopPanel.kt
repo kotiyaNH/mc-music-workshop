@@ -95,7 +95,8 @@ private enum class WsExportKind(
     ),
     INJECT_SAVE(
         "注入存档副本…", "zip",
-        "选解密存档 zip 生成注入副本，原存档不动；语法跟随上方选择",
+        "点此选解密存档 zip（只读，原存档不动）→ 生成注入副本" +
+            "→ 在保存框另存副本；语法跟随上方选择",
     ),
     MCWORLD(
         "国际版世界 .mcworld", "mcworld",
@@ -126,33 +127,39 @@ internal fun WorkshopPanel(
 
     // 工坊曲目：默认跟随正在播放的曲目，点选列表后固定为所选（id 持久化，
     // 曲目被删时自动回落到当前播放曲）。
-    var pickedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val wsOptions = remember { WorkshopPrefs.loadOptions(context) }
+    var pickedId by rememberSaveable {
+        mutableStateOf(wsOptions.pickedSongId)
+    }
     val picked = songs.firstOrNull { it.id == pickedId }
     val song = picked ?: currentSong
 
-    // 语法切换（26.3.9）：独立模块二选一，落盘持久化；
-    // 首次默认跟随设置-工坊（command_style），之后以工坊内选择为准
+    // 语法切换：独立模块二选一，与设置页共用同一数据源
     val wsPrefs = remember {
         context.getSharedPreferences(
             "midi_player", android.content.Context.MODE_PRIVATE,
         )
     }
-    var syntaxName by rememberSaveable {
-        mutableStateOf(
-            // 默认网易旧语法（26.3.1 正常版口径）：不被设置页
-            // command_style 带偏，网易导入国际语法会全无声
-            wsPrefs.getString("workshop_syntax", null)
-                ?: CommandSyntax.NETEASE.name,
-        )
+    // 语法单一数据源 command_style（WorkshopPrefs）：设置页
+    // 改了这里下次打开/重组即生效；FOLLOW 时有效语法为网易
+    // 旧语法（默认口径），工坊显式切换才落盘覆盖
+    var syntaxTick by remember { mutableStateOf(0) }
+    val syntaxName = remember(syntaxTick) {
+        WorkshopPrefs.syntaxName(context)
     }
+    // 国际语法导结构/注入的防呆确认：第一次点只警告，再点才导；
+    // 换语法/换曲重置（网易版导入国际语法会无声）
+    var intlSyntaxConfirmed by remember { mutableStateOf(false) }
     fun setSyntax(next: CommandSyntax) {
-        syntaxName = next.name
-        wsPrefs.edit().putString("workshop_syntax", next.name)
-            .putString("command_style", next.name).apply()
+        intlSyntaxConfirmed = false
+        WorkshopPrefs.setSyntax(context, next.name)
+        syntaxTick++
     }
     val syntax = CommandSyntax.entries.firstOrNull { it.name == syntaxName }
         ?: CommandSyntax.NETEASE
-    var layoutName by rememberSaveable { mutableStateOf(LayoutKind.SPIRAL.name) }
+    var layoutName by rememberSaveable {
+        mutableStateOf(wsOptions.layoutName)
+    }
     val layout = LayoutKind.entries.firstOrNull { it.name == layoutName }
         ?: LayoutKind.SPIRAL
     // 音色覆盖（通道 -> 音色），换曲清空；背包预置设置持久化。
@@ -160,22 +167,33 @@ internal fun WorkshopPanel(
         mutableStateOf<Map<Int, Sound>>(emptyMap())
     }
     // 多音色叠加（开关 + 叠加音色，持久化；默认关/铃铛）
-    var layerEnabled by rememberSaveable { mutableStateOf(false) }
-    var layerSoundName by rememberSaveable { mutableStateOf(Sound.BELL.name) }
+    var layerEnabled by rememberSaveable {
+        mutableStateOf(wsOptions.layerEnabled)
+    }
+    var layerSoundName by rememberSaveable {
+        mutableStateOf(wsOptions.layerSoundName)
+    }
     val layerSound = Sound.entries.firstOrNull { it.name == layerSoundName }
         ?: Sound.BELL
-    var presetEnabled by rememberSaveable { mutableStateOf(false) }
-    var presetBlockId by rememberSaveable {
-        mutableStateOf("minecraft:structure_block")
+    var presetEnabled by rememberSaveable {
+        mutableStateOf(wsOptions.presetEnabled)
     }
-    var presetSlot by rememberSaveable { mutableStateOf(0) }
-    var presetCount by rememberSaveable { mutableStateOf(1) }
+    var presetBlockId by rememberSaveable {
+        mutableStateOf(wsOptions.presetBlockId)
+    }
+    var presetSlot by rememberSaveable {
+        mutableStateOf(wsOptions.presetSlot)
+    }
+    var presetCount by rememberSaveable {
+        mutableStateOf(wsOptions.presetCount)
+    }
 
     var parsed by remember { mutableStateOf<MidiSong?>(null) }
     var parseError by remember { mutableStateOf<String?>(null) }
     var estimate by remember { mutableStateOf<Estimate?>(null) }
     var commandSamples by remember { mutableStateOf<List<String>>(emptyList()) }
     var density by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var estimateError by remember { mutableStateOf<String?>(null) }
     var side by remember { mutableStateOf(16) }
 
     var exporting by remember { mutableStateOf(false) }
@@ -186,17 +204,48 @@ internal fun WorkshopPanel(
     // 是否把混音台静音/独奏/音量/移调带入导出。默认关：
     // 静音/通道音量 0 静默带入是导出无声的 P1 根因之一，
     // 要带入须用户在 04 模块显式打开并看清带入清单。
-    var applyMixer by rememberSaveable { mutableStateOf(false) }
-    var mixerConfirmed by remember { mutableStateOf(false) }
-    var showAllExports by rememberSaveable { mutableStateOf(false) }
-    var lastExport by remember {
-        mutableStateOf<Pair<ByteArray, String>?>(null)
+    var applyMixer by rememberSaveable {
+        mutableStateOf(wsPrefs.getBoolean("workshop_apply_mixer", false))
     }
+    var mixerConfirmed by remember { mutableStateOf(false) }
+    var showAllExports by rememberSaveable {
+        mutableStateOf(wsOptions.showAllExports)
+    }
+    // 工坊选项真持久化：任一选项变化即落盘（重启仍在，
+    // 不只靠 rememberSaveable 的进程内保存）
+    LaunchedEffect(
+        layoutName, layerEnabled, layerSoundName, presetEnabled,
+        presetBlockId, presetSlot, presetCount, pickedId,
+        showAllExports,
+    ) {
+        WorkshopPrefs.saveOptions(
+            context,
+            WorkshopPrefs.Options(
+                layoutName = layoutName,
+                layerEnabled = layerEnabled,
+                layerSoundName = layerSoundName,
+                presetEnabled = presetEnabled,
+                presetBlockId = presetBlockId,
+                presetSlot = presetSlot,
+                presetCount = presetCount,
+                pickedSongId = pickedId,
+                showAllExports = showAllExports,
+            ),
+        )
+    }
+    // 只存缓存文件路径，不常驻大 ByteArray（26.4.0）
+    var lastExport by remember {
+        mutableStateOf<Pair<java.io.File, String>?>(null)
+    }
+
     val mixerApplies = applyMixer && song != null &&
         currentSong != null && song.id == currentSong.id
 
     // 选曲后后台解析（引擎口径：按通道/乐器配音色、量化到游戏刻）。
     LaunchedEffect(song?.id) {
+        mixerConfirmed = false
+        intlSyntaxConfirmed = false
+        lastExport = null
         parsed = null
         estimate = null
         parseError = null
@@ -264,6 +313,9 @@ internal fun WorkshopPanel(
         transpose, song?.id, currentSong?.id,
     ) {
         val current = parsed ?: return@LaunchedEffect
+        // 导出相关设置已变化：上次导出文件与当前设置不再对应，
+        // 分享入口失效，避免分享到旧设置的文件
+        lastExport = null
         try {
             val (est, chosenSide, samples, dens) =
                 withContext(Dispatchers.Default) {
@@ -277,6 +329,7 @@ internal fun WorkshopPanel(
                     )
                 }
             @Suppress("UNCHECKED_CAST")
+            estimateError = null
             estimate = est as Estimate
             side = chosenSide as Int
             @Suppress("UNCHECKED_CAST")
@@ -285,7 +338,8 @@ internal fun WorkshopPanel(
             density = dens as List<Float>
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            estimateError = e.message ?: "估算失败"
             estimate = null
             commandSamples = emptyList()
             density = emptyList()
@@ -295,6 +349,26 @@ internal fun WorkshopPanel(
     fun startExport(kind: WsExportKind, saveFile: java.io.File? = null) {
         val current = parsed ?: return
         if (exporting) return
+        // 防呆：国际新语法导结构/注入，网易版导入会无声。
+        // 第一次只警告不导出，再点一次才确认（注入在选文件前
+        // 已拦截，这里兜底直达路径）。
+        if ((kind == WsExportKind.STRUCTURE ||
+                kind == WsExportKind.INJECT_SAVE) &&
+            syntax == CommandSyntax.INTERNATIONAL &&
+            !intlSyntaxConfirmed
+        ) {
+            intlSyntaxConfirmed = true
+            status = "警告：当前是国际新语法，导出的" +
+                if (kind == WsExportKind.STRUCTURE) {
+                    "结构文件"
+                } else {
+                    "注入副本"
+                } +
+                "在网易版里会无声（语法不兼容）。只在新版国际基岩" +
+                "用才继续；再点一次该导出按钮确认，或回 02 模块" +
+                "改回网易旧语法。"
+            return
+        }
         // 混音台异常拦截：带入且有静音/独奏/通道音量归零时，
         // 第一次点导出只警告不导出，再点一次才确认
         val zeroVol = channelUserVolumes.count { it.value <= 0.01f }
@@ -309,8 +383,10 @@ internal fun WorkshopPanel(
                 "或到 04 模块关掉带入。"
             return
         }
-        val title = (song?.title?.ifBlank { "音乐" } ?: "音乐")
-            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        // 曲名/存档名净化：非法字符、控制字符、".." 穿越、超长
+        val title = MusicExporter.sanitizeFileBase(
+            song?.title?.ifBlank { "音乐" } ?: "音乐", "音乐",
+        )
         val syntaxTag = if (syntax == CommandSyntax.INTERNATIONAL) {
             "国际新语法"
         } else {
@@ -321,8 +397,9 @@ internal fun WorkshopPanel(
             WsExportKind.FLAT_ZIP -> "$title-网易旧语法-平坦地图.zip"
             WsExportKind.STRUCTURE -> "$title-$syntaxTag.mcstructure"
             WsExportKind.INJECT_SAVE ->
-                (saveFile?.nameWithoutExtension ?: title) +
-                    "-注入音乐-$syntaxTag.zip"
+                MusicExporter.sanitizeFileBase(
+                    saveFile?.nameWithoutExtension ?: title, "存档",
+                ) + "-注入音乐-$syntaxTag.zip"
         }
         // .mcworld 是国际版世界格式：本次导出固定国际新语法，
         // 不改用户在语法模块的选择（旧版会静默覆盖，像切不了）。
@@ -348,11 +425,22 @@ internal fun WorkshopPanel(
                 "上方语法选择保持国际新语法不变"
         }
         exporting = true
+        lastExport = null
         progress = 0f
         stage = "准备导出…"
         exportJob = scope.launch {
             try {
-                val bytes = withContext(Dispatchers.Default) {
+                // 分享缓存文件（注入直接流式写到这里，不再整读存档；
+                // 文件名已净化，再校验落点确在缓存目录内防穿越）
+                val cacheDir = java.io.File(context.cacheDir, "exports")
+                    .apply { mkdirs() }
+                val cacheFile = java.io.File(cacheDir, fileName)
+                require(
+                    cacheFile.canonicalFile.parentFile ==
+                        cacheDir.canonicalFile,
+                ) { "导出文件名不合法" }
+                val (bytes, prewritten) =
+                    withContext(Dispatchers.Default) {
                     val job = currentCoroutineContext()[Job]
                     val checkCancelled: () -> Unit = {
                         if (job?.isCancelled == true) {
@@ -383,14 +471,14 @@ internal fun WorkshopPanel(
                         WsExportKind.MCWORLD -> MusicExporter.buildMcWorld(
                             current, options, levelDatTemplate(),
                             onProgress, checkCancelled,
-                        )
+                        ) to false
                         WsExportKind.FLAT_ZIP -> MusicExporter.buildFlatWorldZip(
                             current, options, levelDatTemplate(),
                             onProgress, checkCancelled,
-                        )
+                        ) to false
                         WsExportKind.STRUCTURE -> MusicExporter.buildStructure(
                             current, options, onProgress, checkCancelled,
-                        )
+                        ) to false
                         WsExportKind.INJECT_SAVE -> {
                             val save = saveFile
                                 ?: throw IllegalArgumentException(
@@ -402,34 +490,38 @@ internal fun WorkshopPanel(
                                 )
                             }
                             onProgress(0.02f, "读取存档…")
-                            MusicExporter.injectIntoSaveZip(
-                                save.readBytes(), current, options,
+                            // 流式注入：原存档只读、逐条分块拷贝，
+                            // 副本直接落分享缓存，不整读进内存；
+                            // 保存框接口仍需 ByteArray，生成后读一次
+                            MusicExporter.injectIntoSaveZipToFile(
+                                save, cacheFile, current, options,
                                 onProgress, checkCancelled,
                             )
+                            cacheFile.readBytes() to true
                         }
                     }
                 }
                 progress = 1f
                 stage = "生成完成，选择保存位置…"
-                // 导出记录落盘（设置-文件与存储/开始菜单可查，最近 10 条）
-                runCatching {
-                    val arr = org.json.JSONArray(
-                        wsPrefs.getString("export_history", null) ?: "[]",
-                    )
-                    val out = org.json.JSONArray()
-                    out.put(
-                        org.json.JSONObject()
-                            .put("kind", kind.label)
-                            .put("name", fileName)
-                            .put("time", System.currentTimeMillis()),
-                    )
-                    for (i in 0 until minOf(arr.length(), 9)) {
-                        out.put(arr.getJSONObject(i))
+                // 导出记录不在这里写：此时还没落盘，用户在保存框
+                // 取消就不该有记录。主界面保存成功后统一落盘
+                // （ExportHistoryStore 唯一写入方），避免重复+假记录。
+                // 分享缓存后台写盘（导出协程内），分享点击不再主线程
+                // 写大文件；注入已流式写好缓存，不重复写。
+                lastExport = try {
+                    if (!prewritten) {
+                        withContext(Dispatchers.IO) {
+                            cacheFile.writeBytes(bytes)
+                        }
                     }
-                    wsPrefs.edit()
-                        .putString("export_history", out.toString()).apply()
+                    cacheFile to fileName
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    status = "文件已生成；分享缓存写入失败，" +
+                        "本次不能用「分享刚导出的文件」，请在保存框保存。"
+                    null
                 }
-                lastExport = bytes to fileName
                 onExport(bytes, fileName)
             } catch (e: CancellationException) {
                 status = "导出已取消"
@@ -665,6 +757,9 @@ internal fun WorkshopPanel(
                 ) {
                     applyMixer = !applyMixer
                     mixerConfirmed = false
+                    wsPrefs.edit()
+                        .putBoolean("workshop_apply_mixer", applyMixer)
+                        .apply()
                 }
                 Text(
                     when {
@@ -778,7 +873,9 @@ internal fun WorkshopPanel(
             Spacer(Modifier.height(4.dp))
             Text(
                 if (layout == LayoutKind.SPIRAL) {
-                    "螺旋：8×8 占地沿边盘旋上升，结构清晰好找按钮。"
+                    "螺旋：默认 8×8 占地沿边盘旋上升，结构清晰好找" +
+                        "按钮；长曲自动放大边长，塔高不超过 " +
+                        "${MusicExporter.MAX_TOWER_HEIGHT} 格，不会超高失败。"
                 } else {
                     "紧凑满铺：整层实心铺满，矮但占地大、结构糊。"
                 },
@@ -851,9 +948,27 @@ internal fun WorkshopPanel(
                             ""
                         } +
                         " · 命令块 ${est.blocks} 个 · " +
-                        "占地 ${est.sizeX}×${est.sizeY}×${est.sizeZ}（边长 $side）"
+                        "占地 ${est.sizeX}×${est.sizeY}×${est.sizeZ}" +
+                        "（边长 ${est.sizeX}）" +
+                        if (est.sizeY >= MusicExporter.TOWER_HEIGHT_WARN) {
+                            "\n⚠ 塔高 ${est.sizeY}/" +
+                                "${MusicExporter.MAX_TOWER_HEIGHT} 格" +
+                                "接近上限：长曲已自动放大边长到 " +
+                                "${est.sizeX}，导出不会超高失败；" +
+                                "进游戏放置时塔顶别超过世界高度。"
+                        } else {
+                            ""
+                        }
                 },
-                color = if (est == null) WsDim else WsText,
+                color = if (est == null) {
+                    WsDim
+                } else if (
+                    est.sizeY >= MusicExporter.TOWER_HEIGHT_WARN
+                ) {
+                    WsDanger
+                } else {
+                    WsText
+                },
                 fontSize = 13.sp,
             )
         }
@@ -863,7 +978,7 @@ internal fun WorkshopPanel(
         WsSection("07", "结构与命令预览", 6) {
             WsTowerPreview(
                 estimate = estimate,
-                side = side,
+                side = estimate?.sizeX ?: side,
                 layout = layout,
                 layerEnabled = layerEnabled,
                 density = density,
@@ -875,7 +990,8 @@ internal fun WorkshopPanel(
                         "国际新语法"
                     } else {
                         "网易旧语法"
-                    } + "，导出同款）",
+                    } + "，导出同款；网易 zip 固定网易旧语法、" +
+                    ".mcworld 固定国际新语法，不随此选择）",
                 color = WsDim, fontSize = 12.sp,
             )
             Spacer(Modifier.height(6.dp))
@@ -902,6 +1018,19 @@ internal fun WorkshopPanel(
             }
         }
     }
+
+    val sectionSim: @Composable () -> Unit = {
+        McSimulatorModule(
+            parsed = parsed,
+            options = if (parsed == null) null else optionsFor(side),
+            optionsKey = listOf(
+                song?.id, syntaxName, layoutName, side, layerEnabled,
+                layerSoundName, applyMixer, mutedChannels, soloChannels,
+                channelUserVolumes, transpose, soundOverrides,
+            ).joinToString("|"),
+            enterIndex = 8,
+        )
+    }
     val section06: @Composable () -> Unit = {
         WsSection("08", "导出", 7) {
             val primaryKind = if (syntax == CommandSyntax.NETEASE) {
@@ -919,6 +1048,26 @@ internal fun WorkshopPanel(
                 color = WsText, fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )
+            if (syntax == CommandSyntax.INTERNATIONAL) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "⚠ 当前国际新语法：结构文件/注入副本导到网易版" +
+                        "会无声，点它们会先警告确认；网易版请回 " +
+                        "02 模块改网易旧语法。",
+                    color = WsDanger, fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (!showAllExports) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "其他格式（结构文件/注入存档副本等）在下方" +
+                        "「其他导出格式…」里展开。注入副本：选解密" +
+                        "存档 zip（只读、原存档不动）→ 生成副本 → " +
+                        "保存框另存。",
+                    color = WsDim, fontSize = 11.sp,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val visibleKinds = if (showAllExports) {
@@ -935,7 +1084,24 @@ internal fun WorkshopPanel(
                             (estimate?.events ?: 0) > 0,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        if (kind == WsExportKind.INJECT_SAVE) {
+                        if ((kind == WsExportKind.STRUCTURE ||
+                                kind == WsExportKind.INJECT_SAVE) &&
+                            syntax == CommandSyntax.INTERNATIONAL &&
+                            !intlSyntaxConfirmed
+                        ) {
+                            // 先警告再选文件，避免选完存档才被拦、
+                            // 还得重选一遍；startExport 里再兜底
+                            intlSyntaxConfirmed = true
+                            status = "警告：当前是国际新语法，导出的" +
+                                if (kind == WsExportKind.STRUCTURE) {
+                                    "结构文件"
+                                } else {
+                                    "注入副本"
+                                } +
+                                "在网易版里会无声。只在新版国际基岩" +
+                                "用才继续，再点一次该按钮确认；" +
+                                "网易版请回 02 模块改网易旧语法。"
+                        } else if (kind == WsExportKind.INJECT_SAVE) {
                             onPickSave()
                         } else {
                             startExport(kind)
@@ -953,11 +1119,8 @@ internal fun WorkshopPanel(
                 if (last != null) {
                     WsChip("分享刚导出的文件", false, !exporting) {
                         runCatching {
-                            val dir = java.io.File(
-                                context.cacheDir, "exports",
-                            ).apply { mkdirs() }
-                            val file = java.io.File(dir, last.second)
-                            file.writeBytes(last.first)
+                            val file = last.first
+                            require(file.exists()) { "缓存文件已清理，请重新导出" }
                             val uri =
                                 androidx.core.content.FileProvider
                                     .getUriForFile(
@@ -984,13 +1147,23 @@ internal fun WorkshopPanel(
                                 ),
                             )
                         }.onFailure {
+                            // 缓存已被清理等：入口立即失效，不留死按钮
+                            lastExport = null
                             status = "分享失败：${it.message ?: "未知错误"}"
                         }
                     }
                 }
             }
             Spacer(Modifier.height(6.dp))
-            if (parsed != null && (estimate?.events ?: 0) == 0) {
+            if (parsed != null && estimateError != null) {
+                Text(
+                    "估算失败：$estimateError（不是无命令，换布局/边长重试）",
+                    color = WsDanger, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+            } else if (parsed != null && estimate != null &&
+                estimate!!.events == 0
+            ) {
                 Text(
                     "当前没有可导出的命令：检查混音台静音/独奏是否把声部全关了。",
                     color = WsDanger, fontSize = 12.sp,
@@ -998,7 +1171,8 @@ internal fun WorkshopPanel(
                 Spacer(Modifier.height(6.dp))
             }
             Text(
-                "导出后在系统保存框选位置；记录在设置「文件与存储」可查。",
+                "导出后在系统保存框选位置，保存成功才记导出记录" +
+                    "（设置「文件与存储」可查）；取消保存不记。",
                 color = WsDim, fontSize = 11.sp,
             )
             if (exporting) {
@@ -1058,6 +1232,7 @@ internal fun WorkshopPanel(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     sectionPreview()
+                    sectionSim()
                     section05()
                     section02()
                     section04()
@@ -1069,6 +1244,7 @@ internal fun WorkshopPanel(
                 sectionSyntax()
                 section06()
                 sectionPreview()
+                sectionSim()
                 section05()
                 section02()
                 section03()

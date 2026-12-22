@@ -101,13 +101,19 @@ final class WindowManager: ObservableObject {
     private let defaultsKey = "windowLayoutV3"
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: defaultsKey),
-           let decoded = try? JSONDecoder().decode([String: WindowState].self, from: data) {
-            for (key, value) in decoded {
-                if let kind = WindowKind(rawValue: key) {
-                    states[kind] = value
-                    zCounter = max(zCounter, value.z)
+        if let data = UserDefaults.standard.data(forKey: defaultsKey) {
+            if let decoded = try? JSONDecoder().decode(
+                [String: WindowState].self, from: data) {
+                for (key, value) in decoded {
+                    if let kind = WindowKind(rawValue: key) {
+                        states[kind] = value
+                        zCounter = max(zCounter, value.z)
+                    }
                 }
+            } else {
+                // 损坏布局先备份 .bak（不覆盖旧备份）再回默认；
+                // 默认布局随后 save() 写回，不冲掉备份
+                CorruptDataBackup.backup(key: defaultsKey, data: data)
             }
         }
         // 启动入场：已保存布局的可见窗口首帧即 opening 变换，

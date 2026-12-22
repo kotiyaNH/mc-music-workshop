@@ -117,7 +117,8 @@ struct ChipButtonStyle: ButtonStyle {
 }
 
 /// 音色小标签（音轨行 / 混音台 / 每轨音色行共用）：单独指定过
-/// 用 greenSoft 底 + green 字，跟随全局用中性底 + 次级字，
+/// 用浅灰 greenSoft 底 + green 字（绿只作已指定标记），
+/// 跟随全局用中性底 + 次级字，
 /// 深浅主题都靠 Palette 取色，不写死颜色。
 struct TimbreTag: View {
     let text: String
@@ -167,6 +168,10 @@ struct Palette {
     /// 覆盖，卡内文字对比保持可读。
     var cardFill: Color { isDark ? hex(0x17171B).opacity(0.60)
                                  : Color.white.opacity(0.60) }
+    /// 悬浮条玻璃（任务栏，26.4.0 同安卓 BarGlass）：比窗口玻璃
+    /// 更实（78% 不透明），四边留白浮在桌面上保文字对比。
+    var barGlass: Color { isDark ? hex(0x17171B).opacity(0.78)
+                                 : Color.white.opacity(0.78) }
     var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
     var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
     var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
@@ -188,11 +193,14 @@ struct Palette {
     // 白（浅色为黑）只给主操作与选中态；危险/静音红克制保留，
     // 独奏/循环/AB 激活态同为白底黑字（浅色反转）。
     var accent: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
-    /// 唯一彩色点缀（v2.0.12）：只给状态点/选中 chip/已覆盖标记/
-    /// 成功与进度，绝不做绿框/光晕/大面积填充。
+    /// 唯一彩色点缀：只给状态点/已覆盖标记/成功与进度，
+    /// 绝不做绿框/光晕/大面积填充（26.4.0 选中底改浅灰）。
     var green: Color { isDark ? hex(0x3DDC84) : hex(0x1E9E57) }
-    /// green 低透明底：选中 chip / 已覆盖行 / 收藏选中底
-    var greenSoft: Color { green.opacity(isDark ? 0.16 : 0.12) }
+    /// 选中浅灰底（26.4.0 同安卓 greenSoft 值：深色白 16% /
+    /// 浅色黑 10%）：选中 chip / 已覆盖行 / 收藏选中底，
+    /// 绿只留状态点，不再铺选中底色。
+    var greenSoft: Color { isDark ? Color.white.opacity(0.16)
+                                  : Color.black.opacity(0.10) }
     var onAccent: Color { isDark ? hex(0x111111) : .white }
     var playGreen: Color { accent } // 主操作填充（名沿旧，值已中性）
     var danger: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
@@ -350,7 +358,7 @@ enum AppInfo {
 }
 
 /// 胶囊页签（v2.0.10 美化批）：替代系统 segmented，选中胶囊
-/// greenSoft 底 + green 字（v2.0.12 点缀），未选透明；等宽平分。
+/// accent 填充 + onAccent 字，未选透明；等宽平分。
 /// 减弱动态效果时不播滑移动画。
 struct CapsuleTabs<Value: Hashable>: View {
     let options: [(Value, String)]

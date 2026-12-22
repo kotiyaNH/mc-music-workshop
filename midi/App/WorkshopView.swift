@@ -1,12 +1,14 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// MC 工坊窗口：把曲库/当前播放的 MIDI 导出为命令方块音乐
 /// （网易版世界 zip / .mcstructure / 注入解密存档副本 /
 /// 国际版 .mcworld）。
 /// 引擎为 ios/App 复制过来的 MidiEngine + MusicExporter 等 5 文件，
-/// 导出语义与旧 MC 工坊（及安卓版）一致；混音台的静音/独奏、
-/// 通道音量、移调在选中曲即当前播放曲时带入导出。
+/// 导出语义与旧 MC 工坊（及安卓版）一致；混音台带入默认关，
+/// 须在 11 模块显式打开且选中曲即当前播放曲时，静音/独奏、
+/// 通道音量、移调才带入导出（防静默带入致导出无声）。
 
 private enum WorkshopExportKind: String, CaseIterable, Identifiable {
     // 顺序与安卓一致：网易版第一（推荐）、.mcworld 最后，
@@ -35,12 +37,21 @@ private enum WorkshopExportKind: String, CaseIterable, Identifiable {
             }
             return text
         case .structure:
-            return "放进已有存档用结构方块加载；语法跟随上方选择"
+            var text = "放进已有存档用结构方块加载；语法跟随上方选择"
                 + "（本次\(style.resolve(isMcWorld: false).label)）。"
+            if style == .international {
+                text += "⚠ 网易版导入国际语法会无声。"
+            }
+            return text
         case .injectSave:
-            return "选解密存档 zip 生成注入副本，原存档不动；"
+            var text = "点此选解密存档 zip（只读，原存档不动）"
+                + "→ 生成注入副本 → 在分享面板另存副本；"
                 + "语法跟随上方选择"
                 + "（本次\(style.resolve(isMcWorld: false).label)）。"
+            if style == .international {
+                text += "⚠ 网易版导入国际语法会无声。"
+            }
+            return text
         case .mcworld:
             var text = "仅国际基岩；网易版导入会无声。"
                 + "塔已预生成，固定国际新语法。"
@@ -91,18 +102,38 @@ private final class WorkshopCancelFlag {
     }
 }
 
-/// 导出记录（开始菜单磁贴直达工坊底部查看）：最近 10 条，
-/// UserDefaults 持久化，只记文件名/格式/时间不存文件本体。
-struct WorkshopExportRecord: Codable, Identifiable {
-    var id = UUID()
-    let fileName: String
-    let kindLabel: String
-    let date: Date
-}
+// 导出记录模型与唯一写入方 ExportRecordStore 在 Stores.swift。
 
 struct WorkshopShareFile: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+/// 带完成回调的分享面板：真正存/发出去才落导出记录，
+/// 取消不记（通用 ShareSheet 无回调，故工坊单独一份）。
+private struct WorkshopShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onCompleted: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    func makeUIViewController(
+        context: Context
+    ) -> UIActivityViewController {
+        let vc = UIActivityViewController(
+            activityItems: [url], applicationActivities: nil)
+        vc.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        vc.completionWithItemsHandler = { _, completed, _, _ in
+            if completed {
+                DispatchQueue.main.async { onCompleted() }
+            }
+        }
+        return vc
+    }
+    func updateUIViewController(
+        _ controller: UIActivityViewController, context: Context
+    ) {
+        controller.overrideUserInterfaceStyle =
+            scheme == .dark ? .dark : .light
+    }
 }
 
 @MainActor
@@ -110,19 +141,31 @@ final class WorkshopStore: ObservableObject {
     static let defaultStructureName = "mystructure:音乐"
     static let autoSideCandidates = [8, 12, 16, 20, 24, 32]
 
-    // 命令语法：工坊内选择落 workshopCommandStyle，无记录时
-    // 默认网易旧语法，不读设置页 commandStyle 旧值（设置页
-    // 默认跟随/国际会把网易用户带偏成导入无声，同安卓口径）；
-    // 工坊已存选择照旧尊重。切换时同步写 commandStyle，
-    // 让设置页显示与工坊一致。
-    @Published var commandStyle: CommandStyle =
-        CommandStyle(rawValue: UserDefaults.standard.string(
-            forKey: "workshopCommandStyle") ?? "") ?? .netease {
+    // 命令语法单一数据源 commandStyle（设置页共读共写）；
+    // 旧双写键 workshopCommandStyle 只作一次性迁移后删除。
+    // 无任何记录时默认网易旧语法（防网易导入国际语法无声）。
+    @Published var commandStyle: CommandStyle = {
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(forKey: "commandStyle"),
+           let style = CommandStyle(rawValue: raw) {
+            defaults.removeObject(forKey: "workshopCommandStyle")
+            return style
+        }
+        if let legacy = defaults.string(
+            forKey: "workshopCommandStyle"),
+           let style = CommandStyle(rawValue: legacy) {
+            defaults.set(style.rawValue, forKey: "commandStyle")
+            defaults.removeObject(forKey: "workshopCommandStyle")
+            return style
+        }
+        return .netease
+    }() {
         didSet {
-            UserDefaults.standard.set(commandStyle.rawValue,
-                                      forKey: "workshopCommandStyle")
+            intlSyntaxConfirmed = false
             UserDefaults.standard.set(commandStyle.rawValue,
                                       forKey: "commandStyle")
+            UserDefaults.standard.removeObject(
+                forKey: "workshopCommandStyle")
         }
     }
     // 默认螺旋（同安卓：紧凑满铺实心结构糊）；已存选择尊重
@@ -206,6 +249,26 @@ final class WorkshopStore: ObservableObject {
                                       forKey: "workshopPresetCount")
         }
     }
+    /// 是否把混音台静音/独奏/音量/移调带入导出。默认关（同安卓）：
+    /// 静音/通道音量 0 静默带入是导出无声的根因之一，要带入须
+    /// 用户在 11 模块显式打开并看清带入清单；切换即重置异常确认。
+    @Published var applyMixer: Bool =
+        UserDefaults.standard.bool(forKey: "workshopApplyMixer") {
+        didSet {
+            mixerConfirmed = false
+            UserDefaults.standard.set(applyMixer,
+                                      forKey: "workshopApplyMixer")
+        }
+    }
+    /// 导出格式折叠（同安卓）：默认只露按语法主推的一种，
+    /// 其余在「其他导出格式…」展开；展开状态持久化。
+    @Published var showAllExports: Bool =
+        UserDefaults.standard.bool(forKey: "workshopShowAllExports") {
+        didSet {
+            UserDefaults.standard.set(showAllExports,
+                                      forKey: "workshopShowAllExports")
+        }
+    }
 
     // 解析 / 估算状态
     @Published private(set) var parsed: MidiSong?
@@ -213,8 +276,29 @@ final class WorkshopStore: ObservableObject {
     @Published private(set) var isParsing = false
     @Published private(set) var parseError: String?
     @Published private(set) var estimate: Estimate?
-    /// 导出前命令样例（前 5 条真实命令，随语法/音色/叠加刷新）。
+    /// 估算状态机：估算中 / 失败（与「无命令」严格区分，
+    /// 失败不是 0 条命令）/ 已就绪（estimate 非空）。
+    @Published private(set) var isEstimating = false
+    @Published private(set) var estimateError: String?
+    /// 导出前命令样例（gamerule + 前 5 条真实命令，随语法/
+    /// 音色/叠加刷新，标注语法与结构/注入同款）。
     @Published private(set) var commandPreview: [String] = []
+    /// MC 模拟器整塔（10 号模块）：与估算同批构建，语法跟随
+    /// 上方选择；构建失败只清模拟、不拖垮估算（同安卓口径）。
+    @Published private(set) var simulation: Simulation?
+    /// 上次导出文件（只存路径不常驻 Data）：设置/曲目变化后
+    /// 失效，分享入口随之消失，避免分享到旧设置的文件。
+    @Published private(set) var lastExport: WorkshopShareFile?
+    private var lastExportSettingsKey: String?
+    /// 待落盘的导出记录：分享面板真正完成（存到文件/发给
+    /// 游戏）后才记，取消分享不记（记录时机同安卓保存后）。
+    private var pendingRecord: (fileName: String, kindLabel: String)?
+    /// 国际语法导结构/注入防呆确认：第一次点只警告，再点才导。
+    var intlSyntaxConfirmed = false
+    /// 混音台异常防呆确认：带入且有静音/独奏/音量归零时
+    /// 第一次点导出只警告，再点才导；换曲/切换带入重置。
+    var mixerConfirmed = false
+    private var estimateGeneration = 0
 
     // 导出执行状态
     @Published private(set) var exportingLabel: String?
@@ -222,27 +306,64 @@ final class WorkshopStore: ObservableObject {
     @Published private(set) var exportStage: String = ""
     @Published var status: String?
     @Published var shareFile: WorkshopShareFile?
-    @Published private(set) var exportRecords: [WorkshopExportRecord] = {
-        guard let data = UserDefaults.standard.data(
-                forKey: "workshopExportRecords"),
-              let decoded = try? JSONDecoder().decode(
-                [WorkshopExportRecord].self, from: data)
-        else { return [] }
-        return decoded
-    }()
+    @Published private(set) var exportRecords: [WorkshopExportRecord] =
+        ExportRecordStore.load()
 
     private func recordExport(fileName: String, kindLabel: String) {
-        exportRecords.insert(WorkshopExportRecord(
-            fileName: fileName, kindLabel: kindLabel, date: Date()), at: 0)
-        exportRecords = Array(exportRecords.prefix(10))
-        if let data = try? JSONEncoder().encode(exportRecords) {
-            UserDefaults.standard.set(data, forKey: "workshopExportRecords")
-        }
+        exportRecords = ExportRecordStore.record(
+            fileName: fileName, kindLabel: kindLabel)
     }
 
     func clearExportRecords() {
+        ExportRecordStore.clear()
         exportRecords = []
-        UserDefaults.standard.removeObject(forKey: "workshopExportRecords")
+    }
+
+    /// 导出设置指纹：lastExport 与当前设置不一致即失效。
+    /// 自动边长不入指纹（估算回填边长不算设置变化）。
+    private func settingsKey(muted: Set<Int>, transpose: Int,
+                             volumes: [Int: Double]) -> String {
+        let mutedText = muted.sorted().map(String.init)
+            .joined(separator: ",")
+        let volumesText = volumes.keys.sorted()
+            .map { "\($0)=\(volumes[$0] ?? 1)" }
+            .joined(separator: ",")
+        let overridesText = soundOverrides.keys.sorted()
+            .map { "\($0)=\(soundOverrides[$0]?.rawValue ?? "")" }
+            .joined(separator: ",")
+        return "\(parsedSongID ?? "-")|\(commandStyle.rawValue)|"
+            + "\(layoutKind)|\(sideManual ? side : 0)|\(mutedText)|"
+            + "\(transpose)|\(volumesText)|\(overridesText)|"
+            + "\(presetEnabled)|\(presetBlockId)|\(presetSlot)|"
+            + "\(presetCount)|\(layerEnabled)|\(layerSound.rawValue)|"
+            + "\(title)|\(structureName)"
+    }
+
+    private func invalidateLastExport() {
+        lastExport = nil
+        lastExportSettingsKey = nil
+        pendingRecord = nil
+    }
+
+    /// 分享面板真正完成后才落导出记录（取消不记）；记录后
+    /// 清待记项，重复分享同一文件不重复记。
+    func shareCompleted() {
+        guard let pending = pendingRecord else { return }
+        pendingRecord = nil
+        recordExport(fileName: pending.fileName,
+                     kindLabel: pending.kindLabel)
+    }
+
+    /// 重新分享上次导出：文件已被系统清理则入口失效并明说。
+    func reshareLastExport() {
+        guard let last = lastExport else { return }
+        guard FileManager.default.fileExists(atPath: last.url.path)
+        else {
+            invalidateLastExport()
+            status = "分享失败：缓存文件已清理，请重新导出。"
+            return
+        }
+        shareFile = last
     }
 
     private var parseTask: Task<Void, Never>?
@@ -259,7 +380,13 @@ final class WorkshopStore: ObservableObject {
             parsedSongID = nil
             parseError = nil
             estimate = nil
+            estimateError = nil
+            isEstimating = false
             commandPreview = []
+            simulation = nil
+            invalidateLastExport()
+            intlSyntaxConfirmed = false
+            mixerConfirmed = false
             isParsing = false
             return
         }
@@ -270,7 +397,13 @@ final class WorkshopStore: ObservableObject {
         soundOverrides = [:]
         parsed = nil
         estimate = nil
+        estimateError = nil
+        isEstimating = false
         commandPreview = []
+        simulation = nil
+        invalidateLastExport()
+        intlSyntaxConfirmed = false
+        mixerConfirmed = false
         parseError = nil
         parsedSongID = song.id
         isParsing = true
@@ -293,15 +426,31 @@ final class WorkshopStore: ObservableObject {
         }
     }
 
-    // MARK: - 估算（含自动占地：塔高 <= 20 的最小候选边长，同旧版）
+    // MARK: - 估算状态机（估算中/失败/就绪/无命令严格区分；
+    // 螺旋长曲 autoSide 自动放大边长，塔高不超过上限）
 
     func refreshEstimate(muted: Set<Int>, transpose: Int,
                          volumes: [Int: Double], syntax: CommandSyntax) {
+        // 设置已变：上次导出文件失效（指纹不一致才清，
+        // 回到工坊重跑估算但设置没变时保留分享入口）
+        if let key = lastExportSettingsKey,
+           key != settingsKey(muted: muted, transpose: transpose,
+                              volumes: volumes) {
+            invalidateLastExport()
+        }
         guard let song = parsed else {
+            estimateTask?.cancel()
+            estimateGeneration += 1
             estimate = nil
+            estimateError = nil
+            isEstimating = false
             commandPreview = []
+            simulation = nil
             return
         }
+        isEstimating = true
+        estimateGeneration += 1
+        let generation = estimateGeneration
         let layout = layoutKind
         let overrides = soundOverrides
         let layerEnabled = layerEnabled
@@ -313,8 +462,9 @@ final class WorkshopStore: ObservableObject {
             // 防抖：连点静音/拖边长时合并计算
             try? await Task.sleep(nanoseconds: 150_000_000)
             if Task.isCancelled { return }
-            let computed = await Task.detached(priority: .utility) {
-                () -> (Estimate, Int, [String]) in
+            do {
+            let computed = try await Task.detached(priority: .utility) {
+                () -> (Estimate, Int, [String], Simulation?) in
                 func options(_ side: Int) -> ExportOptions {
                     ExportOptions(
                         title: "preview",
@@ -341,25 +491,96 @@ final class WorkshopStore: ObservableObject {
                 // 切换语法时样例和估算一起刷新，不各算各的。
                 let preview = MusicExporter.commandPreview(
                     song, options(chosenSide), limit: 5)
-                return (est, chosenSide, preview)
+                // 模拟器与估算同批、同 options（语法跟随选择、
+                // 边长用估算选定值）；构建失败只丢模拟，
+                // 估算/样例照常交付，不互相拖垮。
+                let simulation = try? MusicExporter.buildSimulation(
+                    song, options(chosenSide))
+                return (est, chosenSide, preview, simulation)
             }.value
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled,
+                  generation == self.estimateGeneration else { return }
             if !self.sideManual { self.side = computed.1 }
             self.estimate = computed.0
+            self.estimateError = nil
+            self.isEstimating = false
             self.commandPreview = computed.2
+            self.simulation = computed.3
+            } catch {
+                guard let self, !Task.isCancelled,
+                      generation == self.estimateGeneration else { return }
+                // 估算失败 != 无命令：清旧估算并单独报错，
+                // 界面据此显示失败态而不是「没有可导出的命令」
+                self.estimate = nil
+                self.commandPreview = []
+                self.simulation = nil
+                self.estimateError = error.localizedDescription
+                self.isEstimating = false
+            }
         }
     }
 
     // MARK: - 导出（后台队列 + 进度/阶段 + 取消，完成后走系统分享）
 
+    /// 混音台异常首次拦截（同安卓）：带入且有静音/独奏/音量
+    /// 归零时第一次只警告不导出（返回 true），再点确认后放行。
+    /// 视图在注入选文件前先调，export 内再兜底直达路径，
+    /// 避免选完存档才被拦、还得重选一遍。
+    func interceptMixerExport(applies: Bool, mutedCount: Int,
+                              soloCount: Int,
+                              zeroVolumeCount: Int) -> Bool {
+        guard applies, !mixerConfirmed,
+              mutedCount > 0 || soloCount > 0 || zeroVolumeCount > 0
+        else { return false }
+        mixerConfirmed = true
+        status = "警告：混音台带入中（静音 \(mutedCount) 轨、"
+            + "独奏 \(soloCount) 轨、音量归零 \(zeroVolumeCount) 轨），"
+            + "导出的音乐会缺声部甚至无声。再点一次导出确认，"
+            + "或到 11 模块关掉带入。"
+        return true
+    }
+
     fileprivate func export(kind: WorkshopExportKind, songTitle: String,
                 muted: Set<Int>, transpose: Int, volumes: [Int: Double],
+                mixerApplies: Bool = false, mixerMutedCount: Int = 0,
+                mixerSoloCount: Int = 0, mixerZeroVolumeCount: Int = 0,
                 saveURL: URL? = nil) {
         guard let song = parsed else {
             status = "请先选择一首曲目"
             return
         }
         if exportingLabel != nil { return }
+        // 防呆：国际新语法导结构/注入，网易版会无声。第一次
+        // 只警告不导出，再点一次才确认（注入在选文件前已拦截，
+        // 这里兜底直达路径）。
+        if (kind == .structure || kind == .injectSave),
+           commandStyle == .international, !intlSyntaxConfirmed {
+            intlSyntaxConfirmed = true
+            status = "警告：当前是国际新语法，导出的"
+                + (kind == .structure ? "结构文件" : "注入副本")
+                + "在网易版里会无声（语法不兼容）。只在新版国际"
+                + "基岩用才继续；再点一次该导出按钮确认，或回 "
+                + "02 模块改回网易旧语法。"
+            return
+        }
+        // 混音台异常拦截兜底（视图已在选文件前拦过一轮，
+        // 这里防直达路径；确认过则直接放行不重复警告）
+        if interceptMixerExport(
+            applies: mixerApplies, mutedCount: mixerMutedCount,
+            soloCount: mixerSoloCount,
+            zeroVolumeCount: mixerZeroVolumeCount) {
+            return
+        }
+        // 估算失败/估算中与无命令分开拦，不误报成没命令
+        if let estimateError {
+            status = "估算失败：\(estimateError)（不是无命令，"
+                + "换布局/边长重试）"
+            return
+        }
+        if isEstimating || estimate == nil {
+            status = "正在估算命令数，等估算完成再导出。"
+            return
+        }
         // 估算 0 条命令（声部全静音/独奏关完等）不导出空塔，
         // 界面按钮已禁用，这里再兜一层防注入选文件竞态。
         if let estimate, estimate.events == 0 {
@@ -388,14 +609,19 @@ final class WorkshopStore: ObservableObject {
                 structureName: ""),
             layerEnabled: layerEnabled,
             layerSound: layerSound)
+        // 曲名/存档名净化：非法字符、控制字符、".." 穿越、超长
         let fileName = kind == .injectSave
-            ? kind.fileName(base: Self.sanitizeFileName(
+            ? kind.fileName(base: MusicExporter.sanitizeFileBase(
                 saveURL?.deletingPathExtension().lastPathComponent
                     ?? options.title, fallback: "存档"),
                 syntax: options.syntax)
             : kind.fileName(
-                base: Self.sanitizeFileName(options.title, fallback: "音乐"),
+                base: MusicExporter.sanitizeFileBase(
+                    options.title, fallback: "音乐"),
                 syntax: options.syntax)
+        let exportSettingsKey = settingsKey(
+            muted: muted, transpose: transpose, volumes: volumes)
+        invalidateLastExport()
         exportingLabel = "正在生成\(kind.label)…"
         exportProgress = 0
         exportStage = "准备导出…"
@@ -427,25 +653,44 @@ final class WorkshopStore: ObservableObject {
                 }
             }
             do {
-                let output: Data
+                // 分享文件后台写盘（detached 任务内），主线程
+                // 只收路径；注入直接流式写到 destination，
+                // 原存档只读、不整读进内存。
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("WorkshopExports",
+                                            isDirectory: true)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                let destination = dir.appendingPathComponent(fileName)
+                // 文件名已净化，再校验落点确在导出目录内防穿越
+                guard destination.standardizedFileURL
+                        .deletingLastPathComponent()
+                        == dir.standardizedFileURL
+                else { throw EngineError("导出文件名不合法") }
                 switch kind {
                 case .mcworld:
-                    output = try MusicExporter.buildMcWorld(
+                    let output = try MusicExporter.buildMcWorld(
                         song: song, opt: options,
                         levelDatTemplate: try Self.levelDatTemplate(),
                         onProgress: progress,
                         checkCancelled: { try flag.check() })
+                    try flag.check()
+                    try output.write(to: destination, options: .atomic)
                 case .flatWorld:
-                    output = try MusicExporter.buildFlatWorldZip(
+                    let output = try MusicExporter.buildFlatWorldZip(
                         song: song, opt: options,
                         levelDatTemplate: try Self.levelDatTemplate(),
                         onProgress: progress,
                         checkCancelled: { try flag.check() })
+                    try flag.check()
+                    try output.write(to: destination, options: .atomic)
                 case .structure:
-                    output = try MusicExporter.buildStructure(
+                    let output = try MusicExporter.buildStructure(
                         song: song, opt: options,
                         onProgress: progress,
                         checkCancelled: { try flag.check() })
+                    try flag.check()
+                    try output.write(to: destination, options: .atomic)
                 case .injectSave:
                     guard let saveURL else {
                         throw EngineError("没有选存档文件")
@@ -456,19 +701,20 @@ final class WorkshopStore: ObservableObject {
                         throw EngineError("存档太大了（超过 1GB），无法注入")
                     }
                     progress(0.02, "读取存档…")
-                    output = try MusicExporter.injectIntoSaveZip(
-                        saveZip: try Data(contentsOf: saveURL),
+                    let scoped = saveURL
+                        .startAccessingSecurityScopedResource()
+                    defer {
+                        if scoped {
+                            saveURL.stopAccessingSecurityScopedResource()
+                        }
+                    }
+                    try MusicExporter.injectIntoSaveZipFile(
+                        saveURL: saveURL, outputURL: destination,
                         song: song, opt: options,
                         onProgress: progress,
                         checkCancelled: { try flag.check() })
                 }
                 try flag.check()
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("WorkshopExports", isDirectory: true)
-                try FileManager.default.createDirectory(
-                    at: dir, withIntermediateDirectories: true)
-                let destination = dir.appendingPathComponent(fileName)
-                try output.write(to: destination, options: .atomic)
                 await MainActor.run {
                     guard let self else { return }
                     self.exportProgress = 1
@@ -476,10 +722,15 @@ final class WorkshopStore: ObservableObject {
                     self.exportingLabel = nil
                     self.exportTask = nil
                     self.exportCancelFlag = nil
-                    self.recordExport(
+                    // 记录等分享真正完成才落盘（取消不记）；
+                    // lastExport 只存路径供再次分享
+                    self.pendingRecord = (
                         fileName: fileName,
-                        kindLabel: "\(kind.label) · \(options.syntax.label)")
-                    self.shareFile = WorkshopShareFile(url: destination)
+                        kindLabel: "\(kind.label) · "
+                            + "\(options.syntax.label)")
+                    self.lastExport = WorkshopShareFile(url: destination)
+                    self.lastExportSettingsKey = exportSettingsKey
+                    self.shareFile = self.lastExport
                 }
             } catch is CancellationError {
                 await MainActor.run {
@@ -509,16 +760,6 @@ final class WorkshopStore: ObservableObject {
         throw EngineError("内置 level.dat 模板缺失")
     }
 
-    private nonisolated static func sanitizeFileName(
-        _ rawName: String, fallback: String
-    ) -> String {
-        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
-        let cleaned = rawName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: invalid)
-            .joined(separator: "_")
-        return cleaned.isEmpty ? fallback : cleaned
-    }
 }
 
 struct WorkshopView: View {
@@ -540,15 +781,48 @@ struct WorkshopView: View {
         return engine.currentSong
     }
 
-    /// 选中曲即当前播放曲时，混音台设置（静音/独奏/通道音量/移调）带入导出；
-    /// 选了别的曲则原样导出，不串上一首的混音设置。
-    private var followsMixer: Bool {
+    /// 工坊曲目与正在播放曲目是否同一首（混音台设置只属于播放曲，
+    /// 选了别的曲不串上一首的混音设置）。
+    private var sameSongAsPlaying: Bool {
         guard let song = effectiveSong else { return false }
         return engine.currentSong?.id == song.id
     }
 
+    /// 混音台带入是否实际生效：默认关，须在 11 模块显式打开，
+    /// 且工坊曲目即当前播放曲（同安卓，防静音/音量 0 静默带入
+    /// 导致导出无声）。
+    private var mixerApplies: Bool {
+        store.applyMixer && sameSongAsPlaying
+    }
+
+    /// 通道音量归零轨数（带入会让这些声部无声，红色清单/拦截用）。
+    private var mixerZeroVolumeCount: Int {
+        engine.channelVolumes.values.filter { $0 <= 0.01 }.count
+    }
+
+    /// 带入异常：有静音/独奏/音量归零，导出会缺声部甚至无声。
+    private var mixerAnomaly: Bool {
+        !engine.mutedChannels.isEmpty || !engine.soloChannels.isEmpty
+            || mixerZeroVolumeCount > 0
+    }
+
+    /// 按语法主推的导出格式（同安卓）：网易/跟随主推网易版世界
+    /// zip，国际主推 .mcworld；其余格式折叠在「其他导出格式…」。
+    private var primaryExportKind: WorkshopExportKind {
+        store.commandStyle == .international ? .mcworld : .flatWorld
+    }
+
+    private var visibleExportKinds: [WorkshopExportKind] {
+        store.showAllExports
+            ? [primaryExportKind]
+                + WorkshopExportKind.allCases.filter {
+                    $0 != primaryExportKind
+                }
+            : [primaryExportKind]
+    }
+
     private var effectiveMuted: Set<Int> {
-        guard followsMixer, let parsed = store.parsed else { return [] }
+        guard mixerApplies, let parsed = store.parsed else { return [] }
         var result = engine.mutedChannels
         if !engine.soloChannels.isEmpty {
             for info in parsed.channels
@@ -560,11 +834,11 @@ struct WorkshopView: View {
     }
 
     private var effectiveTranspose: Int {
-        followsMixer ? engine.transpose : 0
+        mixerApplies ? engine.transpose : 0
     }
 
     private var effectiveVolumes: [Int: Double] {
-        followsMixer
+        mixerApplies
             ? engine.channelVolumes.mapValues { Double($0) } : [:]
     }
 
@@ -582,7 +856,7 @@ struct WorkshopView: View {
             + "\(store.layoutKind)|\(store.sideManual ? store.side : 0)|"
             + "\(muted)|\(effectiveTranspose)|\(volumes)|\(overrides)|"
             + "\(store.presetEnabled)|\(store.layerEnabled)|"
-            + "\(store.layerSound.rawValue)"
+            + "\(store.layerSound.rawValue)|\(store.applyMixer)"
     }
 
     var body: some View {
@@ -606,8 +880,10 @@ struct WorkshopView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if effectiveSong != nil {
                                 channelsSection
+                                mixerSection
                                 layerSection
                                 previewSection
+                                simulatorSection
                                 exportSection
                             }
                             recordsSection
@@ -622,8 +898,10 @@ struct WorkshopView: View {
                         layoutSection
                         namePresetSection
                         channelsSection
+                        mixerSection
                         layerSection
                         previewSection
+                        simulatorSection
                         exportSection
                     }
                     recordsSection
@@ -671,7 +949,9 @@ struct WorkshopView: View {
                 syntax: store.commandStyle.resolve(isMcWorld: false))
         }
         .sheet(item: $store.shareFile) { file in
-            ShareSheet(items: [file.url])
+            WorkshopShareSheet(url: file.url) {
+                store.shareCompleted()
+            }
         }
     }
 
@@ -686,7 +966,7 @@ struct WorkshopView: View {
                     .font(.system(size: 22))
                     .foregroundStyle(pal.accent)
                     .overlay(alignment: .topTrailing) {
-                        if followsMixer {
+                        if mixerApplies {
                             Circle().fill(pal.green)
                                 .frame(width: 7, height: 7)
                                 .offset(x: 3, y: -3)
@@ -705,9 +985,11 @@ struct WorkshopView: View {
                             !effectiveMuted.contains($0.channel)
                         }.count
                         Text("声部 \(parsed.channels.count) 个 · 导出 \(exported) 个"
-                             + (followsMixer
+                             + (mixerApplies
                                 ? "（静音/独奏/音量/移调跟随混音台）"
-                                : "（非当前播放曲，原样导出）"))
+                                : sameSongAsPlaying
+                                    ? "（混音台带入关，原样导出）"
+                                    : "（非当前播放曲，原样导出）"))
                             .font(.system(size: 11))
                             .foregroundStyle(pal.secondary)
                     } else if store.isParsing {
@@ -1003,7 +1285,10 @@ struct WorkshopView: View {
                 selection: $store.layoutKind, pal: pal)
             Text(store.layoutKind == .dense
                  ? "每层填满、层末升格反向，占地小、塔更矮。"
-                 : "螺旋上升塔，占地更大、外观好看，适合短歌。")
+                 : "螺旋上升塔，默认 8×8、外观好看；长曲自动"
+                    + "放大边长，塔高不超过 "
+                    + "\(MusicExporter.maxTowerHeight) 格，"
+                    + "不会超高失败。手动边长太小时导出也会自动放大。")
                 .font(.system(size: 11))
                 .foregroundStyle(pal.secondary)
 
@@ -1026,11 +1311,12 @@ struct WorkshopView: View {
                 value: Binding(
                     get: { Double(store.side) },
                     set: { newValue in
-                        store.side = min(32, max(8,
+                        store.side = min(max(32, store.side), max(8,
                             Int((newValue / 2).rounded()) * 2))
                         store.sideManual = true
                     }),
-                in: 8...32, step: 2)
+                // 长曲自动边长可超过 32，滑杆范围跟随实际边长
+                in: 8...Double(max(32, store.side)), step: 2)
                 .tint(pal.accent)
         }
         }
@@ -1075,6 +1361,89 @@ struct WorkshopView: View {
             }
         }
         }
+    }
+
+    // MARK: - 混音台带入（默认关、显式开、红色清单、一键关，
+    // 行为同安卓 04 模块；iOS 编号沿现有体系顺延 11，
+    // 避免与 04 名称与预置撞号）
+
+    private var mixerSection: some View {
+        ModuleCard(number: "11", title: "混音台带入", pal: pal,
+                   entranceIndex: 5) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Button {
+                    store.applyMixer.toggle()
+                } label: {
+                    Text(store.applyMixer
+                         ? "带入：开（点此关）" : "带入：关")
+                        .font(.system(size: 12,
+                                      weight: store.applyMixer
+                                          ? .semibold : .regular))
+                        .foregroundStyle(store.applyMixer
+                                         ? pal.onAccent : pal.text)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(store.applyMixer
+                                        ? pal.accent : pal.glassFill,
+                                    in: Capsule())
+                        .overlay(Capsule().stroke(pal.border,
+                                                  lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(store.exportingLabel != nil)
+                .accessibilityAddTraits(store.applyMixer
+                                        ? .isSelected : [])
+                Text(mixerDetailText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if mixerApplies, mixerAnomaly {
+                Text("⚠ 带入会让导出缺声部："
+                     + "静音 \(engine.mutedChannels.count) 轨"
+                     + " · 独奏 \(engine.soloChannels.count) 轨"
+                     + " · 音量归零 \(mixerZeroVolumeCount) 轨。"
+                     + "不要就点上方关掉。")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(pal.danger)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: store.applyMixer)
+        }
+    }
+
+    private var mixerDetailText: String {
+        if effectiveSong == nil {
+            return "选曲后可带入混音台设置。"
+        }
+        if !sameSongAsPlaying {
+            return "混音台设置属于正在播放的曲目，"
+                + "工坊曲目与播放曲目一致时才带入。"
+        }
+        if !store.applyMixer {
+            return "导出不带混音台设置（原曲全声部）。"
+        }
+        var parts: [String] = []
+        if !engine.mutedChannels.isEmpty {
+            parts.append("静音 \(engine.mutedChannels.count) 轨")
+        }
+        if !engine.soloChannels.isEmpty {
+            parts.append("独奏 \(engine.soloChannels.count) 轨")
+        }
+        let volumeCount = engine.channelVolumes.values
+            .filter { $0 != 1 }.count
+        if volumeCount > 0 {
+            parts.append("音量调整 \(volumeCount) 轨")
+        }
+        if engine.transpose != 0 {
+            parts.append("移调 "
+                         + "\(engine.transpose > 0 ? "+" : "")"
+                         + "\(engine.transpose)")
+        }
+        return parts.isEmpty
+            ? "混音台无调整，导出与原曲一致。"
+            : "将带入：" + parts.joined(separator: " · ")
     }
 
     // MARK: - 多音色叠加
@@ -1127,7 +1496,8 @@ struct WorkshopView: View {
                    entranceIndex: 6) {
         VStack(alignment: .leading, spacing: 10) {
             WorkshopTowerPreview(
-                estimate: store.estimate, side: store.side,
+                estimate: store.estimate,
+                side: store.estimate?.sizeX ?? store.side,
                 layout: store.layoutKind,
                 layerEnabled: store.layerEnabled, pal: pal)
             if let estimate = store.estimate {
@@ -1139,20 +1509,37 @@ struct WorkshopView: View {
                     previewStat("\(estimate.blocks)", "命令方块")
                 }
                 Text((store.layoutKind == .spiral ? "螺旋" : "紧凑满铺")
-                     + " · 边长 \(store.side)"
+                     + " · 边长 \(estimate.sizeX)"
                      + (store.layerEnabled ? " · 叠加开" : " · 叠加关")
-                     + " · 同刻叠音自动合并防爆音")
+                     + " · 同刻叠音自动合并防爆音"
+                     + (store.isEstimating ? " · 估算更新中…" : ""))
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
+                if estimate.sizeY >= MusicExporter.towerHeightWarn {
+                    Text("⚠ 塔高 \(estimate.sizeY)/"
+                         + "\(MusicExporter.maxTowerHeight) 格接近上限："
+                         + "长曲已自动放大边长到 \(estimate.sizeX)，"
+                         + "导出不会超高失败；进游戏放置时塔顶别"
+                         + "超过世界高度。")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.danger)
+                }
+            } else if let estimateError = store.estimateError {
+                // 估算失败与无命令严格区分（同安卓）
+                Text("估算失败：\(estimateError)（不是无命令，"
+                     + "换布局/边长重试）")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.danger)
             } else {
-                Text(store.isParsing ? "解析完成后显示塔形、方块数与尺寸"
-                                     : "选曲解析后显示塔形预览")
+                Text(store.isParsing ? "解析中，完成后显示塔形、方块数与尺寸"
+                     : store.isEstimating ? "估算中…"
+                     : "选曲解析后显示塔形预览")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.secondary)
             }
 
             HStack(spacing: 8) {
-                sectionLabel("命令样例")
+                sectionLabel("命令样例（结构/注入同款语法）")
                 Spacer()
                 Text(store.commandStyle.resolve(isMcWorld: false).label)
                     .font(.system(size: 11, weight: .semibold))
@@ -1161,7 +1548,10 @@ struct WorkshopView: View {
                     .background(pal.accent, in: Capsule())
             }
             if store.commandPreview.isEmpty {
-                Text("解析完成后显示前 5 条真实命令，切换语法立刻变化。")
+                Text(store.estimateError != nil
+                     ? "估算失败，样例暂不可用（不是无命令）。"
+                     : "解析完成后显示 gamerule + 前 5 条真实命令，"
+                        + "切换语法立刻变化。")
                     .font(.system(size: 11))
                     .foregroundStyle(pal.faint)
             } else {
@@ -1188,9 +1578,13 @@ struct WorkshopView: View {
                                     in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-                Text(store.commandStyle == .follow
-                     ? "样例按网易旧语法显示；导 .mcworld 时固定用国际新语法（08 已明说，不静默改）。"
-                     : "与实际导出同一生成函数，切换语法/音色/叠加后实时刷新。")
+                Text("样例语法："
+                     + store.commandStyle.resolve(isMcWorld: false).label
+                     + "，与结构文件/注入副本导出同款；网易 zip 固定"
+                     + "网易旧语法、.mcworld 固定国际新语法，不随样例。"
+                     + (store.commandStyle == .international
+                        ? "⚠ 此语法导到网易版会无声。" : "")
+                     + "切换语法/音色/叠加后实时刷新。")
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
             }
@@ -1217,7 +1611,15 @@ struct WorkshopView: View {
                     in: RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: - 导出
+    // MARK: - MC 模拟器（10 号模块，宽窄屏都在结构预览后；
+    // 数据由 store 与估算同批构建，语法跟随选择）
+
+    private var simulatorSection: some View {
+        McSimulatorModule(simulation: store.simulation, pal: pal,
+                          entranceIndex: 7)
+    }
+
+    // MARK: - 导出（按语法主推一种、其余折叠，同安卓）
 
     private var exportSection: some View {
         ModuleCard(number: "08", title: "导出", pal: pal,
@@ -1252,9 +1654,54 @@ struct WorkshopView: View {
                 .background(pal.panelAlt,
                             in: RoundedRectangle(cornerRadius: 14))
             } else {
-                ForEach(WorkshopExportKind.allCases) { kind in
+                Text(store.commandStyle == .international
+                     ? "当前国际新语法：主推国际版 .mcworld；"
+                         + "网易版导入国际语法会无声，别导错。"
+                     : store.commandStyle == .follow
+                         ? "当前跟随格式（结构/注入用网易旧语法）："
+                             + "主推网易版世界 zip，"
+                             + "导入网易版按按钮即播。"
+                         : "当前网易旧语法：主推网易版世界 zip，"
+                             + "导入网易版按按钮即播。")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(pal.text)
+                if store.commandStyle == .international {
+                    Text("⚠ 当前国际新语法：结构文件/注入副本导到"
+                         + "网易版会无声，点它们会先警告确认；网易版"
+                         + "请回 02 模块改网易旧语法。")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(pal.danger)
+                }
+                if !store.showAllExports {
+                    Text("其他格式（结构文件/注入存档副本等）在下方"
+                         + "「其他导出格式…」里展开。注入副本：选解密"
+                         + "存档 zip（只读、原存档不动）→ 生成副本 → "
+                         + "在分享面板另存。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                }
+                ForEach(visibleExportKinds) { kind in
                     Button {
-                        if kind == .injectSave {
+                        if (kind == .structure || kind == .injectSave),
+                           store.commandStyle == .international,
+                           !store.intlSyntaxConfirmed {
+                            // 先警告再选文件，避免选完存档才被拦
+                            store.intlSyntaxConfirmed = true
+                            store.status = "警告：当前是国际新语法，"
+                                + "导出的"
+                                + (kind == .structure
+                                   ? "结构文件" : "注入副本")
+                                + "在网易版里会无声。只在新版国际基岩"
+                                + "用才继续，再点一次该按钮确认；"
+                                + "网易版请回 02 模块改网易旧语法。"
+                        } else if store.interceptMixerExport(
+                            applies: mixerApplies,
+                            mutedCount: engine.mutedChannels.count,
+                            soloCount: engine.soloChannels.count,
+                            zeroVolumeCount: mixerZeroVolumeCount) {
+                            // 混音台异常首次拦截：只警告不导出，
+                            // 注入也在选文件前拦，免得选完重选
+                        } else if kind == .injectSave {
                             // 注入存档：先选解密存档 zip（副本只读，
                             // 生成注入副本另存），选完自动开导，
                             // 与安卓流程一致。
@@ -1282,6 +1729,13 @@ struct WorkshopView: View {
                                             muted: effectiveMuted,
                                             transpose: effectiveTranspose,
                                             volumes: effectiveVolumes,
+                                            mixerApplies: mixerApplies,
+                                            mixerMutedCount:
+                                                engine.mutedChannels.count,
+                                            mixerSoloCount:
+                                                engine.soloChannels.count,
+                                            mixerZeroVolumeCount:
+                                                mixerZeroVolumeCount,
                                             saveURL: url)
                                     case .failure(let error):
                                         if (error as NSError).code
@@ -1298,24 +1752,31 @@ struct WorkshopView: View {
                                 songTitle: effectiveSong?.title ?? "",
                                 muted: effectiveMuted,
                                 transpose: effectiveTranspose,
-                                volumes: effectiveVolumes)
+                                volumes: effectiveVolumes,
+                                mixerApplies: mixerApplies,
+                                mixerMutedCount:
+                                    engine.mutedChannels.count,
+                                mixerSoloCount:
+                                    engine.soloChannels.count,
+                                mixerZeroVolumeCount:
+                                    mixerZeroVolumeCount)
                         }
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: kind.icon)
                                 .font(.system(size: 18))
-                                .foregroundStyle(kind == .flatWorld
+                                .foregroundStyle(kind == primaryExportKind
                                                  ? pal.onAccent : pal.accent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(kind.label)
                                     .font(.system(size: 13, weight: .semibold))
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.85)
-                                    .foregroundStyle(kind == .flatWorld
+                                    .foregroundStyle(kind == primaryExportKind
                                                      ? pal.onAccent : pal.text)
                                 Text(kind.detail(style: store.commandStyle))
                                     .font(.system(size: 11))
-                                    .foregroundStyle(kind == .flatWorld
+                                    .foregroundStyle(kind == primaryExportKind
                                                      ? pal.onAccent
                                                          .opacity(0.8)
                                                      : pal.secondary)
@@ -1326,30 +1787,78 @@ struct WorkshopView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            kind == .flatWorld ? pal.playGreen : pal.glassFill,
+                            kind == primaryExportKind
+                                ? pal.playGreen : pal.glassFill,
                             in: RoundedRectangle(cornerRadius: 22,
                                                 style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
-                    // 未解析或估算 0 条命令时禁用导出（同安卓）。
+                    // 未解析/估算中/估算失败/0 条命令时禁用导出，
+                    // 四种状态下方文案严格区分（同安卓）。
                     .disabled(store.parsed == nil
+                              || store.isEstimating
+                              || store.estimateError != nil
                               || (store.estimate?.events ?? 0) == 0)
                     .opacity(store.parsed == nil
+                             || store.isEstimating
+                             || store.estimateError != nil
                              || (store.estimate?.events ?? 0) == 0
                              ? 0.5 : 1)
                 }
-                if store.parsed != nil,
-                   let estimate = store.estimate, estimate.events == 0 {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.showAllExports.toggle()
+                    }
+                } label: {
+                    Label(store.showAllExports
+                              ? "收起其他格式" : "其他导出格式…",
+                          systemImage: store.showAllExports
+                              ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(ChipButtonStyle(pal: pal))
+                .accessibilityAddTraits(store.showAllExports
+                                        ? .isSelected : [])
+                if let last = store.lastExport {
+                    Button {
+                        store.reshareLastExport()
+                    } label: {
+                        Label("分享刚导出的文件（\(last.url.lastPathComponent)）",
+                              systemImage: "square.and.arrow.up")
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(ChipButtonStyle(pal: pal))
+                }
+                if store.parsed != nil, store.isEstimating {
+                    Text("估算中，等估算完成再导出。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.secondary)
+                } else if store.parsed != nil,
+                          let estimateError = store.estimateError {
+                    Text("估算失败：\(estimateError)（不是无命令，"
+                         + "换布局/边长重试）")
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.danger)
+                } else if store.parsed != nil,
+                          let estimate = store.estimate,
+                          estimate.events == 0 {
                     Text("当前没有可导出的命令：检查混音台静音/独奏"
-                         + "是否把声部全关了。")
+                         + "是否把声部全关了（音量归零的音符不导出）。")
                         .font(.system(size: 12))
                         .foregroundStyle(pal.danger)
                 }
+                Text("分享面板里真正存/发出去才记导出记录，"
+                     + "取消分享不记；改设置或换曲后上次文件失效。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.faint)
             }
         }
         .animation(.easeInOut(duration: 0.25),
                    value: store.exportingLabel != nil)
+        .animation(.easeInOut(duration: 0.2),
+                   value: store.showAllExports)
         }
     }
 
@@ -1377,7 +1886,7 @@ struct WorkshopView: View {
                    }) {
         VStack(alignment: .leading, spacing: 6) {
             if store.exportRecords.isEmpty {
-                Text("还没有导出记录，导出成功后会记在这里（最近 10 条）。")
+                Text("还没有导出记录，分享保存成功后会记在这里（最近 20 条）。")
                     .font(.system(size: 11))
                     .foregroundStyle(pal.faint)
             } else {

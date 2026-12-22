@@ -1,7 +1,13 @@
 package ci.kz.kotiya.midiplayer
 
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -31,13 +36,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -163,13 +172,33 @@ private fun CategoryList(
         )
         for (cat in SettingsCategory.entries) {
             val isSelected = selected == cat
+            val catInteraction = remember(cat) {
+                MutableInteractionSource()
+            }
+            val catPressed by catInteraction.collectIsPressedAsState()
+            val catScale by animateFloatAsState(
+                if (catPressed) WIN_PRESS_SCALE else 1f,
+                spring(dampingRatio = 0.6f, stiffness = 600f),
+                label = "catScale",
+            )
             Row(
                 Modifier.fillMaxWidth().height(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .graphicsLayer {
+                        scaleX = catScale
+                        scaleY = catScale
+                    }
+                    .clip(WinRadius.Inner)
                     .background(
-                        if (isSelected) Win.GlassFill else Color.Transparent,
+                        if (isSelected) {
+                            Win.SelectedSoft
+                        } else {
+                            Color.Transparent
+                        },
                     )
-                    .clickable { onSelect(cat) }
+                    .clickable(
+                        interactionSource = catInteraction,
+                        indication = null,
+                    ) { onSelect(cat) }
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -188,9 +217,10 @@ private fun CategoryList(
                 )
                 Spacer(Modifier.weight(1f))
                 if (isSelected) {
+                    // 选中点改灰阶（绿只留状态点）
                     Box(
                         Modifier.size(6.dp)
-                            .background(Win.Green, CircleShape),
+                            .background(Win.TextMain, CircleShape),
                     )
                 }
             }
@@ -216,8 +246,24 @@ private fun SettingsDetail(
     onCloseWindow: (WinId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 分类切换淡入（26.4.0）：key(category) 同时重置滚动位，
+    // 内容淡入+微上移，不再硬切；关优雅动画时直接显示
+    key(category) {
+    val fade = remember {
+        Animatable(
+            if (DesktopStore.config.elegantMotion) 0f else 1f,
+        )
+    }
+    LaunchedEffect(Unit) {
+        if (fade.value < 1f) fade.animateTo(1f, tween(220))
+    }
     Column(
-        modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+        modifier.fillMaxHeight()
+            .graphicsLayer {
+                alpha = fade.value
+                translationY = (1f - fade.value) * 14f
+            }
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -238,6 +284,7 @@ private fun SettingsDetail(
             SettingsCategory.ABOUT -> AboutSettings(songs)
         }
     }
+    }
 }
 
 @Composable
@@ -250,14 +297,14 @@ private fun SettingsCard(
         ModuleHeader(number, title)
         Column(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(WinRadius.Card)
                 .background(Win.CardFill)
                 .border(
                     1.dp,
                     Brush.verticalGradient(
                         listOf(Win.GlassHighlight, Color.Transparent),
                     ),
-                    RoundedCornerShape(18.dp),
+                    WinRadius.Card,
                 )
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -295,6 +342,7 @@ private fun AppearanceSettings(
     onResetLayout: () -> Unit,
 ) {
     val config = DesktopStore.config
+    var resetConfirm by remember { mutableStateOf<String?>(null) }
     SettingsCard("01", "主题") {
         val modes = listOf(
             ThemeMode.SYSTEM to "跟随系统",
@@ -322,15 +370,27 @@ private fun AppearanceSettings(
                     fontWeight = FontWeight.Medium, color = Win.TextMain)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    "${config.blurPercent.toInt()}%",
+                    "${blurLocal.toInt()}%",
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Win.TextDim,
                 )
             }
+            // 滑杆防抖（26.4.0）：拖动只改本地值，停 180ms
+            // 才落 config/偏好；旧版每步写盘+触发桌面重录+
+            // 全部窗口模糊重录，拖滑杆本身就卡
+            var blurLocal by remember(config.blurPercent) {
+                mutableFloatStateOf(config.blurPercent)
+            }
+            LaunchedEffect(blurLocal) {
+                kotlinx.coroutines.delay(180)
+                if (blurLocal != DesktopStore.config.blurPercent) {
+                    DesktopStore.setBlurPercent(blurLocal)
+                }
+            }
             Slider(
-                value = config.blurPercent,
-                onValueChange = { DesktopStore.setBlurPercent(it) },
+                value = blurLocal,
+                onValueChange = { blurLocal = it },
                 valueRange = 0f..30f,
                 steps = 29,
             )
@@ -341,15 +401,52 @@ private fun AppearanceSettings(
             config.elegantMotion) { DesktopStore.setElegantMotion(it) }
     }
     SettingsCard("03", "布局") {
-        TextButton(onClick = onResetLayout) { Text("重置窗口布局") }
-        TextButton(onClick = { DesktopStore.resetDesktop() }) {
+        TextButton(onClick = { resetConfirm = "layout" }) {
+            Text("重置窗口布局")
+        }
+        TextButton(onClick = { resetConfirm = "desktop" }) {
             Text("恢复默认桌面（图标/小部件/模块）")
         }
-        TextButton(onClick = {
-            onResetLayout()
-            onThemeModeChange(ThemeMode.SYSTEM)
-            PlayerEngine.setSpeed(1.0f)
-        }) { Text("恢复默认设置（布局+主题+倍速）") }
+        TextButton(onClick = { resetConfirm = "defaults" }) {
+            Text("恢复默认设置（布局+主题+倍速）")
+        }
+    }
+    resetConfirm?.let { which ->
+        AlertDialog(
+            onDismissRequest = { resetConfirm = null },
+            title = { Text("确认重置？") },
+            text = {
+                Text(
+                    when (which) {
+                        "layout" -> "窗口位置/大小恢复默认平铺，" +
+                            "曲库与播放设置不受影响。"
+                        "desktop" -> "桌面图标、小部件与模块隐藏状态" +
+                            "恢复默认，用户模块快捷方式会被清掉。"
+                        else -> "布局、主题与倍速恢复默认，" +
+                            "曲库/音色/收藏不受影响。"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (which) {
+                        "layout" -> onResetLayout()
+                        "desktop" -> DesktopStore.resetDesktop()
+                        else -> {
+                            onResetLayout()
+                            onThemeModeChange(ThemeMode.SYSTEM)
+                            PlayerEngine.setSpeed(1.0f)
+                        }
+                    }
+                    resetConfirm = null
+                }) { Text("重置", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetConfirm = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
 
@@ -398,7 +495,7 @@ private fun PlaybackSettings(state: PlayerState) {
             Slider(
                 value = state.masterVolume,
                 onValueChange = { PlayerEngine.setMasterVolume(it) },
-                valueRange = 0f..1f,
+                valueRange = PlayerEngine.MIN_VOLUME..1f,
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
             )
             Text("${(state.masterVolume * 100).toInt()}%",
@@ -429,6 +526,9 @@ private fun SoundSettings(
     soundFonts: List<SoundFontEntry>,
     onOpenWindow: (WinId) -> Unit,
 ) {
+    var deleteFontTarget by remember {
+        mutableStateOf<SoundFontEntry?>(null)
+    }
     SettingsCard("01", "默认音色库") {
         if (soundFonts.isEmpty()) {
             Text("音色库加载中…", fontSize = 12.sp, color = Win.TextDisabled)
@@ -454,15 +554,15 @@ private fun SoundSettings(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Win.OnAccent,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
+                        modifier = Modifier.clip(WinRadius.Capsule)
                             .background(Win.Accent)
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                     )
                 }
                 if (entry.isDownloaded) {
-                    TextButton(onClick = {
-                        PlayerEngine.soundFonts().deleteDownloaded(entry)
-                    }) { Text("删下载", color = Win.Danger) }
+                    TextButton(onClick = { deleteFontTarget = entry }) {
+                        Text("删下载", color = Win.Danger)
+                    }
                 }
             }
         }
@@ -471,6 +571,37 @@ private fun SoundSettings(
         }
         Text("基础包只带 TimGM6mb；大库按需下载、SHA-256 校验、本地缓存离线可用。",
             fontSize = 11.sp, color = Win.TextDisabled)
+    }
+    deleteFontTarget?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleteFontTarget = null },
+            title = { Text("删除已下载音色库？") },
+            text = {
+                Text(
+                    "将删除「${entry.shortName}」的下载文件，之后要用" +
+                        "需重新下载。" +
+                        if (state.soundFontId == entry.id) {
+                            "它正是当前音色库，会先切回随包 TimGM6mb，" +
+                                "指定过它的音轨改回跟随全局。"
+                        } else {
+                            "指定过它的音轨会改回跟随全局。"
+                        },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    // 走 PlayerEngine 统一删除：全局回退 TimGM6mb、
+                    // 每轨引用剥除、句柄释放后再删文件
+                    PlayerEngine.deleteSoundFont(entry)
+                    deleteFontTarget = null
+                }) { Text("删除", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFontTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
 
@@ -655,6 +786,7 @@ private fun FileSettings(
     var deleteTarget by remember { mutableStateOf<Song?>(null) }
     var emptyTrashConfirm by remember { mutableStateOf(false) }
     var deleteFontsConfirm by remember { mutableStateOf(false) }
+    var clearRecordsConfirm by remember { mutableStateOf(false) }
     var trashTick by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
     // songs 变化（删曲移入回收站后 reload）时刷新回收站列表
@@ -733,11 +865,9 @@ private fun FileSettings(
                         color = Win.TextDisabled)
                 }
             }
-            TextButton(onClick = {
-                WorkshopRecords.clear(context)
-                recordsTick++
-                status = "导出记录已清空"
-            }) { Text("清空导出记录", color = Win.Danger) }
+            TextButton(onClick = { clearRecordsConfirm = true }) {
+                Text("清空导出记录", color = Win.Danger)
+            }
         }
     }
     SettingsCard("04", "缓存与音色库") {
@@ -839,6 +969,26 @@ private fun FileSettings(
             },
         )
     }
+    if (clearRecordsConfirm) {
+        AlertDialog(
+            onDismissRequest = { clearRecordsConfirm = false },
+            title = { Text("清空导出记录？") },
+            text = { Text("只清记录列表，已导出的文件不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    WorkshopRecords.clear(context)
+                    recordsTick++
+                    clearRecordsConfirm = false
+                    status = "导出记录已清空"
+                }) { Text("清空", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearRecordsConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
     if (deleteFontsConfirm) {
         AlertDialog(
             onDismissRequest = { deleteFontsConfirm = false },
@@ -846,7 +996,9 @@ private fun FileSettings(
             text = {
                 Text(
                     "将删除 $downloadedCount 个已下载音色库，" +
-                        "之后要用需重新下载。临时文件与曲库不受影响。"
+                        "之后要用需重新下载。正在用的会先切回随包 " +
+                        "TimGM6mb，指定过它们的音轨改回跟随全局。" +
+                        "临时文件、曲库与收藏不受影响。"
                 )
             },
             confirmButton = {
@@ -854,13 +1006,15 @@ private fun FileSettings(
                     var removed = 0
                     for (entry in soundFonts) {
                         if (entry.isDownloaded) {
-                            PlayerEngine.soundFonts()
-                                .deleteDownloaded(entry)
+                            // 统一走 PlayerEngine：正在用的先回退
+                            // TimGM6mb、每轨引用剥除后再删文件
+                            PlayerEngine.deleteSoundFont(entry)
                             removed++
                         }
                     }
                     deleteFontsConfirm = false
-                    status = "已删除 $removed 个已下载音色库"
+                    status = "已删除 $removed 个已下载音色库" +
+                        "（正在用的已回退 TimGM6mb）"
                 }) { Text("删除", color = Win.Danger) }
             },
             dismissButton = {
@@ -943,27 +1097,10 @@ private fun AboutSettings(songs: List<Song>) {
     }
 }
 
-/** 工坊导出记录（与工坊窗口共用 SharedPreferences 键）。 */
+/** 工坊导出记录：读写统一走 ExportHistoryStore（唯一写入方）。 */
 internal object WorkshopRecords {
-    private const val KEY = "export_history"
+    fun load(context: Context): List<Pair<String, String>> =
+        ExportHistoryStore.load(context).map { it.fileName to it.kind }
 
-    fun load(context: Context): List<Pair<String, String>> {
-        val raw = context.getSharedPreferences(
-            "midi_player", Context.MODE_PRIVATE,
-        ).getString(KEY, null) ?: return emptyList()
-        return try {
-            val arr = org.json.JSONArray(raw)
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                o.optString("name") to o.optString("kind")
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    fun clear(context: Context) {
-        context.getSharedPreferences("midi_player", Context.MODE_PRIVATE)
-            .edit().remove(KEY).apply()
-    }
+    fun clear(context: Context) = ExportHistoryStore.clear(context)
 }

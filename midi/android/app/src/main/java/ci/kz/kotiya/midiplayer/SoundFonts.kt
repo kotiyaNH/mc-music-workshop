@@ -184,6 +184,10 @@ class SoundFontStore(private val appContext: Context) {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // 导入并发锁：并发导入同名文件会抢同一 dest/.importing
+    // 临时名互相覆盖；删除也走同一把锁，防删掉刚导入的同名库
+    private val importLock = Any()
+
     private val directory: File
         get() {
             val dir = File(appContext.filesDir, "soundfonts")
@@ -379,6 +383,14 @@ class SoundFontStore(private val appContext: Context) {
         rawName: String,
         totalSize: Long,
         openStream: () -> java.io.InputStream?,
+    ): SoundFontEntry = synchronized(importLock) {
+        importFromStreamLocked(rawName, totalSize, openStream)
+    }
+
+    private fun importFromStreamLocked(
+        rawName: String,
+        totalSize: Long,
+        openStream: () -> java.io.InputStream?,
     ): SoundFontEntry {
         var name = rawName.substringAfterLast('/').ifBlank { "音色库.sf2" }
         if (!name.lowercase().endsWith(".sf2")) name += ".sf2"
@@ -465,8 +477,10 @@ class SoundFontStore(private val appContext: Context) {
         if (entry.isBuiltin) return
         val file = entry.file ?: return
         ioScope.launch {
-            file.delete()
-            reload()
+            synchronized(importLock) {
+                file.delete()
+                reload()
+            }
         }
     }
 

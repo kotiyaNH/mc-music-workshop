@@ -135,6 +135,27 @@ struct Estimate {
     var baseEvents: Int = 0
 }
 
+
+/// 模拟器方块（26.4.0）：与导出同一 buildBlocks+layoutPositions 口径。
+struct SimBlock {
+    var index: Int
+    var x: Int; var y: Int; var z: Int
+    var blockName: String
+    var command: String
+    var tick: Int
+    var notes: [NoteEvent]
+}
+
+/// 模拟器整塔：方块链 + 按钮 + 尺寸 + 总刻数。
+struct Simulation {
+    var blocks: [SimBlock]
+    var buttonX: Int; var buttonY: Int; var buttonZ: Int
+    var sizeX: Int; var sizeY: Int; var sizeZ: Int
+    var totalTicks: Int
+    var syntax: CommandSyntax
+    var layout: LayoutKind
+}
+
 /// 命令方块音乐导出：去重 -> 命令链 -> 布局 -> .mcstructure NBT；
 /// 网易平坦世界 zip / 国际版 .mcworld（塔均预生成进区块）、
 /// 注入解密存档副本。
@@ -148,7 +169,10 @@ enum MusicExporter {
     /// 现为 y=319，更宽松）：mcworld 塔底预生成在 y=10，塔高 246 时
     /// 顶层正好 y=255。超过则游戏会静默截断塔顶（命令链断裂），
     /// 必须在导出时明确报错，不能导出坏塔。与安卓 MAX_TOWER_HEIGHT 一致。
-    private static let maxTowerHeight = 246
+    static let maxTowerHeight = 246
+
+    /// 塔高接近上限的预警线（估算界面提示长曲已自动放大边长）。
+    static let towerHeightWarn = 220
 
     private struct CmdBlock {
         var blockName: String
@@ -177,7 +201,11 @@ enum MusicExporter {
     /// 同音色不重复。展开后再走既有去重（同刻同音色同音高合并）。
     static func effectiveNotes(_ song: MidiSong, _ opt: ExportOptions) -> [NoteEvent] {
         let speedFactor = opt.speed > 0.0 ? opt.speed : 1.0
-        let base = song.notes.filter { !opt.mutedChannels.contains($0.channel) }.map { ev in
+        // 音量归零（原曲力度 0 / 通道音量拉到 0）不生成命令：
+        // volume<=0 的 playsound 本就无声，只白占命令方块（同安卓）
+        let base = song.notes.filter {
+            !opt.mutedChannels.contains($0.channel) && $0.volume > 0
+        }.map { ev in
             let sound = opt.soundOverrides[ev.channel] ?? ev.sound
             let isDrums = sound == .drums
             let shiftedMidi = isDrums ? ev.midi
@@ -202,7 +230,9 @@ enum MusicExporter {
             return copy
         }
         guard opt.layerEnabled, opt.layerSound != .drums else {
-            return base.sorted { $0.gameTick < $1.gameTick }
+            // 通道音量倍率乘完可能归零（取整到 0.00），同样滤掉
+            return base.filter { $0.volume > 0 }
+                .sorted { $0.gameTick < $1.gameTick }
         }
         var result: [NoteEvent] = []
         result.reserveCapacity(base.count * 2)
@@ -221,8 +251,51 @@ enum MusicExporter {
             layer.pitch = MidiEngine.pitchFor(opt.layerSound, ev.midi)
             result.append(layer)
         }
-        // 稳定排序，变速/展开后仍保持时间序
-        return result.sorted { $0.gameTick < $1.gameTick }
+        // 稳定排序，变速/展开后仍保持时间序；叠加分摊取整
+        // 后归零的同样不导出
+        return result.filter { $0.volume > 0 }
+            .sorted { $0.gameTick < $1.gameTick }
+    }
+
+    /// 文件名净化（曲名/存档名 -> 文件名基底，同安卓口径）：
+    /// 非法字符与控制字符换下划线，首尾空格/点去掉（防 ".."
+    /// 路径穿越与隐藏文件），按 UTF-8 字节截断，空则回落。
+    static func sanitizeFileBase(_ raw: String, fallback: String) -> String {
+        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+            .union(.controlCharacters)
+        var cleaned = raw.unicodeScalars.map { scalar -> String in
+            invalid.contains(scalar) ? "_" : String(scalar)
+        }.joined()
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") || cleaned.hasPrefix(" ") {
+            cleaned.removeFirst()
+        }
+        while cleaned.hasSuffix(".") || cleaned.hasSuffix(" ") {
+            cleaned.removeLast()
+        }
+        let reserved: Set<String> = [
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5",
+            "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+            "LPT6", "LPT7", "LPT8", "LPT9",
+        ]
+        if reserved.contains(cleaned.uppercased()) { cleaned += "_" }
+        // 基底最多 120 字节，给后缀与扩展名留余量
+        while cleaned.utf8.count > 120 { cleaned.removeLast() }
+        while cleaned.hasSuffix(".") || cleaned.hasSuffix(" ") {
+            cleaned.removeLast()
+        }
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+
+    /// 命令内曲名净化：换行/控制字符会截断 title 命令，换空格。
+    private static func sanitizeCommandTitle(_ raw: String) -> String {
+        let cleaned = raw.unicodeScalars.map { scalar -> String in
+            CharacterSet.controlCharacters.contains(scalar)
+                ? " " : String(scalar)
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "音乐" : cleaned
     }
 
     private static func soundIdOf(_ ev: NoteEvent) -> String {
@@ -279,9 +352,11 @@ enum MusicExporter {
                 order.append(key)
             }
         }
-        return order.map { key in
-            let (ev, energy) = groups[key] ?? (notes[0], 0)
+        return order.compactMap { key in
+            guard let (ev, energy) = groups[key] else { return nil }
             let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
+            // 合并取整后音量归零的命令不导出（无声白占块）
+            guard vol > 0 else { return nil }
             return (ev.gameTick, commandOf(ev, volume: vol, syntax: syntax))
         }
     }
@@ -293,9 +368,13 @@ enum MusicExporter {
     static func commandPreview(_ song: MidiSong, _ opt: ExportOptions,
                                limit: Int = 5) -> [String] {
         guard limit > 0 else { return [] }
+        // 首条 gamerule 与正式导出一致（同安卓样例口径）
+        let head = opt.syntax == .international
+            ? "gamerule commandblockoutput false"
+            : "gamerule commandBlockOutput false"
         let commands = dedupCommands(effectiveNotes(song, opt),
                                      syntax: opt.syntax)
-        return commands.prefix(limit).map { $0.1 }
+        return [head] + commands.prefix(limit).map { $0.1 }
     }
 
     private static func buildBlocks(_ song: MidiSong, _ opt: ExportOptions) -> [CmdBlock] {
@@ -313,7 +392,8 @@ enum MusicExporter {
         ))
         blocks.append(CmdBlock(
             blockName: "minecraft:chain_command_block",
-            command: "title @a title ♪ \(opt.title) ♪", auto: 1, lpMode: 2, delay: 0
+            command: "title @a title ♪ \(sanitizeCommandTitle(opt.title)) ♪",
+            auto: 1, lpMode: 2, delay: 0
         ))
         var prev = 0
         for (tick, cmd) in commands {
@@ -332,19 +412,102 @@ enum MusicExporter {
         return blocks
     }
 
-    /// 自动边长：目标高度不超过约 20 层（与安卓一致）。
+
+    /// 构建模拟数据（26.4.0 MC 模拟器）：复用 buildBlocks 命令链与
+    /// layoutPositions 真实坐标，模拟看到的塔 = 导出的塔。
+    static func buildSimulation(_ song: MidiSong,
+                                _ opt: ExportOptions) throws -> Simulation {
+        let blocks = buildBlocks(song, opt)
+        let (positions, button, size) = try layoutPositions(
+            count: blocks.count, opt: opt)
+        let notes = effectiveNotes(song, opt)
+        var groups: [String: (NoteEvent, Double)] = [:]
+        var order: [String] = []
+        for ev in notes {
+            let key = "\(ev.gameTick)|\(soundIdOf(ev))|\(fmtPitch(ev))"
+            if let existing = groups[key] {
+                groups[key] = (existing.0,
+                               existing.1 + ev.volume * ev.volume)
+            } else {
+                groups[key] = (ev, ev.volume * ev.volume)
+                order.append(key)
+            }
+        }
+        var deduped: [NoteEvent] = []
+        for key in order {
+            guard var pair = groups[key] else { continue }
+            pair.0.volume = min(1.0, (sqrt(pair.1) * 100.0).rounded() / 100.0)
+            // 与 dedupCommands 同口径：归零不占命令块，防错位
+            if pair.0.volume > 0 { deduped.append(pair.0) }
+        }
+        var tick = 0
+        var simBlocks: [SimBlock] = []
+        simBlocks.reserveCapacity(blocks.count)
+        for (i, block) in blocks.enumerated() {
+            tick += block.delay
+            let pos = positions[i]
+            var blockNotes: [NoteEvent] = []
+            if i >= 2, i < blocks.count - 1, i - 2 < deduped.count {
+                blockNotes = [deduped[i - 2]]
+            }
+            simBlocks.append(SimBlock(
+                index: i, x: pos.x, y: pos.y, z: pos.z,
+                blockName: block.blockName, command: block.command,
+                tick: tick, notes: blockNotes))
+        }
+        return Simulation(
+            blocks: simBlocks,
+            buttonX: button.x, buttonY: button.y, buttonZ: button.z,
+            sizeX: size[0], sizeY: size[1], sizeZ: size[2],
+            totalTicks: tick, syntax: opt.syntax, layout: opt.layout)
+    }
+
+    /// 螺旋塔高：每升 1 格正好放 s 个块，高 = ceil(blocks/s)，
+    /// 小曲因按钮占 y=1 至少 2（同安卓）。
+    private static func spiralHeight(blocks: Int, side: Int) -> Int {
+        max(2, (blocks + side - 1) / side)
+    }
+
+    /// 塔高不超过上限所需的最小边长（螺旋取偶数与界面口径一致）。
+    private static func minSideForTower(
+        blocks: Int, layout: LayoutKind
+    ) -> Int {
+        if layout == .spiral {
+            let need = (blocks + maxTowerHeight - 1) / maxTowerHeight
+            return max(8, need % 2 == 0 ? need : need + 1)
+        }
+        var s = 2
+        while (blocks + s * s - 1) / (s * s) > maxTowerHeight { s += 2 }
+        return s
+    }
+
+    /// 实际布局边长：所选边长太小会让长曲塔高超限必失败时，
+    /// 自动放大到塔高 <= 上限（估算与布局共用，含手动边长）。
+    static func effectiveSide(blocks: Int, opt: ExportOptions) -> Int {
+        var chosen = max(opt.side, 2)
+        if opt.layout == .dense, chosen % 2 != 0 { chosen += 1 }
+        return max(chosen, minSideForTower(blocks: blocks,
+                                           layout: opt.layout))
+    }
+
+    /// 自动边长：紧凑目标高度不超过约 20 层；螺旋默认 8，
+    /// 长曲按块数放大到塔高 <= 上限（旧版固定 8，超约 1968
+    /// 块必超高失败）。与安卓一致。
     static func autoSide(blocks: Int, layout: LayoutKind) -> Int {
-        if layout == .spiral { return 8 }
+        if layout == .spiral {
+            return minSideForTower(blocks: blocks, layout: layout)
+        }
         for s in [8, 12, 16, 20, 24, 32] {
             if (blocks + s * s - 1) / (s * s) <= 20 { return s }
         }
-        return 32
+        return max(32, minSideForTower(blocks: blocks, layout: layout))
     }
 
     private static func layoutPositions(
         count: Int, opt: ExportOptions
     ) throws -> ([Pos], Pos, [Int]) {
-        let s = max(opt.side, 2)
+        // 长曲自动放大边长，塔高必 <= 上限，不再导出时才失败
+        let s = effectiveSide(blocks: count, opt: opt)
         var positions: [Pos] = []
         positions.reserveCapacity(count)
         let button: Pos
@@ -436,22 +599,13 @@ enum MusicExporter {
             baseEvents = events
         }
         let blocks = events + 3
-        let s = max(opt.side, 2)
+        // 与布局同一实际边长（长曲自动放大），sizeX 即实际边长
+        let s = effectiveSide(blocks: blocks, opt: opt)
         let size: [Int]
         if opt.layout == .dense {
             size = [s, (blocks + s * s - 1) / (s * s), s + 1]
         } else {
-            // 螺旋：每边 s-1 步升 1 格，模拟计数求高
-            var placed = 1
-            var height = 1
-            while placed < blocks {
-                placed += (s - 1)
-                if placed >= blocks { break }
-                placed += 1
-                height += 1
-            }
-            // 与布局一致：螺旋按钮占 y=1，小曲 sizeY 至少 2
-            size = [s, max(2, height), s]
+            size = [s, spiralHeight(blocks: blocks, side: s), s]
         }
         return Estimate(blocks: blocks, sizeX: size[0], sizeY: size[1],
                         sizeZ: size[2], events: events,
@@ -1436,33 +1590,193 @@ enum MusicExporter {
         return out
     }
 
-    // MARK: - 注入解密存档副本
+    // MARK: - 注入解密存档副本（流式）
 
-    static func injectIntoSaveZip(
-        saveZip: Data,
+    /// zip 条目元数据（中央目录解析结果，不含内容）。
+    private struct ZipEntryMeta {
+        var name: String
+        var nameBytes: [UInt8]
+        var method: Int
+        var flags: Int
+        var crc: UInt32
+        var compSize: Int
+        var rawSize: Int
+        var externalAttrs: UInt32
+        var dataOffset: UInt64
+    }
+
+    /// 流式注入：只读中央目录定位条目，原存档只读、不整读进
+    /// 内存（旧版整包 Data + 全部条目解压 + 输出三份常驻）。
+    /// 未改条目把压缩载荷原样分块拷贝（不解压不重压）；内存里
+    /// 只留 CURRENT/MANIFEST、单张存活表与新模板。失败删半成品。
+    static func injectIntoSaveZipFile(
+        saveURL: URL,
+        outputURL: URL,
         song: MidiSong,
         opt: ExportOptions,
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
-    ) throws -> Data {
-        // 解开存档 zip（保留全部条目原样，只动 db/）
-        var entries = try ZipArchive.read(saveZip)
-        func entryData(_ name: String) -> Data? {
-            entries.first { $0.name == name }?.data
+    ) throws {
+        guard saveURL.standardizedFileURL != outputURL.standardizedFileURL
+        else { throw EngineError("注入输出不能覆盖原存档") }
+        do {
+            try injectStreaming(
+                saveURL: saveURL, outputURL: outputURL, song: song,
+                opt: opt, onProgress: onProgress,
+                checkCancelled: checkCancelled)
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
+    }
+
+    private static func injectStreaming(
+        saveURL: URL,
+        outputURL: URL,
+        song: MidiSong,
+        opt: ExportOptions,
+        onProgress: @escaping ExportProgress,
+        checkCancelled: () throws -> Void
+    ) throws {
+        let input = try FileHandle(forReadingFrom: saveURL)
+        defer { try? input.close() }
+        func readExact(at offset: UInt64, count: Int) throws -> Data {
+            try input.seek(toOffset: offset)
+            var data = Data()
+            data.reserveCapacity(count)
+            while data.count < count {
+                guard let chunk = try input.read(
+                    upToCount: count - data.count), !chunk.isEmpty
+                else { throw EngineError("zip 数据越界") }
+                data.append(chunk)
+            }
+            return data
+        }
+        let fileSize = try input.seekToEnd()
+        guard fileSize >= 22 else {
+            throw EngineError("不是 zip 文件（太小）")
+        }
+        // 尾部找 EOCD（注释最长 64KB）
+        let tailCount = Int(min(fileSize, 22 + 65536))
+        let tail = [UInt8](try readExact(
+            at: fileSize - UInt64(tailCount), count: tailCount))
+        func tailU16(_ off: Int) -> Int {
+            Int(tail[off]) | (Int(tail[off + 1]) << 8)
+        }
+        func tailU32(_ off: Int) -> Int {
+            Int(tail[off]) | (Int(tail[off + 1]) << 8)
+                | (Int(tail[off + 2]) << 16) | (Int(tail[off + 3]) << 24)
+        }
+        var eocd = -1
+        var scan = tail.count - 22
+        while scan >= 0 {
+            if tailU32(scan) == 0x06054B50,
+               scan + 22 + tailU16(scan + 20) == tail.count {
+                eocd = scan
+                break
+            }
+            scan -= 1
+        }
+        guard eocd >= 0 else {
+            throw EngineError("不是 zip 文件（找不到目录）")
+        }
+        guard tailU16(eocd + 4) == 0, tailU16(eocd + 6) == 0 else {
+            throw EngineError("不支持多卷 zip 存档")
+        }
+        let total = tailU16(eocd + 10)
+        let centralSize = tailU32(eocd + 12)
+        let centralOffset = tailU32(eocd + 16)
+        guard centralSize != 0xFFFFFFFF,
+              centralOffset != 0xFFFFFFFF,
+              UInt64(centralOffset) + UInt64(centralSize) <= fileSize
+        else { throw EngineError("不支持 zip64 存档") }
+        let central = [UInt8](try readExact(
+            at: UInt64(centralOffset), count: centralSize))
+        func u16(_ bytes: [UInt8], _ off: Int) -> Int {
+            Int(bytes[off]) | (Int(bytes[off + 1]) << 8)
+        }
+        func u32(_ bytes: [UInt8], _ off: Int) -> Int {
+            Int(bytes[off]) | (Int(bytes[off + 1]) << 8)
+                | (Int(bytes[off + 2]) << 16) | (Int(bytes[off + 3]) << 24)
+        }
+        var entries: [ZipEntryMeta] = []
+        entries.reserveCapacity(total)
+        var pos = 0
+        for _ in 0..<total {
+            try checkCancelled()
+            guard pos + 46 <= central.count,
+                  u32(central, pos) == 0x02014B50
+            else { throw EngineError("zip 中央目录损坏") }
+            let flags = u16(central, pos + 8)
+            let method = u16(central, pos + 10)
+            let crc = UInt32(bitPattern: Int32(truncatingIfNeeded:
+                u32(central, pos + 16)))
+            let compSize = u32(central, pos + 20)
+            let rawSize = u32(central, pos + 24)
+            let nameLen = u16(central, pos + 28)
+            let extraLen = u16(central, pos + 30)
+            let commentLen = u16(central, pos + 32)
+            let externalAttrs = UInt32(bitPattern: Int32(
+                truncatingIfNeeded: u32(central, pos + 38)))
+            let localOffset = u32(central, pos + 42)
+            guard compSize != 0xFFFFFFFF, rawSize != 0xFFFFFFFF,
+                  localOffset != 0xFFFFFFFF
+            else { throw EngineError("不支持 zip64 存档") }
+            let nameStart = pos + 46
+            guard nameStart + nameLen <= central.count else {
+                throw EngineError("zip 中央目录损坏")
+            }
+            let nameBytes = Array(central[nameStart..<(nameStart + nameLen)])
+            let name = String(decoding: nameBytes, as: UTF8.self)
+            pos = nameStart + nameLen + extraLen + commentLen
+            if name.hasSuffix("/") { continue } // 目录条目不拷贝
+            // 本地头定位压缩载荷（只读 30 字节头 + 文件名/extra 长）
+            let local = [UInt8](try readExact(
+                at: UInt64(localOffset), count: 30))
+            guard u32(local, 0) == 0x04034B50 else {
+                throw EngineError("zip 本地头损坏")
+            }
+            let dataOffset = UInt64(localOffset) + 30
+                + UInt64(u16(local, 26)) + UInt64(u16(local, 28))
+            guard dataOffset + UInt64(compSize) <= fileSize else {
+                throw EngineError("zip 数据越界")
+            }
+            entries.append(ZipEntryMeta(
+                name: name, nameBytes: nameBytes, method: method,
+                flags: flags, crc: crc, compSize: compSize,
+                rawSize: rawSize, externalAttrs: externalAttrs,
+                dataOffset: dataOffset))
+        }
+        func entryMeta(_ name: String) -> ZipEntryMeta? {
+            entries.first { $0.name == name }
+        }
+        /// 只解压确需内容的条目（CURRENT/MANIFEST/存活表）。
+        func entryData(_ meta: ZipEntryMeta) throws -> Data {
+            let payload = try readExact(
+                at: meta.dataOffset, count: meta.compSize)
+            switch meta.method {
+            case 0:
+                return payload
+            case 8:
+                return try ZipArchive.inflateRaw(
+                    payload, expectedSize: meta.rawSize)
+            default:
+                throw EngineError("zip 压缩方法不支持（\(meta.method)）")
+            }
         }
         let dbPrefix: String
-        if entryData("db/CURRENT") != nil {
+        if entryMeta("db/CURRENT") != nil {
             dbPrefix = "db/"
-        } else if let found = entries.first(where: { $0.name.hasSuffix("db/CURRENT") }) {
+        } else if let found = entries.first(
+            where: { $0.name.hasSuffix("db/CURRENT") }) {
             dbPrefix = String(found.name.dropLast("CURRENT".count))
         } else {
             throw EngineError("存档里找不到 db/CURRENT，不是解密存档")
         }
-        // WAL 检查：db/*.log 非空说明还有未落盘到 SSTable 的记录，
-        // 本注入只扫 .ldb/.sst、不回放 WAL，直接注入会丢这部分数据
-        // 甚至损坏存档。拒绝注入，让用户先正常退出游戏再重新导出。
+        // WAL 检查：db/*.log 非空说明还有未落盘记录，本注入只扫
+        // .ldb/.sst、不回放 WAL，直接注入会丢数据甚至损坏存档。
         if let wal = entries.first(where: { entry in
-            !entry.data.isEmpty && entry.name.hasPrefix(dbPrefix)
+            entry.rawSize > 0 && entry.name.hasPrefix(dbPrefix)
                 && !entry.name.dropFirst(dbPrefix.count).contains("/")
                 && entry.name.lowercased().hasSuffix(".log")
         }) {
@@ -1474,38 +1788,51 @@ enum MusicExporter {
                     + "再重新导出/解密存档，然后重试注入。"
             )
         }
-        let template = try buildStructure(song: song, opt: opt, onProgress: { p, stage in
-            onProgress(p * 0.45, stage)
-        }, checkCancelled: checkCancelled)
-        guard let currentData = entryData(dbPrefix + "CURRENT") else {
+        let template = try buildStructure(
+            song: song, opt: opt, onProgress: { p, stage in
+                onProgress(p * 0.45, stage)
+            }, checkCancelled: checkCancelled)
+        guard let currentMeta = entryMeta(dbPrefix + "CURRENT") else {
             throw EngineError("存档里找不到 db/CURRENT，不是解密存档")
         }
-        let manifestName = String(decoding: currentData, as: UTF8.self)
+        let manifestName = String(
+            decoding: try entryData(currentMeta), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let manifestBytes = entryData(dbPrefix + manifestName) else {
+        guard !manifestName.isEmpty, !manifestName.contains("/"),
+              !manifestName.contains("\\"), manifestName != ".."
+        else { throw EngineError("存档 CURRENT 指向的 MANIFEST 名不合法") }
+        guard let manifestMeta = entryMeta(dbPrefix + manifestName) else {
             throw EngineError("存档缺少 MANIFEST 文件")
         }
+        let manifestBytes = try entryData(manifestMeta)
         let info = try LevelDb.parseManifest(manifestBytes)
         let maxExisting = entries
             .filter { $0.name.hasPrefix(dbPrefix) }
-            .compactMap { LevelDb.fileNumberOf(String($0.name.dropFirst(dbPrefix.count))) }
+            .compactMap {
+                LevelDb.fileNumberOf(String($0.name.dropFirst(dbPrefix.count)))
+            }
             .max() ?? 0
         let newFileNum = max(info.nextFile, maxExisting + 1)
-        // 扫描存活表最大 sequence，避免与已有记录冲突；预置开启时
-        // 顺带找 ~local_player 最新一条（internal key = userkey + 8 字节
-        // tag，seq = tag>>8，type = tag&0xff，须为 1=put）。
+        // 扫描存活表最大 sequence（逐表解压、读完即弃）；预置开启
+        // 时顺带找 ~local_player 最新一条。
         var maxSeq = info.lastSequence
         var existingPlayer: Data? = nil
         var existingPlayerSeq: Int64 = -1
         for num in info.liveTables {
-            let padded = String(format: "%06lld", locale: Locale(identifier: "en_US_POSIX"), num)
-            guard let tableBytes = entryData(dbPrefix + padded + ".ldb")
-                ?? entryData(dbPrefix + padded + ".sst") else { continue }
+            try checkCancelled()
+            let padded = String(
+                format: "%06lld",
+                locale: Locale(identifier: "en_US_POSIX"), num)
+            guard let tableMeta = entryMeta(dbPrefix + padded + ".ldb")
+                ?? entryMeta(dbPrefix + padded + ".sst")
+            else { continue }
+            let tableBytes = try entryData(tableMeta)
             for (ikey, value) in try LevelDb.readTable(tableBytes)
             where ikey.count >= 8 {
                 var tag: UInt64 = 0
                 for i in 0..<8 {
-                    tag |= UInt64(ikey[ikey.endIndex - 8 + i]) << UInt64(8 * i)
+                    tag |= UInt64(ikey[ikey.endIndex - 8 + i])
+                        << UInt64(8 * i)
                 }
                 let recordSeq = Int64(bitPattern: tag >> 8)
                 if recordSeq > maxSeq { maxSeq = recordSeq }
@@ -1526,7 +1853,6 @@ enum MusicExporter {
         if opt.inventoryPreset.enabled {
             let size = presetSize(song, opt)
             if let existingPlayer = existingPlayer {
-                // 解析失败则放弃预置（不写玩家记录），导出照常完成
                 if let patched = patchPlayerInventory(
                     existingPlayer, opt: opt, size: size
                 ) {
@@ -1553,18 +1879,176 @@ enum MusicExporter {
             smallest: table.smallest,
             largest: table.largest
         )
+        let newManifest = LevelDb.appendLogRecord(
+            manifestBytes, payload: edit)
         let newTableName = dbPrefix + String(
-            format: "%06lld.ldb", locale: Locale(identifier: "en_US_POSIX"), newFileNum
-        )
-        entries.append(ZipArchive.Entry(name: newTableName, data: table.bytes))
-        if let idx = entries.firstIndex(where: { $0.name == dbPrefix + manifestName }) {
-            entries[idx].data = LevelDb.appendLogRecord(manifestBytes, payload: edit)
-        }
+            format: "%06lld.ldb",
+            locale: Locale(identifier: "en_US_POSIX"), newFileNum)
         try checkCancelled()
         onProgress(0.85, "压缩存档 zip…")
-        let zip = ZipArchive.write(entries: entries)
+
+        // 流式写出：未改条目原样拷贝压缩载荷，MANIFEST 换新内容，
+        // 末尾追加新表；中央目录只累积元数据。
+        let parent = outputURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: true)
+        _ = FileManager.default.createFile(
+            atPath: outputURL.path, contents: nil)
+        let output = try FileHandle(forWritingTo: outputURL)
+        defer { try? output.close() }
+        var centralOut = Data()
+        var offset: UInt64 = 0
+        var writtenCount = 0
+        func append16(_ v: UInt16, to data: inout Data) {
+            data.append(UInt8(v & 0xFF))
+            data.append(UInt8((v >> 8) & 0xFF))
+        }
+        func append32(_ v: UInt32, to data: inout Data) {
+            for i in 0..<4 {
+                data.append(UInt8((v >> UInt32(8 * i)) & 0xFF))
+            }
+        }
+        func writeEntry(
+            nameBytes: [UInt8], method: Int, flags: Int, crc: UInt32,
+            compSize: Int, rawSize: Int, externalAttrs: UInt32,
+            writePayload: () throws -> Void
+        ) throws {
+            guard offset <= 0xFFFFFFFF else {
+                throw EngineError("注入后存档超过 4GB，不支持 zip64")
+            }
+            let localOffset = UInt32(offset)
+            // 清 data-descriptor 位：本地头直接写真实 crc/尺寸
+            let outFlags = UInt16(flags & ~0x0008) | 0x0800
+            var local = Data()
+            append32(0x04034B50, to: &local)
+            append16(20, to: &local)
+            append16(outFlags, to: &local)
+            append16(UInt16(method), to: &local)
+            append16(0, to: &local) // DOS 时间 1980-01-01
+            append16((0 << 9) | (1 << 5) | 1, to: &local)
+            append32(crc, to: &local)
+            append32(UInt32(compSize), to: &local)
+            append32(UInt32(rawSize), to: &local)
+            append16(UInt16(nameBytes.count), to: &local)
+            append16(0, to: &local)
+            local.append(contentsOf: nameBytes)
+            try output.write(contentsOf: local)
+            offset += UInt64(local.count)
+            try writePayload()
+            offset += UInt64(compSize)
+
+            append32(0x02014B50, to: &centralOut)
+            append16(20, to: &centralOut)
+            append16(20, to: &centralOut)
+            append16(outFlags, to: &centralOut)
+            append16(UInt16(method), to: &centralOut)
+            append16(0, to: &centralOut)
+            append16((0 << 9) | (1 << 5) | 1, to: &centralOut)
+            append32(crc, to: &centralOut)
+            append32(UInt32(compSize), to: &centralOut)
+            append32(UInt32(rawSize), to: &centralOut)
+            append16(UInt16(nameBytes.count), to: &centralOut)
+            append16(0, to: &centralOut) // extra
+            append16(0, to: &centralOut) // comment
+            append16(0, to: &centralOut) // disk
+            append16(0, to: &centralOut) // internal attrs
+            append32(externalAttrs, to: &centralOut)
+            append32(localOffset, to: &centralOut)
+            centralOut.append(contentsOf: nameBytes)
+            writtenCount += 1
+        }
+        func writeGenerated(name: String, data: Data) throws {
+            var method = 0
+            var payload = data
+            if !data.isEmpty, let comp = ZipArchive.deflateRaw(data),
+               comp.count < data.count {
+                method = 8
+                payload = comp
+            }
+            try writeEntry(
+                nameBytes: [UInt8](name.utf8), method: method,
+                flags: 0x0800, crc: ZipArchive.crc32(data),
+                compSize: payload.count, rawSize: data.count,
+                externalAttrs: 0
+            ) {
+                try output.write(contentsOf: payload)
+            }
+        }
+        let totalRaw = max(1, entries.reduce(0) { $0 + $1.rawSize })
+        var copiedRaw = 0
+        var manifestReplaced = false
+        for entry in entries {
+            try checkCancelled()
+            if entry.name == dbPrefix + manifestName, !manifestReplaced {
+                manifestReplaced = true
+                try writeGenerated(name: entry.name, data: newManifest)
+            } else {
+                // 压缩载荷分块原样拷贝，不解压、不重压
+                try writeEntry(
+                    nameBytes: entry.nameBytes, method: entry.method,
+                    flags: entry.flags, crc: entry.crc,
+                    compSize: entry.compSize, rawSize: entry.rawSize,
+                    externalAttrs: entry.externalAttrs
+                ) {
+                    var remaining = entry.compSize
+                    var readAt = entry.dataOffset
+                    while remaining > 0 {
+                        try checkCancelled()
+                        let step = min(64 * 1024, remaining)
+                        let chunk = try readExact(at: readAt, count: step)
+                        try output.write(contentsOf: chunk)
+                        readAt += UInt64(step)
+                        remaining -= step
+                    }
+                }
+            }
+            copiedRaw += entry.rawSize
+            onProgress(
+                0.85 + 0.14 * Float(copiedRaw) / Float(totalRaw),
+                "压缩存档 zip…")
+        }
+        try writeGenerated(name: newTableName, data: table.bytes)
+        guard offset <= 0xFFFFFFFF else {
+            throw EngineError("注入后存档超过 4GB，不支持 zip64")
+        }
+        let centralStart = UInt32(offset)
+        try output.write(contentsOf: centralOut)
+        var eocdOut = Data()
+        append32(0x06054B50, to: &eocdOut)
+        append16(0, to: &eocdOut)
+        append16(0, to: &eocdOut)
+        append16(UInt16(writtenCount), to: &eocdOut)
+        append16(UInt16(writtenCount), to: &eocdOut)
+        append32(UInt32(centralOut.count), to: &eocdOut)
+        append32(centralStart, to: &eocdOut)
+        append16(0, to: &eocdOut)
+        try output.write(contentsOf: eocdOut)
         onProgress(1, "导出完成")
-        return zip
+    }
+
+    /// 旧 Data 入口（兼容保留）：经临时文件走流式实现。
+    static func injectIntoSaveZip(
+        saveZip: Data,
+        song: MidiSong,
+        opt: ExportOptions,
+        onProgress: @escaping ExportProgress,
+        checkCancelled: () throws -> Void = {}
+    ) throws -> Data {
+        let dir = FileManager.default.temporaryDirectory
+        let inputURL = dir.appendingPathComponent(
+            "ws-inject-in-\(UUID().uuidString).zip")
+        let outputURL = dir.appendingPathComponent(
+            "ws-inject-out-\(UUID().uuidString).zip")
+        defer {
+            try? FileManager.default.removeItem(at: inputURL)
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+        try saveZip.write(to: inputURL)
+        try injectIntoSaveZipFile(
+            saveURL: inputURL, outputURL: outputURL, song: song,
+            opt: opt, onProgress: onProgress,
+            checkCancelled: checkCancelled)
+        return try Data(contentsOf: outputURL)
     }
 }
 

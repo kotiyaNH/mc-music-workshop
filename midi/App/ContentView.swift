@@ -79,7 +79,7 @@ struct ContentView: View {
                                    startPoint: .top, endPoint: .bottom),
                     lineWidth: 1))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
-                .padding(.bottom, 56)
+                .padding(.bottom, 74) // 悬浮任务栏 66 + 间隔 8
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -160,8 +160,8 @@ struct ContentView: View {
                 startMenuPanel(
                     width: min(560, max(280, geo.size.width - 16)),
                     height: min(440, max(240, geo.size.height - 64)))
-                    .padding(.leading, 8)
-                    .padding(.bottom, 56) // 任务栏 48 + 间隔 8
+                    .padding(.leading, 12)
+                    .padding(.bottom, 74) // 悬浮任务栏 66 + 间隔 8
                     .transition(reduceMotion ? .opacity
                                 : .scale(scale: 0.96,
                                          anchor: .bottomLeading)
@@ -926,8 +926,11 @@ struct StatusTaskBarView: View {
     var body: some View { statusTaskBar }
 
     private var statusTaskBar: some View {
+        // 任务栏悬浮玻璃胶囊（26.4.0 同安卓）：四边留白
+        // （左右 12 / 上 4 / 下 10）浮在桌面上，52 高胶囊 +
+        // barGlass 玻璃底 + 顶部高光 + 投影，不再贴底直角条。
         GeometryReader { geo in
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             Button { onToggleStartMenu() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "square.grid.2x2.fill")
@@ -937,10 +940,9 @@ struct StatusTaskBarView: View {
                 }
                 .foregroundStyle(showStartMenu ? pal.onAccent : pal.accent)
                 .padding(.horizontal, 12).frame(height: 38)
-                .background(showStartMenu ? pal.playGreen : pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 10)
-                    .stroke(pal.border, lineWidth: 1))
+                .background(showStartMenu ? pal.playGreen : pal.glassFill,
+                            in: Capsule())
+                .overlay(Capsule().stroke(pal.border, lineWidth: 1))
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -959,15 +961,26 @@ struct StatusTaskBarView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(pal.secondary)
             }
-            .padding(.trailing, 8)
+            .padding(.trailing, 4)
         }
-        .padding(.horizontal, 6).frame(height: 48)
+        .padding(.horizontal, 8)
+        .frame(height: 52)
+        .background {
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(pal.barGlass)
+            }
         }
-        .frame(height: 48)
-        .background(pal.chrome)
-        .overlay(alignment: .top) {
-            Rectangle().fill(pal.border).frame(height: 1)
+        .overlay(Capsule().stroke(
+            LinearGradient(colors: [pal.glassHighlight, .clear],
+                           startPoint: .top, endPoint: .bottom),
+            lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 16, y: 4)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
         }
+        .frame(height: 66)
     }
 
     private var statusText: some View {
@@ -1010,10 +1023,12 @@ struct StatusTaskBarView: View {
                     Image(systemName: kind.icon)
                         .font(.system(size: 12))
                     Text(kind.title)
-                        .font(.system(size: 11))
+                        .font(.system(size: 11,
+                                      weight: isFocused
+                                          ? .semibold : .regular))
                         .keyText(minScale: 0.8)
                 }
-                .foregroundStyle(isFocused ? pal.green : pal.text)
+                .foregroundStyle(pal.text)
                 Rectangle()
                     .fill(state.open ? pal.green : Color.clear)
                     .frame(width: 10, height: 2)
@@ -1148,7 +1163,7 @@ struct PhoneBottomNavView: View {
                             .font(.system(size: 13,
                                           weight: selected ? .bold : .regular))
                             .keyText(minScale: 0.75)
-                            .foregroundStyle(selected ? pal.green : pal.faint)
+                            .foregroundStyle(selected ? pal.text : pal.faint)
                         Circle()
                             .fill(selected ? pal.green : Color.clear)
                             .frame(width: 5, height: 5)

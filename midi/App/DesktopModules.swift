@@ -53,10 +53,16 @@ final class DesktopStore: ObservableObject {
     private let key = "desktopConfigV1"
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode(
-               DesktopConfig.self, from: data) {
-            config = Self.sanitized(decoded)
+        if let data = UserDefaults.standard.data(forKey: key) {
+            if let decoded = try? JSONDecoder().decode(
+                DesktopConfig.self, from: data) {
+                config = Self.sanitized(decoded)
+            } else {
+                // 损坏先备份 .bak（不覆盖旧备份）再写默认
+                CorruptDataBackup.backup(key: key, data: data)
+                config = DesktopConfig()
+                save()
+            }
         } else {
             config = DesktopConfig()
         }

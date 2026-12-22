@@ -293,7 +293,23 @@ final class PlayerEngine: ObservableObject {
             soloChannels = []
             channelVolumes = [:]
             channelPans = [:]
-            channelTimbres = [:]
+            // 每轨音色落盘恢复（该曲自己的指定）：通道不存在/
+            // 库已删或未下载的条目丢弃并回写清洗；超上限整组
+            // 回退跟随全局，不带病加载
+            let savedTimbres = ChannelTimbreStore.load(songID: song.id)
+            let validTimbres = savedTimbres.filter { channel, timbre in
+                parsedMIDI.channels.contains { $0.channel == channel }
+                    && (timbre == Self.noteBlockTimbreID
+                        || (!isAwaitingDownload(timbre)
+                            && (soundFontExistsProvider?(timbre) ?? true)))
+            }
+            channelTimbres = loadedSoundFontCount(
+                timbres: validTimbres, global: globalTimbreID())
+                <= Self.maxSoundFontCount ? validTimbres : [:]
+            if channelTimbres != savedTimbres {
+                ChannelTimbreStore.save(
+                    songID: song.id, timbres: channelTimbres)
+            }
             abA = nil
             abB = nil
             // 断点续播 + 最近播放
@@ -325,6 +341,8 @@ final class PlayerEngine: ObservableObject {
         abA = nil
         abB = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        try? AVAudioSession.sharedInstance().setActive(
+            false, options: .notifyOthersOnDeactivation)
     }
 
     private func stopBackends() {
@@ -380,7 +398,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func seek(to time: Double) {
-        guard parsed != nil else { return }
+        guard parsed != nil, time.isFinite else { return }
         let target = min(max(0, time), max(0, duration - 0.05))
         if let song = currentSong {
             PlaybackMemory.shared.saveResume(
@@ -779,6 +797,10 @@ final class PlayerEngine: ObservableObject {
             }
             stopTimer()
             updateNowPlaying()
+            if onTrackEnded == nil {
+                try? AVAudioSession.sharedInstance().setActive(
+                    false, options: .notifyOthersOnDeactivation)
+            }
             onTrackEnded?()
         }
     }
@@ -835,15 +857,15 @@ final class PlayerEngine: ObservableObject {
         if playbackStarted, hasSoundingNoteBlockGroup {
             scheduleNoteBlockNotes(upTo: now)
         }
-        if !isPreparing, duration > 0, now >= duration - 0.02 {
-            handleFinished()
-            return
-        }
         if let a = abA, let b = abB, b > a, now >= b - 0.03, !abJumping {
             abJumping = true
             practiceBump()
             startPlayback(from: a)
             abJumping = false
+            return
+        }
+        if !isPreparing, duration > 0, now >= duration - 0.02 {
+            handleFinished()
             return
         }
         if wall - lastNowPlayingUpdate > 5 { updateNowPlaying() }
@@ -1187,8 +1209,16 @@ final class PlayerEngine: ObservableObject {
         }
         let previous = channelTimbres
         channelTimbres = proposed
+        if let songID = currentSong?.id {
+            ChannelTimbreStore.save(songID: songID, timbres: proposed)
+        }
         rebuildPreservingState { [weak self] in
-            self?.channelTimbres = previous
+            guard let self else { return }
+            self.channelTimbres = previous
+            if let songID = self.currentSong?.id {
+                ChannelTimbreStore.save(
+                    songID: songID, timbres: previous)
+            }
         }
         return true
     }
@@ -1198,8 +1228,16 @@ final class PlayerEngine: ObservableObject {
         guard !channelTimbres.isEmpty else { return }
         let previous = channelTimbres
         channelTimbres = [:]
+        if let songID = currentSong?.id {
+            ChannelTimbreStore.save(songID: songID, timbres: [:])
+        }
         rebuildPreservingState { [weak self] in
-            self?.channelTimbres = previous
+            guard let self else { return }
+            self.channelTimbres = previous
+            if let songID = self.currentSong?.id {
+                ChannelTimbreStore.save(
+                    songID: songID, timbres: previous)
+            }
         }
     }
 
@@ -1208,6 +1246,8 @@ final class PlayerEngine: ObservableObject {
     /// 模式下重建。校验缓存一并清掉。
     func handleSoundFontDeleted(_ id: String, wasGlobalSelected: Bool) {
         validatedSoundFonts.remove(id)
+        // 落盘的每轨引用全曲剥除，删后恢复该曲不再指向已删库
+        ChannelTimbreStore.removeFont(id)
         let pruned = channelTimbres.filter { $0.value != id }
         let changed = pruned.count != channelTimbres.count
         if changed { channelTimbres = pruned }
@@ -1288,6 +1328,7 @@ final class PlayerEngine: ObservableObject {
     /// SF2 时松手（commit）重建一次，拖动中不反复重建播放器。
     /// 混合模式下只看本轨有效音色，不误伤其他组。
     func setChannelVolume(_ channel: Int, _ value: Float, commit: Bool) {
+        guard (0...15).contains(channel), value.isFinite else { return }
         channelVolumes[channel] = min(1, max(0, value))
         synth.setChannelVolumeScale(channel, channelVolume(channel))
         if commit, effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
@@ -1305,6 +1346,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func setChannelPan(_ channel: Int, _ value: Float, commit: Bool) {
+        guard (0...15).contains(channel), value.isFinite else { return }
         channelPans[channel] = min(1, max(-1, value))
         synth.setPan(channel: channel, pan: channelPan(channel))
         if commit, effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
@@ -1338,7 +1380,8 @@ final class PlayerEngine: ObservableObject {
     }
 
     func setRate(_ value: Float) {
-        guard value >= 0.5, value <= 1.5, value != rate else { return }
+        guard value.isFinite, value >= 0.5, value <= 1.5,
+              value != rate else { return }
         // 统一锚点：变速先落锚再换 rate，各组同步不跳位置
         if isPlaying, playbackStarted {
             anchorPosition = currentPositionNow()
@@ -1357,7 +1400,9 @@ final class PlayerEngine: ObservableObject {
 
     /// 睡眠定时：minutes 为 nil 关闭；到时暂停并保留断点。
     func setSleepTimer(minutes: Int?) {
-        sleepRemaining = minutes.map { Double($0) * 60 }
+        sleepRemaining = minutes.map {
+            Double(min(max($0, 1), 24 * 60)) * 60
+        }
     }
 
     private func practiceBump() {
@@ -1368,12 +1413,13 @@ final class PlayerEngine: ObservableObject {
     // MARK: - AB
 
     func setABPointA() {
+        guard position.isFinite else { return }
         abA = position
         if let b = abB, b <= position { abB = nil }
     }
 
     func setABPointB() {
-        guard position > (abA ?? 0) else {
+        guard position.isFinite, position > (abA ?? 0) else {
             errorMessage = "B 点必须在 A 点之后"
             return
         }
@@ -1391,6 +1437,8 @@ final class PlayerEngine: ObservableObject {
     /// 试听按通道有效音色发声（每轨指定优先，缺省跟随全局）。
     func audition(pitch: Int, channel: Int) {
         try? AVAudioSession.sharedInstance().setActive(true)
+        let channel = min(15, max(0, channel))
+        let pitch = min(127, max(0, pitch))
         let isDrums = channel == 9
         let shifted = isDrums ? pitch : min(127, max(0, pitch + transpose))
         let timbre = effectiveTimbre(for: channel)
@@ -1417,6 +1465,7 @@ final class PlayerEngine: ObservableObject {
             do {
                 auditionPlayer = try AVMIDIPlayer(
                     data: data, soundBankURL: soundBank)
+                auditionPlayer?.volume = masterVolume
                 auditionPlayer?.prepareToPlay()
                 auditionPlayer?.play(nil)
             } catch {
