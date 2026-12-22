@@ -74,11 +74,68 @@ final class WorkshopStore: ObservableObject {
                                       forKey: "commandStyle")
         }
     }
-    @Published var layoutKind: LayoutKind = .dense
-    @Published var side: Int = 16
-    @Published var sideManual: Bool = false
+    @Published var layoutKind: LayoutKind =
+        UserDefaults.standard.bool(forKey: "workshopLayoutSpiral")
+            ? .spiral : .dense {
+        didSet {
+            UserDefaults.standard.set(layoutKind == .spiral,
+                                      forKey: "workshopLayoutSpiral")
+        }
+    }
+    @Published var side: Int =
+        UserDefaults.standard.object(forKey: "workshopSide") as? Int ?? 16 {
+        didSet { UserDefaults.standard.set(side, forKey: "workshopSide") }
+    }
+    @Published var sideManual: Bool =
+        UserDefaults.standard.bool(forKey: "workshopSideManual") {
+        didSet {
+            UserDefaults.standard.set(sideManual,
+                                      forKey: "workshopSideManual")
+        }
+    }
     @Published var title: String = ""
-    @Published var structureName: String = WorkshopStore.defaultStructureName
+    @Published var structureName: String =
+        UserDefaults.standard.string(forKey: "workshopStructureName")
+            ?? WorkshopStore.defaultStructureName {
+        didSet {
+            UserDefaults.standard.set(structureName,
+                                      forKey: "workshopStructureName")
+        }
+    }
+    /// 音色覆盖（通道 -> 音色），换曲清空。
+    @Published var soundOverrides: [Int: Sound] = [:]
+    /// 背包预置方块（默认关，设置持久化）。
+    @Published var presetEnabled: Bool =
+        UserDefaults.standard.bool(forKey: "workshopPresetEnabled") {
+        didSet {
+            UserDefaults.standard.set(presetEnabled,
+                                      forKey: "workshopPresetEnabled")
+        }
+    }
+    @Published var presetBlockId: String =
+        UserDefaults.standard.string(forKey: "workshopPresetBlock")
+            ?? "minecraft:structure_block" {
+        didSet {
+            UserDefaults.standard.set(presetBlockId,
+                                      forKey: "workshopPresetBlock")
+        }
+    }
+    @Published var presetSlot: Int =
+        UserDefaults.standard.object(forKey: "workshopPresetSlot") as? Int
+            ?? 0 {
+        didSet {
+            UserDefaults.standard.set(presetSlot,
+                                      forKey: "workshopPresetSlot")
+        }
+    }
+    @Published var presetCount: Int =
+        UserDefaults.standard.object(forKey: "workshopPresetCount") as? Int
+            ?? 1 {
+        didSet {
+            UserDefaults.standard.set(presetCount,
+                                      forKey: "workshopPresetCount")
+        }
+    }
 
     // 解析 / 估算状态
     @Published private(set) var parsed: MidiSong?
@@ -114,6 +171,8 @@ final class WorkshopStore: ObservableObject {
         if parsedSongID == song.id, parsed != nil || isParsing { return }
         parseTask?.cancel()
         estimateTask?.cancel()
+        title = ""
+        soundOverrides = [:]
         parsed = nil
         estimate = nil
         parseError = nil
@@ -147,6 +206,7 @@ final class WorkshopStore: ObservableObject {
             return
         }
         let layout = layoutKind
+        let overrides = soundOverrides
         let manual = sideManual
         let currentSide = side
         estimateTask?.cancel()
@@ -161,16 +221,17 @@ final class WorkshopStore: ObservableObject {
                         title: "preview",
                         structureName: WorkshopStore.defaultStructureName,
                         layout: layout, side: side,
-                        mutedChannels: muted, soundOverrides: [:],
+                        mutedChannels: muted,
+                        soundOverrides: overrides,
                         transpose: transpose, channelVolumes: volumes)
                 }
+                // 与安卓同口径：粗估块数 -> autoSide 公式定边长，
+                // 最多两次估算，不再逐候选试算。
                 var est = MusicExporter.estimate(song, options(currentSide))
                 var chosenSide = currentSide
                 if !manual {
-                    // 与旧版 refreshAutoSide 同口径：候选中塔高 <= 20 的最小边长
-                    chosenSide = WorkshopStore.autoSideCandidates.first {
-                        MusicExporter.estimate(song, options($0)).sizeY <= 20
-                    } ?? WorkshopStore.autoSideCandidates.last ?? currentSide
+                    chosenSide = MusicExporter.autoSide(
+                        blocks: est.blocks, layout: layout)
                     if chosenSide != currentSide {
                         est = MusicExporter.estimate(song, options(chosenSide))
                     }
@@ -185,7 +246,7 @@ final class WorkshopStore: ObservableObject {
 
     // MARK: - 导出（后台队列 + 进度/阶段 + 取消，完成后走系统分享）
 
-    func export(kind: WorkshopExportKind, songTitle: String,
+    fileprivate func export(kind: WorkshopExportKind, songTitle: String,
                 muted: Set<Int>, transpose: Int, volumes: [Int: Double]) {
         guard let song = parsed else {
             status = "请先选择一首曲目"
@@ -200,11 +261,17 @@ final class WorkshopStore: ObservableObject {
             layout: layoutKind,
             side: side,
             mutedChannels: muted,
-            soundOverrides: [:],
+            soundOverrides: soundOverrides,
             transpose: transpose,
             speed: 1.0,
             channelVolumes: volumes,
-            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld))
+            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld),
+            inventoryPreset: InventoryPreset(
+                enabled: presetEnabled,
+                blockId: presetBlockId,
+                slot: min(35, max(0, presetSlot)),
+                count: min(64, max(1, presetCount)),
+                structureName: ""))
         let fileName = kind.fileName(
             base: Self.sanitizeFileName(options.title, fallback: "音乐"))
         exportingLabel = "正在生成\(kind.label)…"
@@ -357,9 +424,13 @@ struct WorkshopView: View {
         let volumes = effectiveVolumes.keys.sorted()
             .map { "\($0)=\(effectiveVolumes[$0] ?? 1)" }
             .joined(separator: ",")
+        let overrides = store.soundOverrides.keys.sorted()
+            .map { "\($0)=\(store.soundOverrides[$0]?.rawValue ?? "")" }
+            .joined(separator: ",")
         return "\(store.parsedSongID ?? "-")|\(store.parsed != nil)|"
             + "\(store.layoutKind)|\(store.sideManual ? store.side : 0)|"
-            + "\(muted)|\(effectiveTranspose)|\(volumes)"
+            + "\(muted)|\(effectiveTranspose)|\(volumes)|\(overrides)|"
+            + "\(store.presetEnabled)"
     }
 
     var body: some View {
@@ -367,6 +438,7 @@ struct WorkshopView: View {
             VStack(alignment: .leading, spacing: 14) {
                 songSection
                 if effectiveSong != nil {
+                    channelsSection
                     settingsSection
                     estimateSection
                     exportSection
@@ -374,7 +446,10 @@ struct WorkshopView: View {
                 if let status = store.status {
                     Text(status)
                         .font(.system(size: 12))
-                        .foregroundStyle(pal.secondary)
+                        .foregroundStyle(
+                            status.hasPrefix("导出失败") ? pal.danger
+                                : status.hasPrefix("导出已取消")
+                                    ? pal.secondary : pal.accent)
                 }
             }
             .padding(14)
@@ -513,6 +588,61 @@ struct WorkshopView: View {
         .tint(pal.accent)
     }
 
+    // MARK: - 声部与音色覆盖
+
+    @ViewBuilder
+    private var channelsSection: some View {
+        if let parsed = store.parsed {
+            VStack(alignment: .leading, spacing: 6) {
+                sectionLabel("声部")
+                Text("共 \(parsed.channels.count) 个声部 · "
+                     + "\(parsed.notes.count) 个音符 · 点音色名可切换覆盖")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+                ForEach(parsed.channels, id: \.channel) { ch in
+                    HStack(spacing: 8) {
+                        Text("通道 \(ch.channel + 1)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(pal.secondary)
+                            .frame(width: 56, alignment: .leading)
+                        Menu {
+                            ForEach(Sound.allCases, id: \.rawValue) { sound in
+                                Button {
+                                    if sound == ch.defaultSound {
+                                        store.soundOverrides[ch.channel] = nil
+                                    } else {
+                                        store.soundOverrides[ch.channel] =
+                                            sound
+                                    }
+                                } label: {
+                                    if (store.soundOverrides[ch.channel]
+                                            ?? ch.defaultSound) == sound {
+                                        Label(sound.label,
+                                              systemImage: "checkmark")
+                                    } else {
+                                        Text(sound.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text((store.soundOverrides[ch.channel]
+                                    ?? ch.defaultSound).label
+                                 + (store.soundOverrides[ch.channel] != nil
+                                        ? " *" : ""))
+                                .font(.system(size: 12))
+                                .foregroundStyle(pal.accent)
+                        }
+                        .frame(width: 72, alignment: .leading)
+                        Text("\(ch.noteCount) 音符")
+                            .font(.system(size: 12))
+                            .foregroundStyle(pal.secondary)
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - 导出设置
 
     private var settingsSection: some View {
@@ -577,6 +707,26 @@ struct WorkshopView: View {
                  + "默认 \(WorkshopStore.defaultStructureName)。")
                 .font(.system(size: 11))
                 .foregroundStyle(pal.secondary)
+
+            sectionLabel("背包预置方块")
+            Toggle("导出世界时预置隐藏方块到背包",
+                   isOn: $store.presetEnabled)
+                .font(.system(size: 12))
+                .tint(pal.accent)
+            if store.presetEnabled {
+                Picker("方块", selection: $store.presetBlockId) {
+                    ForEach(InventoryPreset.hiddenBlocks) { block in
+                        Text(block.label).tag(block.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                Stepper("背包格 \(store.presetSlot)（0-8 快捷栏）",
+                        value: $store.presetSlot, in: 0...35)
+                    .font(.system(size: 12))
+                Stepper("数量 \(store.presetCount)",
+                        value: $store.presetCount, in: 1...64)
+                    .font(.system(size: 12))
+            }
         }
     }
 

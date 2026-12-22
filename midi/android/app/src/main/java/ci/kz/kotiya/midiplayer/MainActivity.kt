@@ -658,8 +658,17 @@ private fun loadLayout(context: android.content.Context): Map<WinId, WinState>? 
                 z = obj.optInt("z", 0),
             )
         }
-        // 新增窗口种类后旧布局条目数不符 → 返回 null 用新 DAW 默认平铺
-        if (result.size == WinId.entries.size) result else null
+        // 新增窗口种类后旧布局缺条目 → 只补缺失窗口的默认位置，
+        // 保留用户已有布局，不整体重置。
+        if (result.isEmpty()) {
+            null
+        } else {
+            val defaults = defaultLayout(true)
+            for (id in WinId.entries) {
+                if (id !in result) defaults[id]?.let { result[id] = it }
+            }
+            result
+        }
     } catch (_: Exception) {
         null
     }
@@ -2007,6 +2016,7 @@ private fun WinToolbar(
         WinToolButton(label = "音色库", icon = WinIconKind.SOUND, onClick = { onOpenWindow(WinId.SOUND) })
         WinToolButton(label = "收藏", icon = WinIconKind.STAR, onClick = { libraryFavoritesOnlyState.value = true; onOpenWindow(WinId.LIBRARY) })
         WinToolButton(label = "最近", icon = WinIconKind.CLOCK, onClick = { libraryFavoritesOnlyState.value = false; onOpenWindow(WinId.LIBRARY) })
+        WinToolButton(label = "MC工坊", icon = WinIconKind.WORKSHOP, onClick = { onOpenWindow(WinId.WORKSHOP) })
         WinToolButton(label = "设置", icon = WinIconKind.SETTINGS, onClick = { onOpenWindow(WinId.SETTINGS) })
         // 右侧状态信息填空（此前工具条右半边全空）；窄屏不显示
         if (wideToolbar) Text(
@@ -2194,6 +2204,9 @@ private fun WinMenuBar(
                 },
                 MenuEntry("设置窗口", checked = winOpen(WinId.SETTINGS), icon = WinIconKind.SETTINGS) {
                     onToggleWindow(WinId.SETTINGS)
+                },
+                MenuEntry("MC 工坊窗口", checked = winOpen(WinId.WORKSHOP), icon = WinIconKind.WORKSHOP) {
+                    onToggleWindow(WinId.WORKSHOP)
                 },
                 MenuEntry("重置窗口布局", icon = WinIconKind.RESET) { onResetLayout() },
                 MenuEntry("跟随播放头", checked = followPlayhead, icon = WinIconKind.PLAY) {
@@ -3231,7 +3244,7 @@ private fun AboutPanel() {
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
     ) {
         Text(
-            "MC音乐工坊 v2.0.8",
+            "MC音乐工坊 v2.0.9",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = Win.TextMain,

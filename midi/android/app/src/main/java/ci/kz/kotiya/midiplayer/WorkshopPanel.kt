@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,10 +42,13 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.Estimate
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
+import ci.kz.kotiya.midiplayer.workshop.HIDDEN_BLOCK_PRESETS
+import ci.kz.kotiya.midiplayer.workshop.InventoryPreset
 import ci.kz.kotiya.midiplayer.workshop.LayoutKind
 import ci.kz.kotiya.midiplayer.workshop.MidiEngine
 import ci.kz.kotiya.midiplayer.workshop.MidiSong
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
+import ci.kz.kotiya.midiplayer.workshop.Sound
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,15 +56,16 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// MC 工坊面板：纯深黑 + 绿点缀（不跟随窗口主题，固定配色）。
-private val WsBg = Color(0xFF000000)
-private val WsPanel = Color(0xFF0D0D0D)
-private val WsPanelHigh = Color(0xFF161616)
-private val WsBorder = Color(0xFF262626)
-private val WsText = Color(0xFFE8E8E8)
-private val WsDim = Color(0xFF9A9A9A)
-private val WsGreen = Color(0xFF4ADE80)
-private val WsGreenDeep = Color(0xFF14532D)
+// MC 工坊面板：配色对齐播放器壳调色板（深色纯深黑 + 绿点缀，浅色跟随主题）。
+private val WsBg: Color get() = Win.Panel
+private val WsPanel: Color get() = Win.PanelHigh
+private val WsPanelHigh: Color get() = Win.ButtonBg
+private val WsBorder: Color get() = Win.Border
+private val WsText: Color get() = Win.TextMain
+private val WsDim: Color get() = Win.TextDim
+private val WsGreen: Color get() = Win.Accent
+private val WsGreenDeep: Color get() = Win.SelectedBg
+private val WsDanger = Color(0xFFF87171)
 
 /** 与旧 MC 工坊一致的结构名默认值。 */
 private const val WS_STRUCTURE_NAME = "mystructure:音乐"
@@ -84,12 +89,30 @@ internal fun WorkshopPanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 工坊曲目：默认跟随正在播放的曲目，点选列表后固定为所选。
-    var picked by remember { mutableStateOf<Song?>(null) }
+    // 工坊曲目：默认跟随正在播放的曲目，点选列表后固定为所选（id 持久化，
+    // 曲目被删时自动回落到当前播放曲）。
+    var pickedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val picked = songs.firstOrNull { it.id == pickedId }
     val song = picked ?: currentSong
 
-    var syntax by remember { mutableStateOf(CommandSyntax.NETEASE) }
-    var layout by remember { mutableStateOf(LayoutKind.DENSE) }
+    var syntaxName by rememberSaveable {
+        mutableStateOf(CommandSyntax.NETEASE.name)
+    }
+    val syntax = CommandSyntax.entries.firstOrNull { it.name == syntaxName }
+        ?: CommandSyntax.NETEASE
+    var layoutName by rememberSaveable { mutableStateOf(LayoutKind.DENSE.name) }
+    val layout = LayoutKind.entries.firstOrNull { it.name == layoutName }
+        ?: LayoutKind.DENSE
+    // 音色覆盖（通道 -> 音色），换曲清空；背包预置设置持久化。
+    var soundOverrides by remember {
+        mutableStateOf<Map<Int, Sound>>(emptyMap())
+    }
+    var presetEnabled by rememberSaveable { mutableStateOf(false) }
+    var presetBlockId by rememberSaveable {
+        mutableStateOf("minecraft:structure_block")
+    }
+    var presetSlot by rememberSaveable { mutableStateOf(0) }
+    var presetCount by rememberSaveable { mutableStateOf(1) }
 
     var parsed by remember { mutableStateOf<MidiSong?>(null) }
     var parseError by remember { mutableStateOf<String?>(null) }
@@ -107,6 +130,7 @@ internal fun WorkshopPanel(
         parsed = null
         estimate = null
         parseError = null
+        soundOverrides = emptyMap()
         val target = song ?: return@LaunchedEffect
         val file = target.file
         if (file == null) {
@@ -130,13 +154,19 @@ internal fun WorkshopPanel(
         layout = layout,
         side = sideValue,
         mutedChannels = emptySet(),
-        soundOverrides = emptyMap(),
+        soundOverrides = soundOverrides,
         syntax = syntax,
+        inventoryPreset = InventoryPreset(
+            enabled = presetEnabled,
+            blockId = presetBlockId,
+            slot = presetSlot.coerceIn(0, 35),
+            count = presetCount.coerceIn(1, 64),
+        ),
     )
 
     // 估算 + 自动占地：先粗估命令块数定边长（塔高 <= 20 的最小候选，
     // 与旧 MC 工坊 autoSide 口径一致），再按该边长估尺寸。
-    LaunchedEffect(parsed, layout, syntax) {
+    LaunchedEffect(parsed, layout, syntax, soundOverrides, presetEnabled) {
         val current = parsed ?: return@LaunchedEffect
         try {
             val (est, chosenSide) = withContext(Dispatchers.Default) {
@@ -162,11 +192,23 @@ internal fun WorkshopPanel(
             WsExportKind.FLAT_ZIP -> "$title-平坦地图.zip"
             else -> "$title.${kind.ext}"
         }
-        val options = optionsFor(side)
+        // .mcworld 面向国际基岩：自动切国际语法，避免网易语法导进国际版不能播。
+        if (kind == WsExportKind.MCWORLD &&
+            syntax != CommandSyntax.INTERNATIONAL
+        ) {
+            syntaxName = CommandSyntax.INTERNATIONAL.name
+            status = "已自动切到国际基岩语法"
+        }
+        val options = optionsFor(side).let {
+            if (kind == WsExportKind.MCWORLD) {
+                it.copy(syntax = CommandSyntax.INTERNATIONAL)
+            } else {
+                it
+            }
+        }
         exporting = true
         progress = 0f
         stage = "准备导出…"
-        status = null
         exportJob = scope.launch {
             try {
                 val bytes = withContext(Dispatchers.Default) {
@@ -253,15 +295,17 @@ internal fun WorkshopPanel(
                         Text(song.subtitle, color = WsDim, fontSize = 12.sp)
                     }
                     if (picked != null && currentSong != null &&
-                        picked?.id != currentSong.id
+                        picked.id != currentSong.id
                     ) {
-                        WsChip("跟随播放", selected = false) { picked = null }
+                        WsChip("跟随播放", selected = false) {
+                            pickedId = null
+                        }
                     }
                 }
             }
             parseError?.let {
                 Spacer(Modifier.height(6.dp))
-                Text(it, color = Color(0xFFF87171), fontSize = 12.sp)
+                Text(it, color = WsDanger, fontSize = 12.sp)
             }
             if (songs.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
@@ -279,7 +323,7 @@ internal fun WorkshopPanel(
                                     if (isSel) WsGreenDeep else WsPanelHigh,
                                 )
                                 .clickable(enabled = !exporting) {
-                                    picked = item
+                                    pickedId = item.id
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -326,10 +370,33 @@ internal fun WorkshopPanel(
                             color = WsDim, fontSize = 12.sp,
                             modifier = Modifier.width(64.dp),
                         )
+                        val effectiveSound =
+                            soundOverrides[ch.channel] ?: ch.defaultSound
                         Text(
-                            ch.defaultSound.label,
+                            effectiveSound.label +
+                                if (soundOverrides.containsKey(ch.channel)) {
+                                    " *"
+                                } else {
+                                    ""
+                                },
                             color = WsGreen, fontSize = 12.sp,
-                            modifier = Modifier.width(72.dp),
+                            modifier = Modifier.width(72.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(enabled = !exporting) {
+                                    val all = Sound.entries
+                                    val next = all[
+                                        (all.indexOf(effectiveSound) + 1) %
+                                            all.size
+                                    ]
+                                    soundOverrides = if (
+                                        next == ch.defaultSound
+                                    ) {
+                                        soundOverrides - ch.channel
+                                    } else {
+                                        soundOverrides + (ch.channel to next)
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
                         )
                         Text(
                             "${ch.noteCount} 音符",
@@ -339,7 +406,8 @@ internal fun WorkshopPanel(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "防爆音为引擎内建：同刻同音色音符按能量合并、" +
+                    "点音色名可循环切换该声部音色（* 为已覆盖）。" +
+                        "防爆音为引擎内建：同刻同音色音符按能量合并、" +
                         "音量封顶 1.0，多声部叠加不会爆音。",
                     color = WsDim, fontSize = 12.sp,
                 )
@@ -351,16 +419,16 @@ internal fun WorkshopPanel(
             Text("命令语法", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WsChip("网易版", syntax == CommandSyntax.NETEASE) {
-                    syntax = CommandSyntax.NETEASE
+                WsChip("网易版", syntax == CommandSyntax.NETEASE, !exporting) {
+                    syntaxName = CommandSyntax.NETEASE.name
                 }
-                WsChip("国际基岩", syntax == CommandSyntax.INTERNATIONAL) {
-                    syntax = CommandSyntax.INTERNATIONAL
+                WsChip("国际基岩", syntax == CommandSyntax.INTERNATIONAL, !exporting) {
+                    syntaxName = CommandSyntax.INTERNATIONAL.name
                 }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "提示：.mcworld 面向国际基岩，建议选「国际基岩」；" +
+                "提示：导 .mcworld 会自动切国际基岩语法；" +
                     "地图 zip / 结构文件导入网易版选「网易版」。",
                 color = WsDim, fontSize = 11.sp,
             )
@@ -368,12 +436,64 @@ internal fun WorkshopPanel(
             Text("命令块布局", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WsChip("紧凑", layout == LayoutKind.DENSE) {
-                    layout = LayoutKind.DENSE
+                WsChip("紧凑", layout == LayoutKind.DENSE, !exporting) {
+                    layoutName = LayoutKind.DENSE.name
                 }
-                WsChip("螺旋", layout == LayoutKind.SPIRAL) {
-                    layout = LayoutKind.SPIRAL
+                WsChip("螺旋", layout == LayoutKind.SPIRAL, !exporting) {
+                    layoutName = LayoutKind.SPIRAL.name
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("背包预置方块", color = WsDim, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WsChip(
+                    if (presetEnabled) "开" else "关", presetEnabled,
+                    !exporting,
+                ) { presetEnabled = !presetEnabled }
+                if (presetEnabled) {
+                    val blocks = HIDDEN_BLOCK_PRESETS
+                    val current = blocks.firstOrNull {
+                        it.first == presetBlockId
+                    } ?: blocks.first()
+                    WsChip(current.second, selected = false, !exporting) {
+                        val idx = blocks.indexOf(current)
+                        presetBlockId =
+                            blocks[(idx + 1) % blocks.size].first
+                    }
+                }
+            }
+            if (presetEnabled) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("格 $presetSlot", color = WsDim, fontSize = 12.sp)
+                    WsChip("-", selected = false, !exporting) {
+                        presetSlot = (presetSlot - 1).coerceIn(0, 35)
+                    }
+                    WsChip("+", selected = false, !exporting) {
+                        presetSlot = (presetSlot + 1).coerceIn(0, 35)
+                    }
+                    Text(
+                        "数量 $presetCount", color = WsDim, fontSize = 12.sp,
+                    )
+                    WsChip("-", selected = false, !exporting) {
+                        presetCount = (presetCount - 1).coerceIn(1, 64)
+                    }
+                    WsChip("+", selected = false, !exporting) {
+                        presetCount = (presetCount + 1).coerceIn(1, 64)
+                    }
+                }
+                Text(
+                    "导出世界时把该隐藏方块放进玩家背包指定格" +
+                        "（0-8 快捷栏，9-35 背包）。",
+                    color = WsDim, fontSize = 11.sp,
+                )
             }
             Spacer(Modifier.height(10.dp))
             val est = estimate
@@ -391,12 +511,12 @@ internal fun WorkshopPanel(
 
         // ---- 导出 ----
         WsSection("导出") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (kind in WsExportKind.entries) {
                     WsExportButton(
                         label = kind.label,
                         enabled = parsed != null && !exporting,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) { startExport(kind) }
                 }
             }
@@ -420,7 +540,15 @@ internal fun WorkshopPanel(
             }
             status?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = WsGreen, fontSize = 12.sp)
+                Text(
+                    it,
+                    color = when {
+                        it.startsWith("导出失败") -> WsDanger
+                        it.startsWith("导出已取消") -> WsDim
+                        else -> WsGreen
+                    },
+                    fontSize = 12.sp,
+                )
             }
         }
     }
@@ -445,7 +573,12 @@ private fun WsSection(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun WsChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun WsChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     Box(
         Modifier.clip(RoundedCornerShape(6.dp))
             .background(if (selected) WsGreenDeep else WsPanelHigh)
@@ -454,12 +587,12 @@ private fun WsChip(label: String, selected: Boolean, onClick: () -> Unit) {
                 if (selected) WsGreen else WsBorder,
                 RoundedCornerShape(6.dp),
             )
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(
             label,
-            color = if (selected) WsGreen else WsText,
+            color = if (!enabled) WsDim else if (selected) WsGreen else WsText,
             fontSize = 13.sp,
         )
     }

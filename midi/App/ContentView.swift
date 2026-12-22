@@ -235,6 +235,9 @@ struct ContentView: View {
                 ui.libraryFavoritesOnly = true
                 windows.openWindow(.library)
             }
+            toolbarButton("MC工坊", icon: "cube.box") {
+                windows.openWindow(.workshop)
+            }
             toolbarButton("设置", icon: "gearshape") {
                 windows.openWindow(.settings)
             }
@@ -544,7 +547,7 @@ struct ContentView: View {
                 Label("使用说明与快捷键", systemImage: "questionmark.circle")
             }
             Button { windows.openWindow(.settings) } label: {
-                Label("关于 MC音乐工坊 v2.0.8", systemImage: "info.circle")
+                Label("关于 MC音乐工坊 v2.0.9", systemImage: "info.circle")
             }
         } label: { menuLabel("帮助", icon: "questionmark.circle") }
     }

@@ -387,7 +387,7 @@ struct SettingsView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("关于") {
-                LabeledContent("版本", value: "v2.0.8")
+                LabeledContent("版本", value: "v2.0.9")
                 LabeledContent("曲库", value: "\(library.songs.count) 首")
                 Button { ui.showHelp = true } label: {
                     Label("使用说明与快捷键",
