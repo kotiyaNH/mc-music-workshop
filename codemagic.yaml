@@ -98,7 +98,7 @@ workflows:
     - midi/midi-player-ios-unsigned.ipa
   midi-android:
     name: MC音乐工坊 安卓 (Codemagic)
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     max_build_duration: 15
     environment:
       java: 17
@@ -120,7 +120,7 @@ workflows:
       script: |
         cd midi/android
         curl -L --fail -o app/src/main/cpp/tsf.h https://raw.githubusercontent.com/schellingb/TinySoundFont/a3621a19c6504885cd9583e6e26c35bc954fc8ec/tsf.h
-        echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  app/src/main/cpp/tsf.h" | sha256sum -c -
+        echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  app/src/main/cpp/tsf.h" | shasum -a 256 -c -
         if [ -f scripts/patch_tsf_mmap.py ]; then python3 scripts/patch_tsf_mmap.py app/src/main/cpp/tsf.h; fi
     - name: Build debug APK
       script: |
