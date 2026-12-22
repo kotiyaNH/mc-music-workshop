@@ -106,8 +106,11 @@ struct ChipButtonStyle: ButtonStyle {
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 10)
             .frame(minHeight: Layout.chipHeight)
-            .background(pal.panelAlt, in: Capsule())
-            .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+            .background(pal.glassFill, in: Capsule())
+            .overlay(Capsule().stroke(
+                LinearGradient(colors: [pal.glassHighlight, .clear],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 1))
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
@@ -125,8 +128,14 @@ struct Palette {
 
     // 桌面 / 外壳（黑白灰：深色近黑层级 / 浅色反转近白层级，
     // 聚焦靠明暗差，不用彩色光晕）
-    var desktopTop: Color { isDark ? hex(0x0A0A0A) : hex(0xF2F2F2) }
-    var desktopBottom: Color { isDark ? hex(0x000000) : hex(0xE6E6E6) }
+    var desktopTop: Color { isDark ? hex(0x2B2B30) : hex(0xFFFFFF) }
+    var desktopBottom: Color { isDark ? hex(0x0A0A0B) : hex(0xE8E8EC) }
+    /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
+    /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
+    var glassFill: Color { isDark ? Color.white.opacity(0.07)
+                                  : Color.white.opacity(0.55) }
+    var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
+                                       : Color.white.opacity(0.9) }
     var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
     var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
     var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
@@ -328,11 +337,11 @@ struct CapsuleTabs<Value: Hashable>: View {
                     Text(option.1)
                         .font(.system(size: 12,
                                       weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? pal.green : pal.secondary)
+                        .foregroundStyle(selected ? pal.onAccent : pal.secondary)
                         .keyText(minScale: 0.7)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 28)
-                        .background(selected ? pal.greenSoft : Color.clear,
+                        .background(selected ? pal.accent : Color.clear,
                                     in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -341,8 +350,11 @@ struct CapsuleTabs<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background(pal.panelAlt, in: Capsule())
-        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+        .background(pal.glassFill, in: Capsule())
+        .overlay(Capsule().stroke(
+            LinearGradient(colors: [pal.glassHighlight, .clear],
+                           startPoint: .top, endPoint: .bottom),
+            lineWidth: 1))
         .animation(reduceMotion ? nil : .snappy(duration: 0.22),
                    value: selection)
     }
@@ -395,9 +407,9 @@ struct ModuleHeader<Trailing: View>: View {
                 .foregroundStyle(pal.faint)
             if !compact {
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(2)
-                    .foregroundStyle(pal.secondary)
+                    .font(.system(size: 15, weight: .bold))
+                    .tracking(1)
+                    .foregroundStyle(pal.text)
                     .keyText()
             }
             Spacer(minLength: 0)
@@ -434,11 +446,15 @@ struct ModuleCard<Content: View, Trailing: View>: View {
             }
             content()
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(pal.panel, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14)
-            .stroke(pal.border, lineWidth: 1))
+        .background(pal.glassFill,
+                    in: RoundedRectangle(cornerRadius: 26,
+                                         style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .stroke(LinearGradient(
+                colors: [pal.glassHighlight, .clear],
+                startPoint: .top, endPoint: .bottom), lineWidth: 1))
         .moduleEntrance(entranceIndex)
     }
 }

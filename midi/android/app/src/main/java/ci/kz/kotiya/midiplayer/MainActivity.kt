@@ -222,11 +222,13 @@ private val WinDarkPalette = WinPalette(
     titleBar = Color(0xFF0A0A0A),
     menuBar = Color(0xFF0A0A0A),
     toolBar = Color(0xFF141414),
-    panel = Color(0xFF141414),
-    panelHigh = Color(0xFF1E1E1E),
-    buttonBg = Color(0xFF1E1E1E),
-    buttonBorder = Color(0xFF333333),
-    border = Color(0xFF262626),
+    // 玻璃胶囊（26.3.0）：半透明填充浮在环境光背景上，
+    // 层级靠透明度与顶部高光，无硬边框
+    panel = Color.White.copy(alpha = 0.06f),
+    panelHigh = Color.White.copy(alpha = 0.08f),
+    buttonBg = Color.White.copy(alpha = 0.10f),
+    buttonBorder = Color.White.copy(alpha = 0.18f),
+    border = Color.White.copy(alpha = 0.14f),
     textMain = Color(0xFFF2F2F2),
     textDim = Color(0xFFB8B8B8),
     textDisabled = Color(0xFF8A8A8A),
@@ -259,11 +261,11 @@ private val WinLightPalette = WinPalette(
     titleBar = Color(0xFFF7F7F7),
     menuBar = Color(0xFFF0F0F0),
     toolBar = Color(0xFFF7F7F7),
-    panel = Color(0xFFFFFFFF),
-    panelHigh = Color(0xFFF0F0F0),
-    buttonBg = Color(0xFFF0F0F0),
-    buttonBorder = Color(0xFFC8C8C8),
-    border = Color(0xFFE0E0E0),
+    panel = Color.White.copy(alpha = 0.55f),
+    panelHigh = Color.White.copy(alpha = 0.65f),
+    buttonBg = Color.White.copy(alpha = 0.70f),
+    buttonBorder = Color.Black.copy(alpha = 0.10f),
+    border = Color.Black.copy(alpha = 0.08f),
     textMain = Color(0xFF111111),
     textDim = Color(0xFF555555),
     textDisabled = Color(0xFF8A8A8A),
@@ -323,6 +325,13 @@ internal object Win {
     val Playhead: Color get() = palette.playhead
     val Green: Color get() = palette.green
     val GreenSoft: Color get() = palette.greenSoft
+    /** 玻璃填充/顶部高光（26.3.0）：深色白玻璃、浅色白玻璃更实。 */
+    val GlassFill: Color
+        get() = if (isDark) Color.White.copy(alpha = 0.07f)
+                else Color.White.copy(alpha = 0.55f)
+    val GlassHighlight: Color
+        get() = if (isDark) Color.White.copy(alpha = 0.22f)
+                else Color.White.copy(alpha = 0.90f)
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
     val OnAccent: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
@@ -360,7 +369,7 @@ internal fun ModuleHeader(
         )
         Text(
             number,
-            color = Win.Green,
+            color = Win.TextDisabled,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
@@ -370,7 +379,7 @@ internal fun ModuleHeader(
         Text(
             title,
             color = Win.TextMain,
-            fontSize = 13.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.5.sp,
             maxLines = 1,
@@ -422,10 +431,16 @@ internal fun ModuleCard(
             Modifier.then(
                 if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             )
-                .clip(RoundedCornerShape(14.dp))
-                .background(Win.PanelHigh)
-                .border(1.dp, Win.Border, RoundedCornerShape(14.dp))
-                .padding(12.dp),
+                .clip(RoundedCornerShape(26.dp))
+                .background(Win.GlassFill)
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(Win.GlassHighlight, Color.Transparent),
+                    ),
+                    RoundedCornerShape(26.dp),
+                )
+                .padding(14.dp),
         ) {
             ModuleHeader(number, title)
             Spacer(Modifier.height(10.dp))
@@ -971,11 +986,11 @@ private fun AppTheme(
     }
     // 统一页面语言：胶囊按钮/菜单 + 大圆角卡片（预览定版）。
     val shapes = Shapes(
-        extraSmall = RoundedCornerShape(8.dp),
-        small = RoundedCornerShape(12.dp),
-        medium = RoundedCornerShape(16.dp),
-        large = RoundedCornerShape(20.dp),
-        extraLarge = RoundedCornerShape(24.dp),
+        extraSmall = RoundedCornerShape(12.dp),
+        small = RoundedCornerShape(16.dp),
+        medium = RoundedCornerShape(22.dp),
+        large = RoundedCornerShape(28.dp),
+        extraLarge = RoundedCornerShape(32.dp),
     )
     // 整体紧凑约 90%：密度缩放，控件/行高/字号一起缩小一点点；
     // 原 40dp 触控目标缩后 36dp，不小于 36dp 热区。
@@ -2042,7 +2057,25 @@ private fun MidiPlayerApp(
                     // 桌面区：全部面板为可拖动/缩放的浮动窗口
                     Box(
                         Modifier.weight(1f).fillMaxWidth()
-                            .background(Win.LaneOdd)
+                            .background(
+                                // 环境光背景（26.3.0）：左上光晕晕染，
+                                // 玻璃窗口浮在光上
+                                Brush.radialGradient(
+                                    colors = if (Win.isDark) {
+                                        listOf(
+                                            Color(0xFF2B2B30),
+                                            Color(0xFF0A0A0B),
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color(0xFFFFFFFF),
+                                            Color(0xFFE8E8EC),
+                                        )
+                                    },
+                                    center = Offset(0f, 0f),
+                                    radius = 1400f,
+                                ),
+                            )
                     ) {
                         BoxWithConstraints(Modifier.fillMaxSize()) {
                             val deskW = maxWidth

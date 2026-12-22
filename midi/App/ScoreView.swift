@@ -4,7 +4,7 @@ import UIKit
 /// 五线谱窗口：选中轨实时乐谱，高/低音双谱表，按小节分页跟随，
 /// 播放高亮、点音符跳转、缩放、导出 PNG。
 /// 简化记谱：升号临时记号、符干/符尾、附点、休止符、小节号、调号；
-/// 不做连音线 beam 与连音弧（与安卓版差异见 README）。
+/// 连音线 beam 与连音弧 tie 与安卓 Score.kt 对齐（26.3.0 补齐）。
 struct ScoreView: View {
     @EnvironmentObject private var engine: PlayerEngine
     @Environment(\.colorScheme) private var scheme
@@ -375,8 +375,82 @@ struct ScoreCanvas: View {
                 }
             }
         }
+        // 连音线 beam（26.3.0，与安卓 beamPass 对齐）：同谱表、
+        // 同小节内相邻八分/十六分音符成组，统一符干方向
+        // （离中线最远音决定），梁斜率随音高走向并钳制，
+        // 每根符干至少 2.2 个线距；成组音符不再画符尾。
+        var beamStemEnd: [Int: CGFloat] = [:]
+        var beamUp: [Int: Bool] = [:]
+        var beamBars: [(CGPoint, CGPoint, Bool)] = []
+        let sortedIdx = layout.notes.indices.sorted {
+            layout.notes[$0].note.startTick
+                < layout.notes[$1].note.startTick
+        }
+        for treble in [true, false] {
+            var group: [Int] = []
+            func closeGroup() {
+                defer { group = [] }
+                guard group.count >= 2 else { return }
+                let top = treble ? layout.trebleTop : layout.bassTop
+                let middleY = top + staffHeight / 2
+                let far = group.max {
+                    abs(layout.notes[$0].point.y - middleY)
+                        < abs(layout.notes[$1].point.y - middleY)
+                }!
+                let up = layout.notes[far].point.y > middleY
+                let ys = group.map { layout.notes[$0].point.y }
+                var beamY = up ? ys.min()! - lineGap * 3.3
+                               : ys.max()! + lineGap * 3.3
+                let slope = (layout.notes[group.last!].point.y
+                             - layout.notes[group.first!].point.y) * 0.3
+                let dy = min(lineGap * 0.7, max(-lineGap * 0.7, slope))
+                for (i, idx) in group.enumerated() {
+                    let t = CGFloat(i) / CGFloat(group.count - 1)
+                    let yAt = beamY + dy * t
+                    let y = layout.notes[idx].point.y
+                    if up, yAt > y - lineGap * 2.2 {
+                        beamY -= yAt - (y - lineGap * 2.2)
+                    }
+                    if !up, yAt < y + lineGap * 2.2 {
+                        beamY += (y + lineGap * 2.2) - yAt
+                    }
+                }
+                let headHalf = lineGap * 1.25 / 2 - 1
+                for (i, idx) in group.enumerated() {
+                    let t = CGFloat(i) / CGFloat(group.count - 1)
+                    beamStemEnd[idx] = beamY + dy * t
+                    beamUp[idx] = up
+                }
+                let first = layout.notes[group.first!].point
+                let last = layout.notes[group.last!].point
+                beamBars.append((
+                    CGPoint(x: first.x + (up ? headHalf : -headHalf),
+                            y: beamY),
+                    CGPoint(x: last.x + (up ? headHalf : -headHalf),
+                            y: beamY + dy), up))
+            }
+            for idx in sortedIdx {
+                let placed = layout.notes[idx]
+                guard placed.treble == treble, placed.flag else {
+                    continue
+                }
+                if let prev = group.last {
+                    let prevNote = layout.notes[prev].note
+                    let gap = placed.note.startTick - prevNote.startTick
+                    let sameMeasure = placed.note.startTick
+                        / parsed.ticksPerBar
+                        == prevNote.startTick / parsed.ticksPerBar
+                    if gap <= 0 || gap > parsed.ticksPerBeat / 2
+                        || !sameMeasure {
+                        closeGroup()
+                    }
+                }
+                group.append(idx)
+            }
+            closeGroup()
+        }
         // 音符
-        for placed in layout.notes {
+        for (noteIndex, placed) in layout.notes.enumerated() {
             let active = placed.note.start <= position && position < placed.note.end
             let color = active ? pal.accent : ink
             let top = placed.treble ? layout.trebleTop : layout.bassTop
@@ -406,16 +480,19 @@ struct ScoreCanvas: View {
                               y: placed.point.y - headH / 2,
                               width: headW, height: headH)
             context.fill(Path(ellipseIn: head), with: .color(color))
-            // 符干：高音区向下、低音区向上
-            let stemUp = placed.point.y > top + staffHeight / 2
+            // 符干：高音区向下、低音区向上；beam 成组时统一方向
+            // 并延长到梁（见上方 beamPass）
+            let stemUp = beamUp[noteIndex]
+                ?? (placed.point.y > top + staffHeight / 2)
             let stemX = stemUp ? head.maxX - 1 : head.minX + 1
-            let stemEndY = stemUp ? placed.point.y - lineGap * 3.2
-                                  : placed.point.y + lineGap * 3.2
+            let stemEndY = beamStemEnd[noteIndex]
+                ?? (stemUp ? placed.point.y - lineGap * 3.2
+                           : placed.point.y + lineGap * 3.2)
             var stem = Path()
             stem.move(to: CGPoint(x: stemX, y: placed.point.y))
             stem.addLine(to: CGPoint(x: stemX, y: stemEndY))
             context.stroke(stem, with: .color(color), lineWidth: 1.4)
-            if placed.flag {
+            if placed.flag, beamStemEnd[noteIndex] == nil {
                 var flag = Path()
                 flag.move(to: CGPoint(x: stemX, y: stemEndY))
                 flag.addQuadCurve(
@@ -432,6 +509,50 @@ struct ScoreCanvas: View {
                                  width: 4, height: 4)
                 context.fill(Path(ellipseIn: dot), with: .color(color))
             }
+        }
+        // 连梁本体：斜四边形，厚度 0.45 线距，向符干内侧
+        for (p1, p2, up) in beamBars {
+            let thick = lineGap * 0.45 * (up ? 1 : -1)
+            var bar = Path()
+            bar.move(to: p1)
+            bar.addLine(to: p2)
+            bar.addLine(to: CGPoint(x: p2.x, y: p2.y + thick))
+            bar.addLine(to: CGPoint(x: p1.x, y: p1.y + thick))
+            bar.closeSubpath()
+            context.fill(bar, with: .color(ink))
+        }
+        // 连音弧 tie（26.3.0，与安卓对齐）：同音高同通道、
+        // 首尾相接的音符画弧，弧在符干反侧；跨页时画到页尾。
+        let pageEndTick = (layout.firstMeasure + measuresPerPage)
+            * parsed.ticksPerBar
+        for placed in layout.notes {
+            let note = placed.note
+            let next = layout.notes.first {
+                $0.note.pitch == note.pitch
+                    && $0.note.channel == note.channel
+                    && $0.note.startTick == note.endTick
+            }
+            let top = placed.treble ? layout.trebleTop : layout.bassTop
+            let stemUp = placed.point.y > top + staffHeight / 2
+            let dir: CGFloat = stemUp ? 1 : -1
+            let y = placed.point.y + dir * lineGap * 0.85
+            let x1 = placed.point.x + lineGap * 0.55
+            let x2: CGFloat
+            if let next {
+                x2 = next.point.x - lineGap * 0.55
+            } else if note.endTick > pageEndTick {
+                x2 = size.width - 14
+            } else {
+                continue
+            }
+            guard x2 > x1 + 4 else { continue }
+            var arc = Path()
+            arc.move(to: CGPoint(x: x1, y: y))
+            arc.addQuadCurve(
+                to: CGPoint(x: x2, y: y),
+                control: CGPoint(x: (x1 + x2) / 2,
+                                 y: y + dir * lineGap * 1.1))
+            context.stroke(arc, with: .color(ink), lineWidth: 1.6)
         }
         if layout.notes.isEmpty {
             context.draw(Text("本页该轨道无音符")

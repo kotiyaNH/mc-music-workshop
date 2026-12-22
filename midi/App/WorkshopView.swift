@@ -1,19 +1,22 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// MC 工坊窗口：把曲库/当前播放的 MIDI 导出为命令方块音乐
-/// （国际版 .mcworld / 网易版平坦地图 zip / .mcstructure）。
+/// （国际版 .mcworld / 网易版平坦地图 zip / .mcstructure /
+/// 注入解密存档副本）。
 /// 引擎为 ios/App 复制过来的 MidiEngine + MusicExporter 等 5 文件，
 /// 导出语义与旧 MC 工坊（及安卓版）一致；混音台的静音/独奏、
 /// 通道音量、移调在选中曲即当前播放曲时带入导出。
 
 private enum WorkshopExportKind: String, CaseIterable, Identifiable {
-    case mcworld, flatWorld, structure
+    case mcworld, flatWorld, structure, injectSave
     var id: String { rawValue }
     var label: String {
         switch self {
         case .mcworld: return "国际版 .mcworld（塔预生成）"
         case .flatWorld: return "网易版平坦地图 zip"
         case .structure: return ".mcstructure 结构文件"
+        case .injectSave: return "注入存档副本…"
         }
     }
     var detail: String {
@@ -24,6 +27,9 @@ private enum WorkshopExportKind: String, CaseIterable, Identifiable {
             return "网易版平坦地图：导入后用结构方块加载结构名。"
         case .structure:
             return "结构文件：放进存档后用结构方块按结构名加载。"
+        case .injectSave:
+            return "选解密存档 zip，把音乐结构注入生成副本，原存档不动；"
+                + "语法按上方「命令语法」选择。"
         }
     }
     var icon: String {
@@ -31,6 +37,7 @@ private enum WorkshopExportKind: String, CaseIterable, Identifiable {
         case .mcworld: return "globe"
         case .flatWorld: return "map"
         case .structure: return "cube.box"
+        case .injectSave: return "archivebox"
         }
     }
     func fileName(base: String) -> String {
@@ -38,6 +45,7 @@ private enum WorkshopExportKind: String, CaseIterable, Identifiable {
         case .mcworld: return "\(base).mcworld"
         case .flatWorld: return "\(base)-平坦地图.zip"
         case .structure: return "\(base).mcstructure"
+        case .injectSave: return "\(base)-注入音乐.zip"
         }
     }
 }
@@ -278,7 +286,8 @@ final class WorkshopStore: ObservableObject {
     // MARK: - 导出（后台队列 + 进度/阶段 + 取消，完成后走系统分享）
 
     fileprivate func export(kind: WorkshopExportKind, songTitle: String,
-                muted: Set<Int>, transpose: Int, volumes: [Int: Double]) {
+                muted: Set<Int>, transpose: Int, volumes: [Int: Double],
+                saveURL: URL? = nil) {
         guard let song = parsed else {
             status = "请先选择一首曲目"
             return
@@ -303,8 +312,12 @@ final class WorkshopStore: ObservableObject {
                 slot: min(35, max(0, presetSlot)),
                 count: min(64, max(1, presetCount)),
                 structureName: ""))
-        let fileName = kind.fileName(
-            base: Self.sanitizeFileName(options.title, fallback: "音乐"))
+        let fileName = kind == .injectSave
+            ? kind.fileName(base: Self.sanitizeFileName(
+                saveURL?.deletingPathExtension().lastPathComponent
+                    ?? options.title, fallback: "存档"))
+            : kind.fileName(
+                base: Self.sanitizeFileName(options.title, fallback: "音乐"))
         exportingLabel = "正在生成\(kind.label)…"
         exportProgress = 0
         exportStage = "准备导出…"
@@ -343,6 +356,21 @@ final class WorkshopStore: ObservableObject {
                         checkCancelled: { try flag.check() })
                 case .structure:
                     output = try MusicExporter.buildStructure(
+                        song: song, opt: options,
+                        onProgress: progress,
+                        checkCancelled: { try flag.check() })
+                case .injectSave:
+                    guard let saveURL else {
+                        throw EngineError("没有选存档文件")
+                    }
+                    let size = (try? saveURL.resourceValues(
+                        forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    if size > 1024 * 1024 * 1024 {
+                        throw EngineError("存档太大了（超过 1GB），无法注入")
+                    }
+                    progress(0.02, "读取存档…")
+                    output = try MusicExporter.injectIntoSaveZip(
+                        saveZip: try Data(contentsOf: saveURL),
                         song: song, opt: options,
                         onProgress: progress,
                         checkCancelled: { try flag.check() })
@@ -911,12 +939,52 @@ struct WorkshopView: View {
             } else {
                 ForEach(WorkshopExportKind.allCases) { kind in
                     Button {
-                        store.export(
-                            kind: kind,
-                            songTitle: effectiveSong?.title ?? "",
-                            muted: effectiveMuted,
-                            transpose: effectiveTranspose,
-                            volumes: effectiveVolumes)
+                        if kind == .injectSave {
+                            // 注入存档：先选解密存档 zip（副本只读，
+                            // 生成注入副本另存），选完自动开导，
+                            // 与安卓流程一致。
+                            if store.parsed == nil {
+                                store.status =
+                                    "导出失败：先选一首曲目并等解析完成，再注入存档"
+                            } else if store.exportingLabel != nil {
+                                store.status =
+                                    "正在导出，等当前导出完成后再注入存档"
+                            } else {
+                                let types = [UTType.zip]
+                                    + [UTType(filenameExtension: "mcworld")]
+                                        .compactMap { $0 }
+                                DocumentPicker.shared.present(
+                                    types: types, allowsMultiple: false
+                                ) { result in
+                                    switch result {
+                                    case .success(let urls):
+                                        guard let url = urls.first
+                                        else { return }
+                                        store.export(
+                                            kind: kind,
+                                            songTitle:
+                                                effectiveSong?.title ?? "",
+                                            muted: effectiveMuted,
+                                            transpose: effectiveTranspose,
+                                            volumes: effectiveVolumes,
+                                            saveURL: url)
+                                    case .failure(let error):
+                                        if (error as NSError).code
+                                            != NSUserCancelledError {
+                                            store.status =
+                                                "导出失败：\(error.localizedDescription)"
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            store.export(
+                                kind: kind,
+                                songTitle: effectiveSong?.title ?? "",
+                                muted: effectiveMuted,
+                                transpose: effectiveTranspose,
+                                volumes: effectiveVolumes)
+                        }
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: kind.icon)
@@ -943,8 +1011,9 @@ struct WorkshopView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            kind == .mcworld ? pal.playGreen : pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 14))
+                            kind == .mcworld ? pal.playGreen : pal.glassFill,
+                            in: RoundedRectangle(cornerRadius: 22,
+                                                style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())

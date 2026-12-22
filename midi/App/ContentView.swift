@@ -34,7 +34,14 @@ struct ContentView: View {
         // 背景铺满安全区外（状态栏/刘海/灵动岛/横屏左右/Home 条
         // 区域同色），内容仍在安全区内不被遮。旧版背景只到安全区
         // 边缘 + 状态栏无条件隐藏，深色下顶部露白、状态栏不自适应。
-        .background { pal.chrome.ignoresSafeArea() }
+        .background {
+            // 环境光背景（26.3.0 玻璃胶囊）：左上光晕晕染，
+            // chrome 退后、玻璃卡片浮在光上。
+            RadialGradient(colors: [pal.desktopTop, pal.desktopBottom],
+                           center: UnitPoint(x: 0.15, y: 0),
+                           startRadius: 0, endRadius: 900)
+                .ignoresSafeArea()
+        }
         .foregroundStyle(pal.text)
         .tint(pal.accent)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35),
@@ -65,8 +72,11 @@ struct ContentView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
                 .frame(maxWidth: 520)
-                .background(pal.panelAlt, in: Capsule())
-                .overlay(Capsule().stroke(pal.borderStrong, lineWidth: 1))
+                .background(pal.glassFill, in: Capsule())
+                .overlay(Capsule().stroke(
+                    LinearGradient(colors: [pal.glassHighlight, .clear],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
                 .padding(.bottom, 56)
                 .allowsHitTesting(false)
