@@ -25,8 +25,8 @@ jobs:
           chmod +x ./gradlew
           curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.6.0/gradle/wrapper/gradle-wrapper.jar
       - name: Install ffmpeg
-              run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-              - name: Fetch builtin soundfonts
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        - name: Fetch builtin soundfonts
         run: bash ../scripts/fetch_soundfonts.sh app/src/main/assets
       - name: Fetch TinySoundFont header
         run: |
