@@ -778,7 +778,8 @@ private fun defaultLayout(wide: Boolean): Map<WinId, WinState> =
             WinId.ROLL to WinState(0f, 0.385f, 1f, 0.295f, z = 3),
             WinId.MIXER to WinState(0f, 0.685f, 1f, 0.315f, z = 4),
             WinId.SCORE to WinState(0.08f, 0.10f, 0.84f, 0.78f, open = false, z = 5),
-            WinId.LIBRARY to WinState(0.31f, 0.14f, 0.38f, 0.58f, open = false, z = 6),
+            // 曲库窗贴合内容高度（原 0.38x0.58 大片空白）：0.36x0.46 居中偏上
+            WinId.LIBRARY to WinState(0.32f, 0.20f, 0.36f, 0.46f, open = false, z = 6),
             WinId.SOUND to WinState(0.30f, 0.13f, 0.40f, 0.60f, open = false, z = 7),
             WinId.SETTINGS to WinState(0.24f, 0.12f, 0.52f, 0.70f, open = false, z = 8),
             WinId.ABOUT to WinState(0.32f, 0.18f, 0.36f, 0.50f, open = false, z = 9),
@@ -2395,14 +2396,16 @@ private fun MidiPlayerApp(
     deleteSongCandidate?.let { song ->
         AlertDialog(
             onDismissRequest = { deleteSongCandidate = null },
-            title = { Text("删除这首歌？") },
-            text = { Text("「${song.title}」会从曲库移除，文件一并删除。") },
+            title = { Text("移入回收站？") },
+            text = {
+                Text("「${song.title}」将移入回收站，可在设置「文件与存储」恢复或清空。")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     if (state.currentSong?.id == song.id) PlayerEngine.stopAndClear()
                     library.delete(song)
                     deleteSongCandidate = null
-                }) { Text("删除") }
+                }) { Text("移入回收站") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteSongCandidate = null }) {
@@ -6619,8 +6622,12 @@ private fun VerticalFader(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     if (size.height > 0) {
+                        // 点按底部不直接归零（误触静音）：点按钳制
+                        // 最低 0.05；真要静音用拖动拖到 0（会话内
+                        // 生效，引擎侧近零值不落盘，重启不静音）
                         currentCallback.value(
-                            (1f - offset.y / size.height).coerceIn(0f, 1f)
+                            (1f - offset.y / size.height)
+                                .coerceIn(0.05f, 1f)
                         )
                     }
                 }

@@ -12,9 +12,14 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 
 #define TSF_IMPLEMENTATION
 #include "tsf.h"
@@ -24,7 +29,8 @@ namespace {
 // 渲染线程与控制调用（切歌/静音/暂停）可能并发，统一用一把锁串行化，
 // 避免 TSF 文档里提到的 note_on 与 render 并发问题。
 // 例外：create 的解析与 prewarm 的触页不持锁（见各自注释），否则
-// 加载大库/预热期间渲染会被堵住造成卡顿。
+// 加载大库/预热期间渲染会被堵住造成卡顿。prewarm/destroy 竞态
+// 靠句柄注册表 + alive 标记 + 预热引用计数兜底（见 SynthWrapper）。
 std::mutex g_mutex;
 
 // mmap 流：tsf_load 通过它读 pdta 元数据；smpl 采样区不读，
@@ -59,15 +65,34 @@ struct SynthWrapper {
     void* map;
     size_t mapSize;
     int fd;
+    // destroy 先置 false 再等 prewarmUsers 归零才 close/munmap；
+    // prewarm 每 preset/region 前及触页途中周期检查，见 prewarm。
+    std::atomic<bool> alive{true};
+    std::atomic<int> prewarmUsers{0};
+
+    SynthWrapper(tsf* synthIn, void* mapIn, size_t mapSizeIn, int fdIn)
+        : synth(synthIn), map(mapIn), mapSize(mapSizeIn), fd(fdIn) {}
 };
 
-SynthWrapper* wrapperFromHandle(jlong handle) {
-    return reinterpret_cast<SynthWrapper*>(static_cast<intptr_t>(handle));
+// 句柄注册表（g_mutex 保护）：句柄是单调递增 id 而非裸指针，
+// destroy 后旧句柄查不到即 no-op，不会解引用已释放内存，也没有
+// 地址复用（ABA）误认新库的问题。shared_ptr 让 prewarm 持有期间
+// wrapper 本体不被释放；synth/mmap 的释放由 alive+引用计数串行化。
+std::unordered_map<jlong, std::shared_ptr<SynthWrapper>> g_wrappers;
+jlong g_nextHandle = 1;
+
+// 调用方必须持 g_mutex。
+std::shared_ptr<SynthWrapper> lookupWrapperLocked(jlong handle) {
+    auto it = g_wrappers.find(handle);
+    return it != g_wrappers.end() ? it->second : nullptr;
 }
 
+// 调用方必须持 g_mutex（prewarm/presetCount 自行短暂持锁查找）。
 tsf* fromHandle(jlong handle) {
-    SynthWrapper* wrapper = wrapperFromHandle(handle);
-    return wrapper != nullptr ? wrapper->synth : nullptr;
+    std::shared_ptr<SynthWrapper> wrapper = lookupWrapperLocked(handle);
+    return wrapper != nullptr && wrapper->alive.load()
+               ? wrapper->synth
+               : nullptr;
 }
 
 // 采样区可用样本数：fontSamples 必须落在 mmap 内，region 的
@@ -206,7 +231,7 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_create(JNIEnv* env, jobject /*thiz*/,
         return 0;
     }
     {
-        SynthWrapper probe{synth, map, mapSize, fd};
+        SynthWrapper probe(synth, map, mapSize, fd);
         if (maxSampleCount(&probe) <= 0) {
             tsf_close(synth);
             munmap(map, mapSize);
@@ -223,49 +248,84 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_create(JNIEnv* env, jobject /*thiz*/,
     for (int channel = 0; channel < 16; channel++) {
         tsf_channel_set_presetnumber(synth, channel, 0, channel == 9 ? 1 : 0);
     }
-    auto* wrapper = new SynthWrapper{synth, map, mapSize, fd};
-    return static_cast<jlong>(reinterpret_cast<intptr_t>(wrapper));
+    auto wrapper = std::make_shared<SynthWrapper>(synth, map, mapSize, fd);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    jlong handle = g_nextHandle++;
+    g_wrappers.emplace(handle, wrapper);
+    return handle;
 }
 
 JNIEXPORT void JNICALL
 Java_ci_kz_kotiya_midiplayer_NativeSynth_destroy(JNIEnv* /*env*/, jobject /*thiz*/,
                                                  jlong handle) {
-    SynthWrapper* wrapper = wrapperFromHandle(handle);
-    if (wrapper == nullptr) return;
-    // 全程持锁：旧版 tsf_close 后先放锁再 munmap，窗口期里
-    // 另一线程的 render/noteOn 能拿到已关 synth + 已解除映射
-    // 的采样区 = use-after-free/SIGBUS。持锁到 delete 为止，
-    // 与所有持锁的渲染/控制调用严格串行。
+    std::shared_ptr<SynthWrapper> wrapper;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        wrapper = lookupWrapperLocked(handle);
+        if (wrapper == nullptr) return;  // 已销毁/无效句柄：no-op
+        // 先摘注册表并标记 dead：此后 render/noteOn/presetCount
+        // 查不到句柄直接 no-op，prewarm 查到旧副本也会在触页前
+        // 因 alive=false 退出，绝不摸即将解除的映射。
+        g_wrappers.erase(handle);
+        wrapper->alive.store(false);
+    }
+    // 等正在触页的 prewarm 退出再 close/munmap（use-after-free
+    // 防线）。等待期间不持 g_mutex，其他库的渲染/控制不受堵；
+    // prewarm 每 region 前及每 64 页检查 alive，等待有界。
+    // seq_cst 原子保证：prewarm 若读到 alive=true，其引用计数
+    // 自增必被这里看见（Dekker 式 store-load 顺序）。
+    while (wrapper->prewarmUsers.load() > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     std::lock_guard<std::mutex> lock(g_mutex);
     tsf_close(wrapper->synth);
     munmap(wrapper->map, wrapper->mapSize);
     close(wrapper->fd);
-    delete wrapper;
+    // wrapper 本体由 shared_ptr 在最后一个持有者（本函数或
+    // 刚退出的 prewarm）释放时销毁。
 }
 
 JNIEXPORT jint JNICALL
 Java_ci_kz_kotiya_midiplayer_NativeSynth_presetCount(JNIEnv* /*env*/,
                                                      jobject /*thiz*/,
                                                      jlong handle) {
+    // 持 g_mutex 查注册表：与 destroy 串行，句柄已销毁返回 0，
+    // 不解引用已释放的 wrapper/synth。
+    std::lock_guard<std::mutex> lock(g_mutex);
     tsf* synth = fromHandle(handle);
     return synth != nullptr ? tsf_get_presetcount(synth) : 0;
 }
 
 // 预热：后台线程触碰当前曲用到的 preset 采样页，把缺页抖动从
 // 渲染线程挪到加载阶段。encodedPresets 每项 = bank<<8 | program。
-// 不持 g_mutex（触页可能读盘，持锁会堵渲染）；调用方保证预热期间
-// 不 destroy 这个句柄（切换音色库前先等预热结束）。
+// 触页不持 g_mutex（可能读盘，持锁会堵渲染）；与 destroy 并发
+// 安全：短暂持锁查注册表拿 shared_ptr 并登记引用计数，destroy
+// 标记 dead 后等引用归零才 close/munmap，本函数每 preset/region
+// 前及触页途中周期检查 alive，dead 立即退出。
 // 触页总量封顶，避免把整个大库读进页缓存挤掉其他应用。
 JNIEXPORT void JNICALL
 Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
                                                  jlong handle,
                                                  jintArray encodedPresets) {
-    SynthWrapper* wrapper = wrapperFromHandle(handle);
-    tsf* synth = fromHandle(handle);
-    if (synth == nullptr || encodedPresets == nullptr) return;
+    if (encodedPresets == nullptr) return;
+    std::shared_ptr<SynthWrapper> wrapper;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        wrapper = lookupWrapperLocked(handle);
+    }
+    if (wrapper == nullptr) return;  // 已销毁：不解引用旧句柄
+    // 先登记引用再查 alive（顺序不可换，见 destroy 注释）；
+    // RAII 保证任何退出路径都归还计数，destroy 的等待不会挂死。
+    wrapper->prewarmUsers.fetch_add(1);
+    struct PrewarmGuard {
+        SynthWrapper* wrapper;
+        ~PrewarmGuard() { wrapper->prewarmUsers.fetch_sub(1); }
+    } guard{wrapper.get()};
+    if (!wrapper->alive.load()) return;
+    tsf* synth = wrapper->synth;
     // 触页前再验采样边界（加载时已钳制，这里防御性复核）：
     // region 越界直接跳过，绝不摸映射外内存
-    const int64_t maxSamples = maxSampleCount(wrapper);
+    const int64_t maxSamples = maxSampleCount(wrapper.get());
     if (maxSamples <= 0) return;
     jsize count = env->GetArrayLength(encodedPresets);
     if (count <= 0) return;
@@ -275,6 +335,7 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
     size_t touched = 0;
     volatile uint8_t sink = 0;
     for (int p = 0; p < synth->presetNum && touched < kMaxTouchBytes; p++) {
+        if (!wrapper->alive.load()) break;  // destroy 中：立即停触页
         const tsf_preset& preset = synth->presets[p];
         bool match = false;
         for (jsize i = 0; i < count; i++) {
@@ -287,6 +348,7 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
         }
         if (!match) continue;
         for (int r = 0; r < preset.regionNum && touched < kMaxTouchBytes; r++) {
+            if (!wrapper->alive.load()) break;
             const tsf_region& region = preset.regions[r];
             if (region.end <= region.offset) continue;
             if (static_cast<int64_t>(region.offset) < 0 ||
@@ -301,8 +363,15 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
                 bytes = kMaxTouchBytes - touched;
             }
             for (size_t off = 0; off < bytes; off += 4096) {
+                // 大 region 触页途中周期复查（每 64 页=256KB）：
+                // destroy 等待的上限就是这一小段缺页时间
+                if (off > 0 && (off % (4096u * 64u)) == 0 &&
+                    !wrapper->alive.load()) {
+                    break;
+                }
                 sink ^= begin[off];
             }
+            if (!wrapper->alive.load()) break;
             touched += bytes;
         }
     }

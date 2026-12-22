@@ -381,6 +381,33 @@ object MusicExporter {
         return Estimate(blocks, size[0], size[1], size[2], events, baseEvents)
     }
 
+    /** 导出前真实命令样例（与正式导出同一去重/语法口径）。 */
+    fun commandPreview(song: MidiSong, opt: ExportOptions, limit: Int = 5): List<String> {
+        val head = if (opt.syntax == CommandSyntax.INTERNATIONAL) {
+            "gamerule commandblockoutput false"
+        } else {
+            "gamerule commandBlockOutput false"
+        }
+        val cmds = dedupCommands(effectiveNotes(song, opt), opt.syntax)
+            .take(limit.coerceAtLeast(1)).map { it.second }
+        return listOf(head) + cmds
+    }
+
+    /** 音符密度分桶（0..1，预览条用）：按游戏刻等分 bucketCount 段。 */
+    fun noteDensity(song: MidiSong, opt: ExportOptions, bucketCount: Int = 48): List<Float> {
+        val notes = effectiveNotes(song, opt)
+        if (notes.isEmpty() || bucketCount <= 0) return List(maxOf(1, bucketCount)) { 0f }
+        val maxTick = maxOf(1, notes.maxOf { it.gameTick })
+        val buckets = FloatArray(bucketCount)
+        for (ev in notes) {
+            val idx = ((ev.gameTick.toLong() * bucketCount) / (maxTick + 1L))
+                .toInt().coerceIn(0, bucketCount - 1)
+            buckets[idx] += 1f
+        }
+        val peak = maxOf(1f, buckets.max())
+        return buckets.map { it / peak }
+    }
+
     // ---------- 小端 NBT 写入（自有扩容缓冲，避免逐字节同步写） ----------
     private class NbtWriter(initialCapacity: Int = 8192) {
         private var buf = ByteArray(initialCapacity)

@@ -75,7 +75,14 @@ final class PlayerEngine: ObservableObject {
         didSet { UserDefaults.standard.set(transpose, forKey: "transpose") }
     }
     @Published private(set) var masterVolume: Float = 1 {
-        didSet { UserDefaults.standard.set(masterVolume, forKey: "masterVolume") }
+        didSet {
+            // 落盘下限（同步安卓自愈口径）：会话内可拖到 0 静音，
+            // 但不把 0/非有限写进持久化，重启恢复 80% 而非全静音
+            let persisted = (!masterVolume.isFinite
+                             || masterVolume <= 0.001)
+                ? Float(0.8) : min(1, max(0, masterVolume))
+            UserDefaults.standard.set(persisted, forKey: "masterVolume")
+        }
     }
     @Published var showLyrics: Bool = true {
         didSet { UserDefaults.standard.set(showLyrics, forKey: "showLyrics") }
@@ -1267,6 +1274,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func setMasterVolume(_ value: Float, commit: Bool) {
+        guard value.isFinite else { return }
         masterVolume = min(1, max(0, value))
         // 音符盒组实时跟随；有 SF2 组时松手（commit）统一重建
         synth.setMasterVolumeScale(masterVolume)

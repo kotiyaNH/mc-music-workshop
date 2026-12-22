@@ -12,9 +12,17 @@ typealias ExportProgress = (Float, String) -> Void
 enum CommandSyntax {
     case netease
     case international
+
+    var label: String {
+        switch self {
+        case .netease: return "网易旧语法"
+        case .international: return "国际新语法"
+        }
+    }
 }
 
-/// 命令样式三档：跟随导出格式（默认，现有行为）/ 强制网易旧语法 / 强制国际版新语法。
+/// 命令样式三档：跟随导出格式 / 强制网易旧语法 / 强制国际版新语法。
+/// 工坊无持久化时默认明确选网易旧语法；显式选择不被格式覆盖。
 enum CommandStyle: String, CaseIterable, Identifiable {
     case follow
     case netease
@@ -32,10 +40,16 @@ enum CommandStyle: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .follow: return "国际版存档用新语法，其余格式用网易旧语法。"
-        case .netease: return "网易版及同内核版本选这个（execute @a ~~~ playsound），真机已验证能响。"
+        case .follow:
+            return "跟随格式：.mcworld 用国际新语法，平坦地图 / "
+                + ".mcstructure / 注入存档用网易旧语法。"
+        case .netease:
+            return "网易版及同内核版本选这个（execute @a ~~~ playsound），"
+                + "真机已验证能响。所有导出（含 .mcworld）都按此语法，"
+                + "不会自动改；.mcworld 在国际新版可能无声。"
         case .international:
-            return "仅真正的新版国际版选这个，同内核版本会语法错误没声音。"
+            return "仅真正的新版国际版选这个。所有导出都按此语法，"
+                + "不会自动改；网易版及同内核版本会语法错误没声音。"
         }
     }
 
@@ -263,6 +277,18 @@ enum MusicExporter {
             let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
             return (ev.gameTick, commandOf(ev, volume: vol, syntax: syntax))
         }
+    }
+
+    /// 导出前命令样例：与实际导出同一条链（effectiveNotes 去静音/
+    /// 覆盖/移调/叠加 -> dedupCommands 合并同刻叠音 -> commandOf
+    /// 按 opt.syntax 生成），取前 limit 条真实命令供界面预览。
+    /// 切换语法/音色/叠加后重新调用即可，样例与导出不会对不上。
+    static func commandPreview(_ song: MidiSong, _ opt: ExportOptions,
+                               limit: Int = 5) -> [String] {
+        guard limit > 0 else { return [] }
+        let commands = dedupCommands(effectiveNotes(song, opt),
+                                     syntax: opt.syntax)
+        return commands.prefix(limit).map { $0.1 }
     }
 
     private static func buildBlocks(_ song: MidiSong, _ opt: ExportOptions) -> [CmdBlock] {

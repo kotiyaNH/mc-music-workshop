@@ -653,7 +653,13 @@ private fun FileSettings(
     var renameTarget by remember { mutableStateOf<Song?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<Song?>(null) }
+    var emptyTrashConfirm by remember { mutableStateOf(false) }
+    var deleteFontsConfirm by remember { mutableStateOf(false) }
+    var trashTick by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
+    // songs 变化（删曲移入回收站后 reload）时刷新回收站列表
+    val trashFiles = remember(trashTick, songs) { library.trashFiles() }
+    val downloadedCount = soundFonts.count { it.isDownloaded }
     var recordsTick by remember { mutableStateOf(0) }
     val exportRecords = remember(recordsTick) {
         WorkshopRecords.load(context)
@@ -677,12 +683,43 @@ private fun FileSettings(
                     renameTarget = song; renameText = song.title
                 }) { Text("重命名") }
                 TextButton(onClick = { deleteTarget = song }) {
-                    Text("删除", color = Win.Danger)
+                    Text("移入回收站", color = Win.Danger)
                 }
             }
         }
     }
-    SettingsCard("02", "导出记录") {
+    SettingsCard("02", "回收站") {
+        if (trashFiles.isEmpty()) {
+            Text("回收站是空的。删除的曲目先移入这里，可恢复。",
+                fontSize = 12.sp, color = Win.TextDisabled)
+        }
+        for (trashed in trashFiles) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(library.trashTitle(trashed), fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, color = Win.TextMain,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    val title = library.trashTitle(trashed)
+                    status = if (library.restoreTrash(trashed)) {
+                        "已恢复「$title」到曲库"
+                    } else {
+                        "恢复失败，文件还在回收站"
+                    }
+                    trashTick++
+                }) { Text("恢复") }
+            }
+        }
+        if (trashFiles.isNotEmpty()) {
+            TextButton(onClick = { emptyTrashConfirm = true }) {
+                Text("清空回收站（${trashFiles.size} 首）",
+                    color = Win.Danger)
+            }
+            Text("清空后文件真删，不可恢复。",
+                fontSize = 11.sp, color = Win.TextDisabled)
+        }
+    }
+    SettingsCard("03", "导出记录") {
         if (exportRecords.isEmpty()) {
             Text("还没有导出记录。", fontSize = 12.sp,
                 color = Win.TextDisabled)
@@ -703,25 +740,31 @@ private fun FileSettings(
             }) { Text("清空导出记录", color = Win.Danger) }
         }
     }
-    SettingsCard("03", "缓存") {
+    SettingsCard("04", "缓存与音色库") {
+        // 临时文件与已下载大库分开清：清缓存不该连带删掉
+        // 好不容易下载的大音色库
         TextButton(onClick = {
-            var removed = 0
-            for (entry in soundFonts) {
-                if (entry.isDownloaded) {
-                    PlayerEngine.soundFonts().deleteDownloaded(entry)
-                    removed++
-                }
-            }
             context.cacheDir.listFiles()?.forEach {
                 it.deleteRecursively()
             }
-            status = if (removed > 0) {
-                "已清理 $removed 个已下载音色库与临时文件"
-            } else {
-                "临时文件已清理（无已下载音色库）"
-            }
-        }) { Text("清理缓存（已下载音色库 + 临时文件）") }
-        Text("清理后大音色库需重新下载；曲库与收藏不受影响。",
+            status = "临时文件已清理（音色库与曲库不受影响）"
+        }) { Text("只清临时文件") }
+        Text("只删系统缓存目录的临时文件，不动音色库与曲库。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+        TextButton(
+            onClick = { deleteFontsConfirm = true },
+            enabled = downloadedCount > 0,
+        ) {
+            Text(
+                "删除已下载音色库（$downloadedCount 个）",
+                color = if (downloadedCount > 0) {
+                    Win.Danger
+                } else {
+                    Win.TextDisabled
+                },
+            )
+        }
+        Text("删除后大音色库需重新下载；内置 TimGM6mb 与曲库不受影响。",
             fontSize = 11.sp, color = Win.TextDisabled)
         status?.let {
             Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium,
@@ -757,16 +800,71 @@ private fun FileSettings(
     deleteTarget?.let { song ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("删除这首曲目？") },
-            text = { Text("「${song.title}」将从曲库删除。") },
+            title = { Text("移入回收站？") },
+            text = {
+                Text("「${song.title}」将移入回收站，可在上方回收站恢复或清空。")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     library.delete(song)
                     deleteTarget = null
-                }) { Text("删除", color = Win.Danger) }
+                }) { Text("移入回收站", color = Win.Danger) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+    if (emptyTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { emptyTrashConfirm = false },
+            title = { Text("清空回收站？") },
+            text = {
+                Text("回收站里 ${trashFiles.size} 首曲目将被真删，不可恢复。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val removed = library.emptyTrash()
+                    emptyTrashConfirm = false
+                    trashTick++
+                    status = "回收站已清空（$removed 首）"
+                }) { Text("清空", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { emptyTrashConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+    if (deleteFontsConfirm) {
+        AlertDialog(
+            onDismissRequest = { deleteFontsConfirm = false },
+            title = { Text("删除已下载音色库？") },
+            text = {
+                Text(
+                    "将删除 $downloadedCount 个已下载音色库，" +
+                        "之后要用需重新下载。临时文件与曲库不受影响。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    var removed = 0
+                    for (entry in soundFonts) {
+                        if (entry.isDownloaded) {
+                            PlayerEngine.soundFonts()
+                                .deleteDownloaded(entry)
+                            removed++
+                        }
+                    }
+                    deleteFontsConfirm = false
+                    status = "已删除 $removed 个已下载音色库"
+                }) { Text("删除", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFontsConfirm = false }) {
                     Text("取消")
                 }
             },

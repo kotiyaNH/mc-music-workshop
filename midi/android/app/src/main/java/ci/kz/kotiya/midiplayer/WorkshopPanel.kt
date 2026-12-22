@@ -80,11 +80,27 @@ private val WsDanger: Color get() = Win.Danger
 /** 与旧 MC 工坊一致的结构名默认值。 */
 private const val WS_STRUCTURE_NAME = "mystructure:音乐"
 
-private enum class WsExportKind(val label: String, val ext: String) {
-    MCWORLD("导出 .mcworld", "mcworld"),
-    FLAT_ZIP("导出地图 zip", "zip"),
-    STRUCTURE("导出 .mcstructure", "mcstructure"),
-    INJECT_SAVE("注入存档副本…", "zip"),
+private enum class WsExportKind(
+    val label: String,
+    val ext: String,
+    val desc: String,
+) {
+    MCWORLD(
+        "国际版世界 .mcworld", "mcworld",
+        "国际基岩直接导入，塔已预生成；固定国际新语法",
+    ),
+    FLAT_ZIP(
+        "平坦地图 zip", "zip",
+        "网易版/同内核导入存档用；语法跟随上方选择",
+    ),
+    STRUCTURE(
+        "结构文件 .mcstructure", "mcstructure",
+        "放进已有存档用结构方块加载；语法跟随上方选择",
+    ),
+    INJECT_SAVE(
+        "注入存档副本…", "zip",
+        "选解密存档 zip 生成注入副本，原存档不动；语法跟随上方选择",
+    ),
 }
 
 /**
@@ -114,16 +130,25 @@ internal fun WorkshopPanel(
     val picked = songs.firstOrNull { it.id == pickedId }
     val song = picked ?: currentSong
 
-    // 默认语法跟随设置-工坊（command_style），逐曲仍可改
+    // 语法切换（26.3.9）：独立模块二选一，落盘持久化；
+    // 首次默认跟随设置-工坊（command_style），之后以工坊内选择为准
+    val wsPrefs = remember {
+        context.getSharedPreferences(
+            "midi_player", android.content.Context.MODE_PRIVATE,
+        )
+    }
     var syntaxName by rememberSaveable {
         mutableStateOf(
-            when (context.getSharedPreferences(
-                "midi_player", android.content.Context.MODE_PRIVATE,
-            ).getString("command_style", null)) {
-                "INTERNATIONAL" -> CommandSyntax.INTERNATIONAL.name
-                else -> CommandSyntax.NETEASE.name
-            },
+            wsPrefs.getString("workshop_syntax", null)
+                ?: when (wsPrefs.getString("command_style", null)) {
+                    "INTERNATIONAL" -> CommandSyntax.INTERNATIONAL.name
+                    else -> CommandSyntax.NETEASE.name
+                },
         )
+    }
+    fun setSyntax(next: CommandSyntax) {
+        syntaxName = next.name
+        wsPrefs.edit().putString("workshop_syntax", next.name).apply()
     }
     val syntax = CommandSyntax.entries.firstOrNull { it.name == syntaxName }
         ?: CommandSyntax.NETEASE
@@ -149,6 +174,8 @@ internal fun WorkshopPanel(
     var parsed by remember { mutableStateOf<MidiSong?>(null) }
     var parseError by remember { mutableStateOf<String?>(null) }
     var estimate by remember { mutableStateOf<Estimate?>(null) }
+    var commandSamples by remember { mutableStateOf<List<String>>(emptyList()) }
+    var density by remember { mutableStateOf<List<Float>>(emptyList()) }
     var side by remember { mutableStateOf(16) }
 
     var exporting by remember { mutableStateOf(false) }
@@ -231,17 +258,30 @@ internal fun WorkshopPanel(
     ) {
         val current = parsed ?: return@LaunchedEffect
         try {
-            val (est, chosenSide) = withContext(Dispatchers.Default) {
-                val rough = MusicExporter.estimate(current, optionsFor(16))
-                val s = MusicExporter.autoSide(rough.blocks, layout)
-                MusicExporter.estimate(current, optionsFor(s)) to s
-            }
-            estimate = est
-            side = chosenSide
+            val (est, chosenSide, samples, dens) =
+                withContext(Dispatchers.Default) {
+                    val rough = MusicExporter.estimate(current, optionsFor(16))
+                    val s = MusicExporter.autoSide(rough.blocks, layout)
+                    val opts = optionsFor(s)
+                    listOf<Any>(
+                        MusicExporter.estimate(current, opts), s,
+                        MusicExporter.commandPreview(current, opts),
+                        MusicExporter.noteDensity(current, opts),
+                    )
+                }
+            @Suppress("UNCHECKED_CAST")
+            estimate = est as Estimate
+            side = chosenSide as Int
+            @Suppress("UNCHECKED_CAST")
+            commandSamples = samples as List<String>
+            @Suppress("UNCHECKED_CAST")
+            density = dens as List<Float>
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             estimate = null
+            commandSamples = emptyList()
+            density = emptyList()
         }
     }
 
@@ -250,18 +290,26 @@ internal fun WorkshopPanel(
         if (exporting) return
         val title = (song?.title?.ifBlank { "音乐" } ?: "音乐")
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        val fileName = when (kind) {
-            WsExportKind.FLAT_ZIP -> "$title-平坦地图.zip"
-            WsExportKind.INJECT_SAVE ->
-                (saveFile?.nameWithoutExtension ?: title) + "-注入音乐.zip"
-            else -> "$title.${kind.ext}"
+        val syntaxTag = if (syntax == CommandSyntax.INTERNATIONAL) {
+            "国际新语法"
+        } else {
+            "网易旧语法"
         }
-        // .mcworld 面向国际基岩：自动切国际语法，避免网易语法导进国际版不能播。
+        val fileName = when (kind) {
+            WsExportKind.MCWORLD -> "$title-国际版.mcworld"
+            WsExportKind.FLAT_ZIP -> "$title-$syntaxTag-平坦地图.zip"
+            WsExportKind.STRUCTURE -> "$title-$syntaxTag.mcstructure"
+            WsExportKind.INJECT_SAVE ->
+                (saveFile?.nameWithoutExtension ?: title) +
+                    "-注入音乐-$syntaxTag.zip"
+        }
+        // .mcworld 是国际版世界格式：本次导出固定国际新语法，
+        // 不改用户在语法模块的选择（旧版会静默覆盖，像切不了）。
         if (kind == WsExportKind.MCWORLD &&
             syntax != CommandSyntax.INTERNATIONAL
         ) {
-            syntaxName = CommandSyntax.INTERNATIONAL.name
-            status = "已自动切到国际基岩语法"
+            status = "本次 .mcworld 用国际新语法导出，" +
+                "上方语法选择保持网易旧语法不变"
         }
         val options = optionsFor(side).let {
             if (kind == WsExportKind.MCWORLD) {
@@ -334,6 +382,24 @@ internal fun WorkshopPanel(
                 }
                 progress = 1f
                 stage = "生成完成，选择保存位置…"
+                // 导出记录落盘（设置-文件与存储/开始菜单可查，最近 10 条）
+                runCatching {
+                    val arr = org.json.JSONArray(
+                        wsPrefs.getString("export_history", null) ?: "[]",
+                    )
+                    val out = org.json.JSONArray()
+                    out.put(
+                        org.json.JSONObject()
+                            .put("kind", kind.label)
+                            .put("name", fileName)
+                            .put("time", System.currentTimeMillis()),
+                    )
+                    for (i in 0 until minOf(arr.length(), 9)) {
+                        out.put(arr.getJSONObject(i))
+                    }
+                    wsPrefs.edit()
+                        .putString("export_history", out.toString()).apply()
+                }
                 onExport(bytes, fileName)
             } catch (e: CancellationException) {
                 status = "导出已取消"
@@ -446,8 +512,37 @@ internal fun WorkshopPanel(
             }
         }
     }
+    val sectionSyntax: @Composable () -> Unit = {
+        WsSection("02", "命令语法", 1) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WsSyntaxCard(
+                    title = "网易旧语法",
+                    desc = "网易版/同内核，真机已验证能响",
+                    selected = syntax == CommandSyntax.NETEASE,
+                    enabled = !exporting,
+                    modifier = Modifier.weight(1f),
+                ) { setSyntax(CommandSyntax.NETEASE) }
+                WsSyntaxCard(
+                    title = "国际新语法",
+                    desc = "新版国际基岩 1.19.50+",
+                    selected = syntax == CommandSyntax.INTERNATIONAL,
+                    enabled = !exporting,
+                    modifier = Modifier.weight(1f),
+                ) { setSyntax(CommandSyntax.INTERNATIONAL) }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "切换立即生效：下方命令样例、估算与导出全部跟随；" +
+                    "选择会记住。仅 .mcworld 固定国际新语法（不改此选择）。",
+                color = WsDim, fontSize = 11.sp,
+            )
+        }
+    }
     val section02: @Composable () -> Unit = {
-        WsSection("02", "声部", 1) {
+        WsSection("03", "声部", 2) {
             val current = parsed
             if (current == null) {
                 Text(
@@ -524,7 +619,7 @@ internal fun WorkshopPanel(
         }
     }
     val section03: @Composable () -> Unit = {
-        WsSection("03", "混音台带入", 2) {
+        WsSection("04", "混音台带入", 3) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -575,7 +670,7 @@ internal fun WorkshopPanel(
         }
     }
     val section04: @Composable () -> Unit = {
-        WsSection("04", "多音色叠加", 3) {
+        WsSection("05", "多音色叠加", 4) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -618,24 +713,7 @@ internal fun WorkshopPanel(
         }
     }
     val section05: @Composable () -> Unit = {
-        WsSection("05", "导出设置", 4) {
-            Text("命令语法", color = WsDim, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WsChip("网易版", syntax == CommandSyntax.NETEASE, !exporting) {
-                    syntaxName = CommandSyntax.NETEASE.name
-                }
-                WsChip("国际基岩", syntax == CommandSyntax.INTERNATIONAL, !exporting) {
-                    syntaxName = CommandSyntax.INTERNATIONAL.name
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "提示：导 .mcworld 会自动切国际基岩语法；" +
-                    "地图 zip / 结构文件导入网易版选「网易版」。",
-                color = WsDim, fontSize = 11.sp,
-            )
-            Spacer(Modifier.height(10.dp))
+        WsSection("06", "布局与预置", 5) {
             Text("命令块布局", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -722,21 +800,55 @@ internal fun WorkshopPanel(
     }
 
     val sectionPreview: @Composable () -> Unit = {
-        WsSection("06", "结构预览", 5) {
+        WsSection("07", "结构与命令预览", 6) {
             WsTowerPreview(
                 estimate = estimate,
                 side = side,
                 layout = layout,
                 layerEnabled = layerEnabled,
+                density = density,
             )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "命令样例（" +
+                    if (syntax == CommandSyntax.INTERNATIONAL) {
+                        "国际新语法"
+                    } else {
+                        "网易旧语法"
+                    } + "，导出同款）",
+                color = WsDim, fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (commandSamples.isEmpty()) {
+                Text(
+                    "选曲解析后显示真实命令样例，切换语法立即变化。",
+                    color = WsDim, fontSize = 12.sp,
+                )
+            } else {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(WsPanelHigh)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (cmd in commandSamples) {
+                        Text(
+                            cmd, color = WsText, fontSize = 11.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
     val section06: @Composable () -> Unit = {
-        WsSection("07", "导出", 6) {
+        WsSection("08", "导出", 7) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (kind in WsExportKind.entries) {
                     WsExportButton(
                         label = kind.label,
+                        desc = kind.desc,
                         enabled = parsed != null && !exporting,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -750,8 +862,7 @@ internal fun WorkshopPanel(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "注入存档副本：选解密存档 zip，把音乐结构注入生成副本，" +
-                    "原存档不动；语法按上方「命令语法」选择。",
+                "导出后在系统保存框选位置；记录在设置「文件与存储」可查。",
                 color = WsDim, fontSize = 11.sp,
             )
             if (exporting) {
@@ -802,6 +913,7 @@ internal fun WorkshopPanel(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     section01()
+                    sectionSyntax()
                     section02()
                     section03()
                 }
@@ -818,6 +930,7 @@ internal fun WorkshopPanel(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 section01()
+                sectionSyntax()
                 section02()
                 section03()
                 section04()
@@ -838,6 +951,51 @@ private fun WsSection(
 ) {
     ModuleCard(number, title, enterIndex = enterIndex) {
         content()
+    }
+}
+
+@Composable
+private fun WsSyntaxCard(
+    title: String,
+    desc: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed && enabled) 0.97f else 1f,
+        spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "syntaxScale",
+    )
+    Column(
+        modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        }
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) WsText else WsPanelHigh)
+            .border(1.dp, WsBorder, RoundedCornerShape(16.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+            ) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(
+            (if (selected) "● " else "○ ") + title,
+            color = if (selected) WsBg else WsText,
+            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            desc,
+            color = if (selected) WsBg.copy(alpha = 0.75f) else WsDim,
+            fontSize = 11.sp,
+        )
     }
 }
 
@@ -886,6 +1044,7 @@ private fun WsChip(
 @Composable
 private fun WsExportButton(
     label: String,
+    desc: String = "",
     enabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -910,10 +1069,10 @@ private fun WsExportButton(
                 indication = null,
                 enabled = enabled,
             ) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 11.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -923,13 +1082,21 @@ private fun WsExportButton(
                     CircleShape,
                 ),
             )
-            Text(
-                label,
-                color = if (enabled) WsText else WsDim,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    label,
+                    color = if (enabled) WsText else WsDim,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                if (desc.isNotEmpty()) {
+                    Text(
+                        desc, color = WsDim, fontSize = 11.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
@@ -945,6 +1112,7 @@ private fun WsTowerPreview(
     side: Int,
     layout: LayoutKind,
     layerEnabled: Boolean,
+    density: List<Float> = emptyList(),
 ) {
     val layers = estimate?.sizeY ?: 0
     val fill = if (estimate == null || estimate.sizeY <= 0) {
@@ -1054,6 +1222,28 @@ private fun WsTowerPreview(
                 color = WsDim, fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.Center),
             )
+        }
+    }
+    if (density.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text("音符分布（全曲）", color = WsDim, fontSize = 11.sp)
+        Spacer(Modifier.height(4.dp))
+        Canvas(
+            Modifier.fillMaxWidth().height(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(WsPanelHigh),
+        ) {
+            val barW = size.width / density.size
+            density.forEachIndexed { i, v ->
+                val h = maxOf(2f, size.height * v)
+                drawRect(
+                    color = Win.Accent.copy(alpha = 0.35f + 0.65f * v),
+                    topLeft = Offset(i * barW + 1f, size.height - h),
+                    size = androidx.compose.ui.geometry.Size(
+                        maxOf(1f, barW - 2f), h,
+                    ),
+                )
+            }
         }
     }
     Spacer(Modifier.height(8.dp))

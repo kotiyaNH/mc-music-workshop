@@ -19,17 +19,39 @@ private enum WorkshopExportKind: String, CaseIterable, Identifiable {
         case .injectSave: return "注入存档副本…"
         }
     }
-    var detail: String {
+    /// 一句话用途 + 本次实际用的语法。显式选了网易/国际就按选择
+    /// 导出、绝不静默改，代价写在按钮上；只有「跟随格式」才按
+    /// 格式自动定（.mcworld 国际、其余网易），同样明说。
+    func detail(style: CommandStyle) -> String {
+        let syntax = style.resolve(isMcWorld: self == .mcworld)
+        let syntaxNote: String
+        switch (self, style) {
+        case (.mcworld, .netease):
+            syntaxNote = "注意：你选了网易旧语法，本次按你的选择导出、"
+                + "不自动改，国际新版可能无声。"
+        case (.mcworld, .follow):
+            syntaxNote = "跟随格式：本次用国际新语法。"
+        case (_, .international) where self != .mcworld:
+            syntaxNote = "注意：你选了国际新语法，本次按你的选择导出、"
+                + "不自动改，网易版可能无声。"
+        case (_, .follow):
+            syntaxNote = "跟随格式：本次用网易旧语法。"
+        default:
+            syntaxNote = "本次用\(syntax.label)。"
+        }
         switch self {
         case .mcworld:
-            return "国际版基岩存档：塔预生成在出生点旁，进游戏按按钮即播。"
+            return "国际版存档，塔已预生成在出生点旁，进游戏按按钮即播。"
+                + syntaxNote
         case .flatWorld:
-            return "网易版平坦地图：导入后用结构方块加载结构名。"
+            return "网易版平坦地图，导入后用结构方块加载结构名。"
+                + syntaxNote
         case .structure:
-            return "结构文件：放进存档后用结构方块按结构名加载。"
+            return "单个结构文件，放进已有存档后用结构方块按结构名加载。"
+                + syntaxNote
         case .injectSave:
-            return "选解密存档 zip，把音乐结构注入生成副本，原存档不动；"
-                + "语法按上方「命令语法」选择。"
+            return "选解密存档 zip，把音乐注入生成副本，原存档不动。"
+                + syntaxNote
         }
     }
     var icon: String {
@@ -40,12 +62,13 @@ private enum WorkshopExportKind: String, CaseIterable, Identifiable {
         case .injectSave: return "archivebox"
         }
     }
-    func fileName(base: String) -> String {
+    /// 文件名 = 曲名 + 实际语法 + 格式，下载一堆也不混。
+    func fileName(base: String, syntax: CommandSyntax) -> String {
         switch self {
-        case .mcworld: return "\(base).mcworld"
-        case .flatWorld: return "\(base)-平坦地图.zip"
-        case .structure: return "\(base).mcstructure"
-        case .injectSave: return "\(base)-注入音乐.zip"
+        case .mcworld: return "\(base)-\(syntax.label).mcworld"
+        case .flatWorld: return "\(base)-\(syntax.label)-平坦地图.zip"
+        case .structure: return "\(base)-\(syntax.label).mcstructure"
+        case .injectSave: return "\(base)-注入音乐-\(syntax.label).zip"
         }
     }
 }
@@ -82,10 +105,12 @@ final class WorkshopStore: ObservableObject {
     static let defaultStructureName = "mystructure:音乐"
     static let autoSideCandidates = [8, 12, 16, 20, 24, 32]
 
-    // 导出设置（命令样式与旧 MC 工坊共用同一持久化 key）
+    // 导出设置（命令样式与设置页共用同一持久化 key）。
+    // 无持久化时默认明确选「网易旧语法」，不默认跟随；
+    // 已存的跟随/国际选择照旧尊重，切换即落盘。
     @Published var commandStyle: CommandStyle =
         CommandStyle(rawValue: UserDefaults.standard.string(
-            forKey: "commandStyle") ?? "") ?? .follow {
+            forKey: "commandStyle") ?? "") ?? .netease {
         didSet {
             UserDefaults.standard.set(commandStyle.rawValue,
                                       forKey: "commandStyle")
@@ -176,6 +201,8 @@ final class WorkshopStore: ObservableObject {
     @Published private(set) var isParsing = false
     @Published private(set) var parseError: String?
     @Published private(set) var estimate: Estimate?
+    /// 导出前命令样例（前 5 条真实命令，随语法/音色/叠加刷新）。
+    @Published private(set) var commandPreview: [String] = []
 
     // 导出执行状态
     @Published private(set) var exportingLabel: String?
@@ -220,6 +247,7 @@ final class WorkshopStore: ObservableObject {
             parsedSongID = nil
             parseError = nil
             estimate = nil
+            commandPreview = []
             isParsing = false
             return
         }
@@ -230,6 +258,7 @@ final class WorkshopStore: ObservableObject {
         soundOverrides = [:]
         parsed = nil
         estimate = nil
+        commandPreview = []
         parseError = nil
         parsedSongID = song.id
         isParsing = true
@@ -255,9 +284,10 @@ final class WorkshopStore: ObservableObject {
     // MARK: - 估算（含自动占地：塔高 <= 20 的最小候选边长，同旧版）
 
     func refreshEstimate(muted: Set<Int>, transpose: Int,
-                         volumes: [Int: Double]) {
+                         volumes: [Int: Double], syntax: CommandSyntax) {
         guard let song = parsed else {
             estimate = nil
+            commandPreview = []
             return
         }
         let layout = layoutKind
@@ -272,7 +302,7 @@ final class WorkshopStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 150_000_000)
             if Task.isCancelled { return }
             let computed = await Task.detached(priority: .utility) {
-                () -> (Estimate, Int) in
+                () -> (Estimate, Int, [String]) in
                 func options(_ side: Int) -> ExportOptions {
                     ExportOptions(
                         title: "preview",
@@ -281,6 +311,7 @@ final class WorkshopStore: ObservableObject {
                         mutedChannels: muted,
                         soundOverrides: overrides,
                         transpose: transpose, channelVolumes: volumes,
+                        syntax: syntax,
                         layerEnabled: layerEnabled, layerSound: layerSound)
                 }
                 // 与安卓同口径：粗估块数 -> autoSide 公式定边长，
@@ -294,11 +325,16 @@ final class WorkshopStore: ObservableObject {
                         est = MusicExporter.estimate(song, options(chosenSide))
                     }
                 }
-                return (est, chosenSide)
+                // 命令样例与估算同批算：同一 options（含语法），
+                // 切换语法时样例和估算一起刷新，不各算各的。
+                let preview = MusicExporter.commandPreview(
+                    song, options(chosenSide), limit: 5)
+                return (est, chosenSide, preview)
             }.value
             guard let self, !Task.isCancelled else { return }
             if !self.sideManual { self.side = computed.1 }
             self.estimate = computed.0
+            self.commandPreview = computed.2
         }
     }
 
@@ -336,9 +372,11 @@ final class WorkshopStore: ObservableObject {
         let fileName = kind == .injectSave
             ? kind.fileName(base: Self.sanitizeFileName(
                 saveURL?.deletingPathExtension().lastPathComponent
-                    ?? options.title, fallback: "存档"))
+                    ?? options.title, fallback: "存档"),
+                syntax: options.syntax)
             : kind.fileName(
-                base: Self.sanitizeFileName(options.title, fallback: "音乐"))
+                base: Self.sanitizeFileName(options.title, fallback: "音乐"),
+                syntax: options.syntax)
         exportingLabel = "正在生成\(kind.label)…"
         exportProgress = 0
         exportStage = "准备导出…"
@@ -410,8 +448,9 @@ final class WorkshopStore: ObservableObject {
                     self.exportingLabel = nil
                     self.exportTask = nil
                     self.exportCancelFlag = nil
-                    self.recordExport(fileName: fileName,
-                                      kindLabel: kind.label)
+                    self.recordExport(
+                        fileName: fileName,
+                        kindLabel: "\(kind.label) · \(options.syntax.label)")
                     self.shareFile = WorkshopShareFile(url: destination)
                 }
             } catch is CancellationError {
@@ -511,6 +550,7 @@ struct WorkshopView: View {
             .map { "\($0)=\(store.soundOverrides[$0]?.rawValue ?? "")" }
             .joined(separator: ",")
         return "\(store.parsedSongID ?? "-")|\(store.parsed != nil)|"
+            + "\(store.commandStyle.rawValue)|"
             + "\(store.layoutKind)|\(store.sideManual ? store.side : 0)|"
             + "\(muted)|\(effectiveTranspose)|\(volumes)|\(overrides)|"
             + "\(store.presetEnabled)|\(store.layerEnabled)|"
@@ -529,6 +569,7 @@ struct WorkshopView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             songSection
                             if effectiveSong != nil {
+                                syntaxSection
                                 layoutSection
                                 namePresetSection
                             }
@@ -538,7 +579,7 @@ struct WorkshopView: View {
                             if effectiveSong != nil {
                                 channelsSection
                                 layerSection
-                                estimateSection
+                                previewSection
                                 exportSection
                             }
                             recordsSection
@@ -549,11 +590,12 @@ struct WorkshopView: View {
                 } else {
                     songSection
                     if effectiveSong != nil {
+                        syntaxSection
                         layoutSection
                         namePresetSection
                         channelsSection
                         layerSection
-                        estimateSection
+                        previewSection
                         exportSection
                     }
                     recordsSection
@@ -594,9 +636,11 @@ struct WorkshopView: View {
             store.load(song: effectiveSong)
         }
         .task(id: estimateKey) {
-            store.refreshEstimate(muted: effectiveMuted,
-                                  transpose: effectiveTranspose,
-                                  volumes: effectiveVolumes)
+            store.refreshEstimate(
+                muted: effectiveMuted,
+                transpose: effectiveTranspose,
+                volumes: effectiveVolumes,
+                syntax: store.commandStyle.resolve(isMcWorld: false))
         }
         .sheet(item: $store.shareFile) { file in
             ShareSheet(items: [file.url])
@@ -733,8 +777,8 @@ struct WorkshopView: View {
     @ViewBuilder
     private var channelsSection: some View {
         if let parsed = store.parsed {
-            ModuleCard(number: "04", title: "声部", pal: pal,
-                       entranceIndex: 3) {
+            ModuleCard(number: "05", title: "声部", pal: pal,
+                       entranceIndex: 4) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("共 \(parsed.channels.count) 个声部 · "
                      + "\(parsed.notes.count) 个音符 · 点音色名可切换覆盖")
@@ -800,21 +844,131 @@ struct WorkshopView: View {
         }
     }
 
-    // MARK: - 导出设置
+    // MARK: - 命令语法（独立模块：新旧二选一醒目，切换即落盘，
+    // 预览/估算/导出全跟随；显式选择不被导出格式静默覆盖）
 
-    private var layoutSection: some View {
-        ModuleCard(number: "02", title: "语法布局", pal: pal,
+    private var syntaxSection: some View {
+        ModuleCard(number: "02", title: "命令语法", pal: pal,
                    entranceIndex: 1) {
         VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("命令语法")
-            CapsuleTabs(
-                options: [(.follow, "跟随格式"), (.netease, "网易旧语法"),
-                          (.international, "国际新语法")],
-                selection: $store.commandStyle, pal: pal)
-            Text(store.commandStyle.detail)
-                .font(.system(size: 11))
-                .foregroundStyle(pal.secondary)
+            HStack(alignment: .top, spacing: 10) {
+                syntaxCard(
+                    style: .netease, badge: "旧",
+                    title: "网易旧语法",
+                    subtitle: "网易版 / 同内核版本",
+                    snippet: "execute @a ~ ~1.62 ~ playsound …")
+                syntaxCard(
+                    style: .international, badge: "新",
+                    title: "国际新语法",
+                    subtitle: "国际基岩新版",
+                    snippet: "execute as @a at @s … run playsound …")
+            }
+            // 第三项：跟随格式（小行，不抢二选一的视觉权重）
+            Button {
+                store.commandStyle = .follow
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: store.commandStyle == .follow
+                          ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(store.commandStyle == .follow
+                                         ? pal.green : pal.faint)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("跟随格式（自动）")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(pal.text)
+                        Text(".mcworld 用国际新语法，其余格式用网易旧语法")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(pal.glassFill,
+                            in: RoundedRectangle(cornerRadius: 16,
+                                                style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16,
+                                          style: .continuous)
+                    .stroke(store.commandStyle == .follow
+                            ? pal.borderStrong : pal.border, lineWidth: 1))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityAddTraits(store.commandStyle == .follow
+                                    ? .isSelected : [])
+            HStack(alignment: .top, spacing: 6) {
+                Circle().fill(pal.green)
+                    .frame(width: 6, height: 6)
+                    .padding(.top, 4)
+                Text(store.commandStyle.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+            }
+        }
+        .animation(.snappy(duration: 0.22), value: store.commandStyle)
+        }
+    }
 
+    /// 语法大卡：选中 = accent 填充（白/黑）+ 对勾，未选 = 玻璃底。
+    private func syntaxCard(style: CommandStyle, badge: String,
+                            title: String, subtitle: String,
+                            snippet: String) -> some View {
+        let selected = store.commandStyle == style
+        return Button {
+            store.commandStyle = style
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(badge)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(selected ? pal.accent : pal.text)
+                        .frame(width: 20, height: 20)
+                        .background(selected ? pal.onAccent : pal.panelAlt,
+                                    in: Circle())
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(pal.onAccent)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(selected ? pal.onAccent : pal.text)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected
+                                     ? pal.onAccent.opacity(0.75)
+                                     : pal.secondary)
+                Text(snippet)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(selected
+                                     ? pal.onAccent.opacity(0.65)
+                                     : pal.faint)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 104,
+                   alignment: .topLeading)
+            .background(selected ? pal.accent : pal.glassFill,
+                        in: RoundedRectangle(cornerRadius: 20,
+                                            style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(selected ? Color.clear : pal.border, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: - 布局与占地
+
+    private var layoutSection: some View {
+        ModuleCard(number: "03", title: "布局与占地", pal: pal,
+                   entranceIndex: 2) {
+        VStack(alignment: .leading, spacing: 10) {
             sectionLabel("摆放")
             CapsuleTabs(
                 options: [(.dense, "紧凑满铺"), (.spiral, "螺旋")],
@@ -855,8 +1009,8 @@ struct WorkshopView: View {
     }
 
     private var namePresetSection: some View {
-        ModuleCard(number: "03", title: "名称与预置", pal: pal,
-                   entranceIndex: 2) {
+        ModuleCard(number: "04", title: "名称与预置", pal: pal,
+                   entranceIndex: 3) {
         VStack(alignment: .leading, spacing: 10) {
             sectionLabel("名称")
             TextField(effectiveSong?.title ?? "歌名", text: $store.title)
@@ -898,8 +1052,8 @@ struct WorkshopView: View {
     // MARK: - 多音色叠加
 
     private var layerSection: some View {
-        ModuleCard(number: "05", title: "多音色叠加", pal: pal,
-                   entranceIndex: 4) {
+        ModuleCard(number: "06", title: "多音色叠加", pal: pal,
+                   entranceIndex: 5) {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("非鼓音符额外叠加一层音色",
                    isOn: $store.layerEnabled)
@@ -938,46 +1092,108 @@ struct WorkshopView: View {
             + String(format: "+%.1f%%", percent) + "）"
     }
 
-    // MARK: - 估算
+    // MARK: - 结构预览（等距塔 + 估算统计 + 命令样例，原估算模块并入）
 
-    private var estimateSection: some View {
-        ModuleCard(number: "06", title: "估算", pal: pal,
-                   entranceIndex: 5) {
-        VStack(alignment: .leading, spacing: 4) {
+    private var previewSection: some View {
+        ModuleCard(number: "07", title: "结构预览", pal: pal,
+                   entranceIndex: 6) {
+        VStack(alignment: .leading, spacing: 10) {
+            WorkshopTowerPreview(
+                estimate: store.estimate, side: store.side,
+                layout: store.layoutKind,
+                layerEnabled: store.layerEnabled, pal: pal)
             if let estimate = store.estimate {
-                Text("命令方块约 \(estimate.blocks) 个 · 命令 \(estimate.events) 条")
-                    .font(.system(size: 12))
-                    .foregroundStyle(pal.text)
-                if store.layerEnabled {
-                    Text(layerEstimateText(estimate))
-                        .font(.system(size: 12))
-                        .foregroundStyle(pal.green)
+                HStack(spacing: 8) {
+                    previewStat("\(estimate.sizeY) 层", "塔高")
+                    previewStat("\(estimate.sizeX)×\(estimate.sizeZ)",
+                                "占地")
+                    previewStat("\(estimate.events)", "命令条数")
+                    previewStat("\(estimate.blocks)", "命令方块")
                 }
-                Text("尺寸 \(estimate.sizeX)×\(estimate.sizeY)×\(estimate.sizeZ)"
-                     + "（塔高 \(estimate.sizeY) 格）")
-                    .font(.system(size: 12))
-                    .foregroundStyle(pal.text)
+                Text((store.layoutKind == .spiral ? "螺旋" : "紧凑满铺")
+                     + " · 边长 \(store.side)"
+                     + (store.layerEnabled ? " · 叠加开" : " · 叠加关")
+                     + " · 同刻叠音自动合并防爆音")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
             } else {
-                Text(store.isParsing ? "解析完成后显示方块数与尺寸"
-                                     : "估算不可用")
+                Text(store.isParsing ? "解析完成后显示塔形、方块数与尺寸"
+                                     : "选曲解析后显示塔形预览")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.secondary)
             }
-            Text("防爆音：同一刻同音色同音高的叠音自动合并成一条命令，"
-                 + "音量按能量叠加并封顶 1.0，多轨齐奏也不会爆音削波；"
-                 + "合并还减少命令数、减轻游戏卡顿。")
-                .font(.system(size: 11))
-                .foregroundStyle(pal.secondary)
-                .padding(.top, 2)
+
+            HStack(spacing: 8) {
+                sectionLabel("命令样例")
+                Spacer()
+                Text(store.commandStyle.resolve(isMcWorld: false).label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(pal.onAccent)
+                    .padding(.horizontal, 9).padding(.vertical, 3)
+                    .background(pal.accent, in: Capsule())
+            }
+            if store.commandPreview.isEmpty {
+                Text("解析完成后显示前 5 条真实命令，切换语法立刻变化。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.faint)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(store.commandPreview.enumerated()),
+                            id: \.offset) { index, command in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 10, weight: .bold,
+                                              design: .monospaced))
+                                .foregroundStyle(pal.faint)
+                                .frame(width: 14, alignment: .trailing)
+                                .padding(.top, 1)
+                            Text(command)
+                                .font(.system(size: 10.5,
+                                              design: .monospaced))
+                                .foregroundStyle(pal.text)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity,
+                                       alignment: .leading)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(pal.panelAlt,
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+                Text(store.commandStyle == .follow
+                     ? "样例按网易旧语法显示；导 .mcworld 时将用国际新语法（02 已明说，不静默改）。"
+                     : "与实际导出同一生成函数，切换语法/音色/叠加后实时刷新。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+            }
         }
+        .animation(.easeInOut(duration: 0.2), value: store.estimate?.sizeY)
+        .animation(.easeInOut(duration: 0.2),
+                   value: store.commandPreview)
         }
+    }
+
+    private func previewStat(_ value: String, _ label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(pal.text)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Text(label)
+                .font(.system(size: 10)).tracking(1)
+                .foregroundStyle(pal.faint)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(pal.panelAlt,
+                    in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - 导出
 
     private var exportSection: some View {
-        ModuleCard(number: "07", title: "导出", pal: pal,
-                   entranceIndex: 6) {
+        ModuleCard(number: "08", title: "导出", pal: pal,
+                   entranceIndex: 7) {
         VStack(alignment: .leading, spacing: 10) {
             if let exportingLabel = store.exportingLabel {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1069,7 +1285,7 @@ struct WorkshopView: View {
                                     .minimumScaleFactor(0.85)
                                     .foregroundStyle(kind == .mcworld
                                                      ? pal.onAccent : pal.text)
-                                Text(kind.detail)
+                                Text(kind.detail(style: store.commandStyle))
                                     .font(.system(size: 11))
                                     .foregroundStyle(kind == .mcworld
                                                      ? pal.onAccent
@@ -1110,8 +1326,8 @@ struct WorkshopView: View {
     }
 
     private var recordsSection: some View {
-        ModuleCard(number: "08", title: "导出记录", pal: pal,
-                   entranceIndex: 7,
+        ModuleCard(number: "09", title: "导出记录", pal: pal,
+                   entranceIndex: 8,
                    trailing: {
                        if !store.exportRecords.isEmpty {
                            Button("清空") { store.clearExportRecords() }
@@ -1170,5 +1386,134 @@ struct WorkshopView: View {
             .font(.system(size: 11, weight: .semibold))
             .tracking(1.5)
             .foregroundStyle(pal.secondary)
+    }
+}
+
+/// 等距命令方块塔预览：随塔高/占地/命令数（填充率）/布局/叠加
+/// 实时刷新。紧凑 = 逐层菱形板向上收分；螺旋 = 外圈螺旋点链升塔；
+/// 叠加开时顶层绿点缀（状态色，不做绿框）。与安卓 WsTowerPreview 同口径。
+private struct WorkshopTowerPreview: View {
+    let estimate: Estimate?
+    let side: Int
+    let layout: LayoutKind
+    let layerEnabled: Bool
+    let pal: Palette
+
+    var body: some View {
+        Canvas { context, size in
+            let cx = size.width / 2
+            let baseY = size.height - 34
+            let foot = min(size.width * 0.55, 170)
+            let layers = estimate?.sizeY ?? 0
+            let fill: Double = {
+                guard let estimate, estimate.sizeY > 0 else { return 0 }
+                let volume = max(1, estimate.sizeX * estimate.sizeY
+                                 * estimate.sizeZ)
+                return min(1, Double(estimate.blocks) / Double(volume))
+            }()
+
+            // 地面菱形网格（占地 side×side，抽稀防糊）
+            let step = max(1, side / 8)
+            var grid = Path()
+            // 顶角出发两组等距线：u 沿右下边、v 沿左下边
+            let topCorner = CGPoint(x: cx, y: baseY - foot / 4)
+            for i in stride(from: 0, through: side, by: step) {
+                let t = CGFloat(i) / CGFloat(max(1, side))
+                grid.move(to: CGPoint(
+                    x: topCorner.x + foot / 2 * t,
+                    y: topCorner.y + foot / 4 * t))
+                grid.addLine(to: CGPoint(
+                    x: topCorner.x + foot / 2 * t - foot / 2,
+                    y: topCorner.y + foot / 4 * t + foot / 4))
+                grid.move(to: CGPoint(
+                    x: topCorner.x - foot / 2 * t,
+                    y: topCorner.y + foot / 4 * t))
+                grid.addLine(to: CGPoint(
+                    x: topCorner.x - foot / 2 * t + foot / 2,
+                    y: topCorner.y + foot / 4 * t + foot / 4))
+            }
+            context.stroke(grid, with: .color(pal.border), lineWidth: 1)
+
+            guard layers > 0 else { return }
+            let layerH = min(13, (size.height - 72) / CGFloat(layers))
+            // 抽稀绘制层板（塔很高时最多画约 48 板，高度仍按真实比例）
+            let drawStep = max(1, layers / 48)
+            var layer = 0
+            while layer < layers {
+                let y = baseY - layerH * CGFloat(layer + drawStep)
+                let shrink = 1 - 0.16 * CGFloat(layer)
+                    / CGFloat(max(1, layers))
+                let w = foot * shrink
+                var plate = Path()
+                plate.move(to: CGPoint(x: cx, y: y - w / 4))
+                plate.addLine(to: CGPoint(x: cx + w / 2, y: y))
+                plate.addLine(to: CGPoint(x: cx, y: y + w / 4))
+                plate.addLine(to: CGPoint(x: cx - w / 2, y: y))
+                plate.closeSubpath()
+                let isTop = layer + drawStep >= layers
+                context.fill(
+                    plate,
+                    with: .color(isTop && layerEnabled
+                                 ? pal.green.opacity(0.45)
+                                 : pal.accent.opacity(0.08 + 0.28 * fill)))
+                context.stroke(plate,
+                               with: .color(pal.secondary.opacity(0.45)),
+                               lineWidth: 1)
+                layer += drawStep
+            }
+            // 四角竖边（前两角 + 顶面后角示意）
+            let topY = baseY - layerH * CGFloat(layers)
+            var edges = Path()
+            for dx in [-foot / 2, foot / 2] {
+                edges.move(to: CGPoint(x: cx + dx * 0.84, y: topY))
+                edges.addLine(to: CGPoint(x: cx + dx, y: baseY))
+            }
+            edges.move(to: CGPoint(x: cx, y: topY - foot * 0.84 / 4))
+            edges.addLine(to: CGPoint(x: cx, y: baseY - foot / 4))
+            context.stroke(edges,
+                           with: .color(pal.secondary.opacity(0.7)),
+                           lineWidth: 1.2)
+
+            if layout == .spiral {
+                // 螺旋点链：绕塔外圈升到塔顶，一眼分清两种布局
+                var dots = Path()
+                let turns = max(1, layers / max(2, side))
+                let points = min(72, max(12, turns * 16))
+                for i in 0...points {
+                    let t = CGFloat(i) / CGFloat(points)
+                    let angle = t * CGFloat(turns) * 2 * .pi
+                    let radius = foot * (0.52 - 0.08 * t)
+                    let x = cx + cos(angle) * radius
+                    let y = baseY - (baseY - topY) * t
+                        + sin(angle) * radius / 4
+                    dots.addEllipse(in: CGRect(x: x - 2, y: y - 2,
+                                               width: 4, height: 4))
+                }
+                context.fill(dots, with: .color(pal.text.opacity(0.85)))
+            }
+            // 按钮点：塔脚前角（进游戏按它播放）
+            let button = CGRect(x: cx - foot / 2 - 3, y: baseY - 3,
+                                width: 6, height: 6)
+            context.fill(Path(ellipseIn: button),
+                         with: .color(pal.green))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 168)
+        .background(pal.glassFill,
+                    in: RoundedRectangle(cornerRadius: 18,
+                                        style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(pal.border, lineWidth: 1))
+        .overlay {
+            if estimate == nil {
+                Text("选曲解析后显示塔形预览")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.faint)
+            }
+        }
+        .accessibilityLabel(estimate.map {
+            "结构预览：塔高 \($0.sizeY) 层，占地 \($0.sizeX) 乘 \($0.sizeZ)，"
+                + "命令 \($0.events) 条"
+        } ?? "结构预览：尚未解析曲目")
     }
 }

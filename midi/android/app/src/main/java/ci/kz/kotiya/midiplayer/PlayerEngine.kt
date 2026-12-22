@@ -108,6 +108,8 @@ class LibraryStore(private val appContext: Context) {
             // 收藏/最近/断点：保留旧数据，下次扫描成功再对齐
             return
         }
+        // 只扫曲库根目录文件：trash/ 回收站子目录不是文件，
+        // 天然不进曲库列表（删曲=移入回收站，见 delete）
         val files = listed
             .filter { it.isFile && it.extension.lowercase() in listOf("mid", "midi") }
             .sortedByDescending { it.lastModified() }
@@ -118,7 +120,13 @@ class LibraryStore(private val appContext: Context) {
         _songs.value = result
         // 只清文件已不存在曲目的收藏/最近/断点残留；文件还在但
         // 本次解析失败（写入中/暂时损坏）的曲目保留记忆，不永久清
-        PlaybackMemory.pruneUnknown(files.map { it.absolutePath }.toSet())
+        // 回收站里的曲目按原路径保留收藏/最近/断点，恢复后不丢；
+        // 清空回收站后下一次 reload 再清残留
+        val known = files.map { it.absolutePath }.toMutableSet()
+        trashDirectory.listFiles()?.forEach { trashed ->
+            known.add(File(dir, trashOriginalName(trashed)).absolutePath)
+        }
+        PlaybackMemory.pruneUnknown(known)
     }
 
     private fun makeSong(file: File): Song? {
@@ -175,7 +183,7 @@ class LibraryStore(private val appContext: Context) {
             // 先比大小再算哈希：大小不同内容必不同，
             // 避免每次导入把整个曲库读一遍
             if (file.isFile && file.length() == data.size.toLong() &&
-                contentHash(file.readBytes()) == hash
+                contentHash(file) == hash
             ) {
                 return song
             }
@@ -231,16 +239,108 @@ class LibraryStore(private val appContext: Context) {
     }
 
     private fun contentHash(data: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256")
-            .digest(data).joinToString("") { "%02x".format(it) }
+        hexDigest(
+            java.security.MessageDigest.getInstance("SHA-256").digest(data)
+        )
+
+    /** 流式哈希：64KB 分块读，不把整文件读进内存（去重比对用）。 */
+    private fun contentHash(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return hexDigest(digest.digest())
+    }
+
+    private fun hexDigest(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+    // 回收站：删曲只移入 directory/trash/（时间戳前缀防重名），
+    // 可在设置「文件与存储」恢复或清空，不再直接删文件。
+    private val trashDirectory: File
+        get() {
+            val dir = File(directory, "trash")
+            if (!dir.exists()) dir.mkdirs()
+            return dir
+        }
+
+    private fun trashOriginalName(trashed: File): String =
+        trashed.name.replaceFirst(Regex("^\\d+_"), "")
+
+    /** 回收站曲目标题（去掉时间戳前缀与扩展名）。 */
+    fun trashTitle(trashed: File): String =
+        File(trashOriginalName(trashed)).nameWithoutExtension
+
+    fun trashFiles(): List<File> =
+        trashDirectory.listFiles()
+            ?.filter {
+                it.isFile &&
+                    it.extension.lowercase() in listOf("mid", "midi")
+            }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
 
     fun delete(song: Song) {
         val file = song.file ?: return
-        PlaybackMemory.clear(song.id)
         ioScope.launch {
-            file.delete()
+            val dest = File(
+                trashDirectory,
+                "${System.currentTimeMillis()}_${file.name}",
+            )
+            var target = dest
+            var counter = 2
+            while (target.exists()) {
+                target = File(
+                    trashDirectory,
+                    "${dest.nameWithoutExtension} $counter.${dest.extension}",
+                )
+                counter++
+            }
+            // 移入失败（存储异常）宁可留在曲库，也不直接删文件
+            if (!file.renameTo(target)) {
+                runCatching {
+                    file.copyTo(target, overwrite = false)
+                    file.delete()
+                }.onFailure { target.delete() }
+            }
             reload()
         }
+    }
+
+    /** 从回收站恢复一首（同名自动加序号），成功返回 true。 */
+    fun restoreTrash(trashed: File): Boolean {
+        if (!trashed.isFile) return false
+        val original = trashOriginalName(trashed)
+        var dest = File(directory, original)
+        var counter = 2
+        while (dest.exists()) {
+            val base = original.substringBeforeLast('.')
+            val ext = original.substringAfterLast('.', "mid")
+            dest = File(directory, "$base $counter.$ext")
+            counter++
+        }
+        val moved = trashed.renameTo(dest) || runCatching {
+            trashed.copyTo(dest, overwrite = false)
+            trashed.delete()
+            true
+        }.getOrDefault(false)
+        if (moved) reload()
+        return moved
+    }
+
+    /** 清空回收站（真删文件），返回删除个数。 */
+    fun emptyTrash(): Int {
+        var removed = 0
+        trashDirectory.listFiles()?.forEach { file ->
+            if (file.isFile && file.delete()) removed++
+        }
+        if (removed > 0) reload()
+        return removed
     }
 
     /** 重命名曲目文件（26.3.7 文件管理）：清洗非法字符、
@@ -510,7 +610,7 @@ object PlayerEngine {
             // 本次会话内拖到 0 静音不受影响，只是不跨重启保留
             val savedVolume = prefs.getFloat(PREF_MASTER_VOLUME, 1f)
             masterVolume = if (!savedVolume.isFinite() ||
-                savedVolume <= 0.001f
+                savedVolume < 0.02f
             ) {
                 0.8f
             } else {
@@ -1184,7 +1284,9 @@ object PlayerEngine {
         val clamped = volume.coerceIn(0f, 1f)
         masterVolume = clamped
         _state.update { it.copy(masterVolume = clamped) }
-        if (::appContext.isInitialized) {
+        // 会话内可拖到 0 静音，但近零值不落盘：保留上一个正常
+        // 音量，重启不静音（误触推子底部不再跨重启无声）
+        if (clamped >= 0.02f && ::appContext.isInitialized) {
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit().putFloat(PREF_MASTER_VOLUME, clamped).apply()
         }
@@ -1946,7 +2048,10 @@ object PlayerEngine {
         val needed = neededFontIds()
         for ((fontId, handle) in fontHandles.entries.toList()) {
             if (fontId !in needed) {
-                awaitPrewarm(fontId)
+                // 预热超时不 destroy、不冻控制线程：保留句柄，
+                // 下一次 prune 预热已结束时再清（native 侧另有
+                // alive+引用计数兜底并发 destroy）
+                if (!awaitPrewarm(fontId)) continue
                 if (fontHandles.remove(fontId, handle)) {
                     NativeSynth.destroy(handle)
                 }
@@ -2019,15 +2124,27 @@ object PlayerEngine {
         pruneUnneededHandlesLocked()
     }
 
-    private fun awaitPrewarm(fontId: String) {
-        // 必须等该库预热真正结束才能 destroy 句柄：prewarm 不持锁
-        // 触页，超时后强行销毁 = use-after-free 崩溃。触页封顶
-        // 192MB，等待有界；慢存储上宁可控制线程多等一会也不能崩
-        try {
-            prewarmFutures[fontId]?.get()
+    /**
+     * 等该库预热结束，返回是否可安全 destroy。最多等 3 秒：
+     * 慢存储上触页再久也不能冻住控制线程/UI；超时返回 false，
+     * 调用方保留句柄延后到下一次 prune 再清，绝不强杀/强销毁。
+     */
+    private fun awaitPrewarm(fontId: String): Boolean {
+        val future = prewarmFutures[fontId] ?: return true
+        return try {
+            future.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            prewarmFutures.remove(fontId, future)
+            true
+        } catch (_: java.util.concurrent.TimeoutException) {
+            false // 保留 Future 与句柄，下次 prune 继续等
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         } catch (_: Exception) {
+            // 预热已异常结束：线程已退出，可安全 destroy
+            prewarmFutures.remove(fontId, future)
+            true
         }
-        prewarmFutures.remove(fontId)
     }
 
     /**
@@ -2070,6 +2187,10 @@ object PlayerEngine {
                 }
             }
             if (encoded.isEmpty()) continue
+            // 上一次预热还没跑完就不叠新任务（单线程池 FIFO，
+            // await 新任务本也能覆盖旧的，但叠任务只会拖慢触页）
+            val previous = prewarmFutures[fontId]
+            if (previous != null && !previous.isDone) continue
             val array = encoded.toIntArray()
             prewarmFutures[fontId] = prewarmExecutor.submit {
                 // 句柄可能已被切换销毁：只预热仍是当前句柄的
