@@ -306,6 +306,14 @@ struct SoundFontView: View {
                         selection: Binding(
                             get: { engine.soundMode },
                             set: { mode in
+                                // 选中库未下载时点真实乐器只触发
+                                // 下载、不切模式，胶囊自动弹回
+                                if mode == .real,
+                                   soundFonts.needsDownload(
+                                       id: soundFonts.selectedID) {
+                                    soundFonts.download(soundFonts.selected)
+                                    return
+                                }
                                 // 与一键预设同一入口：超上限/加载失败
                                 // 保持原模式，胶囊自动弹回
                                 engine.applyGlobalTimbre(
@@ -324,8 +332,11 @@ struct SoundFontView: View {
                 ModuleCard(number: "02", title: "SF2 音色库", pal: pal,
                            entranceIndex: 1) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Spacer()
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("TimGM6mb 随包附带，开箱可用；GeneralUser GS / FluidR3 Mono 按需下载，下载后离线可用，可删除释放空间。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                         Button {
                             ui.requestImport(.soundFont)
                         } label: {
@@ -337,61 +348,12 @@ struct SoundFontView: View {
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(PressScaleButtonStyle())
+                        .fixedSize()
                     }
                     ForEach(soundFonts.items) { item in
-                        HStack(spacing: 10) {
-                            Image(systemName: soundFonts.selectedID == item.id
-                                    ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(soundFonts.selectedID == item.id
-                                                 ? pal.green : .secondary)
-                                .contentTransition(.symbolEffect(.replace))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name).font(.system(size: 14))
-                                    .lineLimit(2)
-                                    .minimumScaleFactor(0.85)
-                                Text(item.isBuiltin
-                                     ? "内置 · \(item.sizeText)"
-                                     : "自定义 · \(item.sizeText)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if soundFonts.selectedID != item.id
-                                || engine.soundMode != .real {
-                                Button("选用") {
-                                    engine.applyGlobalTimbre(
-                                        item.id, store: soundFonts)
-                                }
-                                .buttonStyle(ChipButtonStyle(pal: pal))
-                                .fixedSize()
-                            }
-                            if !item.isBuiltin {
-                                Button(role: .destructive) {
-                                    let wasSelected =
-                                        soundFonts.selectedID == item.id
-                                    soundFonts.delete(item)
-                                    engine.handleSoundFontDeleted(
-                                        item.id,
-                                        wasGlobalSelected: wasSelected)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(ChipButtonStyle(pal: pal,
-                                                             danger: true))
-                                .fixedSize()
-                                .accessibilityLabel("删除音色库")
-                            }
-                        }
-                        .padding(10)
-                        .background(soundFonts.selectedID == item.id
-                                        ? pal.greenSoft : pal.panelAlt,
-                                    in: RoundedRectangle(cornerRadius: 14))
-                        .overlay(RoundedRectangle(cornerRadius: 14)
-                            .stroke(pal.border, lineWidth: 1))
-                        .transition(.opacity.combined(
-                            with: .move(edge: .top)))
+                        soundFontRow(item)
                     }
-                    Text("支持 .sf2；SF3（Ogg 压缩采样）与 DLS 不支持，导入时会明确报错。切换音色库保留播放位置，加载失败自动保持原音色。")
+                    Text("支持 .sf2；SF3（Ogg 压缩采样）与 DLS 不支持，导入时会明确报错。下载支持断点续传并校验 SHA-256；切换音色库保留播放位置，加载失败自动保持原音色。")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 }
@@ -409,6 +371,159 @@ struct SoundFontView: View {
         .background(scheme == .dark ? pal.windowBG : Color.clear)
     }
 
+    // MARK: - 02 音色库行（随包 / 按需下载 / 自定义）
+
+    private func soundFontRow(_ item: SoundFontItem) -> some View {
+        let state = soundFonts.downloadStates[item.id]
+        let needsDownload = item.isDownloadable && !item.isDownloaded
+        let isSelected = soundFonts.selectedID == item.id
+        return HStack(spacing: 10) {
+            Image(systemName: isSelected
+                    ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(isSelected ? pal.green : .secondary)
+                .contentTransition(.symbolEffect(.replace))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(.system(size: 14))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                Text(soundFontSubtitle(item, state: state))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                if isSelected, needsDownload {
+                    Text("已选为全局，下载前播放回退 TimGM6mb")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.accent)
+                }
+                if let message = state?.errorMessage {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            if needsDownload {
+                if state?.isDownloading == true {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        HStack(spacing: 6) {
+                            ProgressView(value: state?.progress ?? 0)
+                                .frame(width: 64)
+                                .tint(pal.green)
+                            Text("\(Int((state?.progress ?? 0) * 100))%")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(pal.secondary)
+                                .fixedSize()
+                        }
+                        Text((state?.progress ?? 0) >= 1
+                             ? "校验中…" : "下载中")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("取消") {
+                        soundFonts.cancelDownload(item)
+                    }
+                    .buttonStyle(ChipButtonStyle(pal: pal))
+                    .fixedSize()
+                } else {
+                    Button(downloadButtonTitle(item: item, state: state)) {
+                        soundFonts.download(item)
+                    }
+                    .buttonStyle(ChipButtonStyle(pal: pal))
+                    .fixedSize()
+                    if (state?.progress ?? 0) > 0 {
+                        // 清除暂停的下载进度与续传数据
+                        Button(role: .destructive) {
+                            let wasSelected = isSelected
+                            soundFonts.deleteDownloaded(item)
+                            engine.handleSoundFontDeleted(
+                                item.id, wasGlobalSelected: wasSelected)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(ChipButtonStyle(pal: pal, danger: true))
+                        .fixedSize()
+                        .accessibilityLabel("清除下载进度")
+                    }
+                }
+            } else {
+                if !isSelected || engine.soundMode != .real {
+                    Button("选用") {
+                        engine.applyGlobalTimbre(item.id, store: soundFonts)
+                    }
+                    .buttonStyle(ChipButtonStyle(pal: pal))
+                    .fixedSize()
+                }
+                if item.isDownloaded {
+                    Button(role: .destructive) {
+                        let wasSelected = isSelected
+                        soundFonts.deleteDownloaded(item)
+                        engine.handleSoundFontDeleted(
+                            item.id, wasGlobalSelected: wasSelected)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(ChipButtonStyle(pal: pal, danger: true))
+                    .fixedSize()
+                    .accessibilityLabel("删除下载的音色库")
+                } else if !item.isBuiltin {
+                    Button(role: .destructive) {
+                        let wasSelected = isSelected
+                        soundFonts.delete(item)
+                        engine.handleSoundFontDeleted(
+                            item.id, wasGlobalSelected: wasSelected)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(ChipButtonStyle(pal: pal, danger: true))
+                    .fixedSize()
+                    .accessibilityLabel("删除音色库")
+                }
+            }
+        }
+        .padding(10)
+        .background(isSelected ? pal.greenSoft : pal.panelAlt,
+                    in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14)
+            .stroke(pal.border, lineWidth: 1))
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func soundFontSubtitle(
+        _ item: SoundFontItem, state: SoundFontDownloadState?
+    ) -> String {
+        if item.bundleResource != nil {
+            return "内置 · 随包附带"
+        }
+        if item.isDownloadable {
+            if item.isDownloaded {
+                return "已下载 · \(item.sizeText)"
+            }
+            if state?.isDownloading == true {
+                return "按需下载 · \(item.sizeText)"
+            }
+            if (state?.progress ?? 0) > 0 {
+                return "已暂停 \(Int((state?.progress ?? 0) * 100))%"
+                    + " · \(item.sizeText)"
+            }
+            if soundFonts.hasResumeData(for: item) {
+                return "已暂停 · \(item.sizeText)"
+            }
+            return "未下载 · \(item.sizeText)"
+        }
+        return "自定义 · \(item.sizeText)"
+    }
+
+    private func downloadButtonTitle(
+        item: SoundFontItem, state: SoundFontDownloadState?
+    ) -> String {
+        if state?.errorMessage != nil { return "重试" }
+        if (state?.progress ?? 0) > 0
+            || soundFonts.hasResumeData(for: item) {
+            return "继续下载"
+        }
+        return "下载"
+    }
+
     // MARK: - 03 一键预设（整曲换全局，单独指定轨不动）
 
     private var presetSection: some View {
@@ -421,7 +536,10 @@ struct SoundFontView: View {
                 presetCapsule(id: PlayerEngine.noteBlockTimbreID,
                               label: "音符盒")
                 ForEach(soundFonts.builtinLibraryItems) { item in
-                    presetCapsule(id: item.id, label: item.shortName)
+                    presetCapsule(
+                        id: item.id,
+                        label: item.isDownloadable && !item.isDownloaded
+                            ? "\(item.shortName) ↓" : item.shortName)
                 }
                 ForEach(soundFonts.importedItems) { item in
                     presetCapsule(id: item.id, label: item.shortName)
@@ -441,7 +559,13 @@ struct SoundFontView: View {
     private func presetCapsule(id: String, label: String) -> some View {
         let selected = engine.globalTimbreID() == id
         return Button {
-            engine.applyGlobalTimbre(id, store: soundFonts)
+            // 未下载库的预设胶囊只触发下载、不切换全局
+            if let item = soundFonts.item(forID: id),
+               item.isDownloadable, !item.isDownloaded {
+                soundFonts.download(item)
+            } else {
+                engine.applyGlobalTimbre(id, store: soundFonts)
+            }
         } label: {
             Text(label)
                 .font(.system(size: 12,
@@ -578,12 +702,22 @@ struct SoundFontView: View {
     private func channelTimbreMenuItem(_ channel: Int,
                                        item: SoundFontItem,
                                        assigned: String?) -> some View {
-        Button {
-            engine.setChannelTimbre(channel, item.id)
+        let needsDownload = item.isDownloadable && !item.isDownloaded
+        return Button {
+            // 未下载库只触发下载、不指定到该轨
+            if needsDownload {
+                soundFonts.download(item)
+            } else {
+                engine.setChannelTimbre(channel, item.id)
+            }
         } label: {
-            Label(item.shortName,
+            Label(needsDownload
+                      ? "\(item.shortName)（未下载，点按下载）"
+                      : item.shortName,
                   systemImage: assigned == item.id
-                      ? "checkmark" : "music.note")
+                      ? "checkmark"
+                      : (needsDownload
+                         ? "arrow.down.circle" : "music.note"))
         }
     }
 }
@@ -681,7 +815,7 @@ struct SettingsView: View {
                     Label("使用说明与快捷键",
                           systemImage: "questionmark.circle")
                 }
-                Text("内置音色库 GeneralUser GS（S. Christian Collins）、FluidR3 Mono、TimGM6mb，构建时下载并校验哈希，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
+                Text("音色库 TimGM6mb 随包附带；GeneralUser GS（S. Christian Collins）、FluidR3 Mono 按需下载并校验 SHA-256，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             } header: { ModuleHeader(number: "04", title: "关于", pal: pal) }
         }
@@ -713,7 +847,7 @@ struct HelpView: View {
                     Text("循环三态：列表 / 单曲 / 随机。后台播放与锁屏、控制中心控制可用。")
                 } header: { ModuleHeader(number: "02", title: "播放", pal: Palette(isDark: scheme == .dark)) }
                 Section {
-                    Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库（内置三套，可导入自定义 .sf2，SF3/DLS 不支持）。音色窗口可一键预设整曲换全局，也可给每轨单独指定音色，同时最多加载 3 套音色库。")
+                    Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库（TimGM6mb 随包，GeneralUser GS / FluidR3 Mono 按需下载，可导入自定义 .sf2，SF3/DLS 不支持）。音色窗口可一键预设整曲换全局，也可给每轨单独指定音色，同时最多加载 3 套音色库。")
                 } header: { ModuleHeader(number: "03", title: "音色", pal: Palette(isDark: scheme == .dark)) }
                 Section {
                 Text("把曲库 MIDI 导出为国际版 .mcworld / 网易版平坦地图 zip / .mcstructure；选中曲即当前播放曲时，混音台静音/独奏/音量/移调带入导出。导出记录在工坊窗口底部，开始菜单「导出记录」直达。")

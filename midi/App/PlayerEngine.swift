@@ -108,6 +108,10 @@ final class PlayerEngine: ObservableObject {
     var soundFontExistsProvider: ((String) -> Bool)?
     /// 音色库显示名（失败文案用）。
     var soundFontNameProvider: ((String) -> String?)?
+    /// 该库是否为按需下载库且未下载（全局回退 / 选用拦截用）。
+    var soundFontNeedsDownloadProvider: ((String) -> Bool)?
+    /// 触发某库下载（每轨菜单点未下载库时）；返回是否已处理。
+    var soundFontDownloadHandler: ((String) -> Bool)?
 
     /// 音符盒音色 id（channelTimbres / 全局预设共用）。
     static let noteBlockTimbreID = "noteblock"
@@ -125,6 +129,16 @@ final class PlayerEngine: ObservableObject {
     private var finishedGeneration = -1
     /// 已校验可加载的音色库 id（避免每次切换都重载大库校验）。
     private var validatedSoundFonts: Set<String> = []
+    /// 上次真正生效的全局音色 id。导入 SF2 时 store 已先选中
+    /// 导入库，globalTimbreID 随之变化，靠它区分「已生效」与
+    /// 「刚被外部改选中待校验」，防 applyGlobalTimbre 早退绕过
+    /// 3 套上限 / 可加载校验 / 重建。
+    private var lastAppliedGlobalTimbreID: String?
+    /// 当前真正发声后端的音色快照：双缓冲重建期间旧后端继续
+    /// 播放，音符盒调度按快照走，新后端就绪切换时才更新，
+    /// 防重建窗口内新旧组叠声或断声。
+    private var soundingChannelTimbres: [Int: String] = [:]
+    private var soundingGlobalTimbreID = PlayerEngine.noteBlockTimbreID
     private let synth = NoteBlockSynth()
     private var timer: Timer?
     private var generation = 0
@@ -135,8 +149,11 @@ final class PlayerEngine: ObservableObject {
     private var lastResumeSave: Double = 0
     private var wasPlayingBeforeInterruption = false
     private var lastTickWall: Double = 0
-    /// 最近解析缓存（切歌来回不重解析卡主线程）
-    private var parsedCache: [String: ParsedMIDI] = [:]
+    /// 最近解析缓存（切歌来回不重解析卡主线程）；带文件
+    /// 修改时间 + 大小，同路径文件被替换/重导入时自动失效，
+    /// 不拿旧解析播新文件。
+    private var parsedCache: [String: (mtime: Date, size: Int,
+                                       parsed: ParsedMIDI)] = [:]
 
     private var anchorTime: Double = 0
     private var anchorPosition: Double = 0
@@ -239,13 +256,20 @@ final class PlayerEngine: ObservableObject {
         }
         do {
             let parsedMIDI: ParsedMIDI
-            if let cached = parsedCache[song.id] {
-                parsedMIDI = cached
+            let fileValues = try? song.url.resourceValues(
+                forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let fileMtime = fileValues?.contentModificationDate
+                ?? .distantPast
+            let fileSize = fileValues?.fileSize ?? -1
+            if let cached = parsedCache[song.id],
+               cached.mtime == fileMtime, cached.size == fileSize {
+                parsedMIDI = cached.parsed
             } else {
                 let data = try Data(contentsOf: song.url)
                 parsedMIDI = try ParsedMIDI.parse(data)
                 if parsedCache.count > 4 { parsedCache.removeAll() }
-                parsedCache[song.id] = parsedMIDI
+                parsedCache[song.id] = (mtime: fileMtime, size: fileSize,
+                                        parsed: parsedMIDI)
             }
             stopBackends()
             currentSong = song
@@ -300,6 +324,8 @@ final class PlayerEngine: ObservableObject {
         auditionPlayer?.stop()
         auditionPlayer = nil
         synth.stopAll()
+        soundingChannelTimbres = [:]
+        soundingGlobalTimbreID = Self.noteBlockTimbreID
         stopTimer()
     }
 
@@ -413,6 +439,9 @@ final class PlayerEngine: ObservableObject {
     private func beginPlayback(generation gen: Int, startAt start: Double,
                                newPlayers: [String: AVMIDIPlayer]) {
         players = newPlayers
+        soundingChannelTimbres = channelTimbres
+        soundingGlobalTimbreID = globalTimbreID()
+        lastAppliedGlobalTimbreID = soundingGlobalTimbreID
         resetNoteBlockScheduler(at: start)
         anchorPosition = start
         anchorTime = CACurrentMediaTime()
@@ -438,24 +467,52 @@ final class PlayerEngine: ObservableObject {
         updateNowPlaying()
     }
 
-    private func preparePaused(at start: Double) {
+    /// 暂停态准备播放器：新播放器建好才替换旧的；重建失败
+    /// 保留旧播放器与位置并回滚调用方状态（rollback），
+    /// 不出现「设置已改、播放器已空」的半成品状态。
+    private func preparePaused(at start: Double,
+                               rollback: (() -> Void)? = nil) {
         guard parsed != nil else { return }
+        generation += 1
+        let gen = generation
+        rebuildWork?.cancel()
+        rebuildWork = nil
         resetNoteBlockScheduler(at: start)
         anchorPosition = start
         anchorTime = CACurrentMediaTime()
         playbackStarted = false
         let groups = timbreGroups()
-        guard !groups.soundFontChannels.isEmpty else { return }
-        let gen = generation
+        if groups.soundFontChannels.isEmpty {
+            for groupPlayer in players.values { groupPlayer.stop() }
+            players = [:]
+            soundingChannelTimbres = channelTimbres
+            soundingGlobalTimbreID = globalTimbreID()
+            lastAppliedGlobalTimbreID = soundingGlobalTimbreID
+            return
+        }
         makeRealPlayersAsync(startAt: start, groups: groups) {
             [weak self] result in
             guard let self, gen == self.generation, !self.isPlaying
             else { return }
             switch result {
             case .success(let newPlayers):
+                for groupPlayer in self.players.values {
+                    groupPlayer.stop()
+                }
                 self.players = newPlayers
+                self.soundingChannelTimbres = self.channelTimbres
+                self.soundingGlobalTimbreID = self.globalTimbreID()
+                self.lastAppliedGlobalTimbreID =
+                    self.soundingGlobalTimbreID
             case .failure(let error):
-                self.errorMessage = "音色库加载失败：\(error.localizedDescription)"
+                if let rollback {
+                    rollback()
+                    self.errorMessage = "重建失败，已保留原音色与位置："
+                        + error.localizedDescription
+                } else {
+                    self.errorMessage = "音色库加载失败："
+                        + error.localizedDescription
+                }
             }
         }
     }
@@ -468,11 +525,32 @@ final class PlayerEngine: ObservableObject {
         var soundFontChannels: [String: Set<Int>] = [:]
     }
 
-    /// 全局音色 id：音符盒模式为 "noteblock"，真实乐器为全局选中库。
+    /// 全局选中库 id（原始偏好，未做未下载回退）。
+    private func rawGlobalSoundFontID() -> String {
+        globalSoundFontIDProvider?() ?? SoundFontStore.fallbackID
+    }
+
+    /// 该库是否为按需下载库且未下载（接线未就绪时按目录库
+    /// id + 文件解析兜底判断）。
+    private func isAwaitingDownload(_ id: String) -> Bool {
+        if let provider = soundFontNeedsDownloadProvider {
+            return provider(id)
+        }
+        return (id == SoundFontStore.builtinID
+                || id == SoundFontStore.fluidID)
+            && soundFontURL(forID: id) == nil
+    }
+
+    /// 全局音色 id：音符盒模式为 "noteblock"，真实乐器为全局
+    /// 选中库；选中库未下载时播放回退随包 TimGM6mb（保留偏好，
+    /// 下载完成后自动生效），不播缺失文件。
     func globalTimbreID() -> String {
-        soundMode == .noteBlock
-            ? Self.noteBlockTimbreID
-            : (globalSoundFontIDProvider?() ?? SoundFontStore.builtinID)
+        guard soundMode != .noteBlock else {
+            return Self.noteBlockTimbreID
+        }
+        let selected = rawGlobalSoundFontID()
+        return isAwaitingDownload(selected)
+            ? SoundFontStore.fallbackID : selected
     }
 
     /// 某通道的有效音色：单独指定优先，缺省跟随全局。
@@ -506,6 +584,16 @@ final class PlayerEngine: ObservableObject {
 
     private var hasNoteBlockGroup: Bool {
         !timbreGroups().noteBlockChannels.isEmpty
+    }
+
+    /// 当前发声后端里是否有音符盒组（双缓冲重建期间按旧快照，
+    /// 调度器继续播旧组直到新后端切换）。
+    private var hasSoundingNoteBlockGroup: Bool {
+        guard let parsed else { return false }
+        return parsed.channels.contains {
+            (soundingChannelTimbres[$0.channel]
+                ?? soundingGlobalTimbreID) == Self.noteBlockTimbreID
+        }
     }
 
     private var hasRealGroup: Bool {
@@ -545,13 +633,17 @@ final class PlayerEngine: ObservableObject {
     /// 不全曲渲染）；失败写 errorMessage，调用方保持原状态。
     @discardableResult
     func canLoadSoundFont(id: String, url: URL? = nil) -> Bool {
-        if validatedSoundFonts.contains(id) { return true }
         let name = soundFontNameProvider?(id) ?? id
-        // url 直传兜底冷启动 onOpenURL 先于 provider 接线的情况
+        // url 直传兜底冷启动 onOpenURL 先于 provider 接线的情况；
+        // 先确认文件还在再看校验缓存，防删下载后缓存放行缺失文件
         guard let soundBank = url ?? soundFontURL(forID: id) else {
-            errorMessage = "音色库「\(name)」文件缺失，已保持原音色。"
+            errorMessage = isAwaitingDownload(id)
+                ? "音色库「\(name)」尚未下载，请先在音色页下载后再选用，"
+                    + "已保持原音色。"
+                : "音色库「\(name)」文件缺失，已保持原音色。"
             return false
         }
+        if validatedSoundFonts.contains(id) { return true }
         do {
             _ = try AVMIDIPlayer(
                 data: Self.auditionData(pitch: 60, channel: 0, program: 0),
@@ -566,16 +658,20 @@ final class PlayerEngine: ObservableObject {
     }
 
     private func soundFontURL(forID id: String) -> URL? {
-        if let url = soundFontURLProvider?(id) { return url }
-        // 接线未就绪时内置库兜底解析包内文件
-        if let builtin = SoundFontStore.builtinItems
-            .first(where: { $0.id == id }),
-           let resource = builtin.bundleResource {
-            return Bundle.main.url(
-                forResource: (resource as NSString).deletingPathExtension,
-                withExtension: (resource as NSString).pathExtension)
+        if let provider = soundFontURLProvider {
+            return provider(id)
         }
-        return nil
+        // 接线未就绪时按目录库兜底：下载库取已下载文件
+        // （未下载为 nil），随包库解析包内文件
+        guard let builtin = SoundFontStore.builtinItems
+            .first(where: { $0.id == id }) else { return nil }
+        if builtin.isDownloadable {
+            return builtin.isDownloaded ? builtin.url : nil
+        }
+        guard let resource = builtin.bundleResource else { return nil }
+        return Bundle.main.url(
+            forResource: (resource as NSString).deletingPathExtension,
+            withExtension: (resource as NSString).pathExtension)
     }
 
     private func renderOptions(startAt start: Double,
@@ -610,7 +706,9 @@ final class PlayerEngine: ObservableObject {
                 completion(.failure(NSError(
                     domain: "PlayerEngine", code: 1,
                     userInfo: [NSLocalizedDescriptionKey:
-                        "音色库「\(name)」缺失，真实乐器无法发声"])))
+                        self.isAwaitingDownload(id)
+                            ? "音色库「\(name)」尚未下载，请先在音色页下载"
+                            : "音色库「\(name)」缺失，真实乐器无法发声"])))
                 return
             }
             // 非本组通道（含无音符的通道）全部静音，只留本组发声
@@ -685,7 +783,7 @@ final class PlayerEngine: ObservableObject {
     private func startTimer() {
         stopTimer()
         // 有音符盒组时 15ms 调度精度，纯 SF2 组 50ms 足够
-        let interval = hasNoteBlockGroup ? 0.015 : 0.05
+        let interval = hasSoundingNoteBlockGroup ? 0.015 : 0.05
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -720,7 +818,7 @@ final class PlayerEngine: ObservableObject {
             lastPositionPublish = wall
             position = now
         }
-        if playbackStarted, hasNoteBlockGroup {
+        if playbackStarted, hasSoundingNoteBlockGroup {
             scheduleNoteBlockNotes(upTo: now)
         }
         if !isPreparing, duration > 0, now >= duration - 0.02 {
@@ -802,7 +900,9 @@ final class PlayerEngine: ObservableObject {
             nextControlIndex += 1
         }
         let muted = effectiveMuted
-        let global = globalTimbreID()
+        // 按发声快照调度：双缓冲重建期间旧组继续响，
+        // 新指定在新后端切换后才生效，不叠声不断声
+        let global = soundingGlobalTimbreID
         while nextNoteIndex < parsed.notes.count,
               parsed.notes[nextNoteIndex].start <= now {
             let note = parsed.notes[nextNoteIndex]
@@ -811,7 +911,8 @@ final class PlayerEngine: ObservableObject {
             if note.start < now - 0.25 { continue }
             if muted.contains(note.channel) { continue }
             // 只播音符盒组通道，SF2 组通道由各自 AVMIDIPlayer 发声
-            if effectiveTimbre(for: note.channel, timbres: channelTimbres,
+            if effectiveTimbre(for: note.channel,
+                               timbres: soundingChannelTimbres,
                                global: global) != Self.noteBlockTimbreID {
                 continue
             }
@@ -837,16 +938,120 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - 参数变更
 
-    private func rebuildPreservingState() {
+    /// 参数变更后保留位置重建（双缓冲）：播放中旧后端继续响，
+    /// 新播放器在后台渲染就绪后才切换；渲染失败保留旧播放
+    /// 状态/位置并回滚调用方状态（rollback）+ 提示，不停播。
+    /// 暂停态同样新播放器建好才替换旧的（preparePaused）。
+    private func rebuildPreservingState(rollback: (() -> Void)? = nil) {
         guard parsed != nil else { return }
-        let pos = isPlaying ? currentPositionNow() : position
-        if isPlaying {
-            startPlayback(from: pos)
-        } else {
-            stopBackends()
-            position = pos
-            preparePaused(at: pos)
+        if !isPlaying {
+            preparePaused(at: position, rollback: rollback)
+            return
         }
+        let pos = currentPositionNow()
+        let groups = timbreGroups()
+        generation += 1
+        let gen = generation
+        rebuildWork?.cancel()
+        rebuildWork = nil
+        if groups.soundFontChannels.isEmpty {
+            // 纯音符盒无异步渲染：立即切换，不存在失败窗口
+            for groupPlayer in players.values { groupPlayer.stop() }
+            isPreparing = false
+            beginPlayback(generation: gen, startAt: pos, newPlayers: [:])
+            return
+        }
+        isPreparing = true
+        renderForRebuild(generation: gen, targetStart: pos,
+                         attempt: 0, rollback: rollback)
+    }
+
+    /// 双缓冲渲染一轮：首轮渲染耗时明显时，按同等耗时预测
+    /// 第二轮的切换点提前渲染，到点无缝切换（不回跳重复）；
+    /// 失败保留旧后端继续播放。
+    private func renderForRebuild(generation gen: Int,
+                                  targetStart: Double, attempt: Int,
+                                  rollback: (() -> Void)?) {
+        let groups = timbreGroups()
+        makeRealPlayersAsync(startAt: targetStart, groups: groups) {
+            [weak self] result in
+            guard let self, gen == self.generation, self.isPlaying
+            else { return }
+            switch result {
+            case .failure(let error):
+                self.isPreparing = false
+                rollback?()
+                self.errorMessage = "重建失败，已保留原播放与位置："
+                    + error.localizedDescription + "（新设置未生效）"
+            case .success(let newPlayers):
+                let now = self.currentPositionNow()
+                if self.duration > 0, now >= self.duration - 0.05 {
+                    // 渲染期间旧后端已播到曲末：走正常收尾，
+                    // 不把新播放器切回重建起点重复播放
+                    for groupPlayer in newPlayers.values {
+                        groupPlayer.stop()
+                    }
+                    self.isPreparing = false
+                    self.handleFinished()
+                    return
+                }
+                let elapsed = now - targetStart
+                let limit = min(self.duration > 0 ? self.duration : now,
+                                self.abB ?? .infinity)
+                if attempt == 0, elapsed > 0.08,
+                   now + elapsed < limit - 0.2 {
+                    // 旧后端已前进 elapsed：预测下一轮同样耗时，
+                    // 提前渲染到 now+elapsed，到点切换不重复不跳过
+                    for groupPlayer in newPlayers.values {
+                        groupPlayer.stop()
+                    }
+                    self.renderForRebuild(
+                        generation: gen, targetStart: now + elapsed,
+                        attempt: attempt + 1, rollback: rollback)
+                    return
+                }
+                self.scheduleRebuildSwap(
+                    generation: gen, targetStart: targetStart,
+                    newPlayers: newPlayers)
+            }
+        }
+    }
+
+    /// 到切换点才换后端：提前就绪则等旧后端播到该位置；
+    /// 迟到则立即切换（回跳量为迟到量，预测渲染下通常 <0.1s）。
+    private func scheduleRebuildSwap(
+        generation gen: Int, targetStart: Double,
+        newPlayers: [String: AVMIDIPlayer]
+    ) {
+        let delay = (targetStart - currentPositionNow())
+            / Double(max(rate, 0.1))
+        guard delay > 0.03 else {
+            performRebuildSwap(generation: gen, targetStart: targetStart,
+                               newPlayers: newPlayers)
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.generation, self.isPlaying
+            else { return }
+            // 变速等导致还没到切换点：重新排期，不提前跳过
+            self.scheduleRebuildSwap(generation: gen,
+                                     targetStart: targetStart,
+                                     newPlayers: newPlayers)
+        }
+        rebuildWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + delay, execute: work)
+    }
+
+    private func performRebuildSwap(
+        generation gen: Int, targetStart: Double,
+        newPlayers: [String: AVMIDIPlayer]
+    ) {
+        rebuildWork = nil
+        isPreparing = false
+        for groupPlayer in players.values { groupPlayer.stop() }
+        beginPlayback(generation: gen, startAt: targetStart,
+                      newPlayers: newPlayers)
     }
 
     // MARK: - 全局 / 每轨音色
@@ -858,14 +1063,45 @@ final class PlayerEngine: ObservableObject {
         validateSoundFontCap(timbres: channelTimbres, global: timbreID)
     }
 
-    /// 一键预设 / 选库：整曲换全局音色，单独指定过的轨不动。
-    /// 先校验上限与库可加载，全部通过才改选中库与模式并重建；
-    /// 任一失败保持原状态（选中库、模式、每轨指定都不动）。
+    /// 一键预设 / 选库 / 导入后选中：整曲换全局音色，单独指定
+    /// 过的轨不动。先校验上限与库可加载，全部通过才改选中库
+    /// 与模式并重建；任一失败保持原状态。导入库已被 store
+    /// 预选时靠 lastAppliedGlobalTimbreID 识别，不早退绕过校验，
+    /// 失败回滚导入前选中。点未下载库只触发下载、不切换。
     @discardableResult
     func applyGlobalTimbre(_ timbreID: String,
                            store: SoundFontStore) -> Bool {
-        if timbreID == globalTimbreID() { return true }
-        guard validateGlobalTimbre(timbreID) else { return false }
+        let rawGlobal = soundMode == .noteBlock
+            ? Self.noteBlockTimbreID : rawGlobalSoundFontID()
+        if timbreID == lastAppliedGlobalTimbreID,
+           timbreID == globalTimbreID(), timbreID == rawGlobal {
+            return true
+        }
+        if timbreID != Self.noteBlockTimbreID {
+            guard let item = store.item(forID: timbreID) else {
+                errorMessage = "音色库不存在，已保持原音色。"
+                return false
+            }
+            if item.isDownloadable, !item.isDownloaded {
+                store.download(item)
+                let state = store.downloadStates[item.id]
+                errorMessage = state?.isDownloading == true
+                    ? "音色库「\(item.shortName)」正在下载"
+                        + "（\(Int((state?.progress ?? 0) * 100))%），"
+                        + "下载完成后请再选用，已保持原音色。"
+                    : "音色库「\(item.shortName)」尚未下载，已开始下载，"
+                        + "下载完成后请再选用，已保持原音色。"
+                return false
+            }
+        }
+        guard validateGlobalTimbre(timbreID) else {
+            store.rollbackImportedSelection(id: timbreID)
+            return false
+        }
+        let previousItemID = store.selectionBeforeImport(for: timbreID)
+            ?? store.selected.id
+        let previousMode = soundMode
+        let previousApplied = lastAppliedGlobalTimbreID
         if timbreID != Self.noteBlockTimbreID {
             guard let item = store.item(forID: timbreID) else {
                 errorMessage = "音色库不存在，已保持原音色。"
@@ -873,20 +1109,52 @@ final class PlayerEngine: ObservableObject {
             }
             guard canLoadSoundFont(id: timbreID,
                                    url: store.url(for: item))
-            else { return false }
+            else {
+                store.rollbackImportedSelection(id: timbreID)
+                return false
+            }
             store.select(item)
         }
+        store.confirmImportedSelection(id: timbreID)
         soundMode = timbreID == Self.noteBlockTimbreID ? .noteBlock : .real
-        rebuildPreservingState()
+        // 生效标记等新后端真正切换时再更新（beginPlayback /
+        // preparePaused 成功）；无曲目时立即生效
+        if parsed == nil { lastAppliedGlobalTimbreID = timbreID }
+        rebuildPreservingState { [weak self, weak store] in
+            // 双缓冲重建失败：选中/模式/生效标记一并回滚，
+            // 与仍在响的旧后端保持一致
+            guard let self else { return }
+            if let store, let previous = store.item(forID: previousItemID) {
+                store.select(previous)
+            }
+            self.soundMode = previousMode
+            self.lastAppliedGlobalTimbreID = previousApplied
+        }
         return true
     }
 
     /// 每轨音色指定：nil = 跟随全局，"noteblock" = 音符盒，
     /// 其余为音色库 id。超上限 / 库不存在 / 库加载失败都拒绝
-    /// 并保持原指定。成功后保留位置重建全部组。
+    /// 并保持原指定；点未下载库只触发下载、不切换。
+    /// 成功后保留位置重建全部组（双缓冲，失败回滚指定）。
     @discardableResult
     func setChannelTimbre(_ channel: Int, _ timbreID: String?) -> Bool {
-        guard channelTimbres[channel] != timbreID else { return true }
+        if channelTimbres[channel] == timbreID {
+            // 指定相同但发声后端还没切过去（重建失败回滚的
+            // 中间态）时不早退，允许重新触发重建
+            let desired = timbreID ?? globalTimbreID()
+            let sounding = soundingChannelTimbres[channel]
+                ?? soundingGlobalTimbreID
+            if desired == sounding || parsed == nil { return true }
+        }
+        if let timbreID, timbreID != Self.noteBlockTimbreID,
+           isAwaitingDownload(timbreID) {
+            _ = soundFontDownloadHandler?(timbreID)
+            let name = soundFontNameProvider?(timbreID) ?? timbreID
+            errorMessage = "音色库「\(name)」尚未下载，已开始下载，"
+                + "下载完成后请再指定，已保持原音色。"
+            return false
+        }
         var proposed = channelTimbres
         if let timbreID {
             proposed[channel] = timbreID
@@ -903,52 +1171,84 @@ final class PlayerEngine: ObservableObject {
             }
             guard canLoadSoundFont(id: timbreID) else { return false }
         }
+        let previous = channelTimbres
         channelTimbres = proposed
-        rebuildPreservingState()
+        rebuildPreservingState { [weak self] in
+            self?.channelTimbres = previous
+        }
         return true
     }
 
     /// 全部轨恢复跟随全局。
     func clearChannelTimbres() {
         guard !channelTimbres.isEmpty else { return }
+        let previous = channelTimbres
         channelTimbres = [:]
-        rebuildPreservingState()
+        rebuildPreservingState { [weak self] in
+            self?.channelTimbres = previous
+        }
     }
 
-    /// 音色库被删：指定过该库的轨回退跟随全局；删的是全局选中库
-    /// 时 store 已回退内置库，真实模式下重建。校验缓存一并清掉。
+    /// 音色库被删（含删除已下载文件）：指定过该库的轨回退跟随
+    /// 全局；删的是全局选中库时 store 已回退 TimGM6mb，真实
+    /// 模式下重建。校验缓存一并清掉。
     func handleSoundFontDeleted(_ id: String, wasGlobalSelected: Bool) {
         validatedSoundFonts.remove(id)
         let pruned = channelTimbres.filter { $0.value != id }
         let changed = pruned.count != channelTimbres.count
         if changed { channelTimbres = pruned }
+        if wasGlobalSelected, parsed == nil || soundMode != .real {
+            lastAppliedGlobalTimbreID = soundMode == .real
+                ? SoundFontStore.fallbackID : Self.noteBlockTimbreID
+        }
         if changed || (wasGlobalSelected && soundMode == .real) {
             rebuildPreservingState()
         }
     }
 
+    /// 按需库下载完成：清校验缓存；全局选中该库（此前回退
+    /// TimGM 播放）或每轨指定引用该库时重建自动生效。
+    func handleSoundFontDownloaded(_ id: String) {
+        validatedSoundFonts.remove(id)
+        let isGlobal = soundMode == .real
+            && rawGlobalSoundFontID() == id
+        if isGlobal, parsed == nil { lastAppliedGlobalTimbreID = id }
+        guard parsed != nil,
+              isGlobal || channelTimbres.values.contains(id)
+        else { return }
+        rebuildPreservingState()
+    }
+
     func setSoundMode(_ mode: SoundMode) {
         guard mode != soundMode else { return }
+        // 真实模式按有效全局校验：选中库未下载时回退 TimGM，
+        // 不因偏好库没下就拒绝切模式
         let proposed = mode == .noteBlock
             ? Self.noteBlockTimbreID
-            : (globalSoundFontIDProvider?() ?? SoundFontStore.builtinID)
+            : (isAwaitingDownload(rawGlobalSoundFontID())
+                ? SoundFontStore.fallbackID : rawGlobalSoundFontID())
         guard validateGlobalTimbre(proposed) else { return }
         if mode == .real {
             guard canLoadSoundFont(id: proposed) else { return }
         }
+        let previousMode = soundMode
+        let previousApplied = lastAppliedGlobalTimbreID
         soundMode = mode
-        rebuildPreservingState()
+        if parsed == nil { lastAppliedGlobalTimbreID = proposed }
+        rebuildPreservingState { [weak self] in
+            guard let self else { return }
+            self.soundMode = previousMode
+            self.lastAppliedGlobalTimbreID = previousApplied
+        }
     }
 
-    /// 全局选中库已在外部改完后的兼容入口：校验上限与可加载，
-    /// 失败不重建（新入口 applyGlobalTimbre 在改选中前就校验，
-    /// 保持原状态更彻底，界面已全部走新入口）。
+    /// 全局选中库已在外部改完后的兼容入口：按有效全局（未下载
+    /// 回退 TimGM）校验上限与可加载，失败不重建、旧后端保留。
     func soundFontChanged() {
         guard soundMode == .real, parsed != nil else { return }
-        let selectedID = globalSoundFontIDProvider?()
-            ?? SoundFontStore.builtinID
-        guard validateGlobalTimbre(selectedID),
-              canLoadSoundFont(id: selectedID) else { return }
+        let effectiveID = globalTimbreID()
+        guard validateGlobalTimbre(effectiveID),
+              canLoadSoundFont(id: effectiveID) else { return }
         rebuildPreservingState()
     }
 
@@ -1094,7 +1394,9 @@ final class PlayerEngine: ObservableObject {
                 program: parsed?.channels.first { $0.channel == channel }?.program ?? 0)
             guard let soundBank = soundFontURL(forID: timbre) else {
                 let name = soundFontNameProvider?(timbre) ?? timbre
-                errorMessage = "试听失败：音色库「\(name)」文件缺失"
+                errorMessage = isAwaitingDownload(timbre)
+                    ? "试听失败：音色库「\(name)」尚未下载，请先在音色页下载"
+                    : "试听失败：音色库「\(name)」文件缺失"
                 return
             }
             do {

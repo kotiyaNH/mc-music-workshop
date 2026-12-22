@@ -123,6 +123,12 @@ enum MusicExporter {
     /// mcworld 兜底结构模板的方块数上限，超过则跳过（塔已预生成）。
     private static let templateFallbackMaxBlocks = 8000
 
+    /// 塔高（sizeY）上限。保守按旧基岩/网易版世界顶 y=255 算（国际版
+    /// 现为 y=319，更宽松）：mcworld 塔底预生成在 y=10，塔高 246 时
+    /// 顶层正好 y=255。超过则游戏会静默截断塔顶（命令链断裂），
+    /// 必须在导出时明确报错，不能导出坏塔。与安卓 MAX_TOWER_HEIGHT 一致。
+    private static let maxTowerHeight = 246
+
     private struct CmdBlock {
         var blockName: String
         var command: String
@@ -348,9 +354,25 @@ enum MusicExporter {
                 run += 1
             }
             button = Pos(x: positions[0].x, y: positions[0].y + 1, z: positions[0].z)
-            size = [s, (positions.map { $0.y }.max() ?? 0) + 1, s]
+            // 按钮在首块上方一格（y=1）：小曲全在 y=0 时 sizeY 必须
+            // 至少 2，否则按钮索引越出结构体积、折回覆盖第 2 个命令方块。
+            size = [s, max(2, (positions.map { $0.y }.max() ?? 0) + 1), s]
         }
-        // 自检：不重叠、相邻、按钮不占位
+        // 塔高上限：超世界高度会被游戏静默截断，明确报错并给改法。
+        guard size[1] <= maxTowerHeight else {
+            throw EngineError(
+                "塔高 \(size[1]) 格，超过上限 \(maxTowerHeight) 格"
+                    + "（世界高度限制，塔底 y=10 时顶层不能超过 y=255），"
+                    + "继续导出塔顶会被游戏截断、命令链断裂。"
+                    + "请加大占地边长，或换紧凑满铺布局后重试。"
+            )
+        }
+        // 自检：不重叠、相邻、按钮不占位且在结构体积内
+        guard button.x >= 0, button.x < size[0],
+              button.y >= 0, button.y < size[1],
+              button.z >= 0, button.z < size[2] else {
+            throw EngineError("按钮位置超出结构范围")
+        }
         guard Set(positions).count == count else {
             throw EngineError("布局位置重叠")
         }
@@ -395,7 +417,8 @@ enum MusicExporter {
                 placed += 1
                 height += 1
             }
-            size = [s, height, s]
+            // 与布局一致：螺旋按钮占 y=1，小曲 sizeY 至少 2
+            size = [s, max(2, height), s]
         }
         return Estimate(blocks: blocks, sizeX: size[0], sizeY: size[1],
                         sizeZ: size[2], events: events,
@@ -1391,9 +1414,6 @@ enum MusicExporter {
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
-        let template = try buildStructure(song: song, opt: opt, onProgress: { p, stage in
-            onProgress(p * 0.45, stage)
-        }, checkCancelled: checkCancelled)
         // 解开存档 zip（保留全部条目原样，只动 db/）
         var entries = try ZipArchive.read(saveZip)
         func entryData(_ name: String) -> Data? {
@@ -1407,6 +1427,25 @@ enum MusicExporter {
         } else {
             throw EngineError("存档里找不到 db/CURRENT，不是解密存档")
         }
+        // WAL 检查：db/*.log 非空说明还有未落盘到 SSTable 的记录，
+        // 本注入只扫 .ldb/.sst、不回放 WAL，直接注入会丢这部分数据
+        // 甚至损坏存档。拒绝注入，让用户先正常退出游戏再重新导出。
+        if let wal = entries.first(where: { entry in
+            !entry.data.isEmpty && entry.name.hasPrefix(dbPrefix)
+                && !entry.name.dropFirst(dbPrefix.count).contains("/")
+                && entry.name.lowercased().hasSuffix(".log")
+        }) {
+            let walName = String(wal.name.dropFirst(dbPrefix.count))
+            throw EngineError(
+                "存档数据库还有未落盘的日志（db/\(walName) 非空），"
+                    + "直接注入可能丢数据或损坏存档，已拒绝注入。"
+                    + "请先在游戏里打开这个存档，正常保存退出后，"
+                    + "再重新导出/解密存档，然后重试注入。"
+            )
+        }
+        let template = try buildStructure(song: song, opt: opt, onProgress: { p, stage in
+            onProgress(p * 0.45, stage)
+        }, checkCancelled: checkCancelled)
         guard let currentData = entryData(dbPrefix + "CURRENT") else {
             throw EngineError("存档里找不到 db/CURRENT，不是解密存档")
         }

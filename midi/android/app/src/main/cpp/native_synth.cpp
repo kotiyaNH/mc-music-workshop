@@ -70,6 +70,58 @@ tsf* fromHandle(jlong handle) {
     return wrapper != nullptr ? wrapper->synth : nullptr;
 }
 
+// 采样区可用样本数：fontSamples 必须落在 mmap 内，region 的
+// offset/end/loop 点都以此为界。畸形 sf2 的 region 可指向映射外，
+// 预热触页/渲染读采样都会 SIGBUS，必须先钳制。
+int64_t maxSampleCount(const SynthWrapper* wrapper) {
+    if (wrapper == nullptr || wrapper->synth == nullptr ||
+        wrapper->synth->fontSamples == nullptr) {
+        return 0;
+    }
+    const auto* base = static_cast<const uint8_t*>(wrapper->map);
+    const auto* samples = reinterpret_cast<const uint8_t*>(
+        wrapper->synth->fontSamples);
+    if (samples < base || samples > base + wrapper->mapSize) return 0;
+    return static_cast<int64_t>(base + wrapper->mapSize - samples) /
+           static_cast<int64_t>(sizeof(short));
+}
+
+// 加载后钳制全部 region 到采样区内：越界 end/loop 点截到边界，
+// offset 已越界的 region 置空（end=offset），渲染/预热都不会
+// 读映射外。只钳不拒绝：一套库里个别坏 preset 不拖垮整库。
+void sanitizeRegions(SynthWrapper* wrapper) {
+    const int64_t maxSamples = maxSampleCount(wrapper);
+    tsf* synth = wrapper->synth;
+    for (int p = 0; p < synth->presetNum; p++) {
+        tsf_preset& preset = synth->presets[p];
+        for (int r = 0; r < preset.regionNum; r++) {
+            tsf_region& region = preset.regions[r];
+            int64_t offset = static_cast<int64_t>(region.offset);
+            int64_t end = static_cast<int64_t>(region.end);
+            if (offset < 0 || offset > maxSamples) {
+                region.offset = 0;
+                region.end = 0;
+                region.loop_start = 0;
+                region.loop_end = 0;
+                continue;
+            }
+            if (end < offset) end = offset;
+            if (end > maxSamples) end = maxSamples;
+            region.end = static_cast<decltype(region.end)>(end);
+            int64_t loopStart = static_cast<int64_t>(region.loop_start);
+            int64_t loopEnd = static_cast<int64_t>(region.loop_end);
+            if (loopStart < offset || loopStart > end) {
+                loopStart = offset;
+            }
+            if (loopEnd < loopStart || loopEnd > end) loopEnd = end;
+            region.loop_start =
+                static_cast<decltype(region.loop_start)>(loopStart);
+            region.loop_end =
+                static_cast<decltype(region.loop_end)>(loopEnd);
+        }
+    }
+}
+
 // 软削波（防爆音限幅）：小信号近线性，峰值压回 [-1,1]。
 float softClip(float x) {
     if (x > 1.5f) return 1.0f;
@@ -153,6 +205,16 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_create(JNIEnv* env, jobject /*thiz*/,
         close(fd);
         return 0;
     }
+    {
+        SynthWrapper probe{synth, map, mapSize, fd};
+        if (maxSampleCount(&probe) <= 0) {
+            tsf_close(synth);
+            munmap(map, mapSize);
+            close(fd);
+            return 0;
+        }
+        sanitizeRegions(&probe);
+    }
     // -10dB 全局增益：本地实测 0dB 时几个音叠加就削波，密集多轨更严重
     tsf_set_output(synth, TSF_STEREO_INTERLEAVED, sampleRate, -10.0f);
     // 128 声部足够密集多轨；256 只会让极端段落 CPU 翻倍导致卡顿
@@ -170,10 +232,12 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_destroy(JNIEnv* /*env*/, jobject /*thiz
                                                  jlong handle) {
     SynthWrapper* wrapper = wrapperFromHandle(handle);
     if (wrapper == nullptr) return;
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        tsf_close(wrapper->synth);
-    }
+    // 全程持锁：旧版 tsf_close 后先放锁再 munmap，窗口期里
+    // 另一线程的 render/noteOn 能拿到已关 synth + 已解除映射
+    // 的采样区 = use-after-free/SIGBUS。持锁到 delete 为止，
+    // 与所有持锁的渲染/控制调用严格串行。
+    std::lock_guard<std::mutex> lock(g_mutex);
+    tsf_close(wrapper->synth);
     munmap(wrapper->map, wrapper->mapSize);
     close(wrapper->fd);
     delete wrapper;
@@ -196,8 +260,13 @@ JNIEXPORT void JNICALL
 Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
                                                  jlong handle,
                                                  jintArray encodedPresets) {
+    SynthWrapper* wrapper = wrapperFromHandle(handle);
     tsf* synth = fromHandle(handle);
     if (synth == nullptr || encodedPresets == nullptr) return;
+    // 触页前再验采样边界（加载时已钳制，这里防御性复核）：
+    // region 越界直接跳过，绝不摸映射外内存
+    const int64_t maxSamples = maxSampleCount(wrapper);
+    if (maxSamples <= 0) return;
     jsize count = env->GetArrayLength(encodedPresets);
     if (count <= 0) return;
     jint* wanted = env->GetIntArrayElements(encodedPresets, nullptr);
@@ -220,6 +289,10 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_prewarm(JNIEnv* env, jobject /*thiz*/,
         for (int r = 0; r < preset.regionNum && touched < kMaxTouchBytes; r++) {
             const tsf_region& region = preset.regions[r];
             if (region.end <= region.offset) continue;
+            if (static_cast<int64_t>(region.offset) < 0 ||
+                static_cast<int64_t>(region.end) > maxSamples) {
+                continue;
+            }
             const auto* begin = reinterpret_cast<const uint8_t*>(
                 synth->fontSamples + region.offset);
             size_t bytes = static_cast<size_t>(region.end - region.offset) *

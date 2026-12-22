@@ -35,7 +35,23 @@ struct MIDIPlayerApp: App {
                     }
                     engine.globalSoundFontIDProvider = { [weak soundFonts] in
                         soundFonts?.selectedID
-                            ?? SoundFontStore.builtinID
+                            ?? SoundFontStore.fallbackID
+                    }
+                    engine.soundFontNeedsDownloadProvider = {
+                        [weak soundFonts] id in
+                        soundFonts?.needsDownload(id: id) ?? false
+                    }
+                    engine.soundFontDownloadHandler = {
+                        [weak soundFonts] id in
+                        guard let soundFonts,
+                              let item = soundFonts.item(forID: id),
+                              item.isDownloadable, !item.isDownloaded
+                        else { return false }
+                        soundFonts.download(item)
+                        return true
+                    }
+                    soundFonts.onDownloadFinished = { [weak engine] id in
+                        engine?.handleSoundFontDownloaded(id)
                     }
                     engine.soundFontExistsProvider = { [weak soundFonts] id in
                         soundFonts?.item(forID: id) != nil
@@ -49,8 +65,9 @@ struct MIDIPlayerApp: App {
                     if ["sf2", "sf3", "dls"].contains(ext) {
                         let previous = soundFonts.selected
                         if soundFonts.importFile(at: url) {
-                            // 导入即选为全局：超 3 套上限或加载失败
-                            // 时回退原选中库，导入的库保留在列表里
+                            // 导入后走 applyGlobalTimbre 同入口校验
+                            // 上限/可加载/重建：失败回退原选中库，
+                            // 导入的库保留在列表里不误选
                             if !engine.applyGlobalTimbre(
                                 soundFonts.selectedID, store: soundFonts) {
                                 soundFonts.select(previous)

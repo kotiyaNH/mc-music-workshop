@@ -98,18 +98,27 @@ class LibraryStore(private val appContext: Context) {
         ioScope.launch { reload() }
     }
 
+    // 串行扫描：导入/删除/启动的 reload 并发跑会互相覆盖结果
+    @Synchronized
     fun reload() {
+        val dir = directory
+        val listed = if (dir.isDirectory) dir.listFiles() else null
+        if (listed == null) {
+            // 扫描失败（目录不可读/IO 异常）绝不清空曲库与
+            // 收藏/最近/断点：保留旧数据，下次扫描成功再对齐
+            return
+        }
+        val files = listed
+            .filter { it.isFile && it.extension.lowercase() in listOf("mid", "midi") }
+            .sortedByDescending { it.lastModified() }
         val result = mutableListOf<Song>()
-        val files = directory.listFiles()
-            ?.filter { it.extension.lowercase() in listOf("mid", "midi") }
-            ?.sortedByDescending { it.lastModified() }
-            ?: emptyList()
         for (file in files) {
             makeSong(file = file)?.let { result.add(it) }
         }
         _songs.value = result
-        // 清掉已不存在曲目的收藏/最近/断点残留（旧版本残留 id 等）
-        PlaybackMemory.pruneUnknown(result.map { it.id }.toSet())
+        // 只清文件已不存在曲目的收藏/最近/断点残留；文件还在但
+        // 本次解析失败（写入中/暂时损坏）的曲目保留记忆，不永久清
+        PlaybackMemory.pruneUnknown(files.map { it.absolutePath }.toSet())
     }
 
     private fun makeSong(file: File): Song? {
@@ -271,8 +280,8 @@ data class PlayerState(
     val channelUserPans: Map<Int, Float> = emptyMap(),
     val soundMode: SoundMode = SoundMode.NOTEBLOCK,
     // 当前选用的音色库（真实乐器模式生效）与加载中标记
-    val soundFontId: String = SoundFontStore.BUILTIN_ID,
-    val soundFontName: String = "GeneralUser GS（内置）",
+    val soundFontId: String = SoundFontStore.TIMGM6MB_ID,
+    val soundFontName: String = "TimGM6mb（内置）",
     val soundFontLoading: Boolean = false,
     val errorMessage: String? = null,
 )
@@ -280,7 +289,8 @@ data class PlayerState(
 /**
  * 播放引擎（单例，Activity 与前台服务共用）。
  *
- * 发声：GeneralUser GS sf2 + TinySoundFont 渲染 PCM，AudioTrack 流式播放；
+ * 发声：SF2 音色库（随包 TimGM6mb / 下载大库 / 导入库）+
+ * TinySoundFont 渲染 PCM，AudioTrack 流式播放；
  * 本类按解析出的事件表调度 note/program/CC/pitch bend，采样级分段渲染。
  * 所有控制操作串行化到单线程 executor，渲染在独立线程，避免竞态。
  */
@@ -496,20 +506,51 @@ object PlayerEngine {
             }
             soundFontStore = SoundFontStore(appContext)
             val savedFontId = prefs.getString(
-                PREF_SOUNDFONT, SoundFontStore.BUILTIN_ID
+                PREF_SOUNDFONT, SoundFontStore.TIMGM6MB_ID
             )
-            // 列表异步扫描，先按 id 占位；文件不存在时加载阶段回退内置
-            selectedFont = soundFontStore.entryForSavedId(savedFontId)
+            // 列表异步扫描，先按 id 占位。保存的全局库若是未下载的
+            // 大库（新版改为按需下载）或已不存在的导入库：直接切到
+            // 随包 TimGM6mb 并提示一次、落盘，不留「选中却播不了」
+            // 的悬空状态；下载后在音色窗重新选用即可。
+            val restored = soundFontStore.entryForSavedId(savedFontId)
+            val restoredUsable = restored.isAvailable
+            selectedFont = if (restoredUsable) {
+                restored
+            } else {
+                soundFontStore.fallbackEntry()
+            }
+            if (!restoredUsable && savedFontId != null &&
+                savedFontId != SoundFontStore.TIMGM6MB_ID
+            ) {
+                prefs.edit()
+                    .putString(PREF_SOUNDFONT, SoundFontStore.TIMGM6MB_ID)
+                    .apply()
+            }
             _state.update {
                 it.copy(
                     soundFontId = selectedFont!!.id,
                     soundFontName = selectedFont!!.name,
+                    errorMessage = if (!restoredUsable &&
+                        savedFontId != null &&
+                        savedFontId != SoundFontStore.TIMGM6MB_ID
+                    ) {
+                        if (restored.isDownloadable) {
+                            "「${restored.shortName}」尚未下载（新版大库" +
+                                "改为按需下载），已先切到随包的 " +
+                                "TimGM6mb，可在音色窗下载后选用"
+                        } else {
+                            "保存的音色库已不存在，已切到随包的 TimGM6mb"
+                        }
+                    } else {
+                        it.errorMessage
+                    },
                 )
             }
-            // 三套内置音色库后台预提取，首次切真实乐器不用等拷贝；
-            // 某套 assets 缺失（开发包）只跳过它，不影响其余
+            // 只预提取随包 asset 库（TimGM6mb），首次切真实乐器
+            // 不用等拷贝；assets 缺失（开发包）只跳过，不影响其余
             Thread({
                 for (entry in soundFontStore.builtinEntries()) {
+                    if (entry.assetName == null) continue
                     try {
                         extractBuiltinLocked(entry)
                     } catch (_: Exception) {
@@ -528,37 +569,25 @@ object PlayerEngine {
      * 上限，拒绝并提示，保持原模式。
      */
     fun setSoundMode(mode: SoundMode) {
-        if (mode == soundMode) return
-        val newGlobal = if (mode == SoundMode.NOTEBLOCK) {
-            NOTEBLOCK_TIMBRE_ID
-        } else {
-            selectedFont?.id ?: SoundFontStore.BUILTIN_ID
-        }
-        if (exceedsFontLimit(channelTimbres, newGlobal)) {
-            reportError(fontLimitMessage(channelTimbres, newGlobal))
-            return
-        }
-        val previousMode = soundMode
-        soundMode = mode
-        _state.update { it.copy(soundMode = mode) }
-        if (::appContext.isInitialized) {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(PREF_SOUND_MODE, mode.name).apply()
-        }
+        // 全程走 control 串行队列：旧版在 UI 线程先改 soundMode/
+        // 状态/持久化再排队复检，快速连点或与切库/切歌并发时
+        // 顺序会乱（状态与实际路由不一致）。排队后按序生效。
         controlExecutor.execute {
-            // 队列里排着的每轨变更可能刚改了占用：复检，超限回滚全局
-            if (soundMode == mode &&
-                exceedsFontLimit(channelTimbres, globalTimbreId())
-            ) {
-                soundMode = previousMode
-                _state.update { it.copy(soundMode = previousMode) }
-                appContext.getSharedPreferences(
-                    PREFS_NAME, Context.MODE_PRIVATE,
-                ).edit().putString(PREF_SOUND_MODE, previousMode.name).apply()
-                reportError(
-                    fontLimitMessage(channelTimbres, newGlobal)
-                )
+            if (mode == soundMode) return@execute
+            val newGlobal = if (mode == SoundMode.NOTEBLOCK) {
+                NOTEBLOCK_TIMBRE_ID
+            } else {
+                selectedFont?.id ?: SoundFontStore.TIMGM6MB_ID
+            }
+            if (exceedsFontLimit(channelTimbres, newGlobal)) {
+                reportError(fontLimitMessage(channelTimbres, newGlobal))
                 return@execute
+            }
+            soundMode = mode
+            _state.update { it.copy(soundMode = mode) }
+            if (::appContext.isInitialized) {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(PREF_SOUND_MODE, mode.name).apply()
             }
             val wasPlaying = _state.value.isPlaying
             if (wasPlaying) {
@@ -591,7 +620,7 @@ object PlayerEngine {
         if (soundMode == SoundMode.NOTEBLOCK) {
             NOTEBLOCK_TIMBRE_ID
         } else {
-            selectedFont?.id ?: SoundFontStore.BUILTIN_ID
+            selectedFont?.id ?: SoundFontStore.TIMGM6MB_ID
         }
 
     /** 通道有效音色：每轨指定优先，缺省跟随全局。 */
@@ -691,6 +720,7 @@ object PlayerEngine {
                     prev.id, positionNow(), _state.value.duration,
                 )
             }
+            val settledPosition = positionNow()
             stopRenderThreadLocked()
             try {
                 val data = song.file?.readBytes()
@@ -731,6 +761,10 @@ object PlayerEngine {
                 pruneUnneededHandlesLocked()
                 if (autoplay) startLocked(fromPosition = startAt)
             } catch (e: Exception) {
+                // 切曲失败：旧渲染已停，isPlaying/锚点必须清掉，
+                // 否则界面还显示播放中、进度假走
+                setAnchor(settledPosition, playing = false)
+                _state.update { it.copy(isPlaying = false) }
                 reportError("打开失败：${e.message ?: "未知错误"}")
             }
         }
@@ -1342,6 +1376,21 @@ object PlayerEngine {
      */
     fun selectSoundFont(entry: SoundFontEntry) {
         controlExecutor.execute {
+            // 未下载的大库：触发下载并提示，不切换（UI 入口也会
+            // 先拦截，这里兜底所有调用方）
+            val fresh = if (entry.isDownloadable) {
+                soundFontStore.builtinEntry(entry.id)
+            } else {
+                entry
+            }
+            if (fresh.isDownloadable && !fresh.isDownloaded) {
+                soundFontStore.download(fresh)
+                reportError(
+                    "「${fresh.shortName}」尚未下载（${fresh.sizeLabel}），" +
+                        "已开始下载，下载完成后在音色窗选用"
+                )
+                return@execute
+            }
             if (entry.id == selectedFont?.id &&
                 soundMode == SoundMode.REAL
             ) {
@@ -1354,7 +1403,7 @@ object PlayerEngine {
             if (!fontHandles.containsKey(entry.id)) {
                 _state.update { it.copy(soundFontLoading = true) }
                 try {
-                    fontHandles[entry.id] = loadFontHandle(entry)
+                    fontHandles[entry.id] = loadFontHandle(fresh)
                     updateRenderSnapshot()
                 } catch (e: Exception) {
                     _state.update { it.copy(soundFontLoading = false) }
@@ -1371,7 +1420,7 @@ object PlayerEngine {
                 stopRenderThreadLocked()
                 _state.update { it.copy(isPlaying = false) }
             }
-            selectedFont = entry
+            selectedFont = fresh
             soundMode = SoundMode.REAL
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -1381,8 +1430,8 @@ object PlayerEngine {
             _state.update {
                 it.copy(
                     soundMode = SoundMode.REAL,
-                    soundFontId = entry.id,
-                    soundFontName = entry.name,
+                    soundFontId = fresh.id,
+                    soundFontName = fresh.name,
                     soundFontLoading = false,
                 )
             }
@@ -1410,6 +1459,23 @@ object PlayerEngine {
                 channelTimbres + (channel to timbreId)
             }
             if (newTimbres == channelTimbres) return@execute
+            // 每轨选未下载大库：触发下载并提示，不切换该轨
+            if (timbreId != null && timbreId != NOTEBLOCK_TIMBRE_ID &&
+                !fontHandles.containsKey(timbreId)
+            ) {
+                val candidate = entryForFontId(timbreId)
+                if (candidate != null && candidate.isDownloadable &&
+                    !candidate.isDownloaded
+                ) {
+                    soundFontStore.download(candidate)
+                    reportError(
+                        "「${candidate.shortName}」尚未下载" +
+                            "（${candidate.sizeLabel}），已开始下载，" +
+                            "下载完成后可给音轨选用"
+                    )
+                    return@execute
+                }
+            }
             if (exceedsFontLimit(newTimbres, globalTimbreId())) {
                 reportError(
                     fontLimitMessage(newTimbres, globalTimbreId())
@@ -1456,11 +1522,17 @@ object PlayerEngine {
     }
 
     /**
-     * 删除自定义音色库：若正是全局选用，先切回内置再删文件；
-     * 每轨引用它的通道回退跟随全局。句柄释放后才删文件。
+     * 删除音色库（导入库 / 已下载大库；随包 TimGM6mb 不可删）：
+     * 若正是全局选用，先切回随包 TimGM6mb 再删文件；每轨引用
+     * 它的通道回退跟随全局。句柄释放后才删文件。
      */
     fun deleteSoundFont(entry: SoundFontEntry) {
-        if (entry.isBuiltin) return
+        if (entry.isBuiltin && !entry.isDownloadable) return
+        if (entry.isDownloadable && !entry.isDownloaded) {
+            // 没下载完就删：只清 .part 残片，不动路由
+            soundFontStore.deleteDownloaded(entry)
+            return
+        }
         controlExecutor.execute {
             val wasGlobal = entry.id == selectedFont?.id
             val referenced = channelTimbres.values.contains(entry.id)
@@ -1468,15 +1540,15 @@ object PlayerEngine {
                 soundFontStore.delete(entry)
                 return@execute
             }
-            val builtin = soundFontStore.builtinEntry()
-            // 全局切回内置前先预加载（失败也继续删，播放时再报错，
-            // 与旧版一致不让删库被内置加载问题卡住）
-            var builtinReady = fontHandles.containsKey(builtin.id)
-            if (wasGlobal && !builtinReady) {
+            val fallback = soundFontStore.fallbackEntry()
+            // 全局切回随包库前先预加载（失败也继续删，播放时再
+            // 报错，不让删库被随包库加载问题卡住）
+            var fallbackReady = fontHandles.containsKey(fallback.id)
+            if (wasGlobal && !fallbackReady) {
                 try {
-                    fontHandles[builtin.id] = loadFontHandle(builtin)
+                    fontHandles[fallback.id] = loadFontHandle(fallback)
                     updateRenderSnapshot()
-                    builtinReady = true
+                    fallbackReady = true
                 } catch (_: Exception) {
                 }
             }
@@ -1493,28 +1565,28 @@ object PlayerEngine {
                     .filterValues { it != entry.id }
             }
             if (wasGlobal) {
-                selectedFont = builtin
+                selectedFont = fallback
                 appContext.getSharedPreferences(
                     PREFS_NAME, Context.MODE_PRIVATE,
-                ).edit().putString(PREF_SOUNDFONT, builtin.id).apply()
+                ).edit().putString(PREF_SOUNDFONT, fallback.id).apply()
             }
             _state.update {
                 it.copy(
                     channelTimbres = channelTimbres,
-                    soundFontId = if (wasGlobal) builtin.id else it.soundFontId,
+                    soundFontId = if (wasGlobal) fallback.id else it.soundFontId,
                     soundFontName = if (wasGlobal) {
-                        builtin.name
+                        fallback.name
                     } else {
                         it.soundFontName
                     },
                 )
             }
-            // 释放被删库（及切回内置后不再需要）的句柄，再删文件
+            // 释放被删库（及切回随包库后不再需要）的句柄，再删文件
             pruneUnneededHandlesLocked()
             soundFontStore.delete(entry)
             if (wasPlaying) {
-                if (wasGlobal && !builtinReady) {
-                    reportError("内置音色库加载失败，已暂停播放")
+                if (wasGlobal && !fallbackReady) {
+                    reportError("随包音色库 TimGM6mb 加载失败，已暂停播放")
                 } else {
                     startLocked(fromPosition = resumePosition)
                 }
@@ -1569,6 +1641,16 @@ object PlayerEngine {
     private fun startLocked(fromPosition: Double) {
         val current = _state.value
         val parsed = current.parsed ?: return
+        // 上一渲染线程停超时还没退出（僵尸线程）：绝不启新线程
+        // 与它并发进 native。等它真正退出后用户再点播放即可。
+        val previous = renderThread
+        if (previous != null && previous.isAlive) {
+            setAnchor(lastPosition, playing = false)
+            _state.update { it.copy(isPreparing = false, isPlaying = false) }
+            reportError("播放引擎未响应（上一播放线程未退出），请稍后再点播放")
+            return
+        }
+        renderThread = null
         _state.update { it.copy(isPreparing = true) }
         try {
             // 按当前曲目有效音色备齐句柄（多库 + 音符盒），
@@ -1609,12 +1691,17 @@ object PlayerEngine {
         PlaybackService.refresh(appContext)
     }
 
-    /** 停渲染线程并等它退出；调用前 lastPosition 已是最新进度。 */
-    private fun stopRenderThreadLocked() {
+    /**
+     * 停渲染线程并等它退出；调用前 lastPosition 已是最新进度。
+     * 返回 true = 已确认退出（可安全 destroy 句柄/启新线程）；
+     * 超时仍活着返回 false 并保留 renderThread 引用作僵尸标记：
+     * 此后 startLocked 拒绝启新线程、prune 拒绝 destroy，直到
+     * 它真正退出，杜绝 use-after-free 并发进 native。
+     */
+    private fun stopRenderThreadLocked(): Boolean {
         generation += 1
         synthOps.clear()
         val thread = renderThread
-        renderThread = null
         // 先停并清空已排队音频：解阻塞 write + 杜绝旧尾巴叠加
         currentTrack?.let { track ->
             try {
@@ -1623,23 +1710,26 @@ object PlayerEngine {
             } catch (_: Exception) {
             }
         }
-        if (thread != null && thread.isAlive) {
+        if (thread != null && thread.isAlive &&
+            thread !== Thread.currentThread()
+        ) {
             thread.join(2000)
             if (thread.isAlive) {
-                // 旧渲染线程还没退出就 reset/起新线程会并发进 native；
-                // 再等一轮，仍活着就跳过 reset（新渲染 applyStateAt
-                // 会 reset），不与旧线程抢合成器
+                // 再等一轮；仍活着就认僵尸，不 reset 不销毁不新启
                 thread.join(3000)
             }
         }
-        if (thread == null || !thread.isAlive) {
-            for (handle in fontHandles.values) {
-                NativeSynth.reset(handle)
-            }
-            if (noteBlockHandle != 0L) {
-                NoteBlockSynth.reset(noteBlockHandle)
-            }
+        if (thread != null && thread.isAlive) {
+            return false
         }
+        renderThread = null
+        for (handle in fontHandles.values) {
+            NativeSynth.reset(handle)
+        }
+        if (noteBlockHandle != 0L) {
+            NoteBlockSynth.reset(noteBlockHandle)
+        }
+        return true
     }
 
     private fun ensureNoteBlockLocked() {
@@ -1681,8 +1771,10 @@ object PlayerEngine {
         )
     }
 
-    private fun handleFinishedLocked() {
-        // 渲染线程自然播完后回调到 control 线程
+    private fun handleFinishedLocked(gen: Int) {
+        // 渲染线程自然播完后回调到 control 线程；代际已变说明
+        // 用户已切歌/暂停/seek，旧播完回调直接丢弃防误触发下一首
+        if (gen != generation) return
         if (_state.value.currentSong == null) return
         _state.value.currentSong?.let {
             PlaybackMemory.saveResume(
@@ -1712,24 +1804,20 @@ object PlayerEngine {
     private val extractLock = Any()
 
     /**
-     * 内置音色库从 assets 提取到 filesDir 同名文件（mmap 需要真实文件）。
-     * 已提取且大小与 assets 一致则复用；assets 缺失/不完整抛错，
-     * 由调用方决定回退或提示，不崩。
+     * 随包音色库（TimGM6mb）从 assets 提取到 filesDir 同名文件
+     * （mmap 需要真实文件）。已提取且大小与 assets 一致则复用；
+     * assets 缺失/不完整抛错，由调用方决定回退或提示，不崩。
+     * 下载库不走这里（assetName 为 null）。
      */
     private fun extractBuiltinLocked(entry: SoundFontEntry): File =
         synchronized(extractLock) {
             val assetName = entry.assetName
-                ?: throw MidiParseException("内置音色库缺少资源名")
+                ?: throw MidiParseException("随包音色库缺少资源名")
             val expected = try {
                 appContext.assets.openFd(assetName).use { it.length }
             } catch (_: Exception) {
-                // assets 里 sf2 若被压缩 openFd 失败：GeneralUser 用已知
-                // 大小校验，其余只要求非空
-                if (entry.id == SoundFontStore.BUILTIN_ID) {
-                    SoundFontStore.BUILTIN_BYTES
-                } else {
-                    0L
-                }
+                // assets 里 sf2 若被压缩 openFd 失败：只要求非空
+                0L
             }
             val file = File(appContext.filesDir, assetName)
             if (file.isFile && file.length() > 0 &&
@@ -1745,7 +1833,7 @@ object PlayerEngine {
             } catch (e: Exception) {
                 tmp.delete()
                 throw MidiParseException(
-                    "内置音色库「${entry.shortName}」资源缺失或读取失败"
+                    "随包音色库「${entry.shortName}」资源缺失或读取失败"
                 )
             }
             if (tmp.length() <= 0 ||
@@ -1753,7 +1841,7 @@ object PlayerEngine {
             ) {
                 tmp.delete()
                 throw MidiParseException(
-                    "内置音色库「${entry.shortName}」不完整"
+                    "随包音色库「${entry.shortName}」不完整"
                 )
             }
             if (file.exists()) file.delete()
@@ -1769,12 +1857,17 @@ object PlayerEngine {
      * 自定义库先做块头校验（seek 跳转，毫秒级），失败抛错由调用方回退。
      */
     private fun loadFontHandle(entry: SoundFontEntry): Long {
-        val file = if (entry.isBuiltin) {
+        if (entry.isDownloadable && !entry.isDownloaded) {
+            throw MidiParseException(
+                "「${entry.shortName}」尚未下载，请先在音色窗下载"
+            )
+        }
+        val file = if (entry.assetName != null) {
             extractBuiltinLocked(entry)
         } else {
             entry.file ?: throw MidiParseException("音色库文件不存在")
         }
-        if (!entry.isBuiltin) {
+        if (entry.assetName == null) {
             val problem = SoundFontValidator.validate(file)
             if (problem != null) throw MidiParseException(problem)
         }
@@ -1812,6 +1905,9 @@ object PlayerEngine {
      * 否则 destroy 与 render 并发进 native。
      */
     private fun pruneUnneededHandlesLocked() {
+        // 渲染线程停超时未退出时绝不 destroy 句柄（它可能还在
+        // renderMix 里用）；延后到下一次 prune（线程退出后）再清
+        if (renderThread?.isAlive == true) return
         val needed = neededFontIds()
         for ((fontId, handle) in fontHandles.entries.toList()) {
             if (fontId !in needed) {
@@ -1826,8 +1922,9 @@ object PlayerEngine {
 
     /**
      * 备齐当前曲目有效音色需要的全部句柄（音符盒 + 最多 3 套 SF2），
-     * 并释放不再需要的库。自定义库加载失败：全局选用回退内置、
-     * 每轨引用回退跟随全局，并明确提示，不崩、不哑；内置库失败抛错。
+     * 并释放不再需要的库。导入库/下载库未下载或加载失败：全局
+     * 选用回退随包 TimGM6mb、每轨引用回退跟随全局，并明确提示，
+     * 不崩、不哑；只有随包 TimGM6mb 本身失败才抛错。
      */
     private fun reconcileHandlesLocked() {
         ensureNoteBlockLocked()
@@ -1843,8 +1940,8 @@ object PlayerEngine {
                     }
                     fontHandles[fontId] = loadFontHandle(entry)
                 } catch (e: Exception) {
-                    if (SoundFontStore.isBuiltinId(fontId)) throw e
-                    // 自定义库坏了：摘掉所有对它的引用后重试
+                    if (fontId == SoundFontStore.TIMGM6MB_ID) throw e
+                    // 导入/下载库不可用：摘掉所有对它的引用后重试
                     val wasGlobal = selectedFont?.id == fontId
                     val referenced =
                         channelTimbres.values.contains(fontId)
@@ -1853,28 +1950,28 @@ object PlayerEngine {
                             .filterValues { it != fontId }
                     }
                     if (wasGlobal) {
-                        val builtin = soundFontStore.builtinEntry()
-                        selectedFont = builtin
+                        val fallback = soundFontStore.fallbackEntry()
+                        selectedFont = fallback
                         appContext.getSharedPreferences(
                             PREFS_NAME, Context.MODE_PRIVATE,
                         ).edit()
-                            .putString(PREF_SOUNDFONT, builtin.id).apply()
+                            .putString(PREF_SOUNDFONT, fallback.id).apply()
                     }
                     _state.update {
                         it.copy(
                             channelTimbres = channelTimbres,
                             soundFontId = selectedFont?.id
-                                ?: SoundFontStore.BUILTIN_ID,
+                                ?: SoundFontStore.TIMGM6MB_ID,
                             soundFontName = selectedFont?.name
-                                ?: "GeneralUser GS（内置）",
+                                ?: "TimGM6mb（内置）",
                         )
                     }
                     reportError(
-                        "音色库「${timbreShortName(fontId)}」加载失败，" +
+                        "音色库「${timbreShortName(fontId)}」不可用，" +
                             when {
                                 wasGlobal && referenced ->
-                                    "已回退内置音色、相关音轨改回跟随全局："
-                                wasGlobal -> "已回退内置音色："
+                                    "已回退随包 TimGM6mb、相关音轨改回跟随全局："
+                                wasGlobal -> "已回退随包 TimGM6mb："
                                 else -> "相关音轨已改回跟随全局："
                             } + (e.message ?: "文件损坏或不兼容")
                     )
@@ -1983,6 +2080,7 @@ object PlayerEngine {
         if (track.state != AudioTrack.STATE_INITIALIZED) {
             track.release()
             controlExecutor.execute {
+                if (gen != generation) return@execute
                 anchorPlaying = false
                 _state.update { it.copy(isPlaying = false) }
                 reportError("音频输出初始化失败，请检查系统音量/输出设备后重试")
@@ -2008,7 +2106,11 @@ object PlayerEngine {
                     if (next <= 0) {
                         sleepRemaining = null
                         _state.update { it.copy(sleepMinutes = null) }
-                        controlExecutor.execute { pauseLocked() }
+                        // 带代际：排队期间用户切歌/seek 后旧睡眠
+                        // 暂停回调不许误停新播放
+                        controlExecutor.execute {
+                            if (gen == generation) pauseLocked()
+                        }
                         break
                     }
                     sleepRemaining = next
@@ -2148,11 +2250,12 @@ object PlayerEngine {
             track.pause()
             track.flush()
             if (finishedNaturally) {
-                controlExecutor.execute { handleFinishedLocked() }
+                controlExecutor.execute { handleFinishedLocked(gen) }
             }
         } catch (e: Exception) {
             if (gen == generation) {
                 controlExecutor.execute {
+                    if (gen != generation) return@execute
                     anchorPlaying = false
                     _state.update { it.copy(isPlaying = false) }
                     reportError("播放失败：${e.message ?: "未知错误"}")

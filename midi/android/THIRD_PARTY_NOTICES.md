@@ -4,7 +4,7 @@
 
 - 作者：S. Christian Collins
 - 版本：v2.0.3，`GeneralUser-GS.sf2`（32,319,396 字节）
-- 来源：作者仓库 `mrbumpy409/GeneralUser-GS`，构建时按固定 commit
+- 来源：作者仓库 `mrbumpy409/GeneralUser-GS`，不随包附带，App 内按需从 GitHub Release `soundfonts-v1` 附件下载；附件按固定 commit
   `684543d5e5efaef08d02be50dcda8d552478fa60` 下载并校验 SHA-256
   `9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe`，
   不把 32MB 二进制提交进仓库。
@@ -47,11 +47,12 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## FluidR3 Mono GM 音色库
 
 - 作者：Frank Wen（Fluid R3），单声道转换 Michael Cowgill
-- 来源：MuseScore 2.1 仓库 `share/sound/FluidR3Mono_GM.sf3`，构建时
-  按标签下载并校验 SHA-256
+- 来源：MuseScore 2.1 仓库 `share/sound/FluidR3Mono_GM.sf3`，不随包附带，App 内按需从 GitHub Release `soundfonts-v1` 附件下载；附件生成时按标签下载并校验 SHA-256
   `cfcd66d89e8386823400eca64934b14fbea7bf48ba1f00d21189af1262794ec2`，
   再由 `midi/scripts/sf3_to_sf2.py` 解码为未压缩 SF2（采样率封顶
-  22050Hz，79,518,842 字节），不把二进制提交进仓库。
+  22050Hz，79,518,842 字节，SHA-256
+  `0fc912917105c6ade23a33688e7025e64bea0b3303083c181672a1f7ece2fddb`），
+  不把二进制提交进仓库。
 - 许可证：MIT，完整文本见同目录 `FluidR3Mono-LICENSE.txt`。
 
 ## TimGM6mb 音色库

@@ -66,6 +66,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Piano
@@ -1110,6 +1111,7 @@ private fun MidiPlayerApp(
     val soundFontStore = remember { PlayerEngine.soundFonts() }
     val soundFonts by soundFontStore.entries.collectAsState()
     val importState by soundFontStore.importState.collectAsState()
+    val downloadStates by soundFontStore.downloadStates.collectAsState()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -1298,6 +1300,23 @@ private fun MidiPlayerApp(
         }
     }
 
+    // 大库下载入口：未下载点选/预设/每轨菜单都走这里，只触发
+    // 下载+提示不切换；完成/失败由下方状态观察统一弹提示
+    fun downloadSoundFont(entry: SoundFontEntry) {
+        val downloading = downloadStates[entry.id]?.downloading == true
+        soundFontStore.download(entry)
+        scope.launch {
+            snackbar.showSnackbar(
+                if (downloading) {
+                    "「${entry.shortName}」下载中…"
+                } else {
+                    "开始下载「${entry.shortName}」（${entry.sizeLabel}），" +
+                        "下载完成后可选用"
+                }
+            )
+        }
+    }
+
     fun importSoundFontFile(file: java.io.File) {
         scope.launch {
             try {
@@ -1452,6 +1471,26 @@ private fun MidiPlayerApp(
     LaunchedEffect(Unit) {
         registerExternalUriHandler { uri -> importMidi(uri) }
         if (initialExternalUri != null) importMidi(initialExternalUri)
+    }
+    // 下载完成/失败提示（状态从 downloading 翻到结束时弹一次）
+    var prevDownloadStates by remember {
+        mutableStateOf<Map<String, SoundFontDownloadState>>(emptyMap())
+    }
+    LaunchedEffect(downloadStates) {
+        for ((id, st) in downloadStates) {
+            val prev = prevDownloadStates[id]
+            if (prev?.downloading == true && !st.downloading) {
+                val name = timbreShortLabel(id)
+                if (st.error != null) {
+                    snackbar.showSnackbar("「$name」${st.error}")
+                } else if (st.progress >= 1f) {
+                    snackbar.showSnackbar(
+                        "「$name」下载完成，可在音色窗选用"
+                    )
+                }
+            }
+        }
+        prevDownloadStates = downloadStates
     }
     LaunchedEffect(state.errorMessage) {
         val message = state.errorMessage
@@ -1692,6 +1731,8 @@ private fun MidiPlayerApp(
                 state = state,
                 soundFonts = soundFonts,
                 importState = importState,
+                downloadStates = downloadStates,
+                onDownloadFont = { downloadSoundFont(it) },
                 onImportFont = {
                     importFontPicker()
                 },
@@ -2358,12 +2399,25 @@ private fun MidiPlayerApp(
     deleteFontCandidate?.let { entry ->
         AlertDialog(
             onDismissRequest = { deleteFontCandidate = null },
-            title = { Text("删除音色库？") },
+            title = {
+                Text(
+                    if (entry.isDownloadable) {
+                        "删除下载的音色库？"
+                    } else {
+                        "删除音色库？"
+                    }
+                )
+            },
             text = {
                 Text(
                     "「${entry.name}」会被删除。" +
+                        if (entry.isDownloadable) {
+                            "只是删本地下载文件，可随时重新下载。"
+                        } else {
+                            ""
+                        } +
                         if (state.soundFontId == entry.id) {
-                            "它正是当前音色库，会先切回内置。"
+                            "它正是当前音色库，会先切回随包 TimGM6mb。"
                         } else {
                             ""
                         } +
@@ -3819,6 +3873,7 @@ private fun globalTimbreLabel(state: PlayerState): String =
         "音符盒"
     } else {
         state.soundFontName.removeSuffix("（内置）")
+            .removeSuffix("（下载）")
     }
 
 /** 通道音色小标签：单独指定高亮绿，跟随全局中性灰。 */
@@ -3903,6 +3958,7 @@ private fun ChannelTimbreRow(
     channelInfo: MidiChannelInfo,
     state: PlayerState,
     soundFonts: List<SoundFontEntry>,
+    onDownloadFont: (SoundFontEntry) -> Unit,
 ) {
     val channel = channelInfo.channel
     val override = state.channelTimbres[channel]
@@ -3981,14 +4037,25 @@ private fun ChannelTimbreRow(
                         }
                     )
                     for (entry in soundFonts) {
+                        val needsDownload = entry.isDownloadable &&
+                            !entry.isDownloaded
                         add(
                             MenuEntry(
-                                entry.shortName,
+                                if (needsDownload) {
+                                    "${entry.shortName}（未下载，点按下载）"
+                                } else {
+                                    entry.shortName
+                                },
                                 checked = override == entry.id,
                             ) {
-                                PlayerEngine.setChannelTimbre(
-                                    channel, entry.id,
-                                )
+                                // 未下载：触发下载提示，不切换该轨
+                                if (needsDownload) {
+                                    onDownloadFont(entry)
+                                } else {
+                                    PlayerEngine.setChannelTimbre(
+                                        channel, entry.id,
+                                    )
+                                }
                             }
                         )
                     }
@@ -4004,6 +4071,8 @@ private fun SoundPanel(
     state: PlayerState,
     soundFonts: List<SoundFontEntry>,
     importState: SoundFontImportState,
+    downloadStates: Map<String, SoundFontDownloadState>,
+    onDownloadFont: (SoundFontEntry) -> Unit,
     onImportFont: () -> Unit,
     onDeleteFont: (SoundFontEntry) -> Unit,
 ) {
@@ -4067,8 +4136,9 @@ private fun SoundPanel(
         ModuleCard("02", "音色库", enterIndex = 1) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "全局音色库：内置三套 + 可导入 .sf2，大库走内存映射。" +
-                    "SF3/DLS 不支持。",
+                "全局音色库：随包 TimGM6mb，GeneralUser GS / " +
+                    "FluidR3 Mono 大库按需下载，也可导入 .sf2。" +
+                    "大库走内存映射，SF3/DLS 不支持。",
                 style = MaterialTheme.typography.bodySmall,
                 color = Win.TextDim,
                 modifier = Modifier.weight(1f),
@@ -4116,6 +4186,19 @@ private fun SoundPanel(
                 .background(Win.LaneEven)
         ) {
             soundFonts.forEach { entry ->
+                val downloadState = downloadStates[entry.id]
+                val downloading = downloadState?.downloading == true
+                val needsDownload = entry.isDownloadable &&
+                    !entry.isDownloaded
+                // 未下载点选只触发下载+提示，不切换；已下载/随包/
+                // 导入库点选直接选用
+                val onRowClick: () -> Unit = {
+                    if (needsDownload) {
+                        onDownloadFont(entry)
+                    } else {
+                        PlayerEngine.selectSoundFont(entry)
+                    }
+                }
                 ListItem(
                     headlineContent = {
                         Text(
@@ -4135,31 +4218,104 @@ private fun SoundPanel(
                         )
                     },
                     supportingContent = {
-                        Text(
-                            if (entry.isBuiltin && entry.sizeBytes <= 0) {
-                                "内置音色库"
-                            } else {
-                                entry.sizeLabel
-                            },
-                            color = Win.TextDim,
-                        )
+                        Column {
+                            Text(
+                                when {
+                                    downloading -> {
+                                        val progress =
+                                            downloadState?.progress ?: -1f
+                                        if (progress >= 0f) {
+                                            "下载中 " +
+                                                "${(progress * 100).roundToInt()}%" +
+                                                " · ${entry.sizeLabel}"
+                                        } else {
+                                            "下载中… · ${entry.sizeLabel}"
+                                        }
+                                    }
+                                    needsDownload &&
+                                        downloadState?.error != null ->
+                                        downloadState.error!!
+                                    needsDownload ->
+                                        "${entry.sizeLabel} · 未下载，点按下载"
+                                    entry.isDownloadable ->
+                                        "${entry.sizeLabel} · 已下载"
+                                    entry.assetName != null ->
+                                        if (entry.sizeBytes > 0) {
+                                            "${entry.sizeLabel} · 随包内置"
+                                        } else {
+                                            "随包内置"
+                                        }
+                                    else -> entry.sizeLabel
+                                },
+                                color = if (needsDownload &&
+                                    downloadState?.error != null &&
+                                    !downloading
+                                ) {
+                                    Win.CloseHover
+                                } else {
+                                    Win.TextDim
+                                },
+                            )
+                            if (downloading) {
+                                Spacer(Modifier.height(6.dp))
+                                val progress =
+                                    downloadState?.progress ?: -1f
+                                if (progress >= 0f) {
+                                    WinGradientProgress(
+                                        fraction = progress,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        Modifier.fillMaxWidth().height(8.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = Win.Green,
+                                        trackColor = Win.ButtonBg,
+                                    )
+                                }
+                            }
+                        }
                     },
                     leadingContent = {
                         RadioButton(
                             selected = state.soundFontId == entry.id,
-                            onClick = {
-                                PlayerEngine.selectSoundFont(entry)
-                            },
+                            onClick = onRowClick,
                         )
                     },
                     trailingContent = {
-                        if (!entry.isBuiltin) {
-                            IconButton(onClick = { onDeleteFont(entry) }) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    "删除音色库",
-                                    tint = Win.TextDim,
-                                )
+                        when {
+                            needsDownload && !downloading -> {
+                                IconButton(
+                                    onClick = { onDownloadFont(entry) },
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Download,
+                                        "下载音色库",
+                                        tint = Win.TextDim,
+                                    )
+                                }
+                            }
+                            entry.isDownloadable && entry.isDownloaded -> {
+                                IconButton(
+                                    onClick = { onDeleteFont(entry) },
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        "删除下载的音色库",
+                                        tint = Win.TextDim,
+                                    )
+                                }
+                            }
+                            !entry.isBuiltin -> {
+                                IconButton(
+                                    onClick = { onDeleteFont(entry) },
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        "删除音色库",
+                                        tint = Win.TextDim,
+                                    )
+                                }
                             }
                         }
                     },
@@ -4172,9 +4328,7 @@ private fun SoundPanel(
                     ),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            PlayerEngine.selectSoundFont(entry)
-                        },
+                        .clickable { onRowClick() },
                 )
                 HorizontalDivider(color = Win.Border)
             }
@@ -4183,7 +4337,8 @@ private fun SoundPanel(
         ModuleCard("03", "一键预设", enterIndex = 2) {
         Text(
             "整曲换全局音色；单独指定过音色的音轨不动。" +
-                "同时最多加载 3 套音色库，超限会拒绝并提示。",
+                "同时最多加载 3 套音色库，超限会拒绝并提示。" +
+                "未下载的大库点按先下载，不切换。",
             style = MaterialTheme.typography.bodySmall,
             color = Win.TextDim,
         )
@@ -4198,11 +4353,23 @@ private fun SoundPanel(
                 selected = state.soundMode == SoundMode.NOTEBLOCK,
             ) { PlayerEngine.setSoundMode(SoundMode.NOTEBLOCK) }
             for (entry in soundFonts) {
+                val needsDownload = entry.isDownloadable &&
+                    !entry.isDownloaded
                 PresetCapsule(
-                    label = entry.shortName,
+                    label = if (needsDownload) {
+                        "${entry.shortName} ·下载"
+                    } else {
+                        entry.shortName
+                    },
                     selected = state.soundMode == SoundMode.REAL &&
                         state.soundFontId == entry.id,
-                ) { PlayerEngine.selectSoundFont(entry) }
+                ) {
+                    if (needsDownload) {
+                        onDownloadFont(entry)
+                    } else {
+                        PlayerEngine.selectSoundFont(entry)
+                    }
+                }
             }
         }
         }
@@ -4229,6 +4396,7 @@ private fun SoundPanel(
                     channelInfo = channelInfo,
                     state = state,
                     soundFonts = soundFonts,
+                    onDownloadFont = onDownloadFont,
                 )
                 if (index != parsed.channels.lastIndex) {
                     HorizontalDivider(color = Win.Border)
@@ -4483,7 +4651,8 @@ private fun AboutPanel() {
         ModuleCard("03", "音色与导入", enterIndex = 2) {
             Text(
                 "音色：音符盒（自研合成，默认）/ 真实乐器（SoundFont，" +
-                    "内置 GeneralUser GS、FluidR3 Mono、TimGM6mb 三套）。" +
+                    "随包 TimGM6mb，GeneralUser GS、FluidR3 Mono " +
+                    "大库按需下载）。" +
                     "可一键预设整曲换音色，也可给每轨单独指定" +
                     "（同时最多加载 3 套音色库）。可导入自定义 .sf2 " +
                     "音色库，大库走内存映射按需读采样，" +
@@ -4506,12 +4675,12 @@ private fun LicensePanel() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ModuleCard("01", "内置音色库", enterIndex = 0) {
+        ModuleCard("01", "音色库", enterIndex = 0) {
             Text(
-                "内置音色库 GeneralUser GS v2.0.3（S. Christian Collins），" +
-                    "按其许可证随软件分发，许可证文本随包附带。\n\n" +
-                    "内置音色库 FluidR3 Mono、TimGM6mb 按各自许可证" +
-                    "随软件分发。\n\n" +
+                "音色库 GeneralUser GS v2.0.3（S. Christian Collins），" +
+                    "按其许可证分发（按需下载），许可证文本随包附带。\n\n" +
+                    "音色库 FluidR3 Mono（按需下载）、TimGM6mb（随包）" +
+                    "按各自许可证分发。\n\n" +
                     "SF2 引擎 TinySoundFont（MIT 许可证）。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Win.TextDim,
@@ -7100,7 +7269,14 @@ private fun FloatingWindow(
                     jobs.forEach { it.join() }
                     onEnterFinishedRef.value()
                 }
-                null -> Unit
+                null -> {
+                    // 无进入/退出动画（含重置布局清掉动画集合、
+                    // 动画被中途取消）：立即回满格，防窗口卡在
+                    // 半透明/缩放/偏移的中间态
+                    winAlpha.snapTo(1f)
+                    winScale.snapTo(1f)
+                    winOffsetY.snapTo(0f)
+                }
             }
         }
     }
@@ -7358,12 +7534,18 @@ private fun FloatingWindow(
                                 var nw = start[2]
                                 var nh = start[3]
                                 if (edge[2] > 0) {
-                                    nw = (start[2] + dxDp)
-                                        .coerceIn(minWDp, deskWidthDp)
+                                    // 右边不许拖出桌面（旧版宽可达
+                                    // 整个桌面宽、x>0 时大半出屏）
+                                    nw = (start[2] + dxDp).coerceIn(
+                                        minWDp,
+                                        max(minWDp, deskWidthDp - start[0]),
+                                    )
                                 }
                                 if (edge[3] > 0) {
-                                    nh = (start[3] + dyDp)
-                                        .coerceIn(minHDp, deskHeightDp)
+                                    nh = (start[3] + dyDp).coerceIn(
+                                        minHDp,
+                                        max(minHDp, deskHeightDp - start[1]),
+                                    )
                                 }
                                 if (edge[0] > 0) {
                                     val right = start[0] + start[2]

@@ -98,6 +98,14 @@ object MusicExporter {
     /** mcworld 兜底结构模板的方块数上限，超过则跳过（塔已预生成）。 */
     private const val TEMPLATE_FALLBACK_MAX_BLOCKS = 8000
 
+    /**
+     * 塔高（sizeY）上限。保守按旧基岩/网易版世界顶 y=255 算（国际版
+     * 现为 y=319，更宽松）：mcworld 塔底预生成在 y=10，塔高 246 时
+     * 顶层正好 y=255。超过则游戏会静默截断塔顶（命令链断裂），
+     * 必须在导出时明确报错，不能导出坏塔。
+     */
+    private const val MAX_TOWER_HEIGHT = 246
+
     private data class CmdBlock(
         val blockName: String,
         val command: String,
@@ -309,9 +317,27 @@ object MusicExporter {
                 run++
             }
             button = Pos(positions[0].x, positions[0].y + 1, positions[0].z)
-            size = intArrayOf(s, (positions.maxOfOrNull { it.y } ?: 0) + 1, s)
+            // 按钮在首块上方一格（y=1）：小曲全在 y=0 时 sizeY 必须
+            // 至少 2，否则按钮索引越出结构体积、折回覆盖第 2 个命令方块。
+            size = intArrayOf(
+                s,
+                maxOf(2, (positions.maxOfOrNull { it.y } ?: 0) + 1),
+                s,
+            )
         }
-        // 自检：不重叠、相邻、按钮不占位
+        // 塔高上限：超世界高度会被游戏静默截断，明确报错并给改法。
+        require(size[1] <= MAX_TOWER_HEIGHT) {
+            "塔高 ${size[1]} 格，超过上限 $MAX_TOWER_HEIGHT 格" +
+                "（世界高度限制，塔底 y=10 时顶层不能超过 y=255），" +
+                "继续导出塔顶会被游戏截断、命令链断裂。" +
+                "请加大占地边长，或换紧凑满铺布局后重试。"
+        }
+        // 自检：不重叠、相邻、按钮不占位且在结构体积内
+        require(
+            button.x in 0 until size[0] &&
+                button.y in 0 until size[1] &&
+                button.z in 0 until size[2],
+        ) { "按钮位置超出结构范围" }
         require(positions.toSet().size == count) { "布局位置重叠" }
         for (i in 0 until count - 1) {
             val a = positions[i]; val b = positions[i + 1]
@@ -349,7 +375,8 @@ object MusicExporter {
                 placed += 1
                 height++
             }
-            intArrayOf(s, height, s)
+            // 与布局一致：螺旋按钮占 y=1，小曲 sizeY 至少 2
+            intArrayOf(s, maxOf(2, height), s)
         }
         return Estimate(blocks, size[0], size[1], size[2], events, baseEvents)
     }
@@ -1385,9 +1412,6 @@ object MusicExporter {
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
-        val template = buildStructure(song, opt, { p, stage ->
-            onProgress(p * 0.45f, stage)
-        }, checkCancelled)
         // 解开存档 zip（保留全部条目原样，只动 db/）
         val entries = LinkedHashMap<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(saveZip)).use { zip ->
@@ -1403,6 +1427,23 @@ object MusicExporter {
                 ?.removeSuffix("CURRENT")
                 ?: throw IllegalArgumentException("存档里找不到 db/CURRENT，不是解密存档")
         }
+        // WAL 检查：db/*.log 非空说明还有未落盘到 SSTable 的记录，
+        // 本注入只扫 .ldb/.sst、不回放 WAL，直接注入会丢这部分数据
+        // 甚至损坏存档。拒绝注入，让用户先正常退出游戏再重新导出。
+        val walName = entries.entries.firstOrNull { (name, data) ->
+            data.isNotEmpty() && name.startsWith(dbPrefix) &&
+                !name.removePrefix(dbPrefix).contains('/') &&
+                name.lowercase(Locale.US).endsWith(".log")
+        }?.key?.removePrefix(dbPrefix)
+        require(walName == null) {
+            "存档数据库还有未落盘的日志（db/$walName 非空），" +
+                "直接注入可能丢数据或损坏存档，已拒绝注入。" +
+                "请先在游戏里打开这个存档，正常保存退出后，" +
+                "再重新导出/解密存档，然后重试注入。"
+        }
+        val template = buildStructure(song, opt, { p, stage ->
+            onProgress(p * 0.45f, stage)
+        }, checkCancelled)
         val manifestName = String(entries[dbPrefix + "CURRENT"]!!, Charsets.UTF_8).trim()
         val manifestBytes = entries[dbPrefix + manifestName]
             ?: throw IllegalArgumentException("存档缺少 MANIFEST 文件")

@@ -701,8 +701,15 @@ struct WindowChrome: View {
                     animOffsetY = 0
                 }
             case .idle:
-                // idle 时变换已是恒等（或窗口即将卸载），不做事
-                break
+                // 重置布局会把动画中的窗口直接 cancelPhase 到
+                // idle：变换必须回恒等，否则关闭/最小化动画的
+                // 半透明目标会继续播完，窗口卡在半透明/缩小。
+                // 正常播完入 idle 时本已恒等，重复设置无副作用。
+                withAnimation(WinMotion.pointToPoint) {
+                    animScale = 1
+                    animOpacity = 1
+                    animOffsetY = 0
+                }
             }
         }
     }
