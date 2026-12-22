@@ -5,11 +5,12 @@ on:
     branches: [main]
     paths:
       - "midi/android/**"
+      - "midi/scripts/**"
       - ".github/workflows/midi-android.yml"
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: midi/android
@@ -23,11 +24,8 @@ jobs:
         run: |
           chmod +x ./gradlew
           curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.6.0/gradle/wrapper/gradle-wrapper.jar
-      - name: Fetch GeneralUser GS soundfont
-        run: |
-          mkdir -p app/src/main/assets
-          curl -L --fail -o app/src/main/assets/GeneralUser-GS.sf2 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2
-          echo "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe  app/src/main/assets/GeneralUser-GS.sf2" | sha256sum -c -
+      - name: Fetch builtin soundfonts
+        run: bash ../scripts/fetch_soundfonts.sh app/src/main/assets
       - name: Fetch TinySoundFont header
         run: |
           curl -L --fail -o app/src/main/cpp/tsf.h https://raw.githubusercontent.com/schellingb/TinySoundFont/a3621a19c6504885cd9583e6e26c35bc954fc8ec/tsf.h
@@ -49,7 +47,7 @@ jobs:
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           ls -lh "$APK"
-          unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|lib/arm64-v8a/libmidisynth.so|lib/armeabi-v7a/libmidisynth.so|lib/x86_64/libmidisynth.so"
+          unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|assets/FluidR3Mono_GM.sf2|assets/TimGM6mb.sf2|lib/arm64-v8a/libmidisynth.so|lib/armeabi-v7a/libmidisynth.so|lib/x86_64/libmidisynth.so"
       - uses: actions/upload-artifact@v4
         with:
           name: midi-player-android

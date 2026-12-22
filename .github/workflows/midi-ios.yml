@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "midi/App/**"
+      - "midi/scripts/**"
       - "midi/project.yml"
       - ".github/workflows/midi-ios.yml"
 jobs:
@@ -13,7 +14,7 @@ jobs:
     defaults:
       run:
         working-directory: midi
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26
@@ -22,11 +23,10 @@ jobs:
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -1)
           if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
           xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
-      - name: Fetch GeneralUser GS soundfont
+      - name: Fetch builtin soundfonts
         run: |
-          curl -L --fail -o App/GeneralUser-GS.sf2 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2
-          echo "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe  App/GeneralUser-GS.sf2" | shasum -a 256 -c -
-          cp GeneralUser-GS-LICENSE.txt App/GeneralUser-GS-LICENSE.txt
+          bash scripts/fetch_soundfonts.sh App
+          cp GeneralUser-GS-LICENSE.txt FluidR3Mono-LICENSE.txt TimGM6mb-LICENSE.txt App/
       - name: Generate icon and project
         run: |
           brew install xcodegen
@@ -40,7 +40,11 @@ jobs:
         run: |
           APP=build/Build/Products/Release-iphoneos/MIDIPlayer.app
           test -f "$APP/GeneralUser-GS.sf2"
+          test -f "$APP/FluidR3Mono_GM.sf2"
+          test -f "$APP/TimGM6mb.sf2"
           test -f "$APP/GeneralUser-GS-LICENSE.txt"
+          test -f "$APP/FluidR3Mono-LICENSE.txt"
+          test -f "$APP/TimGM6mb-LICENSE.txt"
       - name: Package IPA
         run: |
           mkdir -p Payload
