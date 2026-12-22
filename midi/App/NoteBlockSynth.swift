@@ -104,7 +104,12 @@ final class NoteBlockSynth {
     private let engine = AVAudioEngine()
     private let mixer = AVAudioMixerNode()
     /// 限幅器：密集段多声部叠加不削波破音（后段崩坏兜底）
-    private let limiter = AVAudioUnitDynamicsProcessor()
+    /// iOS 无 AVAudioUnitDynamicsProcessor（macOS 专有），用组件描述创建同等效果
+    private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect,
+        componentSubType: kAudioUnitSubType_DynamicsProcessor,
+        componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0, componentFlagsMask: 0))
     private let format: AVAudioFormat
     private var nodes: [Voice] = []
     private var bufferCache: [String: AVAudioPCMBuffer] = [:]
@@ -142,11 +147,13 @@ final class NoteBlockSynth {
             channels: 1)!
         engine.attach(mixer)
         engine.attach(limiter)
-        limiter.threshold = -6
-        limiter.headRoom = 0.1
-        limiter.attackTime = 0.001
-        limiter.releaseTime = 0.05
-        limiter.masterGain = 0
+        // DynamicsProcessor 参数 ID：0 阈值 1 余量 4 起音 5 释放 6 主增益
+        let au = limiter.audioUnit
+        AudioUnitSetParameter(au, 0, kAudioUnitScope_Global, 0, -6, 0)
+        AudioUnitSetParameter(au, 1, kAudioUnitScope_Global, 0, 0.1, 0)
+        AudioUnitSetParameter(au, 4, kAudioUnitScope_Global, 0, 0.001, 0)
+        AudioUnitSetParameter(au, 5, kAudioUnitScope_Global, 0, 0.05, 0)
+        AudioUnitSetParameter(au, 6, kAudioUnitScope_Global, 0, 0, 0)
         engine.connect(mixer, to: limiter, format: format)
         engine.connect(limiter, to: engine.mainMixerNode, format: format)
         mixer.outputVolume = 0.75
