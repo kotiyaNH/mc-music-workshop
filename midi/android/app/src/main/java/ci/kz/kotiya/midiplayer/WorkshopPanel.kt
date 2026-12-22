@@ -120,7 +120,7 @@ internal fun WorkshopPanel(
     // 注入存档：选择器选中的解密存档 zip + 时间戳
     savePick: Pair<java.io.File, Long>? = null,
     onPickSave: () -> Unit = {},
-    onExport: (ByteArray, String) -> Unit,
+    onExport: (java.io.File, String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -491,13 +491,13 @@ internal fun WorkshopPanel(
                             }
                             onProgress(0.02f, "读取存档…")
                             // 流式注入：原存档只读、逐条分块拷贝，
-                            // 副本直接落分享缓存，不整读进内存；
-                            // 保存框接口仍需 ByteArray，生成后读一次
+                            // 副本直接落分享缓存文件，不整读进内存；
+                            // onExport 传文件，主界面流式拷贝落盘
                             MusicExporter.injectIntoSaveZipToFile(
                                 save, cacheFile, current, options,
                                 onProgress, checkCancelled,
                             )
-                            cacheFile.readBytes() to true
+                            null to true
                         }
                     }
                 }
@@ -511,7 +511,11 @@ internal fun WorkshopPanel(
                 lastExport = try {
                     if (!prewritten) {
                         withContext(Dispatchers.IO) {
-                            cacheFile.writeBytes(bytes)
+                            cacheFile.writeBytes(
+                                bytes ?: throw IllegalStateException(
+                                    "导出内容为空",
+                                ),
+                            )
                         }
                     }
                     cacheFile to fileName
@@ -522,7 +526,7 @@ internal fun WorkshopPanel(
                         "本次不能用「分享刚导出的文件」，请在保存框保存。"
                     null
                 }
-                onExport(bytes, fileName)
+                onExport(cacheFile, fileName)
             } catch (e: CancellationException) {
                 status = "导出已取消"
             } catch (e: Exception) {

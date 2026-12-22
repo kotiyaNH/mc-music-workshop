@@ -365,6 +365,16 @@ private fun AppearanceSettings(
         ToggleRow("正在播放小部件", "桌面右上显示曲名、进度与播放控制",
             config.showWidget) { DesktopStore.setShowWidget(it) }
         Column {
+            // 本地滑杆值须在 Row 显示百分比之前声明
+            var blurLocal by remember(config.blurPercent) {
+                mutableFloatStateOf(config.blurPercent)
+            }
+            LaunchedEffect(blurLocal) {
+                kotlinx.coroutines.delay(180)
+                if (blurLocal != DesktopStore.config.blurPercent) {
+                    DesktopStore.setBlurPercent(blurLocal)
+                }
+            }
             Row {
                 Text("背景模糊", fontSize = 13.sp,
                     fontWeight = FontWeight.Medium, color = Win.TextMain)
@@ -379,15 +389,6 @@ private fun AppearanceSettings(
             // 滑杆防抖（26.4.0）：拖动只改本地值，停 180ms
             // 才落 config/偏好；旧版每步写盘+触发桌面重录+
             // 全部窗口模糊重录，拖滑杆本身就卡
-            var blurLocal by remember(config.blurPercent) {
-                mutableFloatStateOf(config.blurPercent)
-            }
-            LaunchedEffect(blurLocal) {
-                kotlinx.coroutines.delay(180)
-                if (blurLocal != DesktopStore.config.blurPercent) {
-                    DesktopStore.setBlurPercent(blurLocal)
-                }
-            }
             Slider(
                 value = blurLocal,
                 onValueChange = { blurLocal = it },

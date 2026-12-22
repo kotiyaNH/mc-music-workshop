@@ -1620,16 +1620,31 @@ object MusicExporter {
         checkCancelled: () -> Unit,
     ) {
         val buffer = ByteArray(64 * 1024)
+        // 单条目整读上限：CURRENT/MANIFEST 本应很小，单张
+        // .ldb 也远小于整存档；超限直接报错防 zip 虚报大小
+        // /单表接近 1GB 把内存爆掉（实际读字节数同样校验，
+        // 不只信 entry.size 元数据）
         fun readEntryBytes(
             zip: java.util.zip.ZipFile,
             entry: ZipEntry,
+            maxBytes: Long,
         ): ByteArray {
+            require(entry.size < 0 || entry.size <= maxBytes) {
+                "存档条目 ${entry.name} 太大" +
+                    "（${entry.size / 1024 / 1024}MB），无法注入"
+            }
             val out = ByteArrayOutputStream()
+            var total = 0L
             zip.getInputStream(entry).use { input ->
                 while (true) {
                     checkCancelled()
                     val n = input.read(buffer)
                     if (n < 0) break
+                    total += n
+                    require(total <= maxBytes) {
+                        "存档条目 ${entry.name} 解压后超过" +
+                            " ${maxBytes / 1024 / 1024}MB 上限，无法注入"
+                    }
                     out.write(buffer, 0, n)
                 }
             }
@@ -1678,7 +1693,10 @@ object MusicExporter {
                 onProgress(p * 0.45f, stage)
             }, checkCancelled)
             val manifestName = String(
-                readEntryBytes(zip, byName.getValue(dbPrefix + "CURRENT")),
+                readEntryBytes(
+                    zip, byName.getValue(dbPrefix + "CURRENT"),
+                    64L * 1024,
+                ),
                 Charsets.UTF_8,
             ).trim()
             require(
@@ -1689,7 +1707,9 @@ object MusicExporter {
             ) { "存档 CURRENT 指向的 MANIFEST 名不合法" }
             val manifestEntry = byName[dbPrefix + manifestName]
                 ?: throw IllegalArgumentException("存档缺少 MANIFEST 文件")
-            val manifestBytes = readEntryBytes(zip, manifestEntry)
+            val manifestBytes = readEntryBytes(
+                zip, manifestEntry, 16L * 1024 * 1024,
+            )
             val info = LevelDb.parseManifest(manifestBytes)
             val maxExisting = entries
                 .filter { it.name.startsWith(dbPrefix) }
@@ -1710,7 +1730,9 @@ object MusicExporter {
                 ] ?: byName[
                     dbPrefix + String.format(Locale.US, "%06d.sst", num)
                 ] ?: continue
-                val tableBytes = readEntryBytes(zip, tableEntry)
+                val tableBytes = readEntryBytes(
+                    zip, tableEntry, 256L * 1024 * 1024,
+                )
                 if (opt.inventoryPreset.enabled) {
                     for ((ikey, value) in LevelDb.readTable(tableBytes)) {
                         if (ikey.size < 8) continue

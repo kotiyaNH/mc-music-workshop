@@ -130,10 +130,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.GraphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.drawLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.graphicsLayer
@@ -399,9 +399,9 @@ internal object WinRadius {
     const val SmallDp = 10f
     val Window = RoundedCornerShape(20.dp)
     val Card = RoundedCornerShape(26.dp)
-    val Inner = WinRadius.Inner
-    val Small = WinRadius.Small
-    val Capsule = WinRadius.Capsule
+    val Inner = RoundedCornerShape(14.dp)
+    val Small = RoundedCornerShape(10.dp)
+    val Capsule = RoundedCornerShape(50)
 }
 
 /** 按压反馈统一（26.4.0）：所有可按控件缩到 0.96 回弹，
@@ -2044,9 +2044,9 @@ private fun MidiPlayerApp(
                     pickerMode =
                         PickerMode.WORKSHOP_SAVE
                 },
-                onExport = { bytes, fileName ->
-                    // 字节分块落缓存后即释放引用，状态只留文件；
-                    // 落盘完成才开 SAVE 选择器
+                onExport = { exportFile, fileName ->
+                    // 导出已是缓存文件（注入流式生成，不整读内存）；
+                    // 流式拷贝一份给保存选择器，分享缓存原件保留
                     scope.launch {
                         try {
                             val tmp = withContext(Dispatchers.IO) {
@@ -2054,14 +2054,9 @@ private fun MidiPlayerApp(
                                     "workshop-export-", ".tmp",
                                     context.cacheDir,
                                 )
-                                f.outputStream().use { out ->
-                                    var off = 0
-                                    while (off < bytes.size) {
-                                        val n = min(
-                                            64 * 1024, bytes.size - off,
-                                        )
-                                        out.write(bytes, off, n)
-                                        off += n
+                                exportFile.inputStream().use { input ->
+                                    f.outputStream().use { out ->
+                                        input.copyTo(out, 64 * 1024)
                                     }
                                 }
                                 f
@@ -2507,6 +2502,7 @@ private fun MidiPlayerApp(
                             ) {
                                 WinBackdrop.dirty.value = true
                             }
+                            val backdropDensity = LocalDensity.current
                             Box(
                                 Modifier.fillMaxSize()
                                     .onGloballyPositioned { coords ->
