@@ -533,9 +533,9 @@ struct WindowChrome: View {
         // 入场起始变换在首帧前定好，onAppear 再动画到恒等
         switch phase {
         case .opening:
-            _animScale = State(initialValue: 0.92)
+            _animScale = State(initialValue: 0.82)
             _animOpacity = State(initialValue: 0)
-            _animOffsetY = State(initialValue: 0)
+            _animOffsetY = State(initialValue: 26)
         case .restoring:
             _animScale = State(initialValue: 0.8)
             _animOpacity = State(initialValue: 0)
@@ -558,7 +558,7 @@ struct WindowChrome: View {
         let contentSize = (isResizing ? resizeStartRect?.size : nil) ?? rect.size
         // 统一窗框（v2.0.10）：圆角 16（最大化 0）；聚焦 accent 光
         // 边框 + 投影光晕，非聚焦变暗去光晕；拖动/缩放边框再加粗高亮。
-        let corner: CGFloat = maximized ? 0 : 16
+        let corner: CGFloat = maximized ? 0 : 22
         let interacting = isResizing || previewRect != nil || isDragging
         VStack(alignment: .leading, spacing: 0) {
             titleBar(pal: pal, focused: isFocused, rect: committed)
@@ -589,6 +589,14 @@ struct WindowChrome: View {
             // 边缘吞触摸，盖住标题三键与内容边缘控件。
             if !maximized && phase == .idle && !isDragging {
                 resizeHandles(rect: rect)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            // 右下角斜纹 resize 把手（26.3.1，Mac 式）
+            if !maximized && phase == .idle {
+                ResizeGrip(color: pal.faint)
+                    .padding(5)
+                    .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .top) {
@@ -661,7 +669,7 @@ struct WindowChrome: View {
             }
             switch expected {
             case .opening:
-                withAnimation(WinMotion.directEntrance) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.62)) { // 26.3.1 弹性过冲
                     animScale = 1
                     animOpacity = 1
                     animOffsetY = 0
@@ -674,9 +682,9 @@ struct WindowChrome: View {
                 }
             case .closing:
                 withAnimation(WinMotion.directExit) {
-                    animScale = 0.94
+                    animScale = 0.9
                     animOpacity = 0
-                    animOffsetY = 0
+                    animOffsetY = 18
                 }
             case .minimizing:
                 withAnimation(WinMotion.pointToPoint) {
@@ -715,19 +723,23 @@ struct WindowChrome: View {
     }
 
     private func titleBar(pal: Palette, focused: Bool, rect: CGRect) -> some View {
-        HStack(spacing: 5) {
-            // 聚焦绿点点缀（非绿框）：聚焦绿、未聚焦灰
-            Circle()
-                .fill(focused ? pal.green : pal.faint.opacity(0.5))
-                .frame(width: 6, height: 6)
-                .animation(reduceMotion ? nil
-                           : .easeInOut(duration: 0.2), value: focused)
-            // 窗口图标弱化：无徽章底，聚焦靠明暗
-            Image(systemName: kind.icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(focused ? pal.text : pal.faint)
-                .frame(width: 22, height: 26)
-            VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 8) {
+            // Mac 样式（26.3.1）：红黄绿圆点 19pt 左上
+            // （红关/黄最小化/绿最大化），标题居中，
+            // 右侧等宽占位平衡；非聚焦圆点变灰。
+            trafficDot(color: Color(red: 1, green: 0.37, blue: 0.34),
+                       focused: focused, label: "关闭") {
+                windows.close(kind)
+            }
+            trafficDot(color: Color(red: 1, green: 0.73, blue: 0.18),
+                       focused: focused, label: "最小化") {
+                windows.minimize(kind)
+            }
+            trafficDot(color: Color(red: 0.16, green: 0.78, blue: 0.25),
+                       focused: focused, label: "最大化/还原") {
+                windows.toggleMaximize(kind)
+            }
+            VStack(alignment: .center, spacing: 0) {
                 Text(kind.title)
                     .font(.system(size: 13,
                                   weight: focused ? .semibold : .regular))
@@ -735,22 +747,11 @@ struct WindowChrome: View {
                     .keyText()
                 WindowSubtitleView(kind: kind, pal: pal)
             }
-            Spacer()
-            windowButton("minus", pal: pal, label: "最小化") {
-                windows.minimize(kind)
-            }
-            windowButton(windows.state(kind).maximized
-                            ? "arrow.down.right.and.arrow.up.left"
-                            : "square",
-                         pal: pal, label: "最大化/还原") {
-                windows.toggleMaximize(kind)
-            }
-            windowButton("xmark", pal: pal, label: "关闭") {
-                windows.close(kind)
-            }
+            .frame(maxWidth: .infinity)
+            Spacer().frame(width: 19 * 3 + 8 * 2)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 12)
         .frame(height: titleHeight)
         // 标题栏纯色：聚焦/非聚焦靠明暗层级，无渐变。
         // 双击标题栏最大化/还原：手势挂背景层，三键按钮在上层
@@ -833,23 +834,16 @@ struct WindowChrome: View {
         )
     }
 
-    private func windowButton(_ icon: String, pal: Palette, label: String,
-                              action: @escaping () -> Void) -> some View {
+    /// Mac 红黄绿圆点：直径 19pt、热区 27x36、按压缩放。
+    private func trafficDot(color: Color, focused: Bool, label: String,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            // 圆角矩形窗口按钮 30x24（最小化/最大化灰底、关闭红底
-            // 红字）：热区 40x36 不变，三键总宽 3*40+2*5 间距+2 右
-            // 内边距 = 132，与 resizeHandles 的 buttonZone 同步。
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(icon == "xmark" ? pal.danger : pal.text)
-                .frame(width: 30, height: 24)
-                .background(icon == "xmark" ? pal.closeBG : pal.panelAlt,
-                            in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7)
-                    .stroke(icon == "xmark"
-                                ? pal.danger.opacity(0.45) : pal.border,
-                            lineWidth: 1))
-                .frame(width: 40, height: 36)
+            Circle()
+                .fill(focused ? color : Color.gray.opacity(0.45))
+                .overlay(Circle().stroke(
+                    Color.black.opacity(0.18), lineWidth: 1))
+                .frame(width: 19, height: 19)
+                .frame(width: 27, height: 36)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -857,19 +851,17 @@ struct WindowChrome: View {
         .help(label)
     }
 
-    /// 缩放手柄（v2.0.12）：四边 ≥24pt、三边角 ≥28pt 好抓。
-    /// 右上角仍不挂手柄——避开标题三键区（28pt 角会盖住关闭键），
-    /// 右上缩放由上边+右边手柄承担；上边手柄同样避开三键区。
-    /// 上边/左上角手柄叠双击最大化：它们盖住标题栏上部，
-    /// 双击标题的落点多在此区，不叠加则双击被手柄吞掉。
+    /// 缩放手柄（26.3.1）：四边 24pt、四角 36pt 好抓；
+    /// 左上角下移标题栏下方避开红黄绿圆点，上边左侧避开圆点区。
+    /// 上边手柄叠双击最大化，防双击被手柄吞掉。
     private func resizeHandles(rect: CGRect) -> some View {
         let edge: CGFloat = 24
-        let corner: CGFloat = 28
-        let buttonZone: CGFloat = 132
-        let topWidth = max(1, rect.width - corner - buttonZone)
+        let corner: CGFloat = 36
+        let dotZone: CGFloat = 112
+        let topWidth = max(1, rect.width - dotZone - corner)
         return ZStack {
             handle(width: topWidth, height: edge,
-                   x: corner + topWidth / 2, y: edge / 2,
+                   x: dotZone + topWidth / 2, y: edge / 2,
                    edges: [.top])
             handle(width: rect.width - corner * 2, height: edge,
                    x: rect.width / 2, y: rect.height - edge / 2,
@@ -879,8 +871,12 @@ struct WindowChrome: View {
             handle(width: edge, height: rect.height - corner * 2,
                    x: rect.width - edge / 2, y: rect.height / 2,
                    edges: [.trailing])
-            handle(width: corner, height: corner, x: corner / 2, y: corner / 2,
+            handle(width: corner, height: corner, x: corner / 2,
+                   y: titleHeight + corner / 2,
                    edges: [.top, .leading])
+            handle(width: corner, height: corner,
+                   x: rect.width - corner / 2, y: corner / 2,
+                   edges: [.top, .trailing])
             handle(width: corner, height: corner, x: corner / 2,
                    y: rect.height - corner / 2,
                    edges: [.bottom, .leading])
@@ -1004,5 +1000,25 @@ struct WindowSubtitleView: View {
                 .foregroundStyle(pal.faint)
                 .keyText(minScale: 0.85)
         }
+    }
+}
+
+/// 右下角斜纹 resize 把手（26.3.1）。
+struct ResizeGrip: View {
+    let color: Color
+    var body: some View {
+        Canvas { context, size in
+            for i in 0...2 {
+                let o = CGFloat(i) * size.width / 3
+                var path = Path()
+                path.move(to: CGPoint(x: o, y: size.height))
+                path.addLine(to: CGPoint(x: size.width, y: o))
+                context.stroke(path,
+                               with: .color(color.opacity(0.55)),
+                               style: StrokeStyle(lineWidth: 1.6,
+                                                  lineCap: .round))
+            }
+        }
+        .frame(width: 18, height: 18)
     }
 }

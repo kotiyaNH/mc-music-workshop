@@ -133,9 +133,9 @@ struct Palette {
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
     var glassFill: Color { isDark ? Color.white.opacity(0.07)
-                                  : Color.white.opacity(0.55) }
+                                  : Color.black.opacity(0.045) }
     var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
-                                       : Color.white.opacity(0.9) }
+                                       : Color.black.opacity(0.10) }
     var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
     var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
     var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
@@ -492,7 +492,74 @@ struct ModuleEntrance: ViewModifier {
     }
 }
 
+/// 统计格（26.3.1 模块拆细）：大数字 + 字距微标签。
+struct StatTiles: View {
+    let tiles: [(String, String)]
+    let pal: Palette
+    var entranceIndex = 0
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(Array(tiles.enumerated()), id: \.offset) { _, tile in
+                VStack(spacing: 2) {
+                    Text(tile.0)
+                        .font(.system(size: 20, weight: .heavy))
+                        .foregroundStyle(pal.text).keyText()
+                    Text(tile.1)
+                        .font(.system(size: 11)).tracking(1.5)
+                        .foregroundStyle(pal.faint).keyText()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(pal.glassFill,
+                            in: RoundedRectangle(cornerRadius: 18,
+                                                 style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18,
+                                          style: .continuous)
+                    .stroke(LinearGradient(
+                        colors: [pal.glassHighlight, .clear],
+                        startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1))
+            }
+        }
+        .moduleEntrance(entranceIndex)
+    }
+}
+
+/// 窗口大标题（26.3.1，2ONE 式）：大字 + 字距微标签副题。
+struct WindowBigTitle: View {
+    let title: String
+    let subtitle: String
+    let pal: Palette
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 28, weight: .heavy))
+                .foregroundStyle(pal.text).keyText()
+            Text(subtitle)
+                .font(.system(size: 11)).tracking(3)
+                .foregroundStyle(pal.faint).keyText()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 播放键呼吸（26.3.1）：缓慢缩放，减弱动态时停。
+struct BreathingModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var up = false
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(up && !reduceMotion ? 1.06 : 1)
+            .animation(reduceMotion ? nil
+                       : .easeInOut(duration: 0.9)
+                           .repeatForever(autoreverses: true),
+                       value: up)
+            .onAppear { up = true }
+    }
+}
+
 extension View {
+    func breathing() -> some View { modifier(BreathingModifier()) }
     func moduleEntrance(_ index: Int) -> some View {
         modifier(ModuleEntrance(index: index))
     }

@@ -22,6 +22,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
@@ -328,10 +332,10 @@ internal object Win {
     /** 玻璃填充/顶部高光（26.3.0）：深色白玻璃、浅色白玻璃更实。 */
     val GlassFill: Color
         get() = if (isDark) Color.White.copy(alpha = 0.07f)
-                else Color.White.copy(alpha = 0.55f)
+                else Color.Black.copy(alpha = 0.045f)
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
-                else Color.White.copy(alpha = 0.90f)
+                else Color.Black.copy(alpha = 0.10f)
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
     val OnAccent: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
@@ -446,6 +450,42 @@ internal fun ModuleCard(
             Spacer(Modifier.height(10.dp))
             content()
         }
+    }
+}
+
+/** 统计格（26.3.1 模块拆细）：大数字 + 字距微标签，一格一指标。 */
+@Composable
+internal fun StatTiles(tiles: List<Pair<String, String>>, enterIndex: Int = 0) {
+    ModuleEnter(enterIndex, Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            tiles.forEach { (value, label) ->
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                        .background(Win.GlassFill)
+                        .border(1.dp, Brush.verticalGradient(
+                            listOf(Win.GlassHighlight, Color.Transparent)),
+                            RoundedCornerShape(18.dp))
+                        .padding(vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(value, color = Win.TextMain, fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                    Text(label, color = Win.TextDim, fontSize = 11.sp,
+                        letterSpacing = 1.5.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** 窗口大标题（26.3.1，2ONE 式）：大字 + 字距微标签副题。 */
+@Composable
+internal fun WindowBigTitle(title: String, subtitle: String) {
+    Column {
+        Text(title, color = Win.TextMain, fontSize = 28.sp,
+            fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        Text(subtitle, color = Win.TextDim, fontSize = 11.sp,
+            letterSpacing = 3.sp, maxLines = 1)
     }
 }
 
@@ -3400,6 +3440,19 @@ private fun WinToolButton(
         selected -> Win.Green
         else -> Win.TextMain
     }
+    // 播放键呼吸（26.3.1）：圆形主按钮缓慢缩放，减弱动态时停
+    val breatheReduce = rememberReduceMotion()
+    val breatheTransition = rememberInfiniteTransition(label = "breathe")
+    val breatheValue by breatheTransition.animateFloat(
+        1f, 1.06f,
+        infiniteRepeatable(tween(900), AnimRepeatMode.Reverse),
+        label = "breatheScale",
+    )
+    val breathe = if (circular && primary && enabled && !breatheReduce) {
+        breatheValue
+    } else {
+        1f
+    }
     val shape = if (circular) CircleShape else RoundedCornerShape(50)
     Box(
         Modifier.then(
@@ -3410,8 +3463,8 @@ private fun WinToolButton(
             },
         )
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                scaleX = pressScale * breathe
+                scaleY = pressScale * breathe
             }
             .background(bg, shape)
             .border(
@@ -3515,13 +3568,26 @@ private fun LibraryPanel(
             add("header" to "最近播放")
             recentSongs.forEach { add("recent" to it) }
         }
-        filtered.forEach { add("all" to it) }
+        // 最近播放已单独成区，全部列表不再重复同一首（真机截图
+        // 出现两行同曲，26.3.1 去重）
+        val recentIds = recentSongs.map { it.id }.toSet()
+        filtered.filter { it.id !in recentIds }
+            .forEach { add("all" to it) }
     }
     Column(
         Modifier.fillMaxSize().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ModuleCard("01", "搜索与导入", enterIndex = 0) {
+        WindowBigTitle("曲库", "LIBRARY")
+        StatTiles(
+            listOf(
+                "${songs.size}" to "曲目",
+                "${favorites.size}" to "收藏",
+                "${recentSongs.size}" to "最近",
+            ),
+            enterIndex = 0,
+        )
+        ModuleCard("01", "搜索与导入", enterIndex = 1) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = query,
@@ -3533,7 +3599,7 @@ private fun LibraryPanel(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = Win.PanelHigh,
                     unfocusedContainerColor = Win.PanelHigh,
-                    focusedBorderColor = Win.Green,
+                    focusedBorderColor = Win.TextMain,
                     unfocusedBorderColor = Win.ButtonBorder,
                     focusedTextColor = Win.TextMain,
                     unfocusedTextColor = Win.TextMain,
@@ -3554,7 +3620,7 @@ private fun LibraryPanel(
         ModuleCard(
             "02", "曲目 · ${songs.size} 首",
             modifier = Modifier.weight(1f),
-            enterIndex = 1,
+            enterIndex = 2,
             fillHeight = true,
         ) {
         if (rows.isEmpty()) {
@@ -6501,7 +6567,7 @@ private fun FloatingWindow(
         Animatable(
             when {
                 reduceMotion -> 1f
-                enterKind == WinEnterKind.OPEN -> 0.92f
+                enterKind == WinEnterKind.OPEN -> 0.82f
                 enterKind == WinEnterKind.RESTORE -> 0.8f
                 else -> 1f
             },
@@ -6512,10 +6578,11 @@ private fun FloatingWindow(
     }
     val winOffsetY = remember {
         Animatable(
-            if (!reduceMotion && enterKind == WinEnterKind.RESTORE) {
-                minimizeOffsetDp
-            } else {
-                0f
+            when {
+                reduceMotion -> 0f
+                enterKind == WinEnterKind.RESTORE -> minimizeOffsetDp
+                enterKind == WinEnterKind.OPEN -> 26f
+                else -> 0f
             },
         )
     }
@@ -6699,8 +6766,8 @@ private fun FloatingWindow(
         when (exitKind) {
             WinExitKind.CLOSE -> {
                 val jobs = listOf(
-                    launch { winScale.animateTo(if (reduceMotion) 1f else 0.94f, closeSpec) },
-                    launch { winOffsetY.animateTo(0f, closeSpec) },
+                    launch { winScale.animateTo(if (reduceMotion) 1f else 0.9f, closeSpec) },
+                    launch { winOffsetY.animateTo(if (reduceMotion) 0f else 18f, closeSpec) },
                 )
                 winAlpha.animateTo(0f, closeSpec)
                 jobs.forEach { it.join() }
@@ -6722,9 +6789,12 @@ private fun FloatingWindow(
             }
             null -> when (enterKind) {
                 WinEnterKind.OPEN -> {
+                    // 26.3.1 打开：缩放+上浮+弹性过冲（spring 低阻尼）
+                    val springSpec = if (reduceMotion) openSpec else
+                        spring<Float>(dampingRatio = 0.62f, stiffness = 320f)
                     val jobs = listOf(
-                        launch { winScale.animateTo(1f, openSpec) },
-                        launch { winOffsetY.animateTo(0f, openSpec) },
+                        launch { winScale.animateTo(1f, springSpec) },
+                        launch { winOffsetY.animateTo(0f, springSpec) },
                     )
                     winAlpha.animateTo(1f, openSpec)
                     jobs.forEach { it.join() }
@@ -6869,44 +6939,27 @@ private fun FloatingWindow(
                             onDoubleTap = { onToggleMaximizeRef.value() },
                         )
                     }
-                    .padding(start = 8.dp, end = 2.dp),
+                    .padding(start = 12.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // 聚焦绿点点缀（非聚焦灰点），无绿框无光晕
-                Box(
-                    Modifier.size(6.dp).background(
-                        if (focused) {
-                            Win.Green
-                        } else {
-                            Win.TextDisabled.copy(alpha = 0.5f)
-                        },
-                        CircleShape,
-                    ),
+                // Mac 样式（26.3.1）：红黄绿圆点 19dp 在左上
+                // （红关/黄最小化/绿最大化），标题居中，右侧等宽
+                // 占位平衡；非聚焦圆点变灰（Mac 行为）。
+                TrafficDot(Color(0xFFFF5F57), "关闭", focused, onClose)
+                TrafficDot(Color(0xFFFEBB2E), "最小化", focused, onMinimize)
+                TrafficDot(
+                    Color(0xFF28C840),
+                    if (winState.maximized) "还原" else "最大化",
+                    focused, onToggleMaximize,
                 )
-                Box(
-                    Modifier.size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (focused) Win.PanelHigh else Win.ButtonBg,
-                        )
-                        .border(
-                            1.dp,
-                            if (focused) Win.ButtonBorder else Win.Border,
-                            RoundedCornerShape(8.dp),
-                        ),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    WinVectorIcon(
-                        icon,
-                        tint = if (focused) Win.TextMain else Win.TextDim,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                Column(Modifier.weight(1f)) {
                     Text(
                         title,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (focused) Win.TextMain else Win.TextDim,
                         maxLines = 1,
@@ -6922,13 +6975,8 @@ private fun FloatingWindow(
                         )
                     }
                 }
-                CaptionButton("—", "最小化", onMinimize)
-                CaptionButton(
-                    if (winState.maximized) "❐" else "▢",
-                    if (winState.maximized) "还原" else "最大化",
-                    onToggleMaximize,
-                )
-                CaptionButton("✕", "关闭", onClose, closeStyle = true)
+                // 与左侧三圆点等宽占位，标题真居中
+                Spacer(Modifier.width(19.dp * 3 + 8.dp * 2))
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 content()
@@ -6974,23 +7022,23 @@ private fun FloatingWindow(
                         )
                         .then(
                             when {
-                                // 右上角下移标题栏（42dp）下方，
-                                // 不盖最小化/最大化/关闭三键
-                                edge[2] > 0 && edge[1] > 0 ->
+                                // 左上角下移标题栏下方，不盖红黄绿
+                                // 圆点；其余角 36dp 好抓（26.3.1）
+                                edge[0] > 0 && edge[1] > 0 ->
                                     Modifier.padding(top = 42.dp)
-                                        .size(32.dp)
-                                isCorner -> Modifier.size(32.dp)
+                                        .size(36.dp)
+                                isCorner -> Modifier.size(36.dp)
                                 edge[0] > 0 || edge[2] > 0 ->
                                     Modifier.padding(
-                                        top = 46.dp, bottom = 32.dp,
+                                        top = 42.dp, bottom = 36.dp,
                                     ).width(24.dp).fillMaxHeight()
                                 edge[1] > 0 ->
-                                    // 上边右侧避开三键区（3×44+边距）
+                                    // 上边左侧避开圆点区，右侧全通
                                     Modifier.padding(
-                                        start = 32.dp, end = 140.dp,
+                                        start = 112.dp, end = 36.dp,
                                     ).fillMaxWidth().height(24.dp)
                                 else ->
-                                    Modifier.padding(horizontal = 32.dp)
+                                    Modifier.padding(horizontal = 36.dp)
                                         .fillMaxWidth().height(24.dp)
                             },
                         )
@@ -7061,6 +7109,25 @@ private fun FloatingWindow(
                 )
             }
         }
+        // 右下角斜纹 resize 把手（26.3.1，Mac 式提示可拖）
+        if (!winState.maximized) {
+            Canvas(
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 5.dp, bottom = 5.dp).size(18.dp),
+            ) {
+                val c = Win.TextDim.copy(alpha = 0.55f)
+                for (i in 0..2) {
+                    val o = i * size.width / 3f
+                    drawLine(
+                        c,
+                        androidx.compose.ui.geometry.Offset(o, size.height),
+                        androidx.compose.ui.geometry.Offset(size.width, o),
+                        strokeWidth = 1.6f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                }
+            }
+        }
         // 拖动/缩放/吸附时尺寸徽标（宽×高 dp），与几何同步
         if (dragActive) {
             WindowSizeBadge(drag)
@@ -7112,6 +7179,48 @@ private fun WindowSizeBadge(drag: WindowDragState) {
                 maxLines = 1,
             )
         }
+    }
+}
+
+/** Mac 红黄绿圆点（26.3.1）：直径 19dp、热区 27x36、按压缩放；
+ *  非聚焦变灰。符号只在按压/悬停感知的无障碍描述里，不画字形。 */
+@Composable
+private fun TrafficDot(
+    color: Color,
+    description: String,
+    focused: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) 0.85f else 1f,
+        spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "trafficDot",
+    )
+    Box(
+        Modifier.size(width = 27.dp, height = 36.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(19.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .background(
+                    if (focused) color else Win.TextDisabled.copy(alpha = 0.45f),
+                    CircleShape,
+                )
+                .border(
+                    1.dp,
+                    Color.Black.copy(alpha = 0.18f),
+                    CircleShape,
+                ),
+        )
     }
 }
 

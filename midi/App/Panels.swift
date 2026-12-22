@@ -35,15 +35,18 @@ struct LibraryView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ModuleHeader(number: "01",
-                         title: ui.libraryFavoritesOnly ? "收藏" : "曲库",
-                         pal: pal) {
-                Text("\(filtered.count) 首")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(pal.faint)
-            }
+            WindowBigTitle(
+                title: ui.libraryFavoritesOnly ? "收藏" : "曲库",
+                subtitle: "LIBRARY", pal: pal)
+                .padding(.horizontal, 12).padding(.top, 10)
+                .moduleEntrance(0)
+            StatTiles(tiles: [
+                ("\(library.songs.count)", "曲目"),
+                ("\(library.songs.filter { memory.isFavorite($0.id) }.count)",
+                 "收藏"),
+                ("\(recentSongs.count)", "最近"),
+            ], pal: pal, entranceIndex: 1)
             .padding(.horizontal, 12).padding(.top, 10)
-            .moduleEntrance(0)
             // 窄屏搜索行上下分：搜索框独占一行，收藏/导入一行，
             // 不把搜索框挤成一条缝（旧版小屏显示不全主因之一）。
             ViewThatFits(in: .horizontal) {
@@ -75,9 +78,13 @@ struct LibraryView: View {
                                      pal: pal)
                     }
                 }
-                if !filtered.isEmpty {
+                // 最近播放已单独成区，全部列表去重（26.3.1）
+                let allSongs = filtered.filter { song in
+                    !recentSongs.contains { $0.id == song.id }
+                }
+                if !allSongs.isEmpty {
                     Section {
-                        ForEach(Array(filtered.enumerated()),
+                        ForEach(Array(allSongs.enumerated()),
                                 id: \.element.id) { index, song in
                             songRow(song, staggerIndex: index)
                                 .id("all-\(song.id)")
