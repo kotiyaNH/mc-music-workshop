@@ -123,8 +123,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import ci.kz.kotiya.mcmusic.engine.ChannelInfo
 import ci.kz.kotiya.mcmusic.engine.CommandStyle
 import ci.kz.kotiya.mcmusic.engine.CommandSyntax
@@ -1851,6 +1849,18 @@ private fun McMusicApp(
                                 softWrap = false,
                                 fontWeight = FontWeight.Bold,
                             )
+                            TextButton(
+                                onClick = {
+                                    // 恢复默认设置：窗口大小/位置/状态
+                                    trackWindowWidthFrac = 0.88f
+                                    trackWindowHeightFrac = 0.85f
+                                    trackWindowOffsetX = 0f
+                                    trackWindowOffsetY = 0f
+                                    trackWindowMaximized = false
+                                },
+                                modifier = Modifier.size(44.dp)
+                                    .semantics { contentDescription = "恢复默认设置" },
+                            ) { Text("↺") }
                             TextButton(
                                 onClick = { trackWindowVisible = false },
                                 modifier = Modifier.size(44.dp)
