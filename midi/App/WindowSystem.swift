@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// DAW 面板窗口：走带 / 音轨 / 钢琴卷帘 / 五线谱 / 混音台 / 曲库 / 音色 / 设置
+/// DAW 面板窗口：走带 / 音轨 / 钢琴卷帘 / 五线谱 / 混音台 / 曲库 / 音色 / 设置 / MC 工坊
 /// 全部可自由拖动、八向缩放，默认按预览 v2 平铺。
 enum WindowKind: String, CaseIterable, Codable, Identifiable {
-    case transport, project, roll, score, mixer, library, soundFont, settings
+    case transport, project, roll, score, mixer, library, soundFont, settings, workshop
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -15,6 +15,7 @@ enum WindowKind: String, CaseIterable, Codable, Identifiable {
         case .library: return "曲库"
         case .soundFont: return "音色"
         case .settings: return "设置"
+        case .workshop: return "MC 工坊"
         }
     }
     var icon: String {
@@ -27,6 +28,7 @@ enum WindowKind: String, CaseIterable, Codable, Identifiable {
         case .library: return "folder"
         case .soundFont: return "waveform"
         case .settings: return "gearshape"
+        case .workshop: return "cube.box"
         }
     }
     /// 每种窗口的最小尺寸（走带矮、混音台需容纳通道条）
@@ -40,6 +42,7 @@ enum WindowKind: String, CaseIterable, Codable, Identifiable {
         case .library: return CGSize(width: 270, height: 220)
         case .soundFont: return CGSize(width: 270, height: 220)
         case .settings: return CGSize(width: 270, height: 220)
+        case .workshop: return CGSize(width: 300, height: 360)
         }
     }
 }
@@ -421,6 +424,7 @@ final class WindowManager: ObservableObject {
                 .library: make(0.30, 0.14, 0.40, 0.72, open: false, z: 0),
                 .soundFont: make(0.32, 0.16, 0.36, 0.68, open: false, z: 0),
                 .settings: make(0.34, 0.14, 0.34, 0.72, open: false, z: 0),
+                .workshop: make(0.28, 0.10, 0.40, 0.80, open: false, z: 0),
             ]
         } else if size.width >= 700 {
             states = [
@@ -432,6 +436,7 @@ final class WindowManager: ObservableObject {
                 .library: make(0.16, 0.12, 0.68, 0.74, open: false, z: 0),
                 .soundFont: make(0.20, 0.14, 0.60, 0.68, open: false, z: 0),
                 .settings: make(0.20, 0.12, 0.60, 0.74, open: false, z: 0),
+                .workshop: make(0.14, 0.08, 0.66, 0.82, open: false, z: 0),
             ]
         } else {
             // iPhone 竖屏：走带/音轨/卷帘平铺，混音台收起（任务栏/走带按钮展开）
@@ -444,6 +449,7 @@ final class WindowManager: ObservableObject {
                 .library: make(0, 0.05, 1, 0.90, open: false, z: 0),
                 .soundFont: make(0, 0.08, 1, 0.84, open: false, z: 0),
                 .settings: make(0, 0.05, 1, 0.90, open: false, z: 0),
+                .workshop: make(0, 0.05, 1, 0.90, open: false, z: 0),
             ]
         }
         zCounter = 10

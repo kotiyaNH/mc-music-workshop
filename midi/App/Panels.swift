@@ -387,7 +387,7 @@ struct SettingsView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("关于") {
-                LabeledContent("版本", value: "v2.0.6")
+                LabeledContent("版本", value: "v2.0.8")
                 LabeledContent("曲库", value: "\(library.songs.count) 首")
                 Button { ui.showHelp = true } label: {
                     Label("使用说明与快捷键",
@@ -412,7 +412,7 @@ struct HelpView: View {
         NavigationStack {
             List {
                 Section("窗口操作") {
-                    Text("走带/音轨/钢琴卷帘/五线谱/混音台/曲库等面板都是窗口：拖标题栏自由移动，拖四边/四角自由缩放，贴左右边缘半屏、贴顶最大化。默认按专业 DAW 平铺，视图菜单可重置布局。")
+                    Text("走带/音轨/钢琴卷帘/五线谱/混音台/曲库/MC 工坊等面板都是窗口：拖标题栏自由移动，拖四边/四角自由缩放，贴左右边缘半屏、贴顶最大化。默认按专业 DAW 平铺，视图菜单可重置布局。")
                     Text("标题栏三键：最小化到任务栏、最大化/还原、关闭窗口（不退出应用，任务栏或开始菜单可重新打开）。手机竖屏混音台默认收起，点任务栏「混音台」展开。")
                     Text("主标题栏三键作用于当前聚焦窗口；最小化全部窗口回桌面，点桌面图标或任务栏恢复。")
                     Text("布局按桌面占比保存，旋转/分屏自动适配；视图菜单或设置可重置布局。")

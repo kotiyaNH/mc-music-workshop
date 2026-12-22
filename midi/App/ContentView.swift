@@ -544,7 +544,7 @@ struct ContentView: View {
                 Label("使用说明与快捷键", systemImage: "questionmark.circle")
             }
             Button { windows.openWindow(.settings) } label: {
-                Label("关于 MIDI 播放器 v2.0.6", systemImage: "info.circle")
+                Label("关于 MC音乐工坊 v2.0.8", systemImage: "info.circle")
             }
         } label: { menuLabel("帮助", icon: "questionmark.circle") }
     }
@@ -944,6 +944,7 @@ struct WindowContentView: View {
         case .library: LibraryView()
         case .soundFont: SoundFontView()
         case .settings: SettingsView()
+        case .workshop: WorkshopView()
         }
     }
 }

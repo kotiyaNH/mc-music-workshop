@@ -723,7 +723,7 @@ final class PlayerEngine: ObservableObject {
         lastNowPlayingUpdate = position
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: song.title,
-            MPMediaItemPropertyArtist: "MIDI 播放器",
+            MPMediaItemPropertyArtist: "MC音乐工坊",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0,

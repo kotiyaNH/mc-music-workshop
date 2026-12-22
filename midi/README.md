@@ -1,4 +1,6 @@
-# MIDI 播放器（iOS）
+# MC音乐工坊（整合版，midi/ 子目录）
+
+v2.0.8 起 MIDI 播放器与 MC 音乐工坊整合为单 App：以播放器界面为主壳，MC 工坊为模块窗口，共享曲库，当前曲目一键转换导出 .mcworld/地图 zip/.mcstructure。显示名「MC音乐工坊」，包名保留 `ci.kz.kotiya.midiplayer`。
 
 原生 SwiftUI MIDI 播放器，最低 iOS 26，包名 `ci.kz.kotiya.midiplayer`，
 iPhone / iPad 通用（TARGETED_DEVICE_FAMILY 1,2）。

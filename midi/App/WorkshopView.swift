@@ -1,0 +1,698 @@
+import SwiftUI
+
+/// MC 工坊窗口：把曲库/当前播放的 MIDI 导出为命令方块音乐
+/// （国际版 .mcworld / 网易版平坦地图 zip / .mcstructure）。
+/// 引擎为 ios/App 复制过来的 MidiEngine + MusicExporter 等 5 文件，
+/// 导出语义与旧 MC 工坊（及安卓版）一致；混音台的静音/独奏、
+/// 通道音量、移调在选中曲即当前播放曲时带入导出。
+
+private enum WorkshopExportKind: String, CaseIterable, Identifiable {
+    case mcworld, flatWorld, structure
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .mcworld: return "国际版 .mcworld（塔预生成）"
+        case .flatWorld: return "网易版平坦地图 zip"
+        case .structure: return ".mcstructure 结构文件"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .mcworld:
+            return "国际版基岩存档：塔预生成在出生点旁，进游戏按按钮即播。"
+        case .flatWorld:
+            return "网易版平坦地图：导入后用结构方块加载结构名。"
+        case .structure:
+            return "结构文件：放进存档后用结构方块按结构名加载。"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .mcworld: return "globe"
+        case .flatWorld: return "map"
+        case .structure: return "cube.box"
+        }
+    }
+    func fileName(base: String) -> String {
+        switch self {
+        case .mcworld: return "\(base).mcworld"
+        case .flatWorld: return "\(base)-平坦地图.zip"
+        case .structure: return "\(base).mcstructure"
+        }
+    }
+}
+
+/// 导出取消标志（后台线程读、主线程写）。
+private final class WorkshopCancelFlag {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() {
+        lock.lock(); cancelled = true; lock.unlock()
+    }
+    func check() throws {
+        lock.lock(); let value = cancelled; lock.unlock()
+        if value { throw CancellationError() }
+    }
+}
+
+struct WorkshopShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+@MainActor
+final class WorkshopStore: ObservableObject {
+    static let defaultStructureName = "mystructure:音乐"
+    static let autoSideCandidates = [8, 12, 16, 20, 24, 32]
+
+    // 导出设置（命令样式与旧 MC 工坊共用同一持久化 key）
+    @Published var commandStyle: CommandStyle =
+        CommandStyle(rawValue: UserDefaults.standard.string(
+            forKey: "commandStyle") ?? "") ?? .follow {
+        didSet {
+            UserDefaults.standard.set(commandStyle.rawValue,
+                                      forKey: "commandStyle")
+        }
+    }
+    @Published var layoutKind: LayoutKind = .dense
+    @Published var side: Int = 16
+    @Published var sideManual: Bool = false
+    @Published var title: String = ""
+    @Published var structureName: String = WorkshopStore.defaultStructureName
+
+    // 解析 / 估算状态
+    @Published private(set) var parsed: MidiSong?
+    @Published private(set) var parsedSongID: String?
+    @Published private(set) var isParsing = false
+    @Published private(set) var parseError: String?
+    @Published private(set) var estimate: Estimate?
+
+    // 导出执行状态
+    @Published private(set) var exportingLabel: String?
+    @Published private(set) var exportProgress: Float = 0
+    @Published private(set) var exportStage: String = ""
+    @Published var status: String?
+    @Published var shareFile: WorkshopShareFile?
+
+    private var parseTask: Task<Void, Never>?
+    private var estimateTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
+    private var exportCancelFlag: WorkshopCancelFlag?
+
+    // MARK: - 解析当前选中曲
+
+    func load(song: Song?) {
+        guard let song else {
+            parseTask?.cancel()
+            parsed = nil
+            parsedSongID = nil
+            parseError = nil
+            estimate = nil
+            isParsing = false
+            return
+        }
+        if parsedSongID == song.id, parsed != nil || isParsing { return }
+        parseTask?.cancel()
+        estimateTask?.cancel()
+        parsed = nil
+        estimate = nil
+        parseError = nil
+        parsedSongID = song.id
+        isParsing = true
+        let url = song.url
+        let fileName = url.lastPathComponent
+        parseTask = Task { [weak self] in
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let data = try Data(contentsOf: url)
+                    return try MidiEngine.parse(data, fileName: fileName)
+                }.value
+                guard let self, self.parsedSongID == song.id else { return }
+                self.parsed = result
+                self.isParsing = false
+            } catch {
+                guard let self, self.parsedSongID == song.id else { return }
+                self.parseError = "解析失败：\(error.localizedDescription)"
+                self.isParsing = false
+            }
+        }
+    }
+
+    // MARK: - 估算（含自动占地：塔高 <= 20 的最小候选边长，同旧版）
+
+    func refreshEstimate(muted: Set<Int>, transpose: Int,
+                         volumes: [Int: Double]) {
+        guard let song = parsed else {
+            estimate = nil
+            return
+        }
+        let layout = layoutKind
+        let manual = sideManual
+        let currentSide = side
+        estimateTask?.cancel()
+        estimateTask = Task { [weak self] in
+            // 防抖：连点静音/拖边长时合并计算
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if Task.isCancelled { return }
+            let computed = await Task.detached(priority: .utility) {
+                () -> (Estimate, Int) in
+                func options(_ side: Int) -> ExportOptions {
+                    ExportOptions(
+                        title: "preview",
+                        structureName: WorkshopStore.defaultStructureName,
+                        layout: layout, side: side,
+                        mutedChannels: muted, soundOverrides: [:],
+                        transpose: transpose, channelVolumes: volumes)
+                }
+                var est = MusicExporter.estimate(song, options(currentSide))
+                var chosenSide = currentSide
+                if !manual {
+                    // 与旧版 refreshAutoSide 同口径：候选中塔高 <= 20 的最小边长
+                    chosenSide = WorkshopStore.autoSideCandidates.first {
+                        MusicExporter.estimate(song, options($0)).sizeY <= 20
+                    } ?? WorkshopStore.autoSideCandidates.last ?? currentSide
+                    if chosenSide != currentSide {
+                        est = MusicExporter.estimate(song, options(chosenSide))
+                    }
+                }
+                return (est, chosenSide)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            if !self.sideManual { self.side = computed.1 }
+            self.estimate = computed.0
+        }
+    }
+
+    // MARK: - 导出（后台队列 + 进度/阶段 + 取消，完成后走系统分享）
+
+    func export(kind: WorkshopExportKind, songTitle: String,
+                muted: Set<Int>, transpose: Int, volumes: [Int: Double]) {
+        guard let song = parsed else {
+            status = "请先选择一首曲目"
+            return
+        }
+        if exportingLabel != nil { return }
+        let fallbackTitle = songTitle.isEmpty ? "音乐" : songTitle
+        let options = ExportOptions(
+            title: title.isEmpty ? fallbackTitle : title,
+            structureName: structureName.isEmpty
+                ? Self.defaultStructureName : structureName,
+            layout: layoutKind,
+            side: side,
+            mutedChannels: muted,
+            soundOverrides: [:],
+            transpose: transpose,
+            speed: 1.0,
+            channelVolumes: volumes,
+            syntax: commandStyle.resolve(isMcWorld: kind == .mcworld))
+        let fileName = kind.fileName(
+            base: Self.sanitizeFileName(options.title, fallback: "音乐"))
+        exportingLabel = "正在生成\(kind.label)…"
+        exportProgress = 0
+        exportStage = "准备导出…"
+        status = nil
+        let flag = WorkshopCancelFlag()
+        exportCancelFlag = flag
+        exportTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var lastFraction: Float = -1
+            var lastStage = ""
+            let progress: ExportProgress = { fraction, stage in
+                let clamped = min(1, max(0, fraction))
+                if stage != lastStage || clamped - lastFraction >= 0.005
+                    || clamped >= 1 {
+                    lastFraction = clamped
+                    lastStage = stage
+                    Task { @MainActor in
+                        self?.exportProgress = clamped
+                        self?.exportStage = stage
+                    }
+                }
+            }
+            do {
+                let output: Data
+                switch kind {
+                case .mcworld:
+                    output = try MusicExporter.buildMcWorld(
+                        song: song, opt: options,
+                        levelDatTemplate: try Self.levelDatTemplate(),
+                        onProgress: progress,
+                        checkCancelled: { try flag.check() })
+                case .flatWorld:
+                    output = try MusicExporter.buildFlatWorldZip(
+                        song: song, opt: options,
+                        levelDatTemplate: try Self.levelDatTemplate(),
+                        onProgress: progress,
+                        checkCancelled: { try flag.check() })
+                case .structure:
+                    output = try MusicExporter.buildStructure(
+                        song: song, opt: options,
+                        onProgress: progress,
+                        checkCancelled: { try flag.check() })
+                }
+                try flag.check()
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("WorkshopExports", isDirectory: true)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                let destination = dir.appendingPathComponent(fileName)
+                try output.write(to: destination, options: .atomic)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.exportProgress = 1
+                    self.status = "\(fileName) 已生成，在分享面板里存到「文件」或发给游戏。"
+                    self.exportingLabel = nil
+                    self.exportTask = nil
+                    self.exportCancelFlag = nil
+                    self.shareFile = WorkshopShareFile(url: destination)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self?.status = "导出已取消"
+                    self?.exportingLabel = nil
+                    self?.exportTask = nil
+                    self?.exportCancelFlag = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self?.status = "导出失败：\(error.localizedDescription)"
+                    self?.exportingLabel = nil
+                    self?.exportTask = nil
+                    self?.exportCancelFlag = nil
+                }
+            }
+        }
+    }
+
+    func cancelExport() {
+        exportCancelFlag?.cancel()
+        exportTask?.cancel()
+    }
+
+    private nonisolated static func levelDatTemplate() throws -> Data {
+        if let data = EmbeddedResources.data("level.dat") { return data }
+        throw EngineError("内置 level.dat 模板缺失")
+    }
+
+    private nonisolated static func sanitizeFileName(
+        _ rawName: String, fallback: String
+    ) -> String {
+        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let cleaned = rawName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: invalid)
+            .joined(separator: "_")
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+}
+
+struct WorkshopView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.colorScheme) private var scheme
+    @StateObject private var store = WorkshopStore()
+    /// nil = 跟随当前播放曲；非 nil = 在工坊里手动选的曲库曲目
+    @State private var selectedSongID: String?
+
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    private var effectiveSong: Song? {
+        if let selectedSongID,
+           let song = library.songs.first(where: { $0.id == selectedSongID }) {
+            return song
+        }
+        return engine.currentSong
+    }
+
+    /// 选中曲即当前播放曲时，混音台设置（静音/独奏/通道音量/移调）带入导出；
+    /// 选了别的曲则原样导出，不串上一首的混音设置。
+    private var followsMixer: Bool {
+        guard let song = effectiveSong else { return false }
+        return engine.currentSong?.id == song.id
+    }
+
+    private var effectiveMuted: Set<Int> {
+        guard followsMixer, let parsed = store.parsed else { return [] }
+        var result = engine.mutedChannels
+        if !engine.soloChannels.isEmpty {
+            for info in parsed.channels
+            where !engine.soloChannels.contains(info.channel) {
+                result.insert(info.channel)
+            }
+        }
+        return result
+    }
+
+    private var effectiveTranspose: Int {
+        followsMixer ? engine.transpose : 0
+    }
+
+    private var effectiveVolumes: [Int: Double] {
+        followsMixer
+            ? engine.channelVolumes.mapValues { Double($0) } : [:]
+    }
+
+    private var estimateKey: String {
+        let muted = effectiveMuted.sorted().map(String.init)
+            .joined(separator: ",")
+        let volumes = effectiveVolumes.keys.sorted()
+            .map { "\($0)=\(effectiveVolumes[$0] ?? 1)" }
+            .joined(separator: ",")
+        return "\(store.parsedSongID ?? "-")|\(store.parsed != nil)|"
+            + "\(store.layoutKind)|\(store.sideManual ? store.side : 0)|"
+            + "\(muted)|\(effectiveTranspose)|\(volumes)"
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                songSection
+                if effectiveSong != nil {
+                    settingsSection
+                    estimateSection
+                    exportSection
+                }
+                if let status = store.status {
+                    Text(status)
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.secondary)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(pal.windowBG)
+        .onAppear { store.load(song: effectiveSong) }
+        .onChange(of: effectiveSong?.id) { _, _ in
+            store.load(song: effectiveSong)
+        }
+        .task(id: estimateKey) {
+            store.refreshEstimate(muted: effectiveMuted,
+                                  transpose: effectiveTranspose,
+                                  volumes: effectiveVolumes)
+        }
+        .sheet(item: $store.shareFile) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    // MARK: - 曲目
+
+    @ViewBuilder
+    private var songSection: some View {
+        sectionLabel("曲目")
+        if let song = effectiveSong {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "cube.box.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(pal.accent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(song.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                        .lineLimit(2)
+                    Text(song.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                    if let parsed = store.parsed {
+                        let exported = parsed.channels.filter {
+                            !effectiveMuted.contains($0.channel)
+                        }.count
+                        Text("声部 \(parsed.channels.count) 个 · 导出 \(exported) 个"
+                             + (followsMixer
+                                ? "（静音/独奏/音量/移调跟随混音台）"
+                                : "（非当前播放曲，原样导出）"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                    } else if store.isParsing {
+                        Text("正在解析 MIDI…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                    } else if let parseError = store.parseError {
+                        Text(parseError)
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.danger)
+                    }
+                }
+                Spacer()
+                songMenu
+            }
+            .padding(12)
+            .background(pal.panelAlt,
+                        in: RoundedRectangle(cornerRadius: 12))
+        } else {
+            Text("还没有选曲目：先在曲库播放一首，或从下面点选一首导出。")
+                .font(.system(size: 12))
+                .foregroundStyle(pal.secondary)
+            if library.songs.isEmpty {
+                Text("曲库是空的，用开始菜单或曲库窗口的「导入」添加 MIDI 文件。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.faint)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(library.songs) { song in
+                        Button {
+                            selectedSongID = song.id
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "music.note")
+                                    .foregroundStyle(pal.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(song.title)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(pal.text)
+                                        .lineLimit(1)
+                                    Text(song.subtitle)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(pal.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if song.id != library.songs.last?.id {
+                            Divider().overlay(pal.border)
+                        }
+                    }
+                }
+                .background(pal.panelAlt,
+                            in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    private var songMenu: some View {
+        Menu {
+            Button {
+                selectedSongID = nil
+            } label: {
+                Label("跟随当前播放",
+                      systemImage: selectedSongID == nil
+                          ? "checkmark" : "play.circle")
+            }
+            Divider()
+            ForEach(library.songs) { song in
+                Button {
+                    selectedSongID = song.id
+                } label: {
+                    if selectedSongID == song.id {
+                        Label(song.title, systemImage: "checkmark")
+                    } else {
+                        Text(song.title)
+                    }
+                }
+            }
+        } label: {
+            Label("换一首", systemImage: "music.note.list")
+                .font(.system(size: 12))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .tint(pal.accent)
+    }
+
+    // MARK: - 导出设置
+
+    private var settingsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel("命令语法")
+            Picker("命令语法", selection: $store.commandStyle) {
+                Text("跟随格式").tag(CommandStyle.follow)
+                Text("网易旧语法").tag(CommandStyle.netease)
+                Text("国际新语法").tag(CommandStyle.international)
+            }
+            .pickerStyle(.segmented)
+            Text(store.commandStyle.detail)
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+
+            sectionLabel("摆放")
+            Picker("摆放", selection: $store.layoutKind) {
+                Text("紧凑满铺").tag(LayoutKind.dense)
+                Text("螺旋").tag(LayoutKind.spiral)
+            }
+            .pickerStyle(.segmented)
+            Text(store.layoutKind == .dense
+                 ? "每层填满、层末升格反向，占地小、塔更矮。"
+                 : "螺旋上升塔，占地更大、外观好看，适合短歌。")
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+
+            HStack {
+                Text("占地边长 \(store.side)×\(store.side)"
+                     + (store.sideManual ? "（手动）" : "（自动）"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.secondary)
+                Spacer()
+                Text("自动")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+                Toggle("自动", isOn: Binding(
+                    get: { !store.sideManual },
+                    set: { if $0 { store.sideManual = false } }))
+                    .labelsHidden()
+                    .tint(pal.accent)
+            }
+            Slider(
+                value: Binding(
+                    get: { Double(store.side) },
+                    set: { newValue in
+                        store.side = min(32, max(8,
+                            Int((newValue / 2).rounded()) * 2))
+                        store.sideManual = true
+                    }),
+                in: 8...32, step: 2)
+                .tint(pal.accent)
+
+            sectionLabel("名称")
+            TextField(effectiveSong?.title ?? "歌名", text: $store.title)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+            TextField("结构名", text: $store.structureName)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+            Text("歌名留空用曲目标题；结构名是结构方块里加载用的名字，"
+                 + "默认 \(WorkshopStore.defaultStructureName)。")
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+        }
+    }
+
+    // MARK: - 估算
+
+    private var estimateSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("实时估算")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(pal.text)
+            if let estimate = store.estimate {
+                Text("命令方块约 \(estimate.blocks) 个 · 事件 \(estimate.events) 个")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.text)
+                Text("尺寸 \(estimate.sizeX)×\(estimate.sizeY)×\(estimate.sizeZ)"
+                     + "（塔高 \(estimate.sizeY) 格）")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.text)
+            } else {
+                Text(store.isParsing ? "解析完成后显示方块数与尺寸"
+                                     : "估算不可用")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.secondary)
+            }
+            Text("防爆音：同一刻同音色同音高的叠音自动合并成一条命令，"
+                 + "音量按能量叠加并封顶 1.0，多轨齐奏也不会爆音削波；"
+                 + "合并还减少命令数、减轻游戏卡顿。")
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(pal.panelAlt, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: - 导出
+
+    private var exportSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionLabel("导出")
+            if let exportingLabel = store.exportingLabel {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(exportingLabel)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                    ProgressView(value: Double(store.exportProgress))
+                        .tint(pal.accent)
+                    HStack {
+                        Text(store.exportStage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                        Spacer()
+                        Text("\(Int(store.exportProgress * 100))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.secondary)
+                    }
+                    Button(role: .destructive) {
+                        store.cancelExport()
+                    } label: {
+                        Label("取消导出", systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(12)
+                .background(pal.panelAlt,
+                            in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                ForEach(WorkshopExportKind.allCases) { kind in
+                    Button {
+                        store.export(
+                            kind: kind,
+                            songTitle: effectiveSong?.title ?? "",
+                            muted: effectiveMuted,
+                            transpose: effectiveTranspose,
+                            volumes: effectiveVolumes)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: kind.icon)
+                                .font(.system(size: 18))
+                                .foregroundStyle(kind == .mcworld
+                                                 ? pal.onAccent : pal.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(kind.label)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(kind == .mcworld
+                                                     ? pal.onAccent : pal.text)
+                                Text(kind.detail)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(kind == .mcworld
+                                                     ? pal.onAccent
+                                                         .opacity(0.8)
+                                                     : pal.secondary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            kind == .mcworld ? pal.playGreen : pal.panelAlt,
+                            in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.parsed == nil)
+                    .opacity(store.parsed == nil ? 0.5 : 1)
+                }
+            }
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(pal.accent)
+    }
+}

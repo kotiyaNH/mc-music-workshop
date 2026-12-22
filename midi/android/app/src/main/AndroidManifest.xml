@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <application android:label="MIDI播放器" android:icon="@mipmap/ic_launcher"
+    <application android:label="MC音乐工坊" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:appCategory="audio"
@@ -27,7 +27,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- 从其他 App 打开 .mid/.midi -->
-            <intent-filter android:label="用 MIDI 播放器打开">
+            <intent-filter android:label="用 MC音乐工坊打开">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
@@ -36,7 +36,7 @@
                 <data android:mimeType="audio/x-midi" />
                 <data android:mimeType="application/x-midi" />
             </intent-filter>
-            <intent-filter android:label="用 MIDI 播放器打开">
+            <intent-filter android:label="用 MC音乐工坊打开">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
@@ -47,7 +47,7 @@
                 <data android:pathPattern=".*\\..*\\.mid" />
                 <data android:pathPattern=".*\\..*\\.midi" />
             </intent-filter>
-            <intent-filter android:label="用 MIDI 播放器打开">
+            <intent-filter android:label="用 MC音乐工坊打开">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/midi" />

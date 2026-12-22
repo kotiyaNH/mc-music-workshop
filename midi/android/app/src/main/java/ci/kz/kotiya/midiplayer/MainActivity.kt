@@ -320,7 +320,7 @@ internal object Win {
 internal enum class WinIconKind {
     START, PLAY, PAUSE, STOP, PREV, NEXT, TRACKS, PIANO, MIXER, SCORE,
     LIBRARY, SOUND, SETTINGS, IMPORT, STAR, CLOCK, RESET, INFO, VOLUME,
-    SEARCH,
+    SEARCH, WORKSHOP,
 }
 
 private fun winIcon(id: WinId): WinIconKind = when (id) {
@@ -334,6 +334,7 @@ private fun winIcon(id: WinId): WinIconKind = when (id) {
     WinId.SETTINGS -> WinIconKind.SETTINGS
     WinId.ABOUT -> WinIconKind.INFO
     WinId.LICENSE -> WinIconKind.LIBRARY
+    WinId.WORKSHOP -> WinIconKind.WORKSHOP
 }
 
 /** 线条风矢量图标：统一描边粗细与圆头，尺寸由调用方定。 */
@@ -490,6 +491,13 @@ internal fun WinVectorIcon(
                 circle(0.42f, 0.42f, 0.3f)
                 line(0.64f, 0.64f, 0.88f, 0.88f)
             }
+            WinIconKind.WORKSHOP -> {
+                rect(0.14f, 0.3f, 0.72f, 0.56f)
+                line(0.14f, 0.3f, 0.5f, 0.12f)
+                line(0.86f, 0.3f, 0.5f, 0.12f)
+                line(0.5f, 0.12f, 0.5f, 0.86f)
+                line(0.14f, 0.58f, 0.86f, 0.58f)
+            }
         }
     }
 }
@@ -530,8 +538,9 @@ private enum class WinId(val title: String) {
     LIBRARY("曲库"),
     SOUND("音色"),
     SETTINGS("设置"),
-    ABOUT("关于 MIDI 播放器"),
+    ABOUT("关于 MC音乐工坊"),
     LICENSE("许可证"),
+    WORKSHOP("MC 工坊"),
 }
 
 /** 窗口状态：位置/大小为桌面占比（0..1），旋转/分屏自适应。 */
@@ -590,6 +599,7 @@ private fun defaultLayout(wide: Boolean): Map<WinId, WinState> =
             WinId.SETTINGS to WinState(0.28f, 0.12f, 0.44f, 0.70f, open = false, z = 8),
             WinId.ABOUT to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 9),
             WinId.LICENSE to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 10),
+            WinId.WORKSHOP to WinState(0.14f, 0.08f, 0.72f, 0.84f, open = false, z = 11),
         )
     } else {
         // 手机竖屏自适应收起：四区纵向平铺，混音台通道条横滑+紧凑模式
@@ -604,6 +614,7 @@ private fun defaultLayout(wide: Boolean): Map<WinId, WinState> =
             WinId.SETTINGS to WinState(0.02f, 0.06f, 0.96f, 0.84f, open = false, z = 8),
             WinId.ABOUT to WinState(0.04f, 0.12f, 0.92f, 0.70f, open = false, z = 9),
             WinId.LICENSE to WinState(0.04f, 0.12f, 0.92f, 0.70f, open = false, z = 10),
+            WinId.WORKSHOP to WinState(0.02f, 0.05f, 0.96f, 0.88f, open = false, z = 11),
         )
     }
 
@@ -1133,6 +1144,23 @@ private fun MidiPlayerApp(
     fun importMidiPicker() { pickerMode = PickerMode.MIDI }
     fun importFontPicker() { pickerMode = PickerMode.SOUNDFONT }
     fun exportScorePicker() { pickerMode = PickerMode.SAVE }
+
+    // MC 工坊导出：面板生成字节后暂存，复用 SAVE 选择器落盘。
+    var workshopExport by remember {
+        mutableStateOf<Pair<ByteArray, String>?>(null)
+    }
+    fun exportWorkshopTo(file: java.io.File) {
+        val pending = workshopExport ?: return
+        workshopExport = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { file.writeBytes(pending.first) }
+                snackbar.showSnackbar("已导出：${file.name}")
+            } catch (e: Exception) {
+                errorMessage = "工坊导出失败：${e.message ?: "未知错误"}"
+            }
+        }
+    }
     fun exportScoreTo(file: java.io.File) {
         val parsed = state.parsed ?: return
         val channel = selectedChannel
@@ -1624,6 +1652,15 @@ private fun MidiPlayerApp(
                                         )
                                         WinId.ABOUT -> AboutPanel()
                                         WinId.LICENSE -> LicensePanel()
+                                        WinId.WORKSHOP -> WorkshopPanel(
+                                            currentSong = state.currentSong,
+                                            songs = songs,
+                                            onExport = { bytes, fileName ->
+                                                workshopExport =
+                                                    bytes to fileName
+                                                pickerMode = PickerMode.SAVE
+                                            },
+                                        )
                                     }
                                 }
                                 } // key(id)
@@ -1665,17 +1702,27 @@ private fun MidiPlayerApp(
     pickerMode?.let { mode ->
         WinFilePickerDialog(
             mode = mode,
-            onDismiss = { pickerMode = null },
-            suggestedName = (state.currentSong?.title ?: "乐谱") + "-乐谱.png",
-            saveExtension = "png",
+            onDismiss = {
+                pickerMode = null
+                workshopExport = null
+            },
+            suggestedName = workshopExport?.second
+                ?: ((state.currentSong?.title ?: "乐谱") + "-乐谱.png"),
+            saveExtension = workshopExport?.second
+                ?.substringAfterLast('.', "png") ?: "png",
             onPick = { files ->
                 pickerMode = null
                 when (mode) {
                     PickerMode.MIDI -> importMidiFiles(files)
                     PickerMode.SOUNDFONT ->
                         files.firstOrNull()?.let { importSoundFontFile(it) }
-                    PickerMode.SAVE ->
-                        files.firstOrNull()?.let { exportScoreTo(it) }
+                    PickerMode.SAVE -> files.firstOrNull()?.let { file ->
+                        if (workshopExport != null) {
+                            exportWorkshopTo(file)
+                        } else {
+                            exportScoreTo(file)
+                        }
+                    }
                 }
             },
         )
@@ -1684,7 +1731,7 @@ private fun MidiPlayerApp(
     if (exitConfirm) {
         AlertDialog(
             onDismissRequest = { exitConfirm = false },
-            title = { Text("退出 MIDI 播放器？") },
+            title = { Text("退出 MC音乐工坊？") },
             text = { Text("会停止播放并关闭窗口。") },
             confirmButton = {
                 TextButton(onClick = {
@@ -2171,7 +2218,7 @@ private fun WinMenuBar(
         WinMenu(
             "帮助(H)",
             listOf(
-                MenuEntry("关于 MIDI 播放器…", icon = WinIconKind.INFO) { onOpenWindow(WinId.ABOUT) },
+                MenuEntry("关于 MC音乐工坊…", icon = WinIconKind.INFO) { onOpenWindow(WinId.ABOUT) },
                 MenuEntry("许可证…", icon = WinIconKind.LIBRARY) { onOpenWindow(WinId.LICENSE) },
             ),
         )
@@ -3184,7 +3231,7 @@ private fun AboutPanel() {
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
     ) {
         Text(
-            "MIDI 播放器 v2.0.6",
+            "MC音乐工坊 v2.0.8",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = Win.TextMain,
@@ -5895,7 +5942,7 @@ private fun WinStartMenu(
                         for (id in listOf(
                             WinId.TRANSPORT, WinId.PROJECT, WinId.ROLL,
                             WinId.MIXER, WinId.SCORE, WinId.LIBRARY,
-                            WinId.SOUND, WinId.SETTINGS,
+                            WinId.SOUND, WinId.SETTINGS, WinId.WORKSHOP,
                         )) {
                             val st = windows[id]
                             val isOpen = st?.open == true && !st.minimized
