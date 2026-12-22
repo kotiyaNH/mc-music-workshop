@@ -55,15 +55,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// MC 工坊面板：配色对齐播放器壳调色板（深色纯深黑 + 绿点缀，浅色跟随主题）。
+// MC 工坊面板：配色对齐播放器壳黑白灰调色板（深浅跟随主题）。
 private val WsBg: Color get() = Win.Panel
 private val WsPanel: Color get() = Win.PanelHigh
 private val WsPanelHigh: Color get() = Win.ButtonBg
 private val WsBorder: Color get() = Win.Border
 private val WsText: Color get() = Win.TextMain
 private val WsDim: Color get() = Win.TextDim
-private val WsGreen: Color get() = Win.Accent
-private val WsGreenDeep: Color get() = Win.SelectedBg
+private val WsAccent: Color get() = Win.Accent
+private val WsSelectedBg: Color get() = Win.SelectedBg
 private val WsDanger: Color get() = Win.Danger
 
 /** 与旧 MC 工坊一致的结构名默认值。 */
@@ -352,7 +352,7 @@ internal fun WorkshopPanel(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(8.dp)
-                            .background(WsGreen, CircleShape),
+                            .background(WsAccent, CircleShape),
                     )
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
@@ -389,7 +389,7 @@ internal fun WorkshopPanel(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isSel) WsGreenDeep else WsPanelHigh,
+                                    if (isSel) WsSelectedBg else WsPanelHigh,
                                 )
                                 .clickable(enabled = !exporting) {
                                     pickedId = item.id
@@ -399,7 +399,7 @@ internal fun WorkshopPanel(
                         ) {
                             Text(
                                 item.title,
-                                color = if (isSel) WsGreen else WsText,
+                                color = if (isSel) WsAccent else WsText,
                                 fontSize = 13.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -448,7 +448,7 @@ internal fun WorkshopPanel(
                                 } else {
                                     ""
                                 },
-                            color = WsGreen, fontSize = 12.sp,
+                            color = WsAccent, fontSize = 12.sp,
                             modifier = Modifier.width(72.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = !exporting) {
@@ -624,7 +624,7 @@ internal fun WorkshopPanel(
                     "估算：命令块 ${est.blocks} 个 · 事件 ${est.events} 条 · " +
                         "占地 ${est.sizeX}×${est.sizeY}×${est.sizeZ}（边长 $side）"
                 },
-                color = if (est == null) WsDim else WsGreen,
+                color = if (est == null) WsDim else WsAccent,
                 fontSize = 13.sp,
             )
         }
@@ -674,7 +674,7 @@ internal fun WorkshopPanel(
                     color = when {
                         it.startsWith("导出失败") -> WsDanger
                         it.startsWith("导出已取消") -> WsDim
-                        else -> WsGreen
+                        else -> WsAccent
                     },
                     fontSize = 12.sp,
                 )
@@ -693,7 +693,7 @@ private fun WsSection(title: String, content: @Composable () -> Unit) {
             .padding(12.dp),
     ) {
         Text(
-            title, color = WsGreen, fontSize = 13.sp,
+            title, color = WsAccent, fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(8.dp))
@@ -710,10 +710,10 @@ private fun WsChip(
 ) {
     Box(
         Modifier.clip(RoundedCornerShape(50))
-            .background(if (selected) WsGreenDeep else WsPanelHigh)
+            .background(if (selected) WsSelectedBg else WsPanelHigh)
             .border(
                 1.dp,
-                if (selected) WsGreen else WsBorder,
+                if (selected) WsAccent else WsBorder,
                 RoundedCornerShape(50),
             )
             .clickable(enabled = enabled) { onClick() }
@@ -721,7 +721,7 @@ private fun WsChip(
     ) {
         Text(
             label,
-            color = if (!enabled) WsDim else if (selected) WsGreen else WsText,
+            color = if (!enabled) WsDim else if (selected) WsAccent else WsText,
             fontSize = 13.sp,
         )
     }
@@ -736,10 +736,10 @@ private fun WsExportButton(
 ) {
     Box(
         modifier.clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) WsGreenDeep else WsPanelHigh)
+            .background(if (enabled) WsSelectedBg else WsPanelHigh)
             .border(
                 1.dp,
-                if (enabled) WsGreen else WsBorder,
+                if (enabled) WsAccent else WsBorder,
                 RoundedCornerShape(12.dp),
             )
             .clickable(enabled = enabled) { onClick() }
@@ -748,7 +748,7 @@ private fun WsExportButton(
     ) {
         Text(
             label,
-            color = if (enabled) WsGreen else WsDim,
+            color = if (enabled) WsAccent else WsDim,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,

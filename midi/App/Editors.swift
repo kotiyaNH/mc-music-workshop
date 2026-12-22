@@ -123,6 +123,7 @@ struct ProjectView: View {
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var pxPerSecond: Double = 30
     @State private var follow = true
     @State private var manualStart: Double = 0
@@ -163,13 +164,16 @@ struct ProjectView: View {
         if let parsed = engine.parsed {
             let channels = orderedChannels(parsed)
             VStack(spacing: 0) {
+                if sizeClass == .compact {
+                    songHeader(pal: pal, parsed: parsed)
+                }
                 toolbar(pal: pal, parsed: parsed)
                 Divider()
                 GeometryReader { geo in
                     let headerWidth: CGFloat = geo.size.width >= 900 ? 260
                         : geo.size.width >= 560 ? 210 : 124
                     let rowHeight: CGFloat = geo.size.width < 560 ? 50 : 56
-                    let laneWidth = max(80, geo.size.width - headerWidth)
+                    let laneWidth = max(80, geo.size.width - headerWidth - 16)
                     let visibleSeconds = Double(laneWidth) / pxPerSecond
                     let rawStart = viewportStart(position: engine.position,
                                                  duration: engine.duration,
@@ -236,6 +240,12 @@ struct ProjectView: View {
                                         || gesture.axis == .horizontal
                                         || pinchBase != nil)
                     }
+                    // 音轨收进一张圆角卡：明暗层级区分窗口底
+                    .background(pal.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16)
+                        .stroke(pal.border, lineWidth: 1))
+                    .padding(8)
                 }
             }
             .background(pal.windowBG)
@@ -457,13 +467,39 @@ struct ProjectView: View {
         fragments = result
     }
 
+    /// 播放页大标题（手机竖屏）：字距小标签 + 曲名大字（≤2 行）
+    /// + 元信息灰字；桌面窗口不占高。
+    private func songHeader(pal: Palette, parsed: ParsedMIDI) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("MC 音乐工坊")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(3)
+                .foregroundStyle(pal.faint)
+            Text(engine.currentSong?.title ?? "未命名曲目")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(pal.text)
+                .lineLimit(2)
+            Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(formatTime(engine.duration))")
+                .font(.system(size: 12))
+                .foregroundStyle(pal.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .background(pal.windowBG)
+    }
+
     private func toolbar(pal: Palette, parsed: ParsedMIDI) -> some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 560
             HStack(spacing: narrow ? 5 : 8) {
-                Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
-                    .font(.system(size: 11)).foregroundStyle(pal.secondary)
-                    .lineLimit(1).fixedSize()
+                if !narrow {
+                    Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
+                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                        .lineLimit(1).fixedSize()
+                }
                 Spacer(minLength: 2)
                 Button("A") { engine.setABPointA() }
                     .buttonStyle(.bordered).controlSize(.mini)
@@ -784,11 +820,9 @@ struct TrackHeaderRow: View, Equatable {
             Rectangle().fill(color).frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    if width >= 150 {
-                        Text(String(format: "%02d", info.channel + 1))
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(pal.faint)
-                    }
+                    Text(String(format: "%02d", info.channel + 1))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(pal.faint)
                     Text(info.instrumentName)
                         .font(.system(size: 13,
                                       weight: selected ? .semibold : .medium))
@@ -812,7 +846,7 @@ struct TrackHeaderRow: View, Equatable {
                         if !editing { onVolume(volume, true) }
                     })
                     .controlSize(.mini)
-                    .tint(color)
+                    .tint(pal.faint)
                     if width >= 150 {
                         Text(dbText(volume))
                             .font(.system(size: 9, design: .monospaced))
@@ -838,7 +872,7 @@ struct TrackHeaderRow: View, Equatable {
     }
 }
 
-/// 标尺静态画布：小节号 + 黄色循环/AB 区顶条
+/// 标尺静态画布：小节号 + 灰色循环/AB 区顶条
 struct RulerCanvas: View, Equatable {
     let parsed: ParsedMIDI
     let songKey: String
@@ -1214,7 +1248,7 @@ struct PianoKeysView: View {
     }
 }
 
-/// 卷帘静态画布：三级网格 + 黄色循环区 + 力度色阶音符（只画可见窗）
+/// 卷帘静态画布：三级网格 + 灰色循环区 + 力度灰阶音符（只画可见窗）
 struct RollCanvas: View, Equatable {
     let parsed: ParsedMIDI
     let songKey: String
@@ -1281,7 +1315,7 @@ struct RollCanvas: View, Equatable {
                 let rect = CGRect(x: x, y: y + 0.5, width: w,
                                   height: max(2.5, rowH - 1))
                 let color = selected
-                    ? Palette.velocityColor(note.velocity)
+                    ? Palette.velocityColor(note.velocity, dark: pal.isDark)
                     : Palette.channelColor(note.channel, dark: pal.isDark)
                         .opacity(0.28)
                 context.fill(Path(roundedRect: rect, cornerRadius: 1.5),
@@ -1343,7 +1377,7 @@ struct VelocityCanvas: View, Equatable {
             where note.channel == selectedChannel {
                 let x = CGFloat((note.start - start) * pxPerSecond)
                 let h = CGFloat(note.velocity) / 127 * (size.height - 8)
-                let color = Palette.velocityColor(note.velocity)
+                let color = Palette.velocityColor(note.velocity, dark: pal.isDark)
                 var stem = Path()
                 stem.move(to: CGPoint(x: x, y: size.height))
                 stem.addLine(to: CGPoint(x: x, y: size.height - h))

@@ -551,7 +551,7 @@ struct MenuBarView: View {
     }
 
     private func menuLabel(_ title: String, icon: String) -> some View {
-        // 胶囊菜单（莫奈预览，地图画同款页面语言）：高度不变。
+        // 胶囊菜单（黑白灰页面语言）：高度不变。
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 12, weight: .medium))
             Text(title).font(.system(size: 13, weight: .medium))
@@ -937,7 +937,7 @@ struct StatusTaskBarView: View {
             .padding(.horizontal, 12)
             .frame(height: 40)
             .background {
-                // 选中底色滑动（v2.0.5）：绿色胶囊在按钮间滑移，
+                // 选中底色滑动（v2.0.5）：白色（浅色黑色）胶囊在按钮间滑移，
                 // 不再逐个瞬时换色；减弱动态时直接落位
                 Capsule().fill(pal.panelAlt)
                 if isFocused {
@@ -966,14 +966,15 @@ struct PhoneTopBarView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("MC音乐工坊")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(pal.text)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("MC 音乐工坊")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(2.5)
+                    .foregroundStyle(pal.faint)
                     .lineLimit(1)
                 Text(engine.currentSong?.title ?? "未打开曲目")
-                    .font(.system(size: 11))
-                    .foregroundStyle(pal.faint)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(pal.text)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -1000,7 +1001,7 @@ struct PhoneTopBarView: View {
     }
 }
 
-/// 手机底部导航：单窗口切换（走带常驻在导航上方）。
+/// 手机底部导航：纯文字（选中近白/近黑、未选灰），单窗口切换。
 struct PhoneBottomNavView: View {
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
@@ -1018,21 +1019,14 @@ struct PhoneBottomNavView: View {
                 Button {
                     ui.phoneTab = kind
                 } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: kind.icon)
-                            .font(.system(size: 17,
-                                          weight: selected ? .semibold : .regular))
-                        Text(kind.title)
-                            .font(.system(size: 10,
-                                          weight: selected ? .semibold : .regular))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(selected ? pal.onAccent : pal.secondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(selected ? pal.playGreen : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
+                    Text(kind.title)
+                        .font(.system(size: 13,
+                                      weight: selected ? .bold : .regular))
+                        .lineLimit(1)
+                        .foregroundStyle(selected ? pal.text : pal.faint)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])

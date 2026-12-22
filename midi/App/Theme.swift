@@ -36,9 +36,9 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// 莫奈色 DAW 配色：浅色雾蓝主色；深色为纯深黑中性底
-/// （#000/#0A0A0A/#141414/#1E1E1E，不夹色调）+ 绿色点缀，
-/// 音轨保留莫奈五色。默认跟随系统，
+/// 黑白灰 DAW 配色：深色近黑层级 + 近白主操作，浅色反转
+/// （近白层级 + 近黑主操作），音轨/波形/电平均灰阶，
+/// 仅危险/静音/过载保留克制红。默认跟随系统，
 /// 手动选浅/深才固定。
 /// 系统切换时 preferredColorScheme(nil) 实时跟。正文对比度 ≥4.5:1
 /// （主文字 12.13/13.44、次级 7.86/7.33、弱文字 5.25/5.48，深/浅）。
@@ -46,45 +46,48 @@ enum ThemeMode: String, CaseIterable, Identifiable {
 struct Palette {
     let isDark: Bool
 
-    // 桌面 / 外壳
-    var desktopTop: Color { isDark ? hex(0x0A0A0A) : hex(0xEDF1F5) }
-    var desktopBottom: Color { isDark ? hex(0x000000) : hex(0xDFE7EF) }
-    var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF4F7FA) }
-    var windowBG: Color { isDark ? hex(0x141414) : hex(0xFFFFFF) }
-    var panel: Color { isDark ? hex(0x141414) : hex(0xFFFFFF) }
-    var panelAlt: Color { isDark ? hex(0x1E1E1E) : hex(0xE8EEF3) }
-    var titleFocused: Color { isDark ? hex(0x1E1E1E) : hex(0xE8EEF3) }
-    var titleUnfocused: Color { isDark ? hex(0x0A0A0A) : hex(0xEDF1F5) }
-    var headerBG: Color { isDark ? hex(0x0A0A0A) : hex(0xF4F7FA) }
+    // 桌面 / 外壳（黑白灰：深色近黑层级 / 浅色反转近白层级，
+    // 聚焦靠明暗差，不用彩色光晕）
+    var desktopTop: Color { isDark ? hex(0x0A0A0A) : hex(0xF2F2F2) }
+    var desktopBottom: Color { isDark ? hex(0x000000) : hex(0xE6E6E6) }
+    var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
+    var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
+    var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
+    var panelAlt: Color { isDark ? hex(0x1E1E1E) : hex(0xECECEC) }
+    var titleFocused: Color { isDark ? hex(0x1E1E1E) : hex(0xECECEC) }
+    var titleUnfocused: Color { isDark ? hex(0x0A0A0A) : hex(0xF2F2F2) }
+    var headerBG: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
 
     // 文字
-    var text: Color { isDark ? hex(0xF2F2F2) : hex(0x24303C) }
-    var secondary: Color { isDark ? hex(0xB8B8B8) : hex(0x46586A) }
-    var faint: Color { isDark ? hex(0x8E8E8E) : hex(0x5B6B7A) }
+    var text: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    var secondary: Color { isDark ? hex(0xB8B8B8) : hex(0x4D4D4D) }
+    var faint: Color { isDark ? hex(0x8E8E8E) : hex(0x6E6E6E) }
     var border: Color { isDark ? Color.white.opacity(0.14)
                                : Color.black.opacity(0.16) }
     var borderStrong: Color { isDark ? Color.white.opacity(0.28)
                                      : Color.black.opacity(0.30) }
 
-    // 强调 / 状态
-    var accent: Color { isDark ? hex(0x8FCB9B) : hex(0x3F6E96) }
-    var onAccent: Color { isDark ? hex(0x14261A) : .white }
-    var playGreen: Color { isDark ? hex(0x8FCB9B) : hex(0x3F6E96) } // 深色绿主按钮（配深字）/ 浅色雾蓝
-    var danger: Color { isDark ? hex(0xE08A8A) : hex(0xB85C70) }
-    var playhead: Color { isDark ? hex(0xE08A8A) : hex(0xC65B5B) }
-    var loopYellow: Color { hex(0xD3B96E) }
-    var loopFill: Color { loopYellow.opacity(isDark ? 0.13 : 0.20) }
+    // 强调 / 状态：accent 中性化（深色近白 / 浅色近黑），
+    // 白（浅色为黑）只给主操作与选中态；危险/静音红克制保留，
+    // 独奏/循环/AB 激活态同为白底黑字（浅色反转）。
+    var accent: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    var onAccent: Color { isDark ? hex(0x111111) : .white }
+    var playGreen: Color { accent } // 主操作填充（名沿旧，值已中性）
+    var danger: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
+    var playhead: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
+    var loopYellow: Color { accent }
+    var loopFill: Color { accent.opacity(isDark ? 0.14 : 0.10) }
     var abHighlight: Color { loopFill }
-    var soloYellow: Color { hex(0xEAD9A0) }
-    var muteRed: Color { hex(0xB85C70) }
+    var soloYellow: Color { accent }
+    var muteRed: Color { hex(0xC04545) }
     /// 关闭按钮：红底（浅红填充）+ 红字，与最小化/最大化灰底区分
     var closeBG: Color { danger.opacity(isDark ? 0.22 : 0.14) }
-    /// 聚焦窗框光晕（深色绿 / 浅色雾蓝，跟随 accent 不夹杂）
-    var focusGlow: Color { accent.opacity(isDark ? 0.45 : 0.35) }
+    /// 聚焦窗框（中性强边框，无彩色光晕）
+    var focusGlow: Color { borderStrong }
 
     // 编辑区
     var laneBG: Color { isDark ? hex(0x0A0A0A) : hex(0xFFFFFF) }
-    var laneAlt: Color { isDark ? hex(0x141414) : hex(0xF2F5F8) }
+    var laneAlt: Color { isDark ? hex(0x141414) : hex(0xF2F2F2) }
     var grid: Color { isDark ? Color.white.opacity(0.10)
                              : Color.black.opacity(0.12) }
     var gridBar: Color { isDark ? Color.white.opacity(0.30)
@@ -96,23 +99,23 @@ struct Palette {
     var blackKeyRow: Color { isDark ? Color.white.opacity(0.045)
                                     : Color.black.opacity(0.055) }
     var keyWhite: Color { isDark ? hex(0xEDEDED) : hex(0xFFFFFF) }
-    var keyBlack: Color { isDark ? hex(0x000000) : hex(0x2E3A47) }
-    var keyLabel: Color { hex(0x46586A) }
+    var keyBlack: Color { isDark ? hex(0x000000) : hex(0x1A1A1A) }
+    var keyLabel: Color { hex(0x666666) }
 
-    // LCD 走带屏（深色纯黑底 + 等宽绿字；浅色鼠尾草绿底）
-    var displayBG: Color { isDark ? hex(0x000000) : hex(0xE3EDEA) }
-    var displayText: Color { isDark ? hex(0x9FD8AE) : hex(0x2F6B57) }
-    var displayDim: Color { isDark ? hex(0x7FBF92) : hex(0x4E7A66) }
+    // LCD 走带屏（黑白灰：深色纯黑底近白字 / 浅色灰底近黑字）
+    var displayBG: Color { isDark ? hex(0x000000) : hex(0xECECEC) }
+    var displayText: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    var displayDim: Color { isDark ? hex(0x8E8E8E) : hex(0x6E6E6E) }
 
-    // 电平表
-    var meterBG: Color { isDark ? hex(0x1E1E1E) : hex(0xE8EEF3) }
-    var meterGreen: Color { hex(0x9DBE9C) }
-    var meterYellow: Color { hex(0xEAD9A0) }
-    var meterRed: Color { hex(0xE08A8A) }
-    var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD3DEE8) }
+    // 电平表（灰阶，顶部过载红保留）
+    var meterBG: Color { isDark ? hex(0x1E1E1E) : hex(0xECECEC) }
+    var meterGreen: Color { isDark ? hex(0xB8B8B8) : hex(0x4D4D4D) }
+    var meterYellow: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    var meterRed: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
+    var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD9D9D9) }
     var faderThumb: Color { isDark ? hex(0xF2F2F2) : hex(0xFFFFFF) }
 
-    var staffBG: Color { isDark ? hex(0x141414) : hex(0xFFFDF6) }
+    var staffBG: Color { isDark ? hex(0x141414) : hex(0xFFFFFF) }
 
     private func hex(_ value: Int) -> Color {
         Color(red: Double((value >> 16) & 0xFF) / 255,
@@ -121,19 +124,19 @@ struct Palette {
     }
 
     static func channelColor(_ channel: Int, dark: Bool) -> Color {
-        // 莫奈五色按声部循环：雾蓝/薰衣草紫/睡莲粉/鼠尾草绿/奶油黄，
-        // 16 通道为五色深浅变体（与安卓 TrackColors 同值）。
+        // 音轨灰阶：16 通道以明度区分（相邻通道明度跳开），
+        // 深色亮灰→中灰、浅色近黑→中灰，波形/音符统一灰阶。
         let darkPalette: [Int] = [
-            0x8FB4D4, 0xB3A6D6, 0xE3A7B5, 0x9DBE9C,
-            0xEAD9A0, 0x7FA8C4, 0xA394CC, 0xD695A6,
-            0x8FB08E, 0xDFC98C, 0xA9C8E2, 0xC2B6E0,
-            0xEBBCC6, 0xAECBA9, 0xF0E2B4, 0x6E97B8,
+            0xE8E8E8, 0x9A9A9A, 0xC8C8C8, 0x767676,
+            0xD8D8D8, 0x8A8A8A, 0xB8B8B8, 0x666666,
+            0xF2F2F2, 0xA8A8A8, 0x7E7E7E, 0xCECECE,
+            0x5C5C5C, 0xDEDEDE, 0x929292, 0xB0B0B0,
         ]
         let lightPalette: [Int] = [
-            0x5E8DB0, 0x8F7FC0, 0xC97F95, 0x6F9A6E,
-            0xC2A355, 0x4A7CA5, 0x7E6DB2, 0xB96E84,
-            0x5F8A5E, 0xB0913F, 0x7FA8C4, 0xA394CC,
-            0xD695A6, 0x8FB08E, 0xD3B96E, 0x3F6E96,
+            0x1A1A1A, 0x6E6E6E, 0x3D3D3D, 0x8C8C8C,
+            0x2B2B2B, 0x7A7A7A, 0x4D4D4D, 0x9C9C9C,
+            0x111111, 0x5C5C5C, 0x848484, 0x333333,
+            0xA8A8A8, 0x262626, 0x666666, 0x454545,
         ]
         let v = (dark ? darkPalette : lightPalette)[((channel % 16) + 16) % 16]
         return Color(red: Double((v >> 16) & 0xFF) / 255,
@@ -141,13 +144,12 @@ struct Palette {
                      blue: Double(v & 0xFF) / 255)
     }
 
-    /// 力度色阶：雾蓝（弱）→ 睡莲红（强），低饱和莫奈色。
-    static func velocityColor(_ velocity: Int) -> Color {
+    /// 力度灰阶：弱→灰、强→近白（深色）/近黑（浅色），
+    /// 明度与不透明度随力度上升。
+    static func velocityColor(_ velocity: Int, dark: Bool) -> Color {
         let t = min(1, max(0, Double(velocity) / 127))
-        let low = (0.50, 0.66, 0.77), high = (0.78, 0.36, 0.36)
-        return Color(red: low.0 + (high.0 - low.0) * t,
-                     green: low.1 + (high.1 - low.1) * t,
-                     blue: low.2 + (high.2 - low.2) * t)
+        let v = dark ? 0.38 + 0.57 * t : 0.62 - 0.55 * t
+        return Color(red: v, green: v, blue: v)
             .opacity(0.55 + 0.45 * t)
     }
 }
@@ -264,7 +266,7 @@ struct CapsuleTabs<Value: Hashable>: View {
     }
 }
 
-/// 渐变进度条（v2.0.10 美化批）：胶囊轨道 + accent→鼠尾草绿渐变填充。
+/// 进度条：胶囊轨道 + accent 纯色填充（黑白灰，无渐变）。
 struct GradientProgressBar: View {
     let fraction: Double
     let pal: Palette
@@ -275,9 +277,7 @@ struct GradientProgressBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(pal.panelAlt)
                 Capsule()
-                    .fill(LinearGradient(
-                        colors: [pal.accent, pal.meterGreen],
-                        startPoint: .leading, endPoint: .trailing))
+                    .fill(pal.accent)
                     .frame(width: geo.size.width
                            * min(1, max(0, fraction)))
             }

@@ -668,13 +668,11 @@ struct WindowChrome: View {
 
     private func titleBar(pal: Palette, focused: Bool, rect: CGRect) -> some View {
         HStack(spacing: 5) {
-            // 图标徽章：圆角底色 + SF Symbol，聚焦 accent 底
+            // 窗口图标弱化：无徽章底，聚焦靠明暗
             Image(systemName: kind.icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(focused ? pal.accent : pal.secondary)
-                .frame(width: 26, height: 26)
-                .background(pal.accent.opacity(focused ? 0.18 : 0.08),
-                            in: RoundedRectangle(cornerRadius: 8))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(focused ? pal.text : pal.faint)
+                .frame(width: 22, height: 26)
             VStack(alignment: .leading, spacing: 0) {
                 Text(kind.title)
                     .font(.system(size: 13,
@@ -700,11 +698,8 @@ struct WindowChrome: View {
         .padding(.leading, 8)
         .padding(.trailing, 2)
         .frame(height: titleHeight)
-        // 微渐变标题栏：聚焦 titleFocused→windowBG，非聚焦更平
-        .background(LinearGradient(
-            colors: focused ? [pal.titleFocused, pal.windowBG]
-                            : [pal.titleUnfocused, pal.chrome],
-            startPoint: .top, endPoint: .bottom))
+        // 标题栏纯色：聚焦/非聚焦靠明暗层级，无渐变
+        .background(focused ? pal.titleFocused : pal.titleUnfocused)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(pal.border)

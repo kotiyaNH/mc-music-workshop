@@ -17,11 +17,10 @@ struct MSButton: View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(active ? (label == "M" ? Color.white : Color.black) : pal.secondary)
-                .frame(width: 24, height: 20)
-                .background(active ? activeColor : pal.panelAlt)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                .foregroundStyle(active ? (label == "M" ? Color.white : pal.onAccent) : pal.secondary)
+                .frame(width: 26, height: 20)
+                .background(active ? activeColor : pal.panelAlt, in: Capsule())
+                .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -112,7 +111,6 @@ struct TransportView: View {
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
     @State private var seekDragValue: Double?
 
@@ -184,15 +182,6 @@ struct TransportView: View {
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 36, height: 36)
                     .background(pal.playGreen, in: Circle())
-                    .overlay(Circle()
-                        .stroke(pal.accent.opacity(engine.isPlaying ? 0.55 : 0),
-                                lineWidth: 2)
-                        .scaleEffect(engine.isPlaying ? 1.12 : 1)
-                        .opacity(engine.isPlaying ? 0 : 1)
-                        .animation(engine.isPlaying && !reduceMotion
-                            ? .easeOut(duration: 1.2)
-                                .repeatForever(autoreverses: false)
-                            : .default, value: engine.isPlaying))
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -241,11 +230,10 @@ struct TransportView: View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundStyle(set ? Color.black : pal.secondary)
-                .frame(width: 24, height: 28)
-                .background(set ? pal.loopYellow : pal.panelAlt)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
+                .foregroundStyle(set ? pal.onAccent : pal.secondary)
+                .frame(width: 26, height: 28)
+                .background(set ? pal.loopYellow : pal.panelAlt, in: Capsule())
+                .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -420,9 +408,9 @@ struct TransportView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(active ? pal.loopYellow : pal.text)
+                .foregroundStyle(active ? pal.onAccent : pal.text)
                 .frame(width: 34, height: 32)
-                .background(pal.panelAlt)
+                .background(active ? pal.accent : pal.panelAlt)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(pal.border))
                 .contentShape(Rectangle())
@@ -432,8 +420,8 @@ struct TransportView: View {
         .help(label)
     }
 
-    /// 渐变进度条：胶囊轨道 + 渐变填充 + 圆钮，AB 循环区段叠加
-    /// 黄色高亮；拖动只预览、松手 seek（与旧 Slider 同语义）。
+    /// 细进度线：3px 灰轨道 + 白（浅色黑）填充 + 小圆钮，
+    /// AB 区段灰高亮；拖动只预览、松手 seek（与旧 Slider 同语义）。
     private func seekBar(pal: Palette) -> some View {
         let duration = max(0.1, engine.duration)
         let value = seekDragValue ?? engine.position
@@ -442,26 +430,23 @@ struct TransportView: View {
             let width = geo.size.width
             ZStack(alignment: .leading) {
                 Capsule().fill(pal.panelAlt)
-                    .frame(height: 6)
+                    .frame(height: 3)
                 if let a = engine.abA {
                     let start = min(1, max(0, a / duration))
                     let end = min(1, max(start,
                         (engine.abB ?? duration) / duration))
                     Capsule().fill(pal.loopFill)
                         .frame(width: max(0, width * (end - start)),
-                               height: 6)
+                               height: 3)
                         .offset(x: width * start)
                 }
                 Capsule()
-                    .fill(LinearGradient(
-                        colors: [pal.accent, pal.meterGreen],
-                        startPoint: .leading, endPoint: .trailing))
-                    .frame(width: width * fraction, height: 6)
+                    .fill(pal.accent)
+                    .frame(width: width * fraction, height: 3)
                 Circle()
                     .fill(pal.accent)
-                    .frame(width: 12, height: 12)
-                    .overlay(Circle().stroke(pal.windowBG, lineWidth: 2))
-                    .offset(x: max(0, width * fraction - 6))
+                    .frame(width: 9, height: 9)
+                    .offset(x: max(0, width * fraction - 4.5))
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())

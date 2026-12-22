@@ -440,7 +440,7 @@ internal fun WinFilePickerDialog(
                 shape = RoundedCornerShape(if (maximized) 0.dp else 16.dp),
                 modifier = Modifier.fillMaxSize()
                     .border(
-                        1.dp, Win.AccentBright.copy(alpha = 0.55f),
+                        1.dp, Win.Border,
                         RoundedCornerShape(if (maximized) 0.dp else 16.dp),
                     ),
             ) {
@@ -455,16 +455,16 @@ internal fun WinFilePickerDialog(
                         Box(
                             Modifier.size(26.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Win.Accent.copy(alpha = 0.18f))
+                                .background(Win.PanelHigh)
                                 .border(
-                                    1.dp, Win.Accent.copy(alpha = 0.4f),
+                                    1.dp, Win.Border,
                                     RoundedCornerShape(8.dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 Icons.Filled.Folder, null,
-                                tint = Win.AccentBright,
+                                tint = Win.TextMain,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -1064,11 +1064,11 @@ private fun FileRow(
             Spacer(Modifier.width(48.dp))
         }
         val (icon, tint) = when {
-            file.isDirectory -> Icons.Filled.Folder to Color(0xFFC2A355)
+            file.isDirectory -> Icons.Filled.Folder to Win.TextDim
             file.extension.lowercase() in listOf("mid", "midi") ->
-                Icons.Filled.MusicNote to Color(0xFF6F9A6E)
+                Icons.Filled.MusicNote to Win.TextMain
             file.extension.lowercase() == "sf2" ->
-                Icons.Filled.AudioFile to Win.AccentBright
+                Icons.Filled.AudioFile to Win.TextDim
             else -> Icons.Filled.InsertDriveFile to Win.TextDim
         }
         Icon(icon, null, tint = tint, modifier = Modifier.size(26.dp))
