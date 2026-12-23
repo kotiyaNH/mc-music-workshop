@@ -88,10 +88,10 @@ enum DesignTokens {
     static let gap: CGFloat = 12
     static let sectionGap: CGFloat = 26
     /// 悬浮 Dock 尺寸
-    static let dockRoundSize: CGFloat = 48
-    static let dockCapsuleHeight: CGFloat = 52
+    static let dockRoundSize: CGFloat = 56
+    static let dockCapsuleHeight: CGFloat = 60
     /// 内容底部安全间距（避悬浮 Dock）
-    static let dockClearance: CGFloat = 84
+    static let dockClearance: CGFloat = 104
     /// 环境光切歌过渡
     static let ambientTransition: Double = 0.45
 

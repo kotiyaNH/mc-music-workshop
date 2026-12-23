@@ -284,7 +284,7 @@ struct UI2Dock: View {
                 }
             }
         }
-        .padding(.horizontal, DesignTokens.margin)
+        .padding(.horizontal, 16)
         .padding(.bottom, 10)
     }
 
@@ -304,7 +304,7 @@ struct UI2Dock: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
                 .frame(width: DesignTokens.dockRoundSize,
                        height: DesignTokens.dockRoundSize)
@@ -343,11 +343,11 @@ struct UI2Dock: View {
             }
         } label: {
             Image(systemName: item.icon)
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(
                     tab == item
-                        ? DesignTokens.ink
-                        : DesignTokens.inkSecondary)
+                        ? Color.white
+                        : DesignTokens.ink)
                 .frame(maxWidth: .infinity)
                 .frame(height: DesignTokens.dockCapsuleHeight - 8)
                 .background {
@@ -362,11 +362,12 @@ struct UI2Dock: View {
         .accessibilityAddTraits(tab == item ? .isSelected : [])
     }
 
-    /// 选中滑块：半透明液态高光（复用 GlassComponents
-    /// 的 liquidSelectionSlider），随 tab 液态滑动。
+    /// 选中滑块（2ONE 图二）：深色实心圆压玻璃胶囊，
+    /// 白图标，随 tab 液态滑动（matchedGeometry）。
     private var selectionSlider: some View {
-        Color.clear
-            .liquidSelectionSlider()
+        Circle()
+            .fill(Color.black.opacity(0.72))
+            .frame(width: 48, height: 48)
             .matchedGeometryEffect(id: "ui2DockSelection",
                                    in: dockNS)
     }
@@ -581,7 +582,9 @@ struct UI2RootView: View {
         .onAppear { ensureVisibleTab() }
     }
 
-    /// 当前 tab 页面；底部 84pt 间距避悬浮 Dock
+    /// 当前 tab 页面；铺满全高，内容滚到悬浮 Dock
+    /// 下方由玻璃模糊透出（2ONE 图二），各页滚动
+    /// 内容自带底部 inset 保末行可滚出 Dock 之上。
     private var content: some View {
         Group {
             switch tab {
@@ -592,7 +595,6 @@ struct UI2RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.bottom, DesignTokens.dockClearance)
         .transition(.gradientBlurPop)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,

@@ -105,6 +105,7 @@ struct UI2ExploreView: View {
     @State private var exportedNames: [String] = []
     /// filtered 缓存：engine.position 20fps 发布会重算
     /// body，排序/筛选只在输入变化时重算，不跟帧跑。
+    @Namespace private var segmentNS
     @State private var filteredCache: [CoreTrack] = []
     @State private var filteredComputed = false
     /// 标题缓存：与 filtered 同步重算，卡片/列表只查表
@@ -224,18 +225,12 @@ struct UI2ExploreView: View {
 
     // MARK: - 主体
 
+    /// 2ONE 图二叠层：内容铺满全高滚到悬浮顶栏/Dock
+    /// 下方，由原生 Liquid Glass 模糊透出；顶栏/头像/
+    /// 刻度/转盘为 overlay，不占布局高度。各滚动区
+    /// 自带上下 inset，首末行可滚出栏外。
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-            if !library.tracks.isEmpty {
-                avatarRow
-                    .padding(.top, 4)
-                    .padding(.bottom, 2)
-            }
-            // 中部高度弹性：空态原地替换，绝不挤动转盘
+        ZStack(alignment: .top) {
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .transition(.gradientBlurPop)
@@ -251,14 +246,38 @@ struct UI2ExploreView: View {
                     reduceMotion: reduceMotion,
                     .easeInOut(duration: 0.32)),
                     value: selectedPlaylistID)
-            tickRow
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.top, 8)
-            if collectionMode == .tracks {
-                doubleArcDial
-                    .padding(.bottom, 2)
-            } else {
-                Color.clear.frame(height: 10)
+            // 底缘渐隐：内容进 Dock 玻璃前先化开，
+            // 不直角切（图二底栏下渐隐）
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: DesignTokens.canvas
+                            .opacity(0.38), location: 0.62),
+                        .init(color: DesignTokens.canvas
+                            .opacity(0.72), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(height: 150)
+                    .allowsHitTesting(false)
+            }
+            VStack(spacing: 0) {
+                topBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                if collectionMode == .tracks,
+                   !library.tracks.isEmpty {
+                    avatarRow
+                        .padding(.top, 10)
+                }
+                Spacer(minLength: 0)
+                if collectionMode == .tracks {
+                    tickRow
+                        .padding(.horizontal, 16)
+                    doubleArcDial
+                        .padding(.bottom, 96)
+                }
             }
         }
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
@@ -321,19 +340,37 @@ struct UI2ExploreView: View {
 // MARK: - 顶栏
 
 extension UI2ExploreView {
+    /// 顶栏（2ONE 图二）：左 52 圆钮 + 中玻璃胶囊
+    /// 真居中，无右钮（音色/单曲入口收进左菜单）。
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 10) {
-            menuCircle
-            Spacer(minLength: 0)
+        ZStack {
             collectionSegment
-            Spacer(minLength: 0)
-            timbreButton
+            HStack {
+                menuCircle
+                Spacer(minLength: 0)
+            }
         }
+        .frame(height: 56)
     }
 
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
     private var menuCircle: some View {
         Menu {
+            if collectionMode != .tracks {
+                Button {
+                    withAnimation(UI2Motion.resolve(
+                                  reduceMotion: reduceMotion,
+                                  .snappy(duration: 0.28))) {
+                        collectionRaw =
+                            UI2CollectionMode.tracks.rawValue
+                        selectedPlaylistID = nil
+                    }
+                } label: {
+                    Label("单曲大卡",
+                          systemImage: "rectangle.stack")
+                }
+                Divider()
+            }
             Picker("排序", selection: Binding(
                 get: { sort },
                 set: { sortRaw = $0.rawValue })) {
@@ -347,6 +384,9 @@ extension UI2ExploreView {
             } label: {
                 Label("歌单 · 工具", systemImage: "music.note.list")
             }
+            Button { tapTimbre() } label: {
+                Label(timbreLabel, systemImage: "headphones")
+            }
             Button {
                 viewModeRaw = (viewMode == .gallery
                                ? UI2ExploreViewMode.list
@@ -358,20 +398,30 @@ extension UI2ExploreView {
             }
         } label: {
             Image(systemName: "line.3.horizontal")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
-                .frame(width: 48, height: 48)
-                .liquidGlassSurface(in: Circle(), interactive: true)
+                .frame(width: 52, height: 52)
+                .liquidGlassSurface(in: Circle(),
+                                    interactive: true,
+                                    clear: true)
                 .contentShape(Circle())
         }
         .accessibilityLabel("排序与视图，当前\(sort.label)")
     }
 
-    /// 歌单/专辑玻璃双段（2ONE 素材二，扩单曲一段回大卡）：
-    /// 选中段深色实心胶囊，未选透明，整条一层玻璃。
+    /// 歌单/专辑玻璃双段（2ONE 图二）：歌单/专辑页
+    /// 只显双段，段宽 86、高 48，选中深色实心胶囊
+    /// 液态滑动；单曲页扩三段保入口。整条 clear 玻璃，
+    /// 下方滚动内容模糊透出。
+    private var segmentModes: [UI2CollectionMode] {
+        collectionMode == .tracks
+            ? UI2CollectionMode.allCases
+            : [.playlists, .albums]
+    }
+
     private var collectionSegment: some View {
         HStack(spacing: 2) {
-            ForEach(UI2CollectionMode.allCases, id: \.rawValue) { mode in
+            ForEach(segmentModes, id: \.rawValue) { mode in
                 Button {
                     withAnimation(UI2Motion.resolve(
                                   reduceMotion: reduceMotion,
@@ -383,16 +433,22 @@ extension UI2ExploreView {
                     }
                 } label: {
                     Text(mode.label)
-                        .font(.system(size: 15,
+                        .font(.system(size: 16,
                                       weight: collectionMode == mode
-                                          ? .bold : .medium))
+                                          ? .bold : .semibold))
                         .foregroundStyle(collectionMode == mode
                                          ? Color.white
                                          : DesignTokens.ink)
-                        .frame(width: 64, height: 42)
+                        .frame(width: segmentModes.count == 2
+                               ? 86 : 64, height: 48)
                         .background {
                             if collectionMode == mode {
-                                Capsule().fill(Color.black.opacity(0.72))
+                                Capsule()
+                                    .fill(Color.black
+                                        .opacity(0.72))
+                                    .matchedGeometryEffect(
+                                        id: "collectionSegment",
+                                        in: segmentNS)
                             }
                         }
                         .contentShape(Capsule())
@@ -404,24 +460,9 @@ extension UI2ExploreView {
             }
         }
         .padding(4)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .liquidGlassSurface(in: Capsule(),
+                            interactive: true, clear: true)
         .sensoryFeedback(.selection, trigger: collectionRaw)
-    }
-
-    /// 独立圆钮：快捷切音色。图标恒 waveform（不与工坊 cube
-    /// 撞、不随状态变形）；有 onOpenSound 走回调，否则直接
-    /// 切 engine.soundMode（setSoundMode 做未下载库回退校验）。
-    private var timbreButton: some View {
-        Button { tapTimbre() } label: {
-            Image(systemName: "headphones")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-                .frame(width: 44, height: 44)
-                .liquidGlassSurface(in: Circle(), interactive: true)
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(timbreLabel)
     }
 
     private var timbreLabel: String {
@@ -536,7 +577,9 @@ extension UI2ExploreView {
                 cornerRadius: DesignTokens.largeCardRadius,
                 style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, DesignTokens.margin)
+        .padding(.horizontal, 16)
+        .padding(.top, 82)
+        .padding(.bottom, 104)
     }
 }
 
@@ -586,8 +629,9 @@ extension UI2ExploreView {
                 value: filtered.map(\.id))
             .scrollPosition(id: $heroID, anchor: .center)
             .scrollIndicators(.hidden)
-            .scrollEdgeGradientBlur(axis: .horizontal, leading: 28, trailing: 28)
         }
+        .padding(.top, 186)
+        .padding(.bottom, 262)
     }
 
     private func heroCard(_ track: CoreTrack) -> some View {
@@ -632,7 +676,8 @@ extension UI2ExploreView {
     /// 色雾融进 melt；再压多停靠点 melt 渐变与
     /// ≥54% 黑遮罩保白字对比 ≥4.5:1。无硬切边。
     private func cardBottomShade(melt: Color,
-                                 track: CoreTrack? = nil)
+                                 track: CoreTrack? = nil,
+                                 start: Double = 0.38)
         -> some View {
         ZStack {
             if let track {
@@ -643,19 +688,23 @@ extension UI2ExploreView {
                     .saturation(1.15)
                     .mask(LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.34),
+                            .init(color: .clear,
+                                  location: start),
                             .init(color: .black.opacity(0.55),
-                                  location: 0.62),
-                            .init(color: .black, location: 0.86),
+                                  location: start + 0.24),
+                            .init(color: .black,
+                                  location: min(start + 0.48,
+                                                0.94)),
                         ],
                         startPoint: .top, endPoint: .bottom))
             }
-            GradientBlurMelt(melt: melt, start: 0.38)
+            GradientBlurMelt(melt: melt, start: start)
             LinearGradient(
                 stops: [
-                    .init(color: .clear, location: 0.52),
+                    .init(color: .clear,
+                          location: start + 0.14),
                     .init(color: .black.opacity(0.38),
-                          location: 0.76),
+                          location: start + 0.38),
                     .init(color: .black.opacity(0.62),
                           location: 1),
                 ],
@@ -732,14 +781,14 @@ extension UI2ExploreView {
         .padding(.bottom, 14)
     }
 
+    /// SINGLE/EP 胶囊（2ONE 图二）：半透灰底白字全圆。
     private func tagChip(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(.black.opacity(0.54),
-                        in: RoundedRectangle(cornerRadius: 6))
+            .background(.white.opacity(0.20), in: Capsule())
             .lineLimit(1)
     }
 
@@ -820,7 +869,8 @@ extension UI2ExploreView {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .scrollEdgeGradientBlur(top: 64, bottom: 88)
+        .contentMargins(.top, 186, for: .scrollContent)
+        .contentMargins(.bottom, 262, for: .scrollContent)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.3)),
@@ -1212,7 +1262,7 @@ extension UI2ExploreView {
                     avatarCell(item)
                 }
             }
-            .padding(.horizontal, DesignTokens.margin)
+            .padding(.horizontal, 16)
         }
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
         .scrollIndicators(.hidden)
@@ -1276,11 +1326,11 @@ extension UI2ExploreView {
     /// 卡宽封顶 210 不再过大。
     private func gridLayout(width: CGFloat)
         -> (columns: [GridItem], cardWidth: CGFloat) {
-        let spacing: CGFloat = 16
-        let available = max(width - DesignTokens.margin * 2, 200)
+        let spacing: CGFloat = 14
+        let available = max(width - 32, 200)
         let count = available >= 980 ? 4
             : (available >= 640 ? 3 : 2)
-        let cardWidth = min(210,
+        let cardWidth = min(248,
             (available - spacing * CGFloat(count - 1))
                 / CGFloat(count))
         let columns = Array(
@@ -1313,12 +1363,12 @@ extension UI2ExploreView {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, DesignTokens.margin)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 82)
+                    .padding(.bottom, 104)
                 }
-                .scrollEdgeGradientBlur(top: 64, bottom: 88)
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
         }
     }
 
@@ -1334,8 +1384,9 @@ extension UI2ExploreView {
                 receivePalette(palette, for: track.id)
             }
             .equatable()
-            cardBottomShade(melt: melt, track: track)
-            VStack(spacing: 4) {
+            cardBottomShade(melt: melt, track: track,
+                            start: 0.46)
+            VStack(spacing: 5) {
                 if isCurrent {
                     Image(systemName: engine.isPlaying
                           ? "waveform" : "play.fill")
@@ -1343,7 +1394,7 @@ extension UI2ExploreView {
                         .foregroundStyle(.white)
                 }
                 Text(displayTitle(track))
-                    .font(DesignTokens.headingFont(17))
+                    .font(DesignTokens.headingFont(20))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -1352,26 +1403,26 @@ extension UI2ExploreView {
                 Text(track.unnamedDetailSubtitle(
                         displayTitle: displayTitle(track))
                      ?? "\(track.channelCount) 通道 · \(formatTime(track.duration))")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.78))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 16)
+            .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
-        .frame(width: width, height: width / 0.84)
+        .frame(width: width, height: width / 0.76)
         .clipShape(RoundedRectangle(
-            cornerRadius: 28, style: .continuous))
+            cornerRadius: 30, style: .continuous))
         .overlay(RoundedRectangle(
-            cornerRadius: 28, style: .continuous)
+            cornerRadius: 30, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
         .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
         .contentShape(RoundedRectangle(
-            cornerRadius: 28, style: .continuous))
+            cornerRadius: 30, style: .continuous))
         .onTapGesture { playOrToggle(track) }
         .contextMenu { trackMenuItems(track) }
         .accessibilityLabel(
@@ -1411,10 +1462,10 @@ extension UI2ExploreView {
                     newPlaylistCard(width: layout.cardWidth)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 16)
+                .padding(.top, 82)
+                .padding(.bottom, 104)
             }
-            .scrollEdgeGradientBlur(top: 64, bottom: 88)
             .scrollIndicators(.hidden)
         }
     }
@@ -1452,35 +1503,36 @@ extension UI2ExploreView {
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
             }
-            cardBottomShade(melt: melt, track: track)
-            VStack(spacing: 4) {
+            cardBottomShade(melt: melt, track: track,
+                            start: 0.46)
+            VStack(spacing: 5) {
                 Text(title)
-                    .font(DesignTokens.headingFont(17))
+                    .font(DesignTokens.headingFont(20))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
                 tagChip(chip)
                 Text(subtitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.78))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 16)
+            .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
-        .frame(width: width, height: width / 0.84)
+        .frame(width: width, height: width / 0.76)
         .clipShape(RoundedRectangle(
-            cornerRadius: 28, style: .continuous))
+            cornerRadius: 30, style: .continuous))
         .overlay(RoundedRectangle(
-            cornerRadius: 28, style: .continuous)
+            cornerRadius: 30, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
         .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
         .contentShape(RoundedRectangle(
-            cornerRadius: 28, style: .continuous))
+            cornerRadius: 30, style: .continuous))
         .onTapGesture(perform: action)
         .accessibilityLabel("\(title)，\(subtitle)")
     }
@@ -1527,7 +1579,7 @@ extension UI2ExploreView {
                 Image(systemName: "plus")
                     .font(.system(size: 30, weight: .semibold))
                 Text("新建歌单")
-                    .font(DesignTokens.headingFont(17))
+                    .font(DesignTokens.headingFont(20))
                 Text("在歌单工具里创建与加曲")
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
@@ -1536,14 +1588,14 @@ extension UI2ExploreView {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .liquidGlassSurface(
                 in: RoundedRectangle(
-                    cornerRadius: DesignTokens.largeCardRadius,
+                    cornerRadius: 30,
                     style: .continuous), interactive: true)
             .contentShape(RoundedRectangle(
-                cornerRadius: DesignTokens.largeCardRadius,
+                cornerRadius: 30,
                 style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-        .frame(width: width, height: width / 0.84)
+        .frame(width: width, height: width / 0.76)
         .accessibilityLabel("新建歌单")
     }
 
@@ -1602,10 +1654,10 @@ extension UI2ExploreView {
                     }
                 }
             }
-            .padding(.horizontal, DesignTokens.margin)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 16)
+            .padding(.top, 82)
+            .padding(.bottom, 104)
         }
-        .scrollEdgeGradientBlur(top: 64, bottom: 88)
         .scrollIndicators(.hidden)
     }
 
