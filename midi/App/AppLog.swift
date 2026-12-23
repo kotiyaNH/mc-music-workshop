@@ -99,7 +99,10 @@ enum AppLog {
                 if fd >= 0 {
                     // 单次 dprintf 直写预开 fd，不走 Swift
                     // 分配路径；随后 fsync 保证落盘
-                    dprintf(fd, "\n[CRASH] signal %d\n", received)
+                    let msg: StaticString = "\n[CRASH] signal\n"
+                    msg.withUTF8Buffer { buf in
+                        _ = write(fd, buf.baseAddress, buf.count)
+                    }
                     fsync(fd)
                 }
                 signal(received, SIG_DFL)

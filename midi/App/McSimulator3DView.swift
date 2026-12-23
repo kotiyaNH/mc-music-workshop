@@ -743,7 +743,7 @@ private struct McSimulator3DContent: View {
         let dark = pal.isDark
         // 雾色 = 地平线色（同安卓：昼 #C0D8FF / 夜 #1B2A4A）
         let fogRGB: (Double, Double, Double) = dark
-            ? (0x1B / 255, 0x2A / 255, 0x4A / 255)
+            ? (Double(0x1B) / 255, Double(0x2A) / 255, Double(0x4A) / 255)
             : (0xC0 / 255, 0xD8 / 255, 1.0)
         // 天空渐变（同安卓：天顶 #77A4FF / 夜 #050510
         // → 地平线雾色）
@@ -973,11 +973,11 @@ private struct McSimulator3DContent: View {
                                                 sim.sizeZ)) / 28))
         // 草色同安卓：昼 #8CBC5C/#6E9C42，夜 #37572E/#2A4524
         let grassA: (Double, Double, Double) = dark
-            ? (0x37 / 255, 0x57 / 255, 0x2E / 255)
-            : (0x8C / 255, 0xBC / 255, 0x5C / 255)
+            ? (Double(0x37) / 255, Double(0x57) / 255, Double(0x2E) / 255)
+            : (Double(0x8C) / 255, Double(0xBC) / 255, Double(0x5C) / 255)
         let grassB: (Double, Double, Double) = dark
-            ? (0x2A / 255, 0x45 / 255, 0x24 / 255)
-            : (0x6E / 255, 0x9C / 255, 0x42 / 255)
+            ? (Double(0x2A) / 255, Double(0x45) / 255, Double(0x24) / 255)
+            : (Double(0x6E) / 255, Double(0x9C) / 255, Double(0x42) / 255)
         var gx = -gm
         var cellIx = 0
         while gx < Double(sim.sizeX) + gm {
@@ -1210,9 +1210,9 @@ private struct McSimulator3DContent: View {
         // 原版材质（同安卓）：命令 #C46A1B / 连锁
         // #27876F / 循环 #7D3C98，点亮 #FFF2BF
         let materials: [(Double, Double, Double)] = [
-            (0xC4 / 255, 0x6A / 255, 0x1B / 255),
-            (0x27 / 255, 0x87 / 255, 0x6F / 255),
-            (0x7D / 255, 0x3C / 255, 0x98 / 255),
+            (Double(0xC4) / 255, Double(0x6A) / 255, Double(0x1B) / 255),
+            (Double(0x27) / 255, Double(0x87) / 255, Double(0x6F) / 255),
+            (Double(0x7D) / 255, Double(0x3C) / 255, Double(0x98) / 255),
         ]
         let glowRGB: (Double, Double, Double) =
             (1.0, 0xF2 / 255, 0xBF / 255)
