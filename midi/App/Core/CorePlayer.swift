@@ -160,12 +160,8 @@ enum CoreSoundFontLocator {
 /// （曲库/根容器/工坊…）15fps 全树重绘发热。
 @MainActor
 final class PlaybackClock: ObservableObject {
-    /// 当前位置：转发时钟存储（非 @Published，
-    /// tick 更新不失效 CorePlayer 观察者）。
-    private(set) var position: Double {
-        get { clock.position }
-        set { clock.set(newValue) }
-    }
+    /// 当前位置：高频发布，只失效观察时钟的叶子视图。
+    @Published private(set) var position: Double = 0
     func set(_ value: Double) {
         if position != value { position = value }
     }
@@ -174,7 +170,7 @@ final class PlaybackClock: ObservableObject {
 @MainActor
 final class CorePlayer: ObservableObject {
     /// 高频进度时钟（叶子视图单独观察，见 PlaybackClock）
-    let clock = PlaybackClock()
+    let playbackClock = PlaybackClock()
     // MARK: UI 状态
     @Published private(set) var currentTrack: CoreTrack?
     @Published private(set) var parsed: CoreParsedMIDI?
@@ -183,8 +179,8 @@ final class CorePlayer: ObservableObject {
     /// 当前位置：转发时钟存储（非 @Published，
     /// tick 更新不失效 CorePlayer 观察者）。
     private(set) var position: Double {
-        get { clock.position }
-        set { clock.set(newValue) }
+        get { playbackClock.position }
+        set { playbackClock.set(newValue) }
     }
     @Published private(set) var duration: Double = 0
     @Published var errorMessage: String?

@@ -7,7 +7,7 @@ import UIKit
 struct PianoRollView: View {
     var embedded = false
     @EnvironmentObject private var engine: CorePlayer
-    @EnvironmentObject private var clock: PlaybackClock
+    @EnvironmentObject private var playbackClock: PlaybackClock
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
     @State private var pxPerSecond: Double = 70
@@ -27,7 +27,7 @@ struct PianoRollView: View {
                     let velocityHeight: CGFloat = showVelocity ? 52 : 0
                     let rollHeight = max(60, geo.size.height - velocityHeight)
                     let visibleSeconds = Double(rollWidth) / pxPerSecond
-                    let rawStart = viewportStart(position: clock.position,
+                    let rawStart = viewportStart(position: playbackClock.position,
                                                  duration: engine.duration,
                                                  visibleSeconds: visibleSeconds,
                                                  follow: follow,
@@ -189,6 +189,7 @@ struct PianoKeysView: View {
     let height: CGFloat
     let pal: Palette
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var playbackClock: PlaybackClock
     @ObservedObject private var selection = CoreChannelSelection.shared
 
     var body: some View {
@@ -196,7 +197,7 @@ struct PianoKeysView: View {
         let rowH = height / CGFloat(count)
         let channel = selection.effectiveChannel(in: engine.parsed)
         let activePitches = Set(engine.parsed?
-            .activeNotes(atSeconds: clock.position)
+            .activeNotes(atSeconds: playbackClock.position)
             .filter { $0.channel == channel }
             .map(\.pitch) ?? [])
         Canvas { context, size in
@@ -397,6 +398,7 @@ struct VelocityCanvas: View, Equatable {
 
 struct RollWindowView: View {
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var playbackClock: PlaybackClock
     @EnvironmentObject private var library: CoreLibrary
     @Environment(\.colorScheme) private var scheme
     @State private var mode = 0
@@ -476,7 +478,7 @@ struct RollWindowView: View {
                     ScrollView {
                         LyricsChordsView(
                             parsed: parsed,
-                            position: clock.position,
+                            position: playbackClock.position,
                             pal: pal,
                             moduleNumber: "01",
                             isPlaying: engine.isPlaying,
