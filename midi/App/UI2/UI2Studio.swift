@@ -28,8 +28,12 @@ struct UI2StudioView: View {
     /// 全屏面板占满只留进度+播控（轨道区不被挤）。
     @State private var panelExpanded = false
     @State private var seekDrag: Double?
-    @State private var trackSegment = TrackSegment.tracks
     @State private var rollSegment = RollSegment.roll
+    /// 音轨面板上下分屏比例（上轨道占高比）：
+    /// 上轨道下混音同屏，分屏条拖动自分配，持久化。
+    @AppStorage("studioTrackMixerRatio")
+    private var trackMixerRatio: Double = 0.58
+    @State private var trackMixerDragStart: Double?
     @State private var editorStatus: String?
     /// 半屏分屏比例（面板占内容高比）：中间分屏条
     /// 拖动自分配空间，持久化记住上次分配。
@@ -42,7 +46,6 @@ struct UI2StudioView: View {
         case none, lyrics, lcd, sound, tracksMixer, rollScore
         case editor
     }
-    private enum TrackSegment: Hashable { case tracks, mixer }
     private enum RollSegment: Hashable { case roll, score }
 
     /// 当前曲；无播放曲兜底曲库首曲，并同步 load 到
@@ -90,17 +93,8 @@ struct UI2StudioView: View {
                 panel = .none
                 panelExpanded = false
             }
-            // 选中段被隐藏时切到仍可见的段，
-            // 防面板内容落到已隐藏的混音台/五线谱
-            if trackSegment == .tracks,
-               desktop.isHidden(.project),
-               !desktop.isHidden(.mixer) {
-                trackSegment = .mixer
-            } else if trackSegment == .mixer,
-                      desktop.isHidden(.mixer),
-                      !desktop.isHidden(.project) {
-                trackSegment = .tracks
-            }
+            // 卷帘/五线谱选中段被隐藏时切到仍可见的段
+            // （音轨面板上下同屏，隐藏哪段只撤哪段）
             if rollSegment == .roll,
                desktop.isHidden(.roll),
                !desktop.isHidden(.score) {
@@ -860,10 +854,13 @@ extension UI2StudioView {
     @ViewBuilder
     private var panelHeader: some View {
         HStack(spacing: 10) {
+            // 标题可截断压缩，分段/圆钮固定尺寸：
+            // 旧版分段标签被挤成竖排两字（音/轨）
             VStack(alignment: .leading, spacing: 1) {
                 Text(panelTitle)
                     .font(DesignTokens.headingFont(17))
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if panelExpanded, let track {
                     Text(library.displayTitle(for: track))
                         .font(.system(size: 12, weight: .medium))
@@ -873,19 +870,18 @@ extension UI2StudioView {
                         .truncationMode(.middle)
                 }
             }
+            .layoutPriority(-1)
             if let editorStatus, panel == .editor {
                 Text(editorStatus)
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
             }
             Spacer(minLength: 4)
-            if panel == .tracksMixer, trackOptions.count > 1 {
-                GlassSegmented(
-                    options: trackOptions,
-                    selection: $trackSegment)
-            } else if panel == .rollScore,
-                      rollOptions.count > 1 {
+            if panel == .rollScore,
+               rollOptions.count > 1 {
                 GlassSegmented(
                     options: rollOptions,
                     selection: $rollSegment)
@@ -906,17 +902,6 @@ extension UI2StudioView {
                 panelExpanded = false
             }
         }
-    }
-
-    private var trackOptions: [(TrackSegment, String)] {
-        var options: [(TrackSegment, String)] = []
-        if !desktop.isHidden(.project) {
-            options.append((.tracks, "音轨"))
-        }
-        if !desktop.isHidden(.mixer) {
-            options.append((.mixer, "混音台"))
-        }
-        return options
     }
 
     private var rollOptions: [(RollSegment, String)] {
@@ -960,16 +945,7 @@ extension UI2StudioView {
         case .sound:
             SoundFontView()
         case .tracksMixer:
-            if trackSegment == .mixer,
-               !desktop.isHidden(.mixer) {
-                MixerView(embedded: true)
-            } else if !desktop.isHidden(.project) {
-                ProjectView(embedded: true)
-            } else if !desktop.isHidden(.mixer) {
-                MixerView(embedded: true)
-            } else {
-                emptyPanelText("音轨与混音台已在设置中隐藏")
-            }
+            tracksMixerSplit
         case .rollScore:
             if rollSegment == .score,
                !desktop.isHidden(.score) {
@@ -985,6 +961,92 @@ extension UI2StudioView {
             editorPanel
         }
         }
+    }
+
+    /// 音轨面板上下布局：上轨道（lane）下混音
+    /// （通道条）同屏，中间分屏条拖动自分配高度，
+    /// 双击复位 58%。隐藏哪段只撤哪段，另一段占满。
+    @ViewBuilder
+    private var tracksMixerSplit: some View {
+        let showTracks = !desktop.isHidden(.project)
+        let showMixer = !desktop.isHidden(.mixer)
+        if showTracks, showMixer {
+            GeometryReader { geo in
+                let dividerH: CGFloat = 28
+                let avail = max(0, geo.size.height - dividerH)
+                // 上下各留底线：轨道至少 140、混音至少
+                // 120，面板太矮时按比例分不挤没任一段
+                let minTop = min(140, avail * 0.45)
+                let minBottom = min(120, avail * 0.4)
+                let topH = min(max(avail * trackMixerRatio,
+                                   minTop),
+                               max(minTop, avail - minBottom))
+                VStack(spacing: 0) {
+                    ProjectView(embedded: true)
+                        .frame(height: topH)
+                        .clipped()
+                    trackMixerDivider(total: geo.size.height)
+                    MixerView(embedded: true)
+                        .frame(height: max(0, avail - topH))
+                        .clipped()
+                }
+            }
+        } else if showTracks {
+            ProjectView(embedded: true)
+        } else if showMixer {
+            MixerView(embedded: true)
+        } else {
+            emptyPanelText("音轨与混音台已在设置中隐藏")
+        }
+    }
+
+    /// 轨道/混音分屏条：抓取区 28 高、可见线细，
+    /// 拖动分配上下空间，双击复位，无障碍可调。
+    private func trackMixerDivider(total: CGFloat) -> some View {
+        Capsule()
+            .fill(DesignTokens.inkSecondary.opacity(0.55))
+            .frame(width: 48, height: 5)
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if trackMixerDragStart == nil {
+                            trackMixerDragStart = trackMixerRatio
+                        }
+                        let start = trackMixerDragStart
+                            ?? trackMixerRatio
+                        trackMixerRatio = min(0.8, max(0.3,
+                            start + Double(
+                                value.translation.height
+                                    / max(1, total))))
+                    }
+                    .onEnded { _ in
+                        trackMixerDragStart = nil
+                    })
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.3))) {
+                        trackMixerRatio = 0.58
+                    }
+                })
+            .accessibilityLabel("调整轨道与混音高度")
+            .accessibilityValue(
+                "轨道 \(Int((trackMixerRatio * 100).rounded()))%")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    trackMixerRatio = min(
+                        0.8, trackMixerRatio + 0.05)
+                case .decrement:
+                    trackMixerRatio = max(
+                        0.3, trackMixerRatio - 0.05)
+                @unknown default:
+                    break
+                }
+            }
     }
 
     @ViewBuilder

@@ -327,7 +327,10 @@ struct CompactSwitch: View {
             withAnimation(.snappy(duration: 0.2)) { isOn.toggle() }
         } label: {
             HStack(spacing: 5) {
+                // 标签单行不换行（跟随曾被挤竖排）
                 Text(label).font(.system(size: 11))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule().fill(isOn ? tint
                                    : Color.gray.opacity(0.35))

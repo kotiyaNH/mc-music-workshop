@@ -225,8 +225,10 @@ struct ProjectView: View {
                 toolbar(pal: pal, parsed: parsed)
                 Divider()
                 GeometryReader { geo in
+                    // 手机头宽 148：124 时乐器名被 M/S
+                    // 挤到只剩两字+省略号
                     let headerWidth: CGFloat = geo.size.width >= 900 ? 260
-                        : geo.size.width >= 560 ? 210 : 124
+                        : geo.size.width >= 560 ? 210 : 148
                     // 少轨时行高拉伸填满面板，不再 1 轨挤中间大片空白
                     let baseRow: CGFloat = geo.size.width < 560 ? 50 : 56
                     let avail = max(baseRow,
@@ -626,6 +628,8 @@ struct ProjectView: View {
             Text("音轨")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(pal.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .frame(width: headerWidth, height: 22, alignment: .leading)
                 .padding(.leading, 8)
                 .background(pal.headerBG)
@@ -905,15 +909,18 @@ struct TrackHeaderRow: View, Equatable {
                 .frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
+                    // 编号固定宽单行：旧版被乐器名挤成
+                    // 0/1 竖排换行；乐器名单行尾截断
                     Text(String(format: "%02d", info.channel + 1))
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(selected ? pal.green : pal.faint)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text(coreInstrumentName(info))
                         .font(.system(size: 13,
                                       weight: selected ? .semibold : .medium))
                         .foregroundStyle(dimmed ? pal.faint : pal.text)
                         .keyText(minScale: 0.75)
-                        .layoutPriority(1)
                     if width >= 170 {
                         TimbreTag(text: timbreLabel, pal: pal,
                                   assigned: timbreAssigned)
@@ -923,8 +930,10 @@ struct TrackHeaderRow: View, Equatable {
                     Spacer(minLength: 2)
                     MSButton(label: "M", active: muted,
                              activeColor: pal.muteRed, pal: pal, action: onMute)
+                        .fixedSize()
                     MSButton(label: "S", active: solo,
                              activeColor: pal.soloYellow, pal: pal, action: onSolo)
+                        .fixedSize()
                 }
                 HStack(spacing: 5) {
                     CompactSlider(

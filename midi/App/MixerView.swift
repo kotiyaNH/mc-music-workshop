@@ -23,6 +23,7 @@ struct MixerView: View {
                         Text("\(parsed.channels.count) 通道")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(pal.secondary)
+                            .lineLimit(1)
                             .fixedSize()
                     } else {
                         ModuleHeader(number: "01", title: "混音台",
@@ -108,6 +109,7 @@ struct MixerView: View {
                 .foregroundStyle(pal.text).keyText()
             Text("主输出")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
+                .lineLimit(1).truncationMode(.tail)
             Text(dbText(previewMaster ?? engine.masterVolume))
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(pal.secondary)
@@ -128,7 +130,7 @@ struct MixerView: View {
             .frame(maxHeight: .infinity)
             Text("Stereo Out")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
-                .lineLimit(1)
+                .lineLimit(1).truncationMode(.tail)
         }
         .padding(5)
         .frame(width: 82)
@@ -180,7 +182,8 @@ struct ChannelStrip: View, Equatable {
                 .keyText(minScale: 0.75)
             Text("CH \(info.channel + 1) · \(info.noteCount) 音")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
-                .lineLimit(1)
+                .lineLimit(1).truncationMode(.tail)
+                .minimumScaleFactor(0.75)
             TimbreTag(text: timbreLabel, pal: pal,
                       assigned: timbreAssigned)
                 .frame(maxWidth: 74)
@@ -196,6 +199,7 @@ struct ChannelStrip: View, Equatable {
                 Text(panLabel)
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(pal.secondary)
+                    .lineLimit(1).truncationMode(.tail)
             }
             HStack(spacing: 4) {
                 MSButton(label: "M", active: muted, activeColor: pal.muteRed,
@@ -215,7 +219,7 @@ struct ChannelStrip: View, Equatable {
             .frame(maxHeight: .infinity)
             Text("Stereo Out")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
-                .lineLimit(1)
+                .lineLimit(1).truncationMode(.tail)
         }
         .padding(5)
         .frame(width: 82)

@@ -443,9 +443,15 @@ struct GlassSegmented<T: Hashable>: View {
                         selection = option.value
                     }
                 } label: {
+                    // 标签单行不换行：被挤时整段固定宽，
+                    // 让外层标题截断，不竖排两字
                     Text(option.title)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: true,
+                                   vertical: false)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 38)
                         .background {
