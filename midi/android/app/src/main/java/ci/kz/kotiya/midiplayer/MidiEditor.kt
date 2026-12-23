@@ -1179,7 +1179,7 @@ private object MidiEditorDraftStore {
 fun MidiEditorScreen(
     parsed: ParsedMidi,
     title: String,
-    onExport: (bytes: ByteArray, suggestedName: String) -> Unit = {},
+    onExport: (bytes: ByteArray, suggestedName: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
     onExportWithResult: (
@@ -1283,7 +1283,7 @@ fun MidiEditorScreen(
 fun MidiEditorScreen(
     state: MidiEditorState,
     title: String,
-    onExport: (bytes: ByteArray, suggestedName: String) -> Unit = {},
+    onExport: (bytes: ByteArray, suggestedName: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
     onExportWithResult: (

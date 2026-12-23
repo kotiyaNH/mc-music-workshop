@@ -793,6 +793,20 @@ struct WorkshopView: View {
 
     // MARK: - 结构预览（等距塔 + 估算统计 + 命令样例，原估算模块并入）
 
+    /// 预览摘要文案（拆出独立函数，避免 ViewBuilder 内
+    /// 长字符串拼接表达式类型检查超时）。
+    private func previewSummaryText(
+        _ estimate: Estimate
+    ) -> String {
+        var parts: [String] = []
+        parts.append(store.layoutKind == .spiral ? "螺旋" : "紧凑满铺")
+        parts.append("边长 \(estimate.sizeX)")
+        parts.append(store.layerEnabled ? "叠加开" : "叠加关")
+        parts.append("同刻叠音自动合并防爆音")
+        if store.isEstimating { parts.append("估算更新中…") }
+        return parts.joined(separator: " · ")
+    }
+
     private var previewSection: some View {
         ModuleCard(number: "08", title: "结构预览", pal: pal,
                    entranceIndex: 7) {
@@ -810,11 +824,7 @@ struct WorkshopView: View {
                     previewStat("\(estimate.events)", "命令条数")
                     previewStat("\(estimate.blocks)", "命令方块")
                 }
-                Text((store.layoutKind == .spiral ? "螺旋" : "紧凑满铺")
-                     + " · 边长 \(estimate.sizeX)"
-                     + (store.layerEnabled ? " · 叠加开" : " · 叠加关")
-                     + " · 同刻叠音自动合并防爆音"
-                     + (store.isEstimating ? " · 估算更新中…" : ""))
+                Text(previewSummaryText(estimate))
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
                 if estimate.sizeY >= MusicExporter.towerHeightWarn {
