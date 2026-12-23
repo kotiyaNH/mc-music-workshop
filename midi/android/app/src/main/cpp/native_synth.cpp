@@ -167,7 +167,7 @@ inline int16_t toPcmDithered(float x) {
     if (!std::isfinite(x)) return 0;
     if (x == 0.0f) return 0;  // 真静音不加抖动噪声
     static thread_local uint32_t rng = 0x9E3779B9u;
-    auto nextUniform = [&rng]() {
+    auto nextUniform = []() {
         rng ^= rng << 13;
         rng ^= rng >> 17;
         rng ^= rng << 5;
