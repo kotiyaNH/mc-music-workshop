@@ -171,6 +171,10 @@ struct UI2StudioView: View {
                 .opacity(min(1, 0.35
                          + desktop.config.blurPercent / 30 * 0.65))
             }
+            GradientBlurMelt(
+                melt: palette.cardBottomMeltColor,
+                glow: palette.ambientGlowColor,
+                start: 0.30, strength: glowScale)
             LinearGradient(
                 colors: [DesignTokens.ambientVeil.opacity(0.3),
                          DesignTokens.ambientVeil],
@@ -268,6 +272,35 @@ struct UI2StudioView: View {
                 .equatable()
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 420, maxHeight: 420)
+                .overlay {
+                    // 封面底部渐变模糊融进环境色
+                    ZStack {
+                        CoverArtView(track: track,
+                                     menuEnabled: false)
+                            .equatable()
+                            .scaleEffect(1.10)
+                            .blur(radius: 30)
+                            .saturation(1.15)
+                            .mask(LinearGradient(
+                                stops: [
+                                    .init(color: .clear,
+                                          location: 0.52),
+                                    .init(color: .black
+                                        .opacity(0.6),
+                                          location: 0.80),
+                                    .init(color: .black,
+                                          location: 1),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom))
+                        GradientBlurMelt(
+                            melt: palette
+                                .cardBottomMeltColor,
+                            glow: palette.ambientGlowColor,
+                            start: 0.55, strength: 0.9)
+                    }
+                    .allowsHitTesting(false)
+                }
                 .clipShape(RoundedRectangle(
                     cornerRadius: DesignTokens.largeCardRadius,
                     style: .continuous))

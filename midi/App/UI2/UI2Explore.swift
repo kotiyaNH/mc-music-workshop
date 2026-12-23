@@ -588,7 +588,7 @@ extension UI2ExploreView {
             .equatable()
             .contentShape(Rectangle())
             .onTapGesture { playOrToggle(track) }
-            cardBottomShade(melt: melt)
+            cardBottomShade(melt: melt, track: track)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 cardInfo(track, isCurrent: isCurrent)
@@ -612,22 +612,41 @@ extension UI2ExploreView {
             "\(displayTitle(track))，\(formatTime(track.duration))")
     }
 
-    /// 融底：melt 渐变 + 文字区 ≥54% 黑遮罩，
-    /// 保证白字对比度 ≥4.5:1（亮封面也不翻车）。
-    private func cardBottomShade(melt: Color) -> some View {
+    /// 渐变模糊融底：封面本体再叠一份，只保留下半部
+    /// （渐变遮罩羽化）并大半径模糊，封面下缘化成
+    /// 色雾融进 melt；再压多停靠点 melt 渐变与
+    /// ≥54% 黑遮罩保白字对比 ≥4.5:1。无硬切边。
+    private func cardBottomShade(melt: Color,
+                                 track: CoreTrack? = nil)
+        -> some View {
         ZStack {
+            if let track {
+                CoverArtView(track: track, menuEnabled: false)
+                    .equatable()
+                    .scaleEffect(1.10)
+                    .blur(radius: 26)
+                    .saturation(1.15)
+                    .mask(LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.34),
+                            .init(color: .black.opacity(0.55),
+                                  location: 0.62),
+                            .init(color: .black, location: 0.86),
+                        ],
+                        startPoint: .top, endPoint: .bottom))
+            }
+            GradientBlurMelt(melt: melt, start: 0.38)
             LinearGradient(
-                colors: [.clear,
-                         DesignTokens.themed(melt).opacity(0.72),
-                         DesignTokens.themed(melt).opacity(0.97)],
-                startPoint: UnitPoint(x: 0.5, y: 0.48),
-                endPoint: .bottom)
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.54),
-                         .black.opacity(0.72)],
-                startPoint: UnitPoint(x: 0.5, y: 0.55),
-                endPoint: .bottom)
+                stops: [
+                    .init(color: .clear, location: 0.52),
+                    .init(color: .black.opacity(0.38),
+                          location: 0.76),
+                    .init(color: .black.opacity(0.62),
+                          location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
         }
+        .clipped()
         .allowsHitTesting(false)
     }
 
@@ -1224,6 +1243,27 @@ extension UI2ExploreView {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+
+    /// 双列卡尺寸：按可用宽算列数与卡宽并显式定宽，
+    /// 防封面 scaledToFill 把 LazyVGrid 单元格撑爆
+    /// 贴边重叠（真机截图实证）。手机 2 列、宽屏增列，
+    /// 卡宽封顶 210 不再过大。
+    private func gridLayout(width: CGFloat)
+        -> (columns: [GridItem], cardWidth: CGFloat) {
+        let spacing: CGFloat = 16
+        let available = max(width - DesignTokens.margin * 2, 200)
+        let count = available >= 980 ? 4
+            : (available >= 640 ? 3 : 2)
+        let cardWidth = min(210,
+            (available - spacing * CGFloat(count - 1))
+                / CGFloat(count))
+        let columns = Array(
+            repeating: GridItem(.fixed(cardWidth),
+                                spacing: spacing),
+            count: count)
+        return (columns, cardWidth)
+    }
+
     // MARK: 专辑双列大封面卡（2ONE 素材二）
 
     @ViewBuilder
@@ -1236,17 +1276,20 @@ extension UI2ExploreView {
                 exportFilter = .all
             }
         } else {
-            ScrollView {
-                LazyVGrid(columns: [
-                    GridItem(.flexible(), spacing: 14),
-                    GridItem(.flexible(), spacing: 14),
-                ], spacing: 14) {
-                    ForEach(filtered) { track in
-                        albumCard(track)
+            GeometryReader { geo in
+                let layout = gridLayout(width: geo.size.width)
+                ScrollView {
+                    LazyVGrid(columns: layout.columns,
+                              spacing: 16) {
+                        ForEach(filtered) { track in
+                            albumCard(track,
+                                      width: layout.cardWidth)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, DesignTokens.margin)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.vertical, 6)
             }
             .scrollIndicators(.hidden)
         }
@@ -1254,7 +1297,8 @@ extension UI2ExploreView {
 
     /// 双列大封面卡：封面整幅、底部融底居中标题、
     /// SINGLE 胶囊、艺人行（通道·音符）；点按播放。
-    private func albumCard(_ track: CoreTrack) -> some View {
+    private func albumCard(_ track: CoreTrack,
+                           width: CGFloat) -> some View {
         let isCurrent = engine.currentTrack?.id == track.id
         let melt = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
@@ -1263,7 +1307,7 @@ extension UI2ExploreView {
                 receivePalette(palette, for: track.id)
             }
             .equatable()
-            cardBottomShade(melt: melt)
+            cardBottomShade(melt: melt, track: track)
             VStack(spacing: 4) {
                 if isCurrent {
                     Image(systemName: engine.isPlaying
@@ -1272,7 +1316,7 @@ extension UI2ExploreView {
                         .foregroundStyle(.white)
                 }
                 Text(displayTitle(track))
-                    .font(DesignTokens.headingFont(19))
+                    .font(DesignTokens.headingFont(17))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -1287,20 +1331,17 @@ extension UI2ExploreView {
             .padding(.bottom, 16)
             .frame(maxWidth: .infinity)
         }
-        .aspectRatio(0.76, contentMode: .fit)
+        .frame(width: width, height: width / 0.84)
         .clipShape(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous))
+            cornerRadius: 28, style: .continuous))
         .overlay(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous)
+            cornerRadius: 28, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
         .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
         .contentShape(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous))
+            cornerRadius: 28, style: .continuous))
         .onTapGesture { playOrToggle(track) }
         .contextMenu { trackMenuItems(track) }
         .accessibilityLabel(
@@ -1321,28 +1362,44 @@ extension UI2ExploreView {
     }
 
     private var playlistGrid: some View {
-        ScrollView {
-            LazyVGrid(columns: [
-                GridItem(.flexible(), spacing: 14),
-                GridItem(.flexible(), spacing: 14),
-            ], spacing: 14) {
-                ForEach(UI2SmartList.allCases) { smart in
-                    smartCard(smart)
+        GeometryReader { geo in
+            let layout = gridLayout(width: geo.size.width)
+            ScrollView {
+                LazyVGrid(columns: layout.columns, spacing: 16) {
+                    ForEach(Array(UI2SmartList.allCases
+                        .enumerated()), id: \.element.id) {
+                        index, smart in
+                        smartCard(smart, seed: index,
+                                  width: layout.cardWidth)
+                    }
+                    ForEach(Array(playlistStore.playlists
+                        .enumerated()), id: \.element.id) {
+                        index, playlist in
+                        playlistCard(playlist, seed: index + 5,
+                                     width: layout.cardWidth)
+                    }
+                    newPlaylistCard(width: layout.cardWidth)
                 }
-                ForEach(playlistStore.playlists) { playlist in
-                    playlistCard(playlist)
-                }
-                newPlaylistCard
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, DesignTokens.margin)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, DesignTokens.margin)
-            .padding(.vertical, 6)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
+    }
+
+    /// 代表封面分散：智能列表/歌单不再全取首曲
+    /// （整屏同封面同色），按 seed 轮换取曲。
+    private func representative(_ tracks: [CoreTrack],
+                                seed: Int) -> CoreTrack? {
+        guard !tracks.isEmpty else { return nil }
+        return tracks[abs(seed) % tracks.count]
     }
 
     private func collectionCard(
         title: String, subtitle: String, chip: String,
-        track: CoreTrack?, action: @escaping () -> Void
+        track: CoreTrack?, width: CGFloat,
+        action: @escaping () -> Void
     ) -> some View {
         let melt = track.flatMap { palettes[$0.id] }?
             .cardBottomMeltColor
@@ -1364,10 +1421,10 @@ extension UI2ExploreView {
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
             }
-            cardBottomShade(melt: melt)
+            cardBottomShade(melt: melt, track: track)
             VStack(spacing: 4) {
                 Text(title)
-                    .font(DesignTokens.headingFont(19))
+                    .font(DesignTokens.headingFont(17))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -1382,30 +1439,31 @@ extension UI2ExploreView {
             .padding(.bottom, 16)
             .frame(maxWidth: .infinity)
         }
-        .aspectRatio(0.76, contentMode: .fit)
+        .frame(width: width, height: width / 0.84)
         .clipShape(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous))
+            cornerRadius: 28, style: .continuous))
         .overlay(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous)
+            cornerRadius: 28, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
         .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
         .contentShape(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous))
+            cornerRadius: 28, style: .continuous))
         .onTapGesture(perform: action)
         .accessibilityLabel("\(title)，\(subtitle)")
     }
 
-    private func smartCard(_ smart: UI2SmartList) -> some View {
+    private func smartCard(_ smart: UI2SmartList,
+                           seed: Int,
+                           width: CGFloat) -> some View {
         let tracks = smart.tracks(from: library)
         return collectionCard(
             title: smart.label,
             subtitle: "\(tracks.count) 首歌",
-            chip: "智能列表", track: tracks.first) {
+            chip: "智能列表",
+            track: representative(tracks, seed: seed),
+            width: width) {
             if let first = tracks.first {
                 engine.playFromLibrary(first, queue: tracks,
                                        library: library)
@@ -1414,13 +1472,16 @@ extension UI2ExploreView {
     }
 
     private func playlistCard(
-        _ playlist: UI2Playlist) -> some View {
+        _ playlist: UI2Playlist, seed: Int,
+        width: CGFloat) -> some View {
         let resolved = playlistStore.resolve(
             playlist, tracks: library.tracks)
         return collectionCard(
             title: playlist.name,
             subtitle: "\(resolved.0.count) 首歌",
-            chip: "歌单", track: resolved.0.first) {
+            chip: "歌单",
+            track: representative(resolved.0, seed: seed),
+            width: width) {
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
                           .snappy(duration: 0.28))) {
@@ -1429,7 +1490,7 @@ extension UI2ExploreView {
         }
     }
 
-    private var newPlaylistCard: some View {
+    private func newPlaylistCard(width: CGFloat) -> some View {
         Button { showFeatures = true } label: {
             VStack(spacing: 10) {
                 Image(systemName: "plus")
@@ -1451,7 +1512,7 @@ extension UI2ExploreView {
                 style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-        .aspectRatio(0.76, contentMode: .fit)
+        .frame(width: width, height: width / 0.84)
         .accessibilityLabel("新建歌单")
     }
 
@@ -1530,7 +1591,7 @@ extension UI2ExploreView {
                     .equatable()
                     .frame(height: 300)
                     .clipped()
-                    cardBottomShade(melt: melt)
+                    cardBottomShade(melt: melt, track: first)
                     HStack(alignment: .bottom, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("\(tracks.count) 首歌")

@@ -69,6 +69,52 @@ extension View {
     }
 }
 
+/// 渐变模糊融底（全局共用）：封面/环境色在下半部
+/// 先被大半径模糊成色雾，再以多停靠点渐变融进
+/// melt / 画布，消灭硬切边。卡片内另叠一份封面
+/// 本体做真模糊（见 UI2Explore.cardBottomShade），
+/// 本组件负责无封面场景（工坊/中控/底布）的色雾层。
+struct GradientBlurMelt: View {
+    let melt: Color
+    var glow: Color? = nil
+    /// 渐变起始位置（0...1，越小融得越早）
+    var start: Double = 0.40
+    var strength: Double = 1
+
+    var body: some View {
+        ZStack {
+            // 色雾：底部大半径模糊光团，边缘天然羽化
+            RadialGradient(
+                colors: [
+                    DesignTokens.themed(glow ?? melt)
+                        .opacity(0.55 * strength),
+                    DesignTokens.themed(melt)
+                        .opacity(0.30 * strength),
+                    .clear,
+                ],
+                center: UnitPoint(x: 0.5, y: 1.05),
+                startRadius: 10, endRadius: 420)
+                .blur(radius: 42)
+            // 多停靠点渐变：透明→半融→全融，无硬线
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: start),
+                    .init(color: DesignTokens.themed(melt)
+                        .opacity(0.28 * strength),
+                          location: start + 0.22),
+                    .init(color: DesignTokens.themed(melt)
+                        .opacity(0.68 * strength),
+                          location: start + 0.42),
+                    .init(color: DesignTokens.themed(melt)
+                        .opacity(0.96 * strength),
+                          location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// 主操作实心圆键（深白底黑图标/浅黑底白图标），强调操作统一此样式。
 struct WhiteCircleButton: View {
     let systemImage: String
@@ -115,6 +161,7 @@ struct WhiteCapsuleButton: View {
 
 /// Bento 玻璃胶囊卡：图标左上、粗体文案左下。
 struct BentoGlassTile: View {
+    @ObservedObject private var ambient = UI2AmbientStore.shared
     let icon: String
     let title: String
     var subtitle: String? = nil
@@ -142,6 +189,18 @@ struct BentoGlassTile: View {
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .leading)
+            .background {
+                // 中控卡吃全局环境色：底部渐变模糊融底
+                GradientBlurMelt(
+                    melt: ambient.effectivePalette
+                        .cardBottomMeltColor,
+                    glow: ambient.effectivePalette
+                        .ambientGlowColor,
+                    start: 0.30, strength: 0.55)
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: DesignTokens.cardRadius,
+                        style: .continuous))
+            }
             .liquidGlassSurface(
                 in: RoundedRectangle(
                     cornerRadius: DesignTokens.cardRadius,

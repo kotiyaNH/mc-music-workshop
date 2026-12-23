@@ -90,8 +90,14 @@ extension CoverPalette {
         } else {
             group = 4..<8          // 沉静
         }
+        // splitmix64 雪崩后再取模：相邻指纹色盘分散，
+        // 不再整屏撞同一套红（模板分配同口径）
+        var z = hash &+ 0x9E3779B97F4A7C15
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        z = z ^ (z >> 31)
         let index = group.lowerBound
-            + Int(hash % UInt64(group.count))
+            + Int(z % UInt64(group.count))
         return curated[index]
     }
 

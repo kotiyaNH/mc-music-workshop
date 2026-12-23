@@ -208,6 +208,7 @@ struct UI2WorkshopView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// 观察主题中枢：单色/强调色切换即时重绘彩卡与 tint
     @ObservedObject private var theme = UI2ThemeStore.shared
+    @ObservedObject private var ambient = UI2AmbientStore.shared
     @EnvironmentObject private var library: CoreLibrary
     @EnvironmentObject private var player: CorePlayer
     @ObservedObject private var session = WCWorkshopSession.shared
@@ -632,6 +633,19 @@ struct UI2WorkshopView: View {
                                  .black.opacity(0.24)],
                         startPoint: .top,
                         endPoint: .bottom)))
+                .overlay {
+                    // 工坊卡底部渐变模糊融进全局环境色
+                    GradientBlurMelt(
+                        melt: ambient.effectivePalette
+                            .cardBottomMeltColor,
+                        glow: ambient.effectivePalette
+                            .ambientGlowColor,
+                        start: 0.45, strength: 0.65)
+                        .clipShape(RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.cardRadius,
+                            style: .continuous))
+                }
                 .overlay(RoundedRectangle(
                     cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)

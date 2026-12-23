@@ -391,6 +391,7 @@ internal fun Ui2LibraryPanel(
     library: CoreLibrary,
     onImportMidi: () -> Unit,
     onOpenWindow: (Win2Kind) -> Unit,
+    headerActions: @Composable () -> Unit = {},
 ) {
     val tracks by library.tracks.collectAsState()
     val displayTitles by library.displayTitles.collectAsState()
@@ -450,7 +451,8 @@ internal fun Ui2LibraryPanel(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val panelWidth = maxWidth
+    val m = panelMetrics(panelWidth)
     Column(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
@@ -462,12 +464,17 @@ internal fun Ui2LibraryPanel(
                 metrics = m,
             )
             Spacer(Modifier.weight(1f))
+            if (panelWidth >= 560.dp) {
+                headerActions()
+                Spacer(Modifier.width(8.dp))
+            }
             Ui2GhostButton("走带") { onOpenWindow(Win2Kind.TRANSPORT) }
             Spacer(Modifier.width(8.dp))
             Ui2PrimaryButton("导入 MIDI") { onImportMidi() }
         }
         val filterChips: @Composable () -> Unit = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (panelWidth < 560.dp) headerActions()
                 Ui2Chip("全部 ${tracks.size}", filter == "all") { filter = "all" }
                 Ui2Chip("收藏 ${favorites.size}", filter == "fav") { filter = "fav" }
                 Ui2Chip("最近", filter == "recent") { filter = "recent" }

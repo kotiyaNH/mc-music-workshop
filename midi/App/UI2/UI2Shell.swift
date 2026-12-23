@@ -181,6 +181,13 @@ struct UI2Backdrop: View {
                 Group {
                     mainGlow
                     accentGlow
+                    // 全页渐变模糊融底：环境色化成色雾
+                    // 融进画布下半部，各页同源
+                    GradientBlurMelt(
+                        melt: palette.cardBottomMeltColor,
+                        glow: palette.ambientGlowColor,
+                        start: 0.34,
+                        strength: intensity)
                 }
                 .blur(radius: blurPercent * 0.9)
                 .opacity(min(1, 0.35 + blurPercent / 30 * 0.65))

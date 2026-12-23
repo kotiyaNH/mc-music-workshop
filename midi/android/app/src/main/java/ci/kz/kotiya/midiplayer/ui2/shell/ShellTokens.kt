@@ -49,6 +49,8 @@ object ShellTokens {
     val DockBottomMargin = 14.dp
     /** 内容区底部安全间距：Dock 高 + 下边距 + 呼吸。 */
     val BottomSafeInset = 84.dp
+    /** 窗口底边可贴线：Dock 顶边上方只留 4dp，拖动可贴底栏不进 Dock 后。 */
+    val WindowBottomInset = DockHeight + DockBottomMargin + 4.dp
 
     /** 平板断点：600 双栏起步，840 横屏三栏/大面板，1200 大平板。 */
     const val TabletMinWidthDp = 600f

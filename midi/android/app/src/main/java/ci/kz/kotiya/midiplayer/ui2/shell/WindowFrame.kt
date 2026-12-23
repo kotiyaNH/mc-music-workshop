@@ -229,7 +229,7 @@ fun Win2Frame(
                         onMinimize = { manager.minimize(kind) },
                         onMaximize = { manager.toggleMaximize(kind) },
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         kind.title,
                         color = if (focused) ShellTokens.TextPrimary else ShellTokens.TextSecondary,
@@ -313,7 +313,7 @@ private fun TrafficLights(
     val hovered by groupInteraction.collectIsHoveredAsState()
     Row(
         Modifier.hoverable(groupInteraction),
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TrafficLight(
@@ -356,10 +356,11 @@ private fun TrafficLight(
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
         label = "trafficScale",
     )
-    // 触控区 40x40（标题栏高 48 内），可见圆点仍 13dp
+    // 触控区 20x40（标题栏高 48 内），可见圆点 13dp、点间隙约 9dp，
+    // 红绿灯收紧成 Mac 式一簇，不再三颗散开。
     Box(
         Modifier
-            .size(40.dp)
+            .size(width = 20.dp, height = 40.dp)
             .hoverable(interaction)
             .semantics { contentDescription = description }
             .clickable(interactionSource = interaction, indication = null) { onClick() },

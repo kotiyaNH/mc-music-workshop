@@ -601,24 +601,22 @@ private fun McApp(
                 onManagerReady = { shellManager = it },
                 content = mapOf(
                     Win2Kind.LIBRARY to {
-                        Box(Modifier.fillMaxSize()) {
-                            Ui2LibraryPanel(
-                                library = library,
-                                onImportMidi = {
-                                    pickerMode = PickerMode.MIDI
-                                },
-                                onOpenWindow = { openWindow(it) },
-                            )
-                            Ui2FeaturesEntryButton(
-                                library = library,
-                                onExportFile = { file, name ->
-                                    requestSave(file, name, "批量导出")
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 10.dp, end = 12.dp),
-                            )
-                        }
+                        // 歌单·工具进曲库头行排队，不再悬浮压导入按钮
+                        Ui2LibraryPanel(
+                            library = library,
+                            onImportMidi = {
+                                pickerMode = PickerMode.MIDI
+                            },
+                            onOpenWindow = { openWindow(it) },
+                            headerActions = {
+                                Ui2FeaturesEntryButton(
+                                    library = library,
+                                    onExportFile = { file, name ->
+                                        requestSave(file, name, "批量导出")
+                                    },
+                                )
+                            },
+                        )
                     },
                     Win2Kind.WORKSHOP to {
                         Ui2WorkshopPanel(

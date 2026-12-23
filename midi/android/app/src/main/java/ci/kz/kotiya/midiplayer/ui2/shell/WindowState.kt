@@ -302,10 +302,10 @@ class Win2Manager(context: Context) {
     }
 
     companion object {
-        /** 窗口底边安全线（相对坐标）：Dock 高 + 边距 + 呼吸，矮屏同样成立。 */
+        /** 窗口底边贴线（相对坐标）：Dock 顶边上方 4dp，可拖贴底栏、不进 Dock 后。 */
         fun bottomLimit(desktopHeightDp: Float): Float =
             if (desktopHeightDp > 0f) {
-                (1f - (ShellTokens.BottomSafeInset.value + 8f) / desktopHeightDp)
+                (1f - ShellTokens.WindowBottomInset.value / desktopHeightDp)
                     .coerceIn(0.5f, 1f)
             } else {
                 0.875f
@@ -334,7 +334,7 @@ class Win2Manager(context: Context) {
             val hDp = if (desktopHeightDp > 0f) desktopHeightDp else 800f
             val margin = if (wDp < ShellTokens.TabletMinWidthDp) 12f else 18f
             val top = 16f
-            val bottomY = hDp - ShellTokens.BottomSafeInset.value - 8f
+            val bottomY = hDp - ShellTokens.WindowBottomInset.value
             val availH = (bottomY - top).coerceAtLeast(200f)
             val availW = (wDp - margin * 2f).coerceAtLeast(200f)
             fun rect(x: Float, y: Float, w: Float, h: Float) =
