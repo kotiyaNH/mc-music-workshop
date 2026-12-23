@@ -312,3 +312,94 @@ struct TrackLevelMeterV: View {
     }
 }
 
+
+// MARK: - 紧凑开关/滑杆（iOS 26 系统 mini 仍巨大把手，工具栏自绘）
+
+/// 紧凑开关：44×26 轨、20 钮，标签在左。
+struct CompactSwitch: View {
+    let label: String
+    @Binding var isOn: Bool
+    let tint: Color
+    var body: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) { isOn.toggle() }
+        } label: {
+            HStack(spacing: 5) {
+                Text(label).font(.system(size: 11))
+                ZStack(alignment: isOn ? .trailing : .leading) {
+                    Capsule().fill(isOn ? tint
+                                   : Color.gray.opacity(0.35))
+                        .frame(width: 44, height: 26)
+                    Circle().fill(Color.white)
+                        .frame(width: 20, height: 20)
+                        .padding(.horizontal, 3)
+                        .shadow(color: .black.opacity(0.25),
+                                radius: 2, y: 1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "开" : "关")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// 紧凑滑杆：4 高轨、16 圆钮，拖动/点按定位。
+struct CompactSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let tint: Color
+    var onEditingChanged: ((Bool) -> Void)? = nil
+    private var percentText: String {
+        let span = max(0.0001, range.upperBound - range.lowerBound)
+        let pct = Int((value - range.lowerBound) / span * 100)
+        return "\(pct)%"
+    }
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width - 16)
+            let fraction = CGFloat(
+                (value - range.lowerBound)
+                / max(0.0001, range.upperBound - range.lowerBound))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.gray.opacity(0.35))
+                    .frame(height: 4)
+                Capsule().fill(tint)
+                    .frame(width: 8 + width * fraction, height: 4)
+                Circle().fill(Color.white)
+                    .frame(width: 16, height: 16)
+                    .shadow(color: .black.opacity(0.3),
+                            radius: 2, y: 1)
+                    .offset(x: width * fraction)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { gesture in
+                    onEditingChanged?(true)
+                    let f = min(1, max(0,
+                        (gesture.location.x - 8) / width))
+                    value = range.lowerBound
+                        + Double(f) * (range.upperBound
+                                       - range.lowerBound)
+                }
+                .onEnded { _ in onEditingChanged?(false) })
+        }
+        .frame(height: 24)
+        .accessibilityElement()
+        .accessibilityValue(percentText)
+        .accessibilityAdjustableAction { direction in
+            let step = (range.upperBound - range.lowerBound) / 20
+            switch direction {
+            case .increment:
+                value = min(range.upperBound, value + step)
+            case .decrement:
+                value = max(range.lowerBound, value - step)
+            @unknown default: break
+            }
+            onEditingChanged?(false)
+        }
+    }
+}

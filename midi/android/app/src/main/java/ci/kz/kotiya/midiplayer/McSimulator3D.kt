@@ -103,13 +103,13 @@ import kotlin.math.sin
 // MARK: - 常量（与 iOS McSimulator3DView 逐项一致）
 
 /** 视距（格）：只画眼位半径内方块，远处靠雾化收尾。 */
-private const val FP_VIEW_RADIUS = 30f
+private const val FP_VIEW_RADIUS = 48f
 
 /** 点选射线最远距离（格）：略大于视距，雾里也能点。 */
 private const val FP_PICK_RADIUS = 48f
 
 /** 单帧候选预算：超限按确定性哈希稳定抽稀，选中块恒画。 */
-private const val FP_MAX_CUBES = 1100
+private const val FP_MAX_CUBES = 2200
 
 /** 近平面（格）：面片裁剪到此深度外，贴脸/穿块不拉丝。 */
 private const val FP_NEAR = 0.12f
@@ -1611,8 +1611,8 @@ private fun FpCanvas(
                     (0.95f + fpHash01(seed, fi + 31) * 0.10f)
                 // 线性雾：13 格内无雾，13→视距渐入地平线色，
                 // 远端保留 12% 材质色不完全消失
-                val fogT = ((face.depth - 13f) /
-                    (FP_VIEW_RADIUS - 13f)).coerceIn(0f, 1f)
+                val fogT = ((face.depth - 28f) /
+                    (FP_VIEW_RADIUS - 28f)).coerceIn(0f, 1f)
                 val fogKeep = 1f - fogT * fogT * 0.88f
                 face.color = Color(
                     (bg.red + (base.red * sh * FP_TINT_R[fi] -

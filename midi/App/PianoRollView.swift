@@ -131,14 +131,10 @@ struct PianoRollView: View {
                 }
                 TrackPicker()
                 Spacer(minLength: 8)
-                Toggle("力度条", isOn: $showVelocity)
-                    .toggleStyle(.switch).controlSize(.mini)
-                    .tint(pal.controlTint)
-                    .font(.system(size: 11)).fixedSize()
-                Toggle("跟随", isOn: $follow)
-                    .toggleStyle(.switch).controlSize(.mini)
-                    .tint(pal.controlTint)
-                    .font(.system(size: 11)).fixedSize()
+                CompactSwitch(label: "力度条", isOn: $showVelocity,
+                                  tint: pal.controlTint).fixedSize()
+                CompactSwitch(label: "跟随", isOn: $follow,
+                                  tint: pal.controlTint).fixedSize()
                 zoomControls(pal: pal, flexible: false)
             }
             .padding(.horizontal, Layout.page)
@@ -152,14 +148,11 @@ struct PianoRollView: View {
                     }
                     TrackPicker().layoutPriority(1)
                     Spacer(minLength: 2)
-                    Toggle("力度条", isOn: $showVelocity)
-                        .toggleStyle(.switch).controlSize(.mini)
-                        .tint(pal.controlTint)
-                        .font(.system(size: 11)).fixedSize()
-                    Toggle("跟随", isOn: $follow)
-                        .toggleStyle(.switch).controlSize(.mini)
-                        .tint(pal.controlTint)
-                        .font(.system(size: 11)).fixedSize()
+                    CompactSwitch(label: "力度条",
+                                  isOn: $showVelocity,
+                                  tint: pal.controlTint).fixedSize()
+                    CompactSwitch(label: "跟随", isOn: $follow,
+                                  tint: pal.controlTint).fixedSize()
                 }
                 zoomControls(pal: pal, flexible: true)
             }
@@ -174,9 +167,8 @@ struct PianoRollView: View {
         HStack(spacing: 6) {
             Image(systemName: "minus.magnifyingglass")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
-            Slider(value: $pxPerSecond, in: 15...260)
-                .controlSize(.mini)
-                .tint(pal.controlTint)
+            CompactSlider(value: $pxPerSecond, range: 15...260,
+                          tint: pal.controlTint)
                 .frame(width: flexible ? nil : 84)
                 .frame(maxWidth: flexible ? .infinity : nil)
             Image(systemName: "plus.magnifyingglass")

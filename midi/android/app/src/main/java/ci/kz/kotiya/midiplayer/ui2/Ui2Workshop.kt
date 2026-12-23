@@ -433,6 +433,9 @@ internal fun Ui2WorkshopPanel(
     var presetCount by rememberSaveable {
         mutableIntStateOf(wsOptions.presetCount)
     }
+    // 导出目的地（选择项，不强制）：只导出文件（默认）/
+    // 直接导入 MC（失败回退保存文件）
+    var directImportMc by rememberSaveable { mutableStateOf(false) }
     // 存档加密选择：默认解密（明文）保持现行导出；落盘到
     // 与 WorkshopPrefs 同一 prefs 文件的独立键（该文件并行
     // 路在改，本路不碰），重启/杀进程后仍在。
@@ -619,8 +622,11 @@ internal fun Ui2WorkshopPanel(
     LaunchedEffect(
         parsed, layout, previewSyntax, soundOverrides, mutedVoices,
         presetEnabled, presetBlockId, presetSlot, presetCount,
-        layerEnabled, layerSound, applyMixer, mutedChannels,
-        soloChannels, channelUserVolumes, transpose, song?.id,
+        layerEnabled, layerSound, applyMixer,
+        if (applyMixer) mutedChannels else emptySet(),
+        if (applyMixer) soloChannels else emptySet(),
+        if (applyMixer) channelUserVolumes else emptyMap(),
+        if (applyMixer) transpose else 0, song?.id,
         currentSong?.id, displayTitle(song),
     ) {
         estimateGeneration += 1
@@ -944,7 +950,45 @@ internal fun Ui2WorkshopPanel(
                     "${finalReceipt.sizeBytes / 1024} KB · " +
                     "SHA ${finalReceipt.shortSha}（已回读校验）"
                 statusError = false
-                handOffExport(cacheFile, fileName)
+                if (directImportMc &&
+                    kind != Ui2ExportKind.STRUCTURE
+                ) {
+                    val result = withContext(Dispatchers.IO) {
+                        if (kind == Ui2ExportKind.MCWORLD) {
+                            ci.kz.kotiya.midiplayer.workshop
+                                .McDirectImport
+                                .importMcWorld(context, cacheFile)
+                        } else {
+                            ci.kz.kotiya.midiplayer.workshop
+                                .McDirectImport.installWorldZip(
+                                    cacheFile, title,
+                                )
+                        }
+                    }
+                    when (result) {
+                        is ci.kz.kotiya.midiplayer.workshop
+                            .McDirectImport.Result.Launched ->
+                            status = (status ?: "") + "；" + result.note
+                        is ci.kz.kotiya.midiplayer.workshop
+                            .McDirectImport.Result.Installed ->
+                            status = (status ?: "") +
+                                "；已直接导入 MC 世界：" +
+                                result.dir.name + "，进游戏世界列表"
+                        is ci.kz.kotiya.midiplayer.workshop
+                            .McDirectImport.Result.Failed -> {
+                            status = (status ?: "") +
+                                "；直接导入未成（" + result.reason +
+                                "），改走保存文件"
+                            handOffExport(cacheFile, fileName)
+                        }
+                    }
+                } else {
+                    if (directImportMc) {
+                        status = (status ?: "") +
+                            "；结构文件不支持直接导入，改走保存文件"
+                    }
+                    handOffExport(cacheFile, fileName)
+                }
             } catch (e: CancellationException) {
                 pendingFile?.delete()
                 status = "导出已取消"
@@ -1515,8 +1559,8 @@ internal fun Ui2WorkshopPanel(
                             .background(Ui2.CardFill)
                             .padding(if (wide) 12.dp else 8.dp),
                     ) {
-                        // 宽窗 2D/3D 预览左右分区，窄窗上下
-                        if (wide) {
+                        // 预览左右分区需详情够宽，否则每侧竖条裁切
+                        if (detailW >= 980.dp) {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement =
@@ -1635,6 +1679,14 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
+                    Spacer(Modifier.height(12.dp))
+                    Ui2SwitchRow(
+                        "直接导入 MC",
+                        "开：导出后直接进 MC（.mcworld 交 MC 打开、" +
+                            "世界 zip 解压成新世界；失败自动改保存文件）；" +
+                            "关：只导出文件自己选位置",
+                        directImportMc,
+                    ) { directImportMc = it }
                     Spacer(Modifier.height(12.dp))
                     // 导出格式：宽窗双列卡，窄窗单列行
                     val kindCols = if (detailW >= 540.dp) 2 else 1

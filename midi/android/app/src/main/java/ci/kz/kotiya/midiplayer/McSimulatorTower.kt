@@ -72,7 +72,7 @@ internal class SimFace {
 }
 
 internal val SIM_FACE_COMPARATOR = Comparator<SimFace> { a, b ->
-    b.depth.compareTo(a.depth)
+    a.depth.compareTo(b.depth)
 }
 
 /** 坐标打包（表面判定用）：各轴 21 位，覆盖边长/塔高上限。 */
@@ -178,11 +178,13 @@ internal fun SimTower3D(
         val cy = sim.sizeY / 2f
         val extent = max(sim.sizeX, max(sim.sizeY, sim.sizeZ)).toFloat()
             .coerceAtLeast(4f)
-        val scale = min(size.width, size.height) / extent * 0.92f * zoom
         val cosY = cos(yaw); val sinY = sin(yaw)
         val cosP = cos(pitch); val sinP = sin(pitch)
-        val halfW = size.width / 2f
-        val halfH = size.height / 2f
+        // fit 缩放变量：先单位投影算包围盒再定 scale/偏移，
+        // 旧 min(w,h)/extent 公式旋转后必然四边裁切
+        var scale = 1f
+        var offX = 0f
+        var offY = 0f
 
         // 投影结果写进预分配缓冲，不建 Pair/Offset 列表
         fun projectInto(
@@ -194,14 +196,34 @@ internal fun SimTower3D(
             val rz = dx * sinY + dz * cosY
             val ry = dy * cosP - rz * sinP
             val depth = dy * sinP + rz * cosP
-            // 轻透视：越远越小；分母钳制防大塔深度过零翻转爆炸
-            val persp = (1f / max(0.35f, 1f + depth * 0.012f))
-                .coerceAtMost(2.2f)
-            out[o] = halfW + rx * scale * persp
-            out[o + 1] = halfH - ry * scale * persp
+            // 轻透视：depth 越大越近、放大；钳制防爆炸
+            val persp = (1f / max(0.35f, 1f - depth * 0.15f / extent))
+                .coerceIn(0.85f, 1.18f)
+            out[o] = offX + rx * scale * persp
+            out[o + 1] = offY - ry * scale * persp
             out[o + 2] = depth
         }
 
+        var minPx = Float.MAX_VALUE; var maxPx = -Float.MAX_VALUE
+        var minPy = Float.MAX_VALUE; var maxPy = -Float.MAX_VALUE
+        for (bx in floatArrayOf(-3f, sim.sizeX + 3f)) {
+            for (by in floatArrayOf(0f, sim.sizeY.toFloat())) {
+                for (bz in floatArrayOf(-3f, sim.sizeZ + 3f)) {
+                    projectInto(gridPts, 0, bx, by, bz)
+                    minPx = min(minPx, gridPts[0])
+                    maxPx = max(maxPx, gridPts[0])
+                    minPy = min(minPy, gridPts[1])
+                    maxPy = max(maxPy, gridPts[1])
+                }
+            }
+        }
+        val bboxW = max(1f, maxPx - minPx)
+        val bboxH = max(1f, maxPy - minPy)
+        scale = min(
+            (size.width - 16f) / bboxW, (size.height - 16f) / bboxH,
+        ) * zoom
+        offX = size.width / 2f - (minPx + maxPx) / 2f * scale
+        offY = size.height / 2f - (minPy + maxPy) / 2f * scale
         // 天空渐变（MC 实体感，同 iOS）：夜空 / 莫奈蓝天
         drawRect(brush = skyBrush)
         // 地面：占地外扩 3 格填充 + 网格
@@ -253,6 +275,7 @@ internal fun SimTower3D(
         }
 
         var faceCount = 0
+        var skipHiddenCull = false
         fun addCube(
             x: Int, y: Int, z: Int, base: Color, stroke: Boolean,
         ) {
@@ -266,7 +289,7 @@ internal fun SimTower3D(
             for (fi in 0 until 6) {
                 // 隐藏面剔除：邻格有块（或底面贴地）不画此面；
                 // 当前触发块描边面例外保可读（stroke=true）
-                if (!stroke) {
+                if (!stroke && !skipHiddenCull) {
                     val d = SIM_FACE_NEIGHBOR[fi]
                     if ((d[1] == -1 && y <= 0) ||
                         occupied.binarySearch(
@@ -281,12 +304,12 @@ internal fun SimTower3D(
                 val p1 = idx[1] * 3
                 val p2 = idx[2] * 3
                 val p3 = idx[3] * 3
-                // 背面剔除：屏幕空间叉积符号（顶面恒画保可读）
-                val cross = (proj[p1] - proj[p0]) *
-                    (proj[p2 + 1] - proj[p0 + 1]) -
-                    (proj[p1 + 1] - proj[p0 + 1]) *
-                    (proj[p2] - proj[p0])
-                if (fi != 0 && cross <= 0f) continue
+                // 背面剔除：法线·朝相机方向（旧叉积因面表绕序
+                // 成对同向，剔的是轴对不是朝向面，正面墙整面丢）
+                val n = SIM_FACE_NEIGHBOR[fi]
+                val facing = n[0] * cosP * sinY + n[1] * sinP +
+                    n[2] * cosP * cosY
+                if (!stroke && facing <= 0f) continue
                 val face = if (faceCount < facePool.size) {
                     facePool[faceCount]
                 } else {
@@ -318,6 +341,8 @@ internal fun SimTower3D(
             (surfaceIdx.size + SIM_MAX_SURFACE_CUBES - 1) /
                 SIM_MAX_SURFACE_CUBES
         }
+        // 抽稀时不做隐藏面剔除，否则被抽邻块处透空挖洞
+        skipHiddenCull = surfStep > 1
         for ((si, bi) in surfaceIdx.withIndex()) {
             val block = sim.blocks[bi]
             if (surfStep > 1 && si % surfStep != 0 &&

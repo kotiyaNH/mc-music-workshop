@@ -225,7 +225,14 @@ struct ProjectView: View {
                 GeometryReader { geo in
                     let headerWidth: CGFloat = geo.size.width >= 900 ? 260
                         : geo.size.width >= 560 ? 210 : 124
-                    let rowHeight: CGFloat = geo.size.width < 560 ? 50 : 56
+                    // 少轨时行高拉伸填满面板，不再 1 轨挤中间大片空白
+                    let baseRow: CGFloat = geo.size.width < 560 ? 50 : 56
+                    let avail = max(baseRow,
+                                    geo.size.height - 22 - 16)
+                    let rowHeight: CGFloat = channels.isEmpty
+                        ? baseRow
+                        : min(180, max(baseRow,
+                                       avail / CGFloat(channels.count)))
                     let laneWidth = max(80, geo.size.width - headerWidth - 16)
                     let visibleSeconds = Double(laneWidth) / pxPerSecond
                     let rawStart = viewportStart(position: engine.position,
@@ -293,6 +300,9 @@ struct ProjectView: View {
                                         || gesture.axis == .horizontal
                                         || pinchBase != nil)
                     }
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity,
+                           alignment: .top)
                     // 音轨收进一张圆角卡：明暗层级区分窗口底
                     .background(pal.panel)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -583,18 +593,15 @@ struct ProjectView: View {
                     .accessibilityLabel("清除 AB")
                 }
                 // 跟随开关固定尺寸：旧版窄屏被挤压成竖排两字+大开关
-                Toggle("跟随", isOn: $follow)
-                    .toggleStyle(.switch).controlSize(.mini)
-                    .tint(pal.controlTint)
-                    .font(.system(size: 11))
+                CompactSwitch(label: "跟随", isOn: $follow,
+                              tint: pal.controlTint)
                     .fixedSize()
                 if !narrow {
                     Image(systemName: "minus.magnifyingglass")
                         .font(.system(size: 11)).foregroundStyle(pal.secondary)
                 }
-                Slider(value: $pxPerSecond, in: 6...110)
-                    .controlSize(.mini)
-                    .tint(pal.controlTint)
+                CompactSlider(value: $pxPerSecond, range: 6...110,
+                              tint: pal.controlTint)
                     .frame(width: narrow
                            ? max(64, geo.size.width * 0.20) : 84)
                 if !narrow {
@@ -916,13 +923,14 @@ struct TrackHeaderRow: View, Equatable {
                              activeColor: pal.soloYellow, pal: pal, action: onSolo)
                 }
                 HStack(spacing: 5) {
-                    Slider(value: Binding(get: { Double(volume) },
-                                          set: { onVolume(Float($0), false) }),
-                           in: 0...1, onEditingChanged: { editing in
-                        if !editing { onVolume(volume, true) }
-                    })
-                    .controlSize(.mini)
-                    .tint(pal.controlTint)
+                    CompactSlider(
+                        value: Binding(
+                            get: { Double(volume) },
+                            set: { onVolume(Float($0), false) }),
+                        range: 0...1, tint: pal.controlTint,
+                        onEditingChanged: { editing in
+                            if !editing { onVolume(volume, true) }
+                        })
                     if width >= 150 {
                         Text(dbText(volume))
                             .font(.system(size: 9, design: .monospaced))
@@ -936,6 +944,7 @@ struct TrackHeaderRow: View, Equatable {
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
+            .frame(maxHeight: .infinity, alignment: .center)
         }
         .frame(width: width, height: rowHeight)
         .background(dragHighlighted ? pal.accent.opacity(0.14)

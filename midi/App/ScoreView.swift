@@ -121,18 +121,15 @@ struct ScoreView: View {
             } label: { Image(systemName: "chevron.right") }
             .buttonStyle(ChipButtonStyle(pal: pal))
             .accessibilityLabel("下一页")
-            Toggle("跟随", isOn: $follow)
-                .toggleStyle(.switch).controlSize(.mini)
-                .tint(pal.controlTint)
-                .font(.system(size: 11)).fixedSize()
+            CompactSwitch(label: "跟随", isOn: $follow,
+                          tint: pal.controlTint).fixedSize()
         }
     }
 
     private func zoomControls(pal: Palette, flexible: Bool) -> some View {
         HStack(spacing: 6) {
-            Slider(value: $zoom, in: 0.6...2.0)
-                .controlSize(.mini)
-                .tint(pal.controlTint)
+            CompactSlider(value: $zoom, range: 0.6...2.0,
+                          tint: pal.controlTint)
                 .frame(width: flexible ? nil : 80)
                 .frame(maxWidth: flexible ? .infinity : nil)
             Text("\(Int(zoom * 100))%")

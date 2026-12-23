@@ -2937,7 +2937,15 @@ object CorePlayer {
         val snapshot: ChaseSnapshot,
     )
 
-    @Volatile private var cachedChase: CachedChase? = null
+    // 多条 LRU：单槽会被静音/移调 chase 冲掉，AB 下一圈重扫全曲
+    private val chaseCache =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<String, CachedChase>(8, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, CachedChase>,
+                ): Boolean = size > 8
+            },
+        )
 
     /**
      * 取 chase 快照：优先 [CoreParsed.chaseState] 转回放表，
@@ -2947,14 +2955,13 @@ object CorePlayer {
         parsed: CoreParsed,
         position: Double,
     ): ChaseSnapshot {
-        val cached = cachedChase
-        if (cached != null && cached.parsed === parsed &&
-            cached.position == position
-        ) {
-            return cached.snapshot
+        val key = System.identityHashCode(parsed).toString() +
+            ":" + position
+        chaseCache[key]?.let {
+            if (it.parsed === parsed) return it.snapshot
         }
         val snapshot = buildChaseSnapshot(parsed, position)
-        cachedChase = CachedChase(parsed, position, snapshot)
+        chaseCache[key] = CachedChase(parsed, position, snapshot)
         return snapshot
     }
 

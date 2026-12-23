@@ -945,7 +945,17 @@ object CoreMidi {
                     noteCount = noteCountByChannel[channel],
                 )
             }
-        rawEvents.sortBy { it.tick }
+        // 同 tick 优先级：noteOff/CC/program/bend 先于 noteOn，
+        // 否则跨轨时换音色排在音符后、同音 noteOff 关掉新音
+        rawEvents.sortWith(
+            compareBy<RawEvent> { it.tick }.thenBy {
+                when {
+                    it.kind == 0x80 || (it.kind == 0x90 && it.data2 == 0) -> 0
+                    it.kind == 0x90 -> 2
+                    else -> 1
+                }
+            },
+        )
         val events = rawEvents
             .map { event ->
                 CoreEvent(

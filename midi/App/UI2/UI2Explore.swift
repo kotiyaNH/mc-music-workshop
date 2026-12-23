@@ -1384,7 +1384,7 @@ extension UI2ExploreView {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
-                    .padding(.top, 82)
+                    .padding(.top, 118)
                     .padding(.bottom, 104)
                 }
                 .scrollEdgeEffectStyle(.soft,
@@ -1425,10 +1425,11 @@ extension UI2ExploreView {
                 Text(track.unnamedDetailSubtitle(
                         displayTitle: displayTitle(track))
                      ?? "\(track.channelCount) 通道 · \(formatTime(track.duration))")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 18)
@@ -1485,7 +1486,7 @@ extension UI2ExploreView {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
-                .padding(.top, 82)
+                .padding(.top, 118)
                 .padding(.bottom, 104)
             }
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -1537,9 +1538,11 @@ extension UI2ExploreView {
                     .minimumScaleFactor(0.7)
                 tagChip(chip)
                 Text(subtitle)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 18)
@@ -1678,7 +1681,7 @@ extension UI2ExploreView {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 82)
+            .padding(.top, 118)
             .padding(.bottom, 104)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
