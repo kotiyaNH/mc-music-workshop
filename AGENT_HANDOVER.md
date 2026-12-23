@@ -2,7 +2,7 @@
 
 ## 1. 当前进度快照
 - 最终目标：MC音乐工坊双端App，MIDI播放+转MC基岩版命令方块音乐。iOS单页原生Liquid Glass，安卓多窗口Win11桌面，功能同步形态按平台。
-- 已完成已验证：27.2.7双端构建成功交包。iOS Groundbox #62 1m6s，安卓GH #54 4m22s，提交1ec7e03。包在~/workspace/mc-takeover-20261223/packages/MC音乐工坊-27.2.7.ipa/.apk。
+- 已完成已验证：27.2.9双端构建成功交包。iOS Groundbox #62 1m6s，安卓GH #54 4m22s，提交1ec7e03。包在~/workspace/mc-takeover-20261223/packages/MC音乐工坊-27.2.9.ipa/.apk。
 - 未完成：清理批未提交（删17文件，git status见下）；头图已生成docs/*.webp未接入README；正式Release未发（用户2026-12-24已同意发）；iOS下一版分屏条/独立时钟/SF2异步/状态栏色雾进行中未提交。
 
 ## 2. 实现方案与原生能力地图
@@ -12,7 +12,7 @@
 - 被迫非原生：自研音符盒合成（MC音色映射无原生）；CompactSwitch/CompactSlider自绘（iOS26系统Toggle/Slider把手过大，SharedControls.swift）；安卓窗口系统自绘（Compose无桌面窗口原生）。
 
 ## 3. 依赖配置命令
-- 版本：27.2.7安卓vc56 midi/android/app/build.gradle.kts，iOS build61 midi/project.yml MARKETING_VERSION/CURRENT_PROJECT_VERSION。
+- 版本：27.2.9安卓vc56 midi/android/app/build.gradle.kts，iOS build61 midi/project.yml MARKETING_VERSION/CURRENT_PROJECT_VERSION。
 - 环境变量：无真实密钥入仓。SSH推送~/.ssh/id_ed25519，443端口ssh://git@ssh.github.com/kotiyaNH/mc-music-workshop.git。Codemagic经custom.codemagic连接器，key不入文档。
 - 命令：source ~/workspace/tools/env.sh；~/workspace/mc-takeover-20261223/preflight.sh full；git push上述SSH远端HEAD:main。推前fetch核对防并行冲突，禁强推。
 
@@ -35,14 +35,14 @@
 - soundfonts-v1 Release勿删，音色按需下载源。
 - 管理App包永不公开（本仓MC不涉及）。
 - 没改功能一端不构建不涨版。
-- 正式发布须用户同意，不发预发行（本批已同意27.2.7）。
+- 正式发布须用户同意，不发预发行（本批已同意27.2.9）。
 - HANDOFF.md仓库根倒序时间线每批记一笔。
 - Workaround：Compact控件、15fps节流待独立时钟、SF2同步加载待异步。
 
 ## 6. 接手必做
 1. 自检：git status；preflight.sh full须绿。
 2. 动手前查：midi/App/UI2/、midi/android shell/ui2、SharedControls、preflight已知翻车grep，确认无现成原生再扩展。
-3. 下一步：提交清理+头图接入README发正式Release v27.2.7带双包；完成iOS分屏条批构建交包；真机验发热/直导MC网易存档根。
+3. 下一步：提交清理+头图接入README发正式Release v27.2.9带双包；完成iOS分屏条批构建交包；真机验发热/直导MC网易存档根。
 
 ## 原生优先补充（2026-12-24 kotiya定）
 - 堵住一报错就弃用原生：撞墙先查原生能力清单+隐藏怪癖，原生能用只是避开写法，严禁偷装第三方或写Hack。
