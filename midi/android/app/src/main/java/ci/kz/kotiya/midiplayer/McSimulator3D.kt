@@ -40,7 +40,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -680,9 +679,7 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
                             val event = awaitPointerEvent()
                             val change = event.changes
                                 .firstOrNull { it.id == down.id }
-                            if (change == null ||
-                                change.changedToUpOrCanceled()
-                            ) {
+                            if (change == null || !change.pressed) {
                                 done = true
                             }
                             change?.consume()
@@ -736,9 +733,7 @@ private fun FpJoystick(state: McFp3DState, modifier: Modifier) {
                             val event = awaitPointerEvent()
                             val change = event.changes
                                 .firstOrNull { it.id == down.id }
-                            if (change == null ||
-                                change.changedToUpOrCanceled()
-                            ) {
+                            if (change == null || !change.pressed) {
                                 done = true
                             } else if (change.pressed) {
                                 update(change.position)
@@ -889,7 +884,7 @@ private fun FpCanvas(
                             .firstOrNull { it.id == down.id }
                         if (change == null) {
                             done = true
-                        } else if (change.changedToUpOrCanceled()) {
+                        } else if (change.changedToUp()) {
                             // 仅真抬起拣选，父级滚动抢走手势的
                             // cancel 不误选
                             if (change.changedToUp() && !dragging &&

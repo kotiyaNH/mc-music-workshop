@@ -111,6 +111,7 @@ internal fun Win11SettingsPanel(
                     onResetLayout, songs, library, soundFonts,
                     onOpenWindow, onCloseWindow,
                     Modifier.weight(1f),
+                    syncStatus, onExportSync, onImportSync,
                 )
             }
         } else if (selected != null) {
@@ -145,6 +146,7 @@ internal fun Win11SettingsPanel(
                     onResetLayout, songs, library, soundFonts,
                     onOpenWindow, onCloseWindow,
                     Modifier.weight(1f),
+                    syncStatus, onExportSync, onImportSync,
                 )
             }
         } else {
@@ -248,6 +250,9 @@ private fun SettingsDetail(
     onOpenWindow: (WinId) -> Unit,
     onCloseWindow: (WinId) -> Unit,
     modifier: Modifier = Modifier,
+    syncStatus: String = "",
+    onExportSync: () -> Unit = {},
+    onImportSync: () -> Unit = {},
 ) {
     // 分类切换淡入（26.4.0）：key(category) 同时重置滚动位，
     // 内容淡入+微上移，不再硬切；关优雅动画时直接显示
