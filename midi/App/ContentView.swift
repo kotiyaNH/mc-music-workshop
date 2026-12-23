@@ -311,7 +311,7 @@ struct WindowContentView: View {
         case .roll: RollWindowView()
         case .score: ScoreView()
         case .mixer: MixerView()
-        case .library: LibraryView()
+        case .library: ExploreView()
         case .soundFont: SoundFontView()
         case .settings: SettingsView()
         case .workshop: WorkshopView()

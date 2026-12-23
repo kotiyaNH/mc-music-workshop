@@ -350,8 +350,8 @@ struct ContinuePlayingCard: View {
     var body: some View {
         Button(action: action) {
             ZStack(alignment: .bottomLeading) {
-                SongCoverView(songID: song.id, pal: pal,
-                              cornerRadius: 28)
+                // 全面切换程序化艺术封面引擎，废弃灰网格卷帘
+                CoverArtView(song: song, menuEnabled: false)
                     .frame(height: height)
                 LinearGradient(
                     colors: [.clear, .black.opacity(0.55)],

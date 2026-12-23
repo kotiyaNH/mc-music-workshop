@@ -5,17 +5,49 @@ import SwiftUI
 extension View {
     /// 玻璃面：glassEffect + 0.5pt 白 0.18 高光内描边
     func liquidGlassSurface<S: Shape>(in shape: S,
-                                      interactive: Bool = false)
+                                      interactive: Bool = false,
+                                      clear: Bool = false)
         -> some View {
         self
-            .glassEffect(interactive
-                         ? Glass.regular.interactive()
-                         : Glass.regular,
+            .glassEffect(clear
+                         ? (interactive
+                            ? Glass.clear.interactive()
+                            : Glass.clear)
+                         : (interactive
+                            ? Glass.regular.interactive()
+                            : Glass.regular),
                          in: shape)
-            .overlay(shape.stroke(DesignTokens.glassStroke,
-                                  lineWidth:
-                                    DesignTokens.glassStrokeWidth)
+            .overlay(shape.stroke(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.55),
+                             Color.white.opacity(0.10),
+                             Color.white.opacity(0.28)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing),
+                lineWidth: 0.8)
                 .allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.25),
+                    radius: 14, y: 6)
+    }
+
+    /// 选中态液态高光滑块（半透明折射感，非死白实心）
+    func liquidSelectionSlider() -> some View {
+        self.background {
+            Capsule()
+                .fill(LinearGradient(
+                    colors: [Color.white.opacity(0.38),
+                             Color.white.opacity(0.14)],
+                    startPoint: .top, endPoint: .bottom))
+                .overlay(Capsule().stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.65),
+                                 Color.white.opacity(0.12)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing),
+                    lineWidth: 0.8))
+                .shadow(color: .white.opacity(0.18),
+                        radius: 8, y: 2)
+        }
     }
 }
 
@@ -114,14 +146,13 @@ struct GlassSegmented<T: Hashable>: View {
                 } label: {
                     Text(option.title)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(
-                            selection == option.value
-                                ? Color.black : Color.white)
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 38)
                         .background {
                             if selection == option.value {
-                                Capsule().fill(.white)
+                                Color.clear
+                                    .liquidSelectionSlider()
                                     .matchedGeometryEffect(
                                         id: "glassSegment", in: ns)
                             }

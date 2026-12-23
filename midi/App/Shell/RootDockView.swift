@@ -64,7 +64,8 @@ struct RootDockView: View {
                 .foregroundStyle(.white)
                 .frame(width: DesignTokens.dockRoundSize,
                        height: DesignTokens.dockRoundSize)
-                .liquidGlassSurface(in: Circle(), interactive: true)
+                .liquidGlassSurface(in: Circle(), interactive: true,
+                                    clear: true)
                 .contentShape(Circle())
         }
         .accessibilityLabel("快捷入口：导入 MIDI、音色、同步包")
@@ -81,14 +82,14 @@ struct RootDockView: View {
                 } label: {
                     Image(systemName: item.icon)
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(page == item
-                                         ? Color.black : Color.white)
+                        .foregroundStyle(.white)
                         .frame(width: 54,
                                height: DesignTokens.dockCapsuleHeight
                                    - 8)
                         .background {
                             if page == item {
-                                Capsule().fill(.white)
+                                Color.clear
+                                    .liquidSelectionSlider()
                                     .matchedGeometryEffect(
                                         id: "dockSelection",
                                         in: dockNS)
@@ -104,7 +105,8 @@ struct RootDockView: View {
         }
         .padding(4)
         .frame(height: DesignTokens.dockCapsuleHeight)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .liquidGlassSurface(in: Capsule(), interactive: true,
+                            clear: true)
     }
 }
 
@@ -113,17 +115,29 @@ struct RootDockView: View {
 struct DockCoverButton: View {
     let action: () -> Void
     @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @State private var breathing = false
+
+    /// 无播放曲时默认曲库首曲（旧版只认 currentSong，
+    /// 未播放时恒为静态音符图标——本次根因）
+    private var displaySong: Song? {
+        engine.currentSong ?? library.songs.first
+    }
 
     private var progress: Double {
-        guard engine.duration > 0 else { return 0 }
+        guard engine.currentSong != nil,
+              engine.duration > 0 else { return 0 }
         return min(max(engine.position / engine.duration, 0), 1)
     }
 
     var body: some View {
         Button(action: action) {
             ZStack {
-                if let song = engine.currentSong {
+                if let song = displaySong {
                     CoverArtView(song: song, menuEnabled: false)
+                        .id(song.id)
                         .frame(width: DesignTokens.dockRoundSize,
                                height: DesignTokens.dockRoundSize)
                         .clipShape(Circle())
@@ -134,24 +148,51 @@ struct DockCoverButton: View {
                         .frame(width: DesignTokens.dockRoundSize,
                                height: DesignTokens.dockRoundSize)
                         .liquidGlassSurface(in: Circle(),
-                                            interactive: true)
+                                            interactive: true,
+                                            clear: true)
                 }
                 Circle()
-                    .stroke(Color.white.opacity(0.18), lineWidth: 2)
+                    .stroke(Color.white.opacity(0.22), lineWidth: 2)
                 Circle()
                     .trim(from: 0, to: progress)
                     .stroke(Color.white,
                             style: StrokeStyle(lineWidth: 2,
                                                lineCap: .round))
                     .rotationEffect(.degrees(-90))
+                    .animation(.linear(duration: 0.25),
+                               value: progress)
             }
             .frame(width: DesignTokens.dockRoundSize,
                    height: DesignTokens.dockRoundSize)
+            .scaleEffect(breathing && engine.isPlaying
+                         && !reduceMotion ? 1.045 : 1)
+            .shadow(color: .white.opacity(
+                        breathing && engine.isPlaying
+                        && !reduceMotion ? 0.35 : 0.08),
+                    radius: breathing ? 12 : 5)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(engine.currentSong.map {
-            "正在播放 \($0.title)，打开播放页"
+        .onAppear { updateBreathing() }
+        .onChange(of: engine.isPlaying) { _, _ in
+            updateBreathing()
+        }
+        .accessibilityLabel(displaySong.map {
+            "当前曲目 \($0.title)，打开播放页"
         } ?? "打开播放页")
+    }
+
+    private func updateBreathing() {
+        guard engine.isPlaying, !reduceMotion else {
+            withAnimation(.easeOut(duration: 0.3)) {
+                breathing = false
+            }
+            return
+        }
+        breathing = false
+        withAnimation(.easeInOut(duration: 1.3)
+            .repeatForever(autoreverses: true)) {
+            breathing = true
+        }
     }
 }
