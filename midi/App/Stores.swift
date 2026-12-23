@@ -380,7 +380,7 @@ final class LibraryStore: ObservableObject {
                 if let size, !sourceSizes.contains(size) { continue }
             }
             if let data = try? Data(contentsOf: url) {
-                hashToSong[importHash] = song
+                hashToSong[Self.contentHash(data)] = song
             }
         }
         var duplicates: [String] = []
