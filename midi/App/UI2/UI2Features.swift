@@ -711,132 +711,172 @@ struct UI2BatchExportView: View {
             .count
     }
 
-    var body: some View {
-        VStack(spacing: 12) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(kinds) { item in
-                        featureChip(item.label, kind == item) {
-                            kind = item
-                            confirmMismatch = false
-                        }
-                        .disabled(exporting)
-                        .opacity(exporting ? 0.5 : 1)
+    // body 拆子视图：整段 VStack 一次推断在 CI 超时
+    // （730 行 Text 拼接处报错），逐段独立推断
+    private var hintText: String {
+        "语法跟随工坊设置：\(syntax.label) · 已选 \(chosenCount) 首 · 逐首真导出打包一个 zip，超限单首失败不拖累整批"
+    }
+
+    private var kindPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(kinds) { item in
+                    featureChip(item.label, kind == item) {
+                        kind = item
+                        confirmMismatch = false
                     }
+                    .disabled(exporting)
+                    .opacity(exporting ? 0.5 : 1)
                 }
             }
-            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
-            Text("语法跟随工坊设置：\(syntax.label) · 已选 "
-                 + "\(chosenCount) 首 · 逐首真导出打包一个 zip，"
-                 + "超限单首失败不拖累整批")
+        }
+        .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
+    }
+
+    private var exportTitle: String {
+        confirmMismatch
+            ? "确认按\(syntax.label)导出"
+            : "批量导出 \(chosenCount) 首"
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 8) {
+            featureChip("全选", false) {
+                selected = Set(library.tracks.map(\.id))
+            }
+            .disabled(exporting)
+            featureChip("清空", false) { selected = [] }
+                .disabled(exporting)
+            Spacer()
+            if exporting {
+                featureChip("取消导出", false, danger: true) {
+                    // detached 不继承外层取消，必须
+                    // 直接取消批量任务本体
+                    batchTask?.cancel()
+                    task?.cancel()
+                }
+            } else {
+                featureChip(exportTitle, true) { startExport() }
+                    .disabled(chosenCount == 0)
+                    .opacity(chosenCount == 0 ? 0.4 : 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var progressView: some View {
+        if let progressText {
+            Text(progressText)
+                .font(.system(size: 13))
+                .foregroundStyle(mismatch && confirmMismatch
+                                 ? DesignTokens.themed(.red)
+                                 : DesignTokens.inkSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func receiptText(_ receipt: UI2BatchReceipt) -> String {
+        let mark: String = receipt.ok ? "✓ " : "✗ "
+        return "\(mark)\(receipt.title)：\(receipt.detail)"
+    }
+
+    @ViewBuilder
+    private var receiptsView: some View {
+        if !receipts.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(receipts.prefix(8))) { receipt in
+                    Text(receiptText(receipt))
+                        .font(.system(size: 12))
+                        .foregroundStyle(receipt.ok
+                                         ? DesignTokens.ink
+                                         : DesignTokens.themed(.red))
+                }
+            }
+            if receipts.count > 8 {
+                Text("…另有 \(receipts.count - 8) 条回执")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var emptyView: some View {
+        if library.tracks.isEmpty {
+            Text("曲库是空的，先导入 MIDI。")
+                .font(.system(size: 13))
+                .foregroundStyle(DesignTokens.inkSecondary)
+        }
+    }
+
+    private func trackRow(_ track: CoreTrack) -> some View {
+        let checked: Bool = selected.contains(track.id)
+        let title: String = library.displayTitle(for: track)
+        let subtitle: String = track.subtitle(displayTitle: title)
+        let checkLabel: String = checked ? "☑ 已选" : "☐ 选择"
+        return Button {
+            guard !exporting else { return }
+            if checked {
+                selected.remove(track.id)
+            } else {
+                selected.insert(track.id)
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .truncationMode(.middle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text(checkLabel)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(checked
+                                     ? DesignTokens.ink
+                                     : DesignTokens.inkSecondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(
+                cornerRadius: 16, style: .continuous)
+                .fill(DesignTokens.cardStrong))
+            .contentShape(RoundedRectangle(
+                cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+    }
+
+    private var trackList: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 8) {
+                ForEach(library.tracks) { track in
+                    trackRow(track)
+                }
+            }
+        }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .contentMargins(.bottom, 24, for: .scrollContent)
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            kindPicker
+            Text(hintText)
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 8) {
-                featureChip("全选", false) {
-                    selected = Set(library.tracks.map(\.id))
-                }
-                .disabled(exporting)
-                featureChip("清空", false) { selected = [] }
-                    .disabled(exporting)
-                Spacer()
-                if exporting {
-                    featureChip("取消导出", false, danger: true) {
-                        // detached 不继承外层取消，必须
-                        // 直接取消批量任务本体
-                        batchTask?.cancel()
-                        task?.cancel()
-                    }
-                } else {
-                    featureChip(
-                        confirmMismatch
-                            ? "确认按\(syntax.label)导出"
-                            : "批量导出 \(chosenCount) 首",
-                        true) { startExport() }
-                    .disabled(chosenCount == 0)
-                    .opacity(chosenCount == 0 ? 0.4 : 1)
-                }
-            }
-            if let progressText {
-                Text(progressText)
-                    .font(.system(size: 13))
-                    .foregroundStyle(mismatch && confirmMismatch
-                                     ? DesignTokens.themed(.red)
-                                     : DesignTokens.inkSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !receipts.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(receipts.prefix(8))) { receipt in
-                        Text((receipt.ok ? "✓ " : "✗ ")
-                             + "\(receipt.title)：\(receipt.detail)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(receipt.ok
-                                             ? DesignTokens.ink
-                                             : DesignTokens.themed(.red))
-                    }
-                }
-                if receipts.count > 8 {
-                    Text("…另有 \(receipts.count - 8) 条回执")
-                        .font(.system(size: 12))
-                        .foregroundStyle(
-                            DesignTokens.inkSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if library.tracks.isEmpty {
-                Text("曲库是空的，先导入 MIDI。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-            }
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 8) {
-                    ForEach(library.tracks) { track in
-                        let checked = selected.contains(track.id)
-                        Button {
-                            guard !exporting else { return }
-                            if checked {
-                                selected.remove(track.id)
-                            } else {
-                                selected.insert(track.id)
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(library.displayTitle(for: track))
-                                        .font(.system(
-                                            size: 14, weight: .semibold))
-                                        .foregroundStyle(DesignTokens.ink)
-                                        .lineLimit(1)
-                                    Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
-                        .truncationMode(.middle)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(
-                                            DesignTokens.inkSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Text(checked ? "☑ 已选" : "☐ 选择")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(checked
-                                                     ? DesignTokens.ink
-                                                     : DesignTokens
-                                                        .inkSecondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(
-                                cornerRadius: 16, style: .continuous)
-                                .fill(DesignTokens.cardStrong))
-                            .contentShape(RoundedRectangle(
-                                cornerRadius: 16, style: .continuous))
-                        }
-                        .buttonStyle(PressScaleButtonStyle())
-                    }
-                }
-            }
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-        .contentMargins(.bottom, 24, for: .scrollContent)
+            actionRow
+            progressView
+            receiptsView
+            emptyView
+            trackList
         }
         .sheet(item: $shareItem) { item in
             UI2ShareSheet(url: item.url)
