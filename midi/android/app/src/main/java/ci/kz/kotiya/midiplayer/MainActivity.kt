@@ -7943,10 +7943,10 @@ private fun FloatingWindow(
                 val cornerPx = if (winState.maximized) {
                     0f
                 } else {
-                    WinRadius.WindowDp * density
+                    WinRadius.WindowDp * densityPx
                 }
                 val edgeAlpha = if (focused) 1f else 0.55f
-                val refractW = 7f * density
+                val refractW = 7f * densityPx
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
@@ -7979,7 +7979,7 @@ private fun FloatingWindow(
                     ),
                     style = Stroke(width = refractW),
                 )
-                val hairW = 1.2f * density
+                val hairW = 1.2f * densityPx
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
