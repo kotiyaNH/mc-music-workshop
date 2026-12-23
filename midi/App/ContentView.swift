@@ -13,18 +13,9 @@ struct ContentView: View {
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
     var body: some View {
-        // iOS 单页化（用户拍板）：竖屏/横屏/iPad 全走单页，
-        // 多窗口桌面/开始菜单/任务栏不再作为入口。
-        phoneLayout
-        // 背景铺满安全区外（状态栏/刘海/灵动岛/横屏左右/Home 条
-        // 区域同色），内容仍在安全区内不被遮。旧版背景只到安全区
-        // 边缘 + 状态栏无条件隐藏，深色下顶部露白、状态栏不自适应。
-        .background {
-            // 环境光背景（26.3.0 玻璃胶囊）：左上光晕晕染，
-            // chrome 退后、玻璃卡片浮在光上。
-            AuroraBackgroundView()
-                .ignoresSafeArea()
-        }
+        // Phase 1 新根壳：AmbientCoverBackdrop（OLED 基色+
+        // 封面环境光）+ 三段悬浮 Dock，旧底栏/迷你走带拆除。
+        RootContainerView()
         .foregroundStyle(pal.text)
         .tint(pal.accent)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35),
@@ -69,7 +60,7 @@ struct ContentView: View {
                                    startPoint: .top, endPoint: .bottom),
                     lineWidth: 1))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
-                .padding(.bottom, 150)
+                .padding(.bottom, 96)
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -77,36 +68,6 @@ struct ContentView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
                    value: ui.importStatus)
         .sheet(isPresented: $ui.showHelp) { HelpView() }
-    }
-
-    /// 手机竖屏：单窗口全屏 + 常驻走带 + 底部导航
-    private var phoneLayout: some View {
-        VStack(spacing: 0) {
-            PhoneTopBarView()
-            LyricBarView()
-            WindowContentView(kind: ui.phoneTab, isDark: scheme == .dark)
-                .id(ui.phoneTab)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // 内容区透明：极光背景贯通，卡片自带 bento 玻璃面
-                .background(Color.clear)
-                .transition(.opacity.combined(
-                    with: .scale(scale: 0.985)))
-                .animation(reduceMotion ? nil : .snappy(duration: 0.22),
-                           value: ui.phoneTab)
-            // 走带+底栏不被键盘顶起挤压内容：键盘盖住它们，
-            // 搜索/输入区靠滚动避让（各页 scrollDismissesKeyboard）。
-            // 底部只留迷你走带+悬浮底栏两层（学 SoundOne
-            // tabViewBottomAccessory 迷你播放器）：完整走带
-            // 点迷你条展开，不再三层压底挤内容
-            VStack(spacing: 8) {
-                MiniTransportView()
-                    .padding(.horizontal, 12)
-                PhoneBottomNavView()
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-            }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-        }
     }
 
 }
@@ -334,170 +295,6 @@ struct LyricBarView: View {
             lineWidth: 1))
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-    }
-}
-
-/// 手机顶栏：一排标题+当前曲名+导入，不再叠菜单/工具栏/日期。
-struct PhoneTopBarView: View {
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var ui: UIState
-    @Environment(\.colorScheme) private var scheme
-    @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
-    private var pal: Palette { Palette(isDark: scheme == .dark) }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if ui.phoneHistoryCount > 0 {
-                Button { ui.phoneBack() } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(pal.text)
-                        .frame(width: 32, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回上一页")
-            }
-            // 顶栏瘦身：只留当前曲名（页名由底栏选中态表明）
-            Text(engine.currentSong?.title ?? "MC 音乐工坊")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(pal.text)
-                .keyText(minScale: 0.8)
-            Spacer(minLength: 4)
-            Button { ui.requestImport(.midi) } label: {
-                // 玻璃胶囊与极光融合；窄屏只留图标不挤标题
-                ViewThatFits(in: .horizontal) {
-                    Label("导入 MIDI",
-                          systemImage: "square.and.arrow.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .keyText()
-                        .foregroundStyle(pal.text)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 38)
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(pal.text)
-                        .frame(width: 42, height: 38)
-                }
-                .nativeGlassCapsule(dark: pal.isDark)
-                .contentShape(Capsule())
-            }
-            .accessibilityLabel("导入 MIDI")
-            .buttonStyle(PressScaleButtonStyle())
-            // 次级入口收敛到一处：五线谱/音色手机底栏放不下，
-            // 旧版手机上根本打不开；主题/帮助也归这里，不再散落。
-            Menu {
-                Button { ui.phoneTab = .score } label: {
-                    Label("五线谱",
-                          systemImage: ui.phoneTab == .score
-                              ? "checkmark" : "music.note.list")
-                }
-                Button { ui.phoneTab = .soundFont } label: {
-                    Label("音色",
-                          systemImage: ui.phoneTab == .soundFont
-                              ? "checkmark" : "waveform")
-                }
-                Divider()
-                Menu("深浅模式") {
-                    ForEach(ThemeMode.allCases) { mode in
-                        Button { themeModeRaw = mode.rawValue } label: {
-                            Label(mode.label,
-                                  systemImage: themeModeRaw == mode.rawValue
-                                      ? "checkmark" : mode.icon)
-                        }
-                    }
-                }
-                Button { ui.showHelp = true } label: {
-                    Label("使用说明", systemImage: "questionmark.circle")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(pal.secondary)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("更多：五线谱、音色、深浅模式、使用说明")
-        }
-        .padding(.horizontal, NativeLayout.margin)
-        .frame(minHeight: 52)
-        .background(Color.clear)
-        .onChange(of: engine.currentSong?.id) { _, _ in
-            // 在曲库点歌后自动切到音轨页看播放
-            if ui.phoneTab == .library { ui.phoneTab = .project }
-        }
-    }
-}
-
-/// 悬浮底栏（2ONE 式）：左圆钮（帮助）+ 中毛玻璃胶囊
-/// 图标导航（选中深圆底）+ 右头像圆钮（设置）。
-/// 单页全部功能入口齐全：音轨/卷帘/混音/曲库/工坊在胶囊，
-/// 五线谱/音色在顶栏菜单，设置在胶囊与头像钮。
-struct PhoneBottomNavView: View {
-    @EnvironmentObject private var ui: UIState
-    @EnvironmentObject private var desktop: DesktopStore
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var pal: Palette { Palette(isDark: scheme == .dark) }
-
-    private var tabs: [WindowKind] {
-        [.project, .roll, .mixer, .library, .workshop, .settings]
-            .filter { !desktop.isHidden($0) }
-    }
-    @Namespace private var navNS
-
-    var body: some View {
-        // 瘦身：删左右圆钮（帮助在顶栏菜单、设置在胶囊内，
-        // 原为重复入口且窄屏挤压），只留居中悬浮胶囊。
-        HStack(spacing: 2) {
-            ForEach(tabs) { kind in
-                navButton(kind)
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .nativeGlassCapsule(dark: pal.isDark)
-        .frame(maxWidth: 560)
-        .onChange(of: desktop.config.hiddenKinds) { _, _ in
-            if desktop.isHidden(ui.phoneTab) {
-                ui.phoneTab = [.project, .roll, .library, .settings]
-                    .first { !desktop.isHidden($0) } ?? .settings
-            }
-        }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22),
-                   value: ui.phoneTab)
-    }
-
-    private func navButton(_ kind: WindowKind) -> some View {
-        let selected = ui.phoneTab == kind
-        return Button {
-            withAnimation(reduceMotion ? nil
-                          : .snappy(duration: 0.22)) {
-                ui.phoneTab = kind
-            }
-        } label: {
-            VStack(spacing: 2) {
-                Image(systemName: kind.icon)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(kind.title)
-                    .font(.system(size: 9,
-                                  weight: selected ? .bold : .medium))
-                    .keyText(minScale: 0.7)
-            }
-            .foregroundStyle(selected ? Color.white : pal.text)
-            .frame(minWidth: 40, maxWidth: 54, minHeight: 44)
-            .background {
-                if selected {
-                    Capsule().fill(Color.black.opacity(0.45))
-                        .matchedGeometryEffect(
-                            id: "phoneNavSelection", in: navNS)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(kind.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
