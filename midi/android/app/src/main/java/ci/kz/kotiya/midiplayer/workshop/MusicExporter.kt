@@ -1201,8 +1201,8 @@ object MusicExporter {
     // ---------- 平坦地图 zip（网易版） ----------
     /**
      * 网易版平坦世界：塔直接预生成在区块里（与 .mcworld 同一
-     * 区块生成），level.dat 用网易模板、命令用网易旧语法
-     * （buildWorldZip 按 international 内部覆盖，不靠调用方），进游戏按按钮即播。
+     * 区块生成），level.dat 用网易模板；命令语法尊重调用方
+     * 选择（opt.syntax），不按格式强制改写。进游戏按按钮即播。
      * 旧版只放结构模板记录、世界里没塔没按钮，导入像没导出。
      */
     fun buildFlatWorldZip(
@@ -1255,7 +1255,7 @@ object MusicExporter {
     /**
      * 国际版基岩存档：平坦地面区块 + 命令方块塔直接写进区块
      * （subchunk + 方块实体），进游戏按按钮即播；同时附结构模板记录兜底。
-     * 命令用国际版语法（buildWorldZip 按 international 内部覆盖，不靠调用方）。
+     * 命令语法尊重调用方选择（opt.syntax），不按格式强制改写。
      * 塔底 y=10（草方块 y=9 之上），出生点 (0,10,0)，塔在出生点北侧 z>=4。
      */
     fun buildMcWorld(
@@ -1277,15 +1277,9 @@ object MusicExporter {
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
-        // 语法由导出格式决定，内部按 international 覆盖：调用方传错
-        // syntax 也不再生成无声世界（.mcworld=国际、网易 zip=旧语法）
-        val effectiveOpt = opt.copy(
-            syntax = if (international) {
-                CommandSyntax.INTERNATIONAL
-            } else {
-                CommandSyntax.NETEASE
-            },
-        )
+        // 语法尊重用户选择，不按导出格式强制改写；不匹配的
+        // 警告确认在 UI 层完成，这里只按 opt.syntax 生成。
+        val effectiveOpt = opt
         onProgress(0.02f, "生成命令链…")
         val blocks = buildBlocks(song, effectiveOpt)
         checkCancelled()
@@ -1798,7 +1792,28 @@ object MusicExporter {
                 warning = "存档里找不到 level.dat，未能探测平台语法，" +
                     "已按所选语法注入；若无声请换语法重试"
             }
-            val effectiveSyntax = detectedSyntax ?: opt.syntax
+            // 显式选择不被探测改写：仅自动档按探测选语法；
+            // 显式与探测不一致时只警告，用户决定是否换语法重导。
+            val effectiveSyntax = if (opt.syntaxAutoDetect) {
+                detectedSyntax ?: opt.syntax
+            } else {
+                if (detectedSyntax != null &&
+                    detectedSyntax != opt.syntax
+                ) {
+                    val detectedName = if (
+                        detectedSyntax == CommandSyntax.NETEASE
+                    ) "网易旧语法" else "国际新语法"
+                    val chosenName = if (
+                        opt.syntax == CommandSyntax.NETEASE
+                    ) "网易旧语法" else "国际新语法"
+                    val mismatch = "警告：探测到存档是" + detectedName +
+                        "，已按你选的" + chosenName +
+                        "注入（未强制改写）；若进游戏无声请换语法重试"
+                    warning = listOfNotNull(warning, mismatch)
+                        .joinToString("；")
+                }
+                opt.syntax
+            }
             // 预置结构名强制跟随模板名，防背包结构方块指向不存在模板
             val effectiveOpt = opt.copy(
                 syntax = effectiveSyntax,

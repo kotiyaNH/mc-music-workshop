@@ -39,7 +39,10 @@ object PlayerEngine {
     /** 音量下限统一口径（26.4.0）：横滑杆/竖推子/引擎钳制/
      *  落盘全部最低 0.05，真静音走 M 静音键，不靠推子归零。 */
     const val MIN_VOLUME = 0.05f
-    private const val SAMPLE_RATE = 44100
+    // 设备原生采样率（init 时探测，多为 48000）：合成与 AudioTrack
+    // 同率输出，避免 AudioFlinger 44.1k->48k 重采样损细节+耗 CPU；
+    // 探测不到/异常回退 44100。init 后不再变（句柄按此率创建）。
+    @Volatile private var sampleRate = 44100
     // 2048 帧 ≈ 46ms/块：块太小则 JNI/write 调用频繁且抗抖动差
     private const val CHUNK_FRAMES = 2048
     private const val TAIL_SECONDS = 0.8
@@ -240,6 +243,11 @@ object PlayerEngine {
     private val channelPans = FloatArray(16)
     private val channelBends = FloatArray(16)
     private val channelPedals = BooleanArray(16)
+    // RPN 弯音范围（半音，默认 ±2）：吉他/合成曲常设 ±12，
+    // 旧版音符盒弯音固定按 ±2 换算，弯音幅度全错
+    private val channelBendRanges = FloatArray(16) { 2f }
+    private val rpnMsb = IntArray(16) { -1 }
+    private val rpnLsb = IntArray(16) { -1 }
     @Volatile private var renderThread: Thread? = null
     // 当前渲染线程的 AudioTrack：停播时 pause+flush 清掉已排队音频，
     // 否则暂停/seek 后旧尾巴（约 140ms 缓冲）与新段叠加重复，
@@ -302,6 +310,19 @@ object PlayerEngine {
     fun init(context: Context) {
         if (!::appContext.isInitialized) {
             appContext = context.applicationContext
+            try {
+                val audioManager = appContext.getSystemService(
+                    Context.AUDIO_SERVICE,
+                ) as? AudioManager
+                val nativeRate = audioManager
+                    ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+                    ?.toIntOrNull()
+                if (nativeRate == 44100 || nativeRate == 48000) {
+                    sampleRate = nativeRate
+                }
+            } catch (_: Exception) {
+                // 探测失败保持 44100，不影响播放
+            }
             PlaybackMemory.init(appContext)
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val saved = prefs.getString(PREF_SOUND_MODE, SoundMode.NOTEBLOCK.name)
@@ -994,7 +1015,7 @@ object PlayerEngine {
                             channelBends[spare] = channelBends[ch]
                         }
                         val minBuffer = AudioTrack.getMinBufferSize(
-                            SAMPLE_RATE,
+                            sampleRate,
                             AudioFormat.CHANNEL_OUT_STEREO,
                             AudioFormat.ENCODING_PCM_16BIT,
                         )
@@ -1012,7 +1033,7 @@ object PlayerEngine {
                             )
                             .setAudioFormat(
                                 AudioFormat.Builder()
-                                    .setSampleRate(SAMPLE_RATE)
+                                    .setSampleRate(sampleRate)
                                     .setEncoding(
                                         AudioFormat.ENCODING_PCM_16BIT
                                     )
@@ -2027,7 +2048,7 @@ object PlayerEngine {
 
     private fun ensureNoteBlockLocked() {
         if (noteBlockHandle != 0L) return
-        val handle = NoteBlockSynth.create(SAMPLE_RATE)
+        val handle = NoteBlockSynth.create(sampleRate)
         if (handle == 0L) throw MidiParseException("音符盒合成器初始化失败")
         noteBlockHandle = handle
         updateRenderSnapshot()
@@ -2176,7 +2197,7 @@ object PlayerEngine {
             val problem = SoundFontValidator.validate(file)
             if (problem != null) throw MidiParseException(problem)
         }
-        val handle = NativeSynth.create(file.absolutePath, SAMPLE_RATE)
+        val handle = NativeSynth.create(file.absolutePath, sampleRate)
         if (handle == 0L) {
             throw MidiParseException("合成器无法解析这个音色库（损坏或不兼容）")
         }
@@ -2370,7 +2391,7 @@ object PlayerEngine {
         } catch (_: Exception) {
         }
         val minBuffer = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
+            sampleRate,
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
@@ -2383,7 +2404,7 @@ object PlayerEngine {
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setSampleRate(SAMPLE_RATE)
+                    .setSampleRate(sampleRate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
@@ -2418,7 +2439,7 @@ object PlayerEngine {
                 drainSynthOps()
                 val sleepLeft = sleepRemaining
                 if (sleepLeft != null && sleepLeft.isFinite()) {
-                    val next = sleepLeft - CHUNK_FRAMES.toDouble() / SAMPLE_RATE
+                    val next = sleepLeft - CHUNK_FRAMES.toDouble() / sampleRate
                     if (next <= 0) {
                         sleepRemaining = null
                         _state.update { it.copy(sleepMinutes = null) }
@@ -2442,7 +2463,7 @@ object PlayerEngine {
                 }
                 val chunkStart = position
                 var chunkEnd = chunkStart +
-                    CHUNK_FRAMES.toDouble() / SAMPLE_RATE * currentRate
+                    CHUNK_FRAMES.toDouble() / sampleRate * currentRate
                 // 块尾裁到 AB 的 B 点/曲终+尾巴：旧版整块播过 B 点
                 // 再跳回 A，B 后约 46ms 与 A 段重叠重复
                 val abEndLimit = abEnd
@@ -2456,18 +2477,18 @@ object PlayerEngine {
                     chunkEnd = hardEnd
                 }
                 val chunkFrames = ((chunkEnd - chunkStart) / currentRate *
-                    SAMPLE_RATE).roundToInt().coerceIn(1, CHUNK_FRAMES)
+                    sampleRate).roundToInt().coerceIn(1, CHUNK_FRAMES)
                 var frameCursor = 0
                 while (eventIndex < parsed.events.size &&
                     parsed.events[eventIndex].time <= chunkEnd
                 ) {
                     val event = parsed.events[eventIndex]
                     val eventFrame = ((event.time - chunkStart) / currentRate *
-                        SAMPLE_RATE).roundToInt()
+                        sampleRate).roundToInt()
                         .coerceIn(frameCursor, chunkFrames)
-                    // 小片段不单独渲染（<128 帧≈3ms）：攒到够大再一次渲染，
-                    // 密集事件时避免几十次小 JNI 调用；事件提前 <3ms 触发听不出
-                    if (eventFrame - frameCursor >= 128) {
+                    // 小片段不单独渲染（<64 帧≈1.4ms）：攒到够大再一次渲染，
+                    // 密集事件时避免几十次小 JNI 调用；事件时序误差 <1.4ms
+                    if (eventFrame - frameCursor >= 64) {
                         renderChunk(buffer, frameCursor, eventFrame - frameCursor)
                         frameCursor = eventFrame
                     }
@@ -2517,7 +2538,7 @@ object PlayerEngine {
                 val queuedFrames = (framesWrittenTotal - headFrames)
                     .coerceIn(0L, 65_536L)
                 val audible = position -
-                    queuedFrames.toDouble() / SAMPLE_RATE * currentRate
+                    queuedFrames.toDouble() / sampleRate * currentRate
                 val audiblePosition = minOf(
                     maxOf(audible, startPosition.coerceAtMost(position)),
                     parsed.duration,
@@ -2583,7 +2604,7 @@ object PlayerEngine {
                     val queued = framesWrittenTotal - headFrames
                     // queued 超出缓冲量级说明播放头已回绕/异常，
                     // 不再等（极长曲目），直接走停播清理
-                    if (queued !in 1..(SAMPLE_RATE * 2L)) break
+                    if (queued !in 1..(sampleRate * 2L)) break
                     Thread.sleep(10)
                 }
             }
@@ -2635,6 +2656,7 @@ object PlayerEngine {
     private var stateCacheControls: Map<Pair<Int, Int>, PlayEvent> =
         emptyMap()
     private var stateCachePitchWheels: Map<Int, PlayEvent> = emptyMap()
+    private var stateCacheBendRanges: FloatArray? = null
 
     /**
      * 把各合成器状态恢复到 position 处（乐器/CC/弯音/延音 + 正在响的音），
@@ -2654,26 +2676,38 @@ object PlayerEngine {
         val bankSelects: MutableList<PlayEvent>
         val controls: MutableMap<Pair<Int, Int>, PlayEvent>
         val pitchWheels: MutableMap<Int, PlayEvent>
+        val bendRanges: FloatArray
         var index: Int
         if (cached) {
             programs = stateCachePrograms!!.copyOf()
             bankSelects = stateCacheBankSelects.toMutableList()
             controls = stateCacheControls.toMutableMap()
             pitchWheels = stateCachePitchWheels.toMutableMap()
+            bendRanges = stateCacheBendRanges?.copyOf()
+                ?: FloatArray(16) { 2f }
             index = stateCacheIndex
         } else {
             programs = IntArray(16)
             bankSelects = mutableListOf()
             controls = mutableMapOf()
             pitchWheels = mutableMapOf()
+            bendRanges = FloatArray(16) { 2f }
             index = 0
         }
+        // RPN 选择状态只在扫描期用（有序事件流），不进缓存
+        val scanRpnMsb = IntArray(16) { -1 }
+        val scanRpnLsb = IntArray(16) { -1 }
         while (!cached && index < parsed.events.size && parsed.events[index].time < position) {
             val event = parsed.events[index]
             when (event.kind) {
                 0xC0 -> programs[event.channel] = event.data1
                 0xB0 -> {
+                    trackRpn(
+                        event.channel, event.data1, event.data2,
+                        bendRanges, scanRpnMsb, scanRpnLsb,
+                    )
                     if (event.data1 == 121) {
+                        bendRanges[event.channel] = 2f
                         // Reset All Controllers：清除该通道此前
                         // 收集的 CC/弯音/Bank，否则 seek 追赶会把
                         // CC121 之前的旧音量/踏板/弯音又补发回去
@@ -2702,7 +2736,11 @@ object PlayerEngine {
             stateCacheBankSelects = bankSelects.toList()
             stateCacheControls = controls.toMap()
             stateCachePitchWheels = pitchWheels.toMap()
+            stateCacheBendRanges = bendRanges.copyOf()
         }
+        bendRanges.copyInto(channelBendRanges)
+        rpnMsb.fill(-1)
+        rpnLsb.fill(-1)
         // 通道状态跟踪（各音色共用；音符盒靠它映射乐器/音量/声像/弯音）
         for (channel in 0 until 16) {
             channelPrograms[channel] = programs[channel]
@@ -2784,6 +2822,26 @@ object PlayerEngine {
                 )
             }
         }
+        // 弯音范围显式恢复：controls 回放是 Map 序，RPN 选择+
+        // 数据入口序列可能被打乱，TSF 侧范围会停在默认 ±2；
+        // 按扫描结论补发完整 RPN 0 序列（非默认才发）
+        for (channel in 0 until 16) {
+            val range = channelBendRanges[channel]
+            if (range == 2f || isNoteBlockChannel(channel)) continue
+            val handle = fontHandleForChannel(channel)
+            if (handle == 0L) continue
+            NativeSynth.control(handle, channel, 101, 0)
+            NativeSynth.control(handle, channel, 100, 0)
+            NativeSynth.control(
+                handle, channel, 6, range.toInt().coerceIn(0, 24),
+            )
+            NativeSynth.control(
+                handle, channel, 38,
+                ((range % 1f) * 100f).roundToInt().coerceIn(0, 99),
+            )
+            NativeSynth.control(handle, channel, 101, 127)
+            NativeSynth.control(handle, channel, 100, 127)
+        }
         if (position > 0) {
             for (note in parsed.activeNotesAt(position)) {
                 if (!isAudible(note.channel)) continue
@@ -2823,7 +2881,38 @@ object PlayerEngine {
     }
 
     private fun trackPitchWheel(channel: Int, value: Int) {
-        channelBends[channel] = ((value - 8192) / 8192f * 2f).coerceIn(-2f, 2f)
+        val range = channelBendRanges[channel]
+        channelBends[channel] = ((value - 8192) / 8192f * range)
+            .coerceIn(-range, range)
+    }
+
+    /**
+     * RPN 跟踪：只认 RPN 0（弯音范围，CC6 半音 + CC38 音分）。
+     * ranges/selected 可传扫描期临时数组（applyStateAt 有序扫描），
+     * 实时 dispatch 传通道字段。NRPN（CC99/98）不冒充 RPN。
+     */
+    private fun trackRpn(
+        channel: Int,
+        controller: Int,
+        value: Int,
+        ranges: FloatArray = channelBendRanges,
+        msb: IntArray = rpnMsb,
+        lsb: IntArray = rpnLsb,
+    ) {
+        when (controller) {
+            101 -> msb[channel] = value
+            100 -> lsb[channel] = value
+            // NRPN 选择（CC99/98）后数据入口不归 RPN，防误改弯音范围
+            99, 98 -> { msb[channel] = -2; lsb[channel] = -2 }
+            6 -> if (msb[channel] == 0 && lsb[channel] == 0) {
+                ranges[channel] = value.coerceIn(0, 24).toFloat() +
+                    (ranges[channel] % 1f)
+            }
+            38 -> if (msb[channel] == 0 && lsb[channel] == 0) {
+                ranges[channel] = ranges[channel].toInt() +
+                    value.coerceIn(0, 99) / 100f
+            }
+        }
     }
 
     /** 单通道版状态恢复（重新打开静音通道时用，路由到该轨的库）。 */
@@ -2892,6 +2981,9 @@ object PlayerEngine {
         when (event.kind) {
             0xC0 -> channelPrograms[event.channel] = event.data1
             0xB0 -> if (event.data1 == 121) {
+                channelBendRanges[event.channel] = 2f
+                rpnMsb[event.channel] = -1
+                rpnLsb[event.channel] = -1
                 // Reset All Controllers：跟踪状态回默认（音量100/表情127/
                 // 声像中/踏板抬起/弯音居中），否则后续缩放基准是旧的
                 channelVolumes[event.channel] = 100f / 127f
@@ -2901,6 +2993,7 @@ object PlayerEngine {
                 channelPedals[event.channel] = false
             } else {
                 trackControl(event.channel, event.data1, event.data2)
+                trackRpn(event.channel, event.data1, event.data2)
             }
             0xE0 -> trackPitchWheel(
                 event.channel, event.data1 or (event.data2 shl 7)

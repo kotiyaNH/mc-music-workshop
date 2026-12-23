@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.Estimate
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
@@ -90,7 +91,7 @@ private enum class WsExportKind(
 ) {
     FLAT_ZIP(
         "网易版世界 zip（推荐）", "zip",
-        "网易版导入存档，塔已预生成按按钮即播；固定网易旧语法",
+        "网易版导入存档，塔已预生成按按钮即播；语法跟随上方选择，不匹配会警告",
     ),
     STRUCTURE(
         "结构文件 .mcstructure", "mcstructure",
@@ -103,7 +104,7 @@ private enum class WsExportKind(
     ),
     MCWORLD(
         "国际版世界 .mcworld", "mcworld",
-        "仅国际基岩；网易版导入会无声。固定国际新语法",
+        "国际基岩世界；语法跟随上方选择，不匹配会警告",
     ),
 }
 
@@ -154,22 +155,61 @@ internal fun WorkshopPanel(
         )
     }
     // 语法单一数据源 command_style（WorkshopPrefs）：设置页
-    // 改了这里下次打开/重组即生效；FOLLOW 时有效语法为网易
-    // 旧语法（默认口径），工坊显式切换才落盘覆盖
+    // 改了这里下次打开/重组即生效。三档：FOLLOW 自动档按
+    // 格式/存档探测建议；显式网易/国际不被格式改写，
+    // 不匹配只警告确认，决定权在用户。
     var syntaxTick by remember { mutableStateOf(0) }
     val syntaxName = remember(syntaxTick) {
-        WorkshopPrefs.syntaxName(context)
+        WorkshopPrefs.styleName(context)
     }
-    // 国际语法导结构/注入的防呆确认：第一次点只警告，再点才导；
-    // 换语法/换曲重置（网易版导入国际语法会无声）
-    var intlSyntaxConfirmed by remember { mutableStateOf(false) }
-    fun setSyntax(next: CommandSyntax) {
-        intlSyntaxConfirmed = false
+    val commandStyle = CommandStyle.entries
+        .firstOrNull { it.name == syntaxName } ?: CommandStyle.NETEASE
+    // 预览/估算口径：显式选择即该语法；自动档预览用网易
+    // （.mcworld 导出时按自动档建议国际，样例区明示）
+    val syntax = when (commandStyle) {
+        CommandStyle.INTERNATIONAL -> CommandSyntax.INTERNATIONAL
+        else -> CommandSyntax.NETEASE
+    }
+    // 语法与目标不匹配的警告确认键（kind+语法）：第一次点
+    // 只警告，再点才导；换语法/换曲重置
+    var mismatchConfirmedKey by remember { mutableStateOf("") }
+    fun setStyle(next: CommandStyle) {
+        mismatchConfirmedKey = ""
         WorkshopPrefs.setSyntax(context, next.name)
         syntaxTick++
     }
-    val syntax = CommandSyntax.entries.firstOrNull { it.name == syntaxName }
-        ?: CommandSyntax.NETEASE
+    fun effectiveSyntaxFor(kind: WsExportKind): CommandSyntax =
+        when (commandStyle) {
+            CommandStyle.FOLLOW -> commandStyle.resolve(
+                kind == WsExportKind.MCWORLD,
+            )
+            CommandStyle.NETEASE -> CommandSyntax.NETEASE
+            CommandStyle.INTERNATIONAL -> CommandSyntax.INTERNATIONAL
+        }
+    fun syntaxMismatch(kind: WsExportKind): String? {
+        if (commandStyle == CommandStyle.FOLLOW) return null
+        val eff = effectiveSyntaxFor(kind)
+        return when {
+            kind == WsExportKind.MCWORLD &&
+                eff == CommandSyntax.NETEASE ->
+                ".mcworld 是国际版世界格式，你选的是网易旧语法，" +
+                    "国际版里可能无声"
+            kind == WsExportKind.FLAT_ZIP &&
+                eff == CommandSyntax.INTERNATIONAL ->
+                "网易版世界 zip 你选的是国际新语法，" +
+                    "网易版导入会无声"
+            (kind == WsExportKind.STRUCTURE ||
+                kind == WsExportKind.INJECT_SAVE) &&
+                eff == CommandSyntax.INTERNATIONAL ->
+                "当前是国际新语法，导出的" +
+                    if (kind == WsExportKind.STRUCTURE) {
+                        "结构文件"
+                    } else {
+                        "注入副本"
+                    } + "在网易版里会无声（语法不兼容）"
+            else -> null
+        }
+    }
     var layoutName by rememberSaveable {
         mutableStateOf(wsOptions.layoutName)
     }
@@ -269,7 +309,7 @@ internal fun WorkshopPanel(
     // 选曲后后台解析（引擎口径：按通道/乐器配音色、量化到游戏刻）。
     LaunchedEffect(song?.id) {
         mixerConfirmed = false
-        intlSyntaxConfirmed = false
+        mismatchConfirmedKey = ""
         lastExport = null
         parsed = null
         estimate = null
@@ -404,24 +444,17 @@ internal fun WorkshopPanel(
             }
             return false
         }
-        // 防呆：国际新语法导结构/注入，网易版导入会无声。
-        // 第一次只警告不导出，再点一次才确认（注入在选文件前
-        // 已拦截，这里兜底直达路径）。
-        if ((kind == WsExportKind.STRUCTURE ||
-                kind == WsExportKind.INJECT_SAVE) &&
-            syntax == CommandSyntax.INTERNATIONAL &&
-            !intlSyntaxConfirmed
+        // 语法不匹配只警告不拦截：第一次点只警告，再点确认
+        // 按用户所选语法导出（注入在选文件前已警告，这里兜底）。
+        val mismatch = syntaxMismatch(kind)
+        val mismatchKey = kind.name + ":" +
+            effectiveSyntaxFor(kind).name
+        if (mismatch != null &&
+            mismatchConfirmedKey != mismatchKey
         ) {
-            intlSyntaxConfirmed = true
-            status = "警告：当前是国际新语法，导出的" +
-                if (kind == WsExportKind.STRUCTURE) {
-                    "结构文件"
-                } else {
-                    "注入副本"
-                } +
-                "在网易版里会无声（语法不兼容）。只在新版国际基岩" +
-                "用才继续；再点一次该导出按钮确认，或回 02 模块" +
-                "改回网易旧语法。"
+            mismatchConfirmedKey = mismatchKey
+            status = "警告：$mismatch。不会强制改你的语法选择；" +
+                "再点一次该导出按钮按所选语法继续，或回 02 模块换语法。"
             return false
         }
         // 混音台异常拦截：带入且有静音/独奏/通道音量归零时，
@@ -442,42 +475,35 @@ internal fun WorkshopPanel(
         val title = MusicExporter.sanitizeFileBase(
             displayTitle(song).ifBlank { "音乐" }, "音乐",
         )
-        val syntaxTag = if (syntax == CommandSyntax.INTERNATIONAL) {
+        val effSyntax = effectiveSyntaxFor(kind)
+        val syntaxTag = if (effSyntax == CommandSyntax.INTERNATIONAL) {
             "国际新语法"
         } else {
             "网易旧语法"
         }
         val fileName = when (kind) {
-            WsExportKind.MCWORLD -> "$title-国际版.mcworld"
-            WsExportKind.FLAT_ZIP -> "$title-网易旧语法-平坦地图.zip"
+            WsExportKind.MCWORLD -> "$title-$syntaxTag.mcworld"
+            WsExportKind.FLAT_ZIP -> "$title-$syntaxTag-平坦地图.zip"
             WsExportKind.STRUCTURE -> "$title-$syntaxTag.mcstructure"
             WsExportKind.INJECT_SAVE ->
                 MusicExporter.sanitizeFileBase(
                     saveFile?.nameWithoutExtension ?: title, "存档",
                 ) + "-注入音乐-$syntaxTag.zip"
         }
-        // .mcworld 是国际版世界格式：本次导出固定国际新语法，
-        // 不改用户在语法模块的选择（旧版会静默覆盖，像切不了）。
-        if (kind == WsExportKind.MCWORLD &&
-            syntax != CommandSyntax.INTERNATIONAL
-        ) {
-            status = "本次 .mcworld 用国际新语法导出，" +
-                "上方语法选择保持网易旧语法不变"
-        }
-        val options = optionsFor(side).let {
-            when (kind) {
-                WsExportKind.MCWORLD ->
-                    it.copy(syntax = CommandSyntax.INTERNATIONAL)
-                WsExportKind.FLAT_ZIP ->
-                    it.copy(syntax = CommandSyntax.NETEASE)
-                else -> it
-            }
-        }
-        if (kind == WsExportKind.FLAT_ZIP &&
-            syntax != CommandSyntax.NETEASE
-        ) {
-            status = "本次网易版世界用网易旧语法导出，" +
-                "上方语法选择保持国际新语法不变"
+        // 尊重用户语法选择：显式选择原样导出；自动档按格式
+        // 建议（注入按存档探测）。不按格式强制改写。
+        val options = optionsFor(side).copy(
+            syntax = effSyntax,
+            syntaxAutoDetect = commandStyle == CommandStyle.FOLLOW &&
+                kind == WsExportKind.INJECT_SAVE,
+        )
+        if (commandStyle == CommandStyle.FOLLOW) {
+            status = "自动档：本次按$syntaxTag" +
+                if (kind == WsExportKind.INJECT_SAVE) {
+                    "（注入时按存档探测）导出"
+                } else {
+                    "导出"
+                }
         }
         exporting = true
         var injectNote: String? = null
@@ -583,7 +609,7 @@ internal fun WorkshopPanel(
                                     } else {
                                         "国际新语法"
                                     } + if (injectResult.syntaxDetected) {
-                                        "（已探测存档平台）"
+                                        "（已探测存档平台，未强制改写选择）"
                                     } else {
                                         "（未能探测，按所选）"
                                     } + "；预置" +
@@ -757,24 +783,33 @@ internal fun WorkshopPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 WsSyntaxCard(
-                    title = "网易旧语法",
-                    desc = "网易版/同内核，真机已验证能响",
-                    selected = syntax == CommandSyntax.NETEASE,
+                    title = "跟随格式",
+                    desc = "自动档：按格式/存档探测建议",
+                    selected = commandStyle == CommandStyle.FOLLOW,
                     enabled = !exporting,
                     modifier = Modifier.weight(1f),
-                ) { setSyntax(CommandSyntax.NETEASE) }
+                ) { setStyle(CommandStyle.FOLLOW) }
+                WsSyntaxCard(
+                    title = "网易旧语法",
+                    desc = "网易版/同内核，真机已验证能响",
+                    selected = commandStyle == CommandStyle.NETEASE,
+                    enabled = !exporting,
+                    modifier = Modifier.weight(1f),
+                ) { setStyle(CommandStyle.NETEASE) }
                 WsSyntaxCard(
                     title = "国际新语法",
                     desc = "新版国际基岩 1.19.50+",
-                    selected = syntax == CommandSyntax.INTERNATIONAL,
+                    selected = commandStyle ==
+                        CommandStyle.INTERNATIONAL,
                     enabled = !exporting,
                     modifier = Modifier.weight(1f),
-                ) { setSyntax(CommandSyntax.INTERNATIONAL) }
+                ) { setStyle(CommandStyle.INTERNATIONAL) }
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 "切换立即生效：下方命令样例、估算与导出全部跟随；" +
-                    "选择会记住。仅 .mcworld 固定国际新语法（不改此选择）。",
+                    "选择会记住。显式选择不被导出格式改写，" +
+                    "不匹配只警告、由你决定。",
                 color = WsDim, fontSize = 11.sp,
             )
         }
@@ -1106,8 +1141,8 @@ internal fun WorkshopPanel(
                         "国际新语法"
                     } else {
                         "网易旧语法"
-                    } + "，导出同款；网易 zip 固定网易旧语法、" +
-                    ".mcworld 固定国际新语法，不随此选择）",
+                    } + "，导出同款；显式选择不被格式改写，" +
+                    "自动档按格式/存档探测建议）",
                 color = WsDim, fontSize = 12.sp,
             )
             Spacer(Modifier.height(6.dp))
@@ -1167,21 +1202,26 @@ internal fun WorkshopPanel(
                 WsExportKind.MCWORLD
             }
             Text(
-                if (syntax == CommandSyntax.NETEASE) {
-                    "当前网易旧语法：主推网易版世界 zip，导入网易版按按钮即播。"
-                } else {
-                    "当前国际新语法：主推国际版 .mcworld；" +
-                        "网易版导入国际语法会无声，别导错。"
+                when (commandStyle) {
+                    CommandStyle.FOLLOW ->
+                        "当前自动档：按导出格式/存档探测建议语法，" +
+                            "不强制；主推网易版世界 zip。"
+                    CommandStyle.NETEASE ->
+                        "当前网易旧语法：主推网易版世界 zip，" +
+                            "导入网易版按按钮即播。"
+                    CommandStyle.INTERNATIONAL ->
+                        "当前国际新语法：主推国际版 .mcworld；" +
+                            "网易版导入国际语法会无声，别导错。"
                 },
                 color = WsText, fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (syntax == CommandSyntax.INTERNATIONAL) {
+            if (commandStyle == CommandStyle.INTERNATIONAL) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "⚠ 当前国际新语法：结构文件/注入副本导到网易版" +
-                        "会无声，点它们会先警告确认；网易版请回 " +
-                        "02 模块改网易旧语法。",
+                    "⚠ 当前国际新语法：结构文件/注入副本/网易 zip " +
+                        "导到网易版会无声，点它们会先警告确认；" +
+                        "不会强制改你的选择。",
                     color = WsDanger, fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
@@ -1212,23 +1252,18 @@ internal fun WorkshopPanel(
                             !estimating && (estimate?.events ?: 0) > 0,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        if ((kind == WsExportKind.STRUCTURE ||
-                                kind == WsExportKind.INJECT_SAVE) &&
-                            syntax == CommandSyntax.INTERNATIONAL &&
-                            !intlSyntaxConfirmed
+                        val btnMismatch = syntaxMismatch(kind)
+                        val btnKey = kind.name + ":" +
+                            effectiveSyntaxFor(kind).name
+                        if (btnMismatch != null &&
+                            mismatchConfirmedKey != btnKey
                         ) {
-                            // 先警告再选文件，避免选完存档才被拦、
-                            // 还得重选一遍；startExport 里再兜底
-                            intlSyntaxConfirmed = true
-                            status = "警告：当前是国际新语法，导出的" +
-                                if (kind == WsExportKind.STRUCTURE) {
-                                    "结构文件"
-                                } else {
-                                    "注入副本"
-                                } +
-                                "在网易版里会无声。只在新版国际基岩" +
-                                "用才继续，再点一次该按钮确认；" +
-                                "网易版请回 02 模块改网易旧语法。"
+                            // 先警告再选文件/导出，不拦截不强改；
+                            // 再点一次按所选语法继续
+                            mismatchConfirmedKey = btnKey
+                            status = "警告：$btnMismatch。" +
+                                "不会强制改你的语法选择；再点一次" +
+                                "该按钮按所选语法继续，或回 02 模块换语法。"
                         } else if (kind == WsExportKind.INJECT_SAVE) {
                             onPickSave()
                         } else {

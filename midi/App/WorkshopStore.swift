@@ -16,53 +16,48 @@ enum WorkshopExportKind: String, CaseIterable, Identifiable {
         case .mcworld: return "国际版世界 .mcworld"
         }
     }
-    /// 一句话用途 + 本次实际用的语法。两种世界格式各固定语法
-    /// （网易世界固定网易旧语法、.mcworld 固定国际新语法，
-    /// 与安卓一致），与上方选择不同时明说、不改选择；
-    /// .mcstructure / 注入存档跟随上方选择。
+    /// 目标格式的建议语法（仅自动档采用、明确选择优先，
+    /// 不准强制固定语法）。结构/注入目标未知，建议网易
+    /// 旧语法（网易用户为主，国际用户明确选国际即可）。
+    var suggestedSyntax: CommandSyntax {
+        self == .mcworld ? .international : .netease
+    }
+
+    /// 本次导出实际语法：尊重用户选择，自动档用建议。
+    func syntax(style: CommandStyle) -> CommandSyntax {
+        style.resolve(suggested: suggestedSyntax)
+    }
+
+    /// 一句话用途 + 本次实际用的语法；与建议不一致时
+    /// 明说警告后果，不改选择、不拦截。
     func detail(style: CommandStyle) -> String {
+        let actual = syntax(style: style)
+        var parts: [String] = []
         switch self {
         case .flatWorld:
-            var text = "网易版导入存档，塔已预生成按按钮即播；"
-                + "固定网易旧语法。"
-            if style == .international {
-                text += "上方语法选择保持国际新语法不变。"
-            }
-            return text
+            parts.append("网易版导入存档，塔已预生成按按钮即播；")
         case .structure:
-            var text = "放进已有存档用结构方块加载；语法跟随上方选择"
-                + "（本次\(style.resolve(isMcWorld: false).label)）。"
-            if style == .international {
-                text += "⚠ 网易版导入国际语法会无声。"
-            }
-            return text
+            parts.append("放进已有存档用结构方块加载；")
         case .injectSave:
-            var text = "点此选解密存档 zip（只读，原存档不动）"
-                + "→ 生成注入副本 → 在分享面板另存副本；"
-                + "语法跟随上方选择"
-                + "（本次\(style.resolve(isMcWorld: false).label)）。"
-            if style == .international {
-                text += "⚠ 网易版导入国际语法会无声。"
-            }
-            return text
+            parts.append("点此选解密存档 zip（只读，原存档不动）")
+            parts.append("→ 生成注入副本 → 在分享面板另存副本；")
         case .mcworld:
-            var text = "仅国际基岩；网易版导入会无声。"
-                + "塔已预生成，固定国际新语法。"
-            if style != .international {
-                text += "上方语法选择保持不变。"
-            }
-            return text
+            parts.append("国际基岩存档，塔已预生成按按钮即播；")
         }
-    }
-    /// 本次导出实际语法：世界格式固定，结构/注入跟随选择。
-    func syntax(style: CommandStyle) -> CommandSyntax {
-        switch self {
-        case .flatWorld: return .netease
-        case .mcworld: return .international
-        case .structure, .injectSave:
-            return style.resolve(isMcWorld: false)
+        parts.append("本次按\(actual.label)导出")
+        if style == .follow {
+            parts.append("（自动档按格式建议）。")
+        } else {
+            parts.append("（按你的语法选择）。")
         }
+        if actual != suggestedSyntax {
+            parts.append("⚠ 与该格式通常用的")
+            parts.append("\(suggestedSyntax.label)不一致，")
+            parts.append("进游戏可能无声，导出时会再警告确认。")
+        }
+        return parts.joined()
     }
+
     var icon: String {
         switch self {
         case .flatWorld: return "map"
@@ -74,10 +69,10 @@ enum WorkshopExportKind: String, CaseIterable, Identifiable {
     /// 文件名 = 曲名 + 实际语法/格式，下载一堆也不混（同安卓）。
     func fileName(base: String, syntax: CommandSyntax) -> String {
         switch self {
-        case .flatWorld: return "\(base)-网易旧语法-平坦地图.zip"
+        case .flatWorld: return "\(base)-\(syntax.label)-平坦地图.zip"
         case .structure: return "\(base)-\(syntax.label).mcstructure"
         case .injectSave: return "\(base)-注入音乐-\(syntax.label).zip"
-        case .mcworld: return "\(base)-国际版.mcworld"
+        case .mcworld: return "\(base)-\(syntax.label).mcworld"
         }
     }
 }
@@ -784,23 +779,24 @@ final class WorkshopStore: ObservableObject {
         return true
     }
 
-    /// 国际语法导结构/注入防呆：第一次点只警告，再点同一
-    /// 格式且设置未变才放行（确认过结构不放行注入）。
+    /// 语法不匹配警告（不准强制固定语法）：明确选择与
+    /// 目标建议不一致时第一次点只警告、说明后果，再点
+    /// 同一格式且设置未变按所选语法放行；自动档永不拦。
+    /// 结构/注入目标未知，建议网易旧语法（国际选择会警告
+    /// 网易无声，与旧防呆一致）；注入在选文件前先调，
+    /// export 内再兜底，避免选完存档才被警告。
     func interceptIntlSyntax(kind: WorkshopExportKind,
                              muted: Set<Int>, transpose: Int,
                              volumes: [Int: Double]) -> Bool {
-        guard kind == .structure || kind == .injectSave,
-              commandStyle == .international else { return false }
-        let key = "\(kind.rawValue)|"
+        guard let warning = commandStyle.mismatchWarning(
+            suggested: kind.suggestedSyntax,
+            targetLabel: kind.label) else { return false }
+        let key = "\(kind.rawValue)|\(commandStyle.rawValue)|"
             + settingsKey(muted: muted, transpose: transpose,
                           volumes: volumes)
         guard intlConfirmedKey != key else { return false }
         intlConfirmedKey = key
-        setStatus("警告：当前是国际新语法，导出的"
-            + (kind == .structure ? "结构文件" : "注入副本")
-            + "在网易版里会无声（语法不兼容）。只在新版国际"
-            + "基岩用才继续；再点一次该导出按钮确认，或回 "
-            + "02 模块改回网易旧语法。", .warning)
+        setStatus(warning, .warning)
         return true
     }
 
@@ -898,13 +894,12 @@ final class WorkshopStore: ObservableObject {
         exportingLabel = "正在生成\(kind.label)…"
         exportProgress = 0
         exportStage = "准备导出…"
-        // 世界格式固定语法与上方选择不同时明说，不改选择（同安卓）。
-        if kind == .mcworld, commandStyle != .international {
-            setStatus("本次 .mcworld 用国际新语法导出，"
-                + "上方语法选择保持不变；网易版导入会无声。", .warning)
-        } else if kind == .flatWorld, commandStyle == .international {
-            setStatus("本次网易版世界用网易旧语法导出，"
-                + "上方语法选择保持国际新语法不变。", .info)
+        // 明说本次实际语法（尊重选择、自动档按建议），
+        // 不匹配已在上方警告确认过，这里只陈述不改选择。
+        if options.syntax != kind.suggestedSyntax {
+            setStatus("本次按你选的\(options.syntax.label)导出，"
+                + "与该格式通常用的\(kind.suggestedSyntax.label)"
+                + "不一致，进游戏可能无声。", .warning)
         } else {
             setStatus(nil)
         }

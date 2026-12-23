@@ -10,7 +10,7 @@ typealias ExportProgress = (Float, String) -> Unit
 /** 命令语法：网易版旧语法（真机实测）/ 国际版基岩当前语法。 */
 enum class CommandSyntax { NETEASE, INTERNATIONAL }
 
-/** 命令样式三档：跟随导出格式（默认，现有行为）/ 强制网易旧语法 / 强制国际版新语法。 */
+/** 命令样式三档：跟随导出格式（自动档，按格式/存档探测建议）/ 网易旧语法 / 国际新语法。显式选择不被格式改写。 */
 enum class CommandStyle {
     FOLLOW, NETEASE, INTERNATIONAL;
 
@@ -74,6 +74,8 @@ data class ExportOptions(
     /** 每通道音量倍率 0..1，缺省 1.0。 */
     val channelVolumes: Map<Int, Double> = emptyMap(),
     val syntax: CommandSyntax = CommandSyntax.NETEASE,
+    /** 自动档注入：按探测到的存档平台选语法；显式选择时为 false，探测只警告不改写。 */
+    val syntaxAutoDetect: Boolean = false,
     /** 背包预置方块，默认关闭（关闭时不写玩家记录）。 */
     val inventoryPreset: InventoryPreset = InventoryPreset(),
     /** 多音色叠加：非鼓音符额外叠一条 layerSound（默认关）。 */

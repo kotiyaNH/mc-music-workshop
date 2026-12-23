@@ -204,10 +204,15 @@ final class NoteBlockSynth {
         }
     }
 
+    /// atHostSeconds：CACurrentMediaTime 时间轴上的目标发声时刻
+    /// （提前调度用）；nil/过去时刻 = 立即发声。提前把未来
+    /// ~100ms 的音符排进音频时钟，主线程 Timer 抖动/掉帧不再
+    /// 直接变成音符迟到，密集段更稳（旧版到点才触发）。
     func play(instrument: NBInstrument, pitch: Int, velocity: Int,
               gain: Float, channel: Int, pan: Float = 0,
               channelVolume: Float = 1, masterVolume: Float = 1,
-              noteDuration: Double = 1) {
+              noteDuration: Double = 1,
+              atHostSeconds: Double? = nil) {
         // NaN/Inf 不入声部（旧版 NaN 毒死声部音量）
         let safeGain = gain.isFinite ? gain : 0
         let safePan = pan.isFinite ? pan : 0
@@ -221,6 +226,7 @@ final class NoteBlockSynth {
             ? min(1, max(0, masterVolume)) : 1
         guard startIfNeeded() else { return }
         let now = CACurrentMediaTime()
+        let startAt = max(now, atHostSeconds ?? now)
         // 同通道同音高：停旧声部，不叠加
         for voice in nodes where voice.channel == channel && voice.pitch == pitch
             && voice.busyUntil > now {
@@ -239,11 +245,15 @@ final class NoteBlockSynth {
         voice.node.pan = max(-1, min(1, safePan))
         // 声部占用 = 音符时长+衰减尾（封顶合成时长）：旧版占满
         // 1.8~2.4s，密集段 40 声部很快耗尽、频繁抢占断音。
-        voice.busyUntil = now + min(instrument.duration,
-                                    max(0.15, safeDuration + 0.3))
+        voice.busyUntil = startAt + min(instrument.duration,
+                                        max(0.15, safeDuration + 0.3))
         voice.token += 1
         let token = voice.token
-        voice.node.scheduleBuffer(buffer, at: nil, options: []) {
+        let when: AVAudioTime? = startAt > now + 0.001
+            ? AVAudioTime(hostTime: AVAudioTime.hostTime(
+                forSeconds: startAt))
+            : nil
+        voice.node.scheduleBuffer(buffer, at: when, options: []) {
             [weak self, weak voice] in
             // buffer 真正播完释放声部，占用与实际发声对齐
             Task { @MainActor in
@@ -323,8 +333,10 @@ final class NoteBlockSynth {
     private func bufferFor(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer? {
         let key = "\(instrument.rawValue)-\(pitch)"
         if let cached = bufferCache[key] {
-            // LRU：命中刷新热度，热点波形不被 FIFO 误淘汰
-            if let index = bufferCacheOrder.firstIndex(of: key) {
+            // LRU：命中刷新热度，热点波形不被 FIFO 误淘汰；
+            // 已在后半区不挪（密集触发时免每音 O(n) 数组搬移）
+            if let index = bufferCacheOrder.firstIndex(of: key),
+               index < bufferCacheOrder.count / 2 {
                 bufferCacheOrder.remove(at: index)
                 bufferCacheOrder.append(key)
             }
@@ -356,7 +368,7 @@ final class NoteBlockSynth {
             if bufferCache[key] == nil, seen.insert(key).inserted {
                 jobs.append((instrument, pitch))
             }
-            if jobs.count >= 256 { break }
+            if jobs.count >= 640 { break }
         }
         guard !jobs.isEmpty else { return }
         let sampleRate = format.sampleRate
@@ -408,8 +420,10 @@ final class NoteBlockSynth {
                 frameCapacity: AVAudioFrameCount(samples.count)),
               let channelData = buffer.floatChannelData else { return nil }
         buffer.frameLength = AVAudioFrameCount(samples.count)
-        for (index, sample) in samples.enumerated() {
-            channelData[0][index] = sample
+        samples.withUnsafeBufferPointer { source in
+            if let base = source.baseAddress {
+                channelData[0].update(from: base, count: samples.count)
+            }
         }
         return buffer
     }
@@ -455,6 +469,8 @@ final class NoteBlockSynth {
             decay = 1
         }
         var lowpass = 0.0
+        var drumPhase = 0.0 // 鼓扫频相位积分（旧版 sin(2π·f(t)·t)
+        // 的瞬时频率并非 f(t)，音高包络失真）
         for i in 0..<frames {
             let t = Double(i) / sampleRate
             let attack = min(1.0, t / 0.003)
@@ -462,14 +478,18 @@ final class NoteBlockSynth {
             switch instrument {
             case .bd:
                 let sweep = 120.0 * exp(-t * 28) + 42
-                sample = sin(2 * Double.pi * sweep * t) * exp(-t * 16)
+                drumPhase += 2 * Double.pi * sweep / sampleRate
+                sample = sin(drumPhase) * exp(-t * 16)
             case .snare:
                 lowpass += 0.35 * (noise() - lowpass)
                 sample = (lowpass * 0.9 + sin(2 * Double.pi * 190 * t) * 0.35)
                     * exp(-t * 22)
             case .hat:
-                sample = (noise() - lowpass) * exp(-t * 55)
-                lowpass += 0.08 * (noise() - lowpass)
+                // 单次噪声高通（旧版每采样调两次 noise()，
+                // 滤波状态与输出不是同一信号，嘶声发毛）
+                let white = noise()
+                sample = (white - lowpass) * exp(-t * 55)
+                lowpass += 0.08 * (white - lowpass)
             case .click:
                 sample = noise() * exp(-t * 90)
             default:
@@ -481,7 +501,14 @@ final class NoteBlockSynth {
                     sample += 0.12 * noise() * exp(-t * 90) // 拨弦噪声头
                 }
             }
-            out[i] = Float(max(-0.92, min(0.92, sample * attack * 0.62)))
+            // 尾部 40ms 淡出：长衰减乐器（长笛/铃）buffer 末端
+            // 幅度未归零，旧版硬切有咔哒声
+            let remain = Double(frames - i) / sampleRate
+            let release = min(1.0, remain / 0.04)
+            let shaped = sample * attack * release * 0.62
+            // 软限幅替代硬削波：谐波叠加峰值 >1 时旧版平顶
+            // 失真发刺，tanh 饱和更圆润、细节保留更多
+            out[i] = Float(0.92 * tanh(shaped / 0.92))
         }
         return out
     }

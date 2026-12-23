@@ -9,6 +9,10 @@ import SwiftUI
 /// 是满铺面，一眼分清。不再画收分层板金字塔。
 struct WorkshopTowerPreview: View {
     let estimate: Estimate?
+    /// 模拟塔（与导出同 buildBlocks+layoutPositions）：
+    /// 有则预览逐块用其真实坐标/尺寸/按钮，与导出
+    /// 一一对应；无（构建失败）才回落估算公式复算。
+    var simulation: Simulation? = nil
     let side: Int
     let layout: LayoutKind
     let layerEnabled: Bool
@@ -25,12 +29,19 @@ struct WorkshopTowerPreview: View {
         Color(red: 0.85, green: 0.27, blue: 0.30)
     }
 
-    private var sizeX: Int { max(2, estimate?.sizeX ?? side) }
-    private var sizeY: Int { max(0, estimate?.sizeY ?? 0) }
-    private var sizeZ: Int {
-        max(2, estimate?.sizeZ ?? (side + (layout == .dense ? 1 : 0)))
+    private var sizeX: Int {
+        max(2, simulation?.sizeX ?? estimate?.sizeX ?? side)
     }
-    private var blocks: Int { max(0, estimate?.blocks ?? 0) }
+    private var sizeY: Int {
+        max(0, simulation?.sizeY ?? estimate?.sizeY ?? 0)
+    }
+    private var sizeZ: Int {
+        max(2, simulation?.sizeZ ?? estimate?.sizeZ
+            ?? (side + (layout == .dense ? 1 : 0)))
+    }
+    private var blocks: Int {
+        max(0, simulation?.blocks.count ?? estimate?.blocks ?? 0)
+    }
 
     private struct Cell {
         var intensity: Double = 0
@@ -48,7 +59,12 @@ struct WorkshopTowerPreview: View {
     }
 
     private var buttonPos: (x: Int, y: Int, z: Int) {
-        layout == .dense ? (x: 0, y: 0, z: 0)
+        if let simulation {
+            return (x: simulation.buttonX,
+                    y: simulation.buttonY,
+                    z: simulation.buttonZ)
+        }
+        return layout == .dense ? (x: 0, y: 0, z: 0)
             : (x: 0, y: 1, z: sizeX - 1)
     }
 
@@ -118,15 +134,35 @@ struct WorkshopTowerPreview: View {
             default: return (x: 0, y: y, z: tp)
             }
         }
-        var i = 0
-        while i < blocks {
-            let pos = position(i)
-            bin(x: pos.x, y: pos.y, z: pos.z, command: i == 0)
-            i += stride
-        }
-        if (blocks - 1) % stride != 0 {
-            let pos = position(blocks - 1)
-            bin(x: pos.x, y: pos.y, z: pos.z, command: false)
+        if let simulation {
+            // 同源逐块：坐标直接取模拟塔（= 导出布局），
+            // 不再公式复算；分箱/抽稀只是渲染聚合，
+            // 计数与尺寸仍是全量真实值。
+            var i = 0
+            while i < simulation.blocks.count {
+                let b = simulation.blocks[i]
+                bin(x: b.x, y: b.y, z: b.z,
+                    command: b.index == 0)
+                i += stride
+            }
+            if let last = simulation.blocks.last,
+               (simulation.blocks.count - 1) % stride != 0 {
+                bin(x: last.x, y: last.y, z: last.z,
+                    command: false)
+            }
+        } else {
+            var i = 0
+            while i < blocks {
+                let pos = position(i)
+                bin(x: pos.x, y: pos.y, z: pos.z,
+                    command: i == 0)
+                i += stride
+            }
+            if (blocks - 1) % stride != 0 {
+                let pos = position(blocks - 1)
+                bin(x: pos.x, y: pos.y, z: pos.z,
+                    command: false)
+            }
         }
         // 按钮标记最后盖上，不被抽稀/覆盖吃掉
         let b = buttonPos
@@ -150,7 +186,7 @@ struct WorkshopTowerPreview: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 projection(title: "侧视", sideView: true,
-                           dim: estimate == nil
+                           dim: estimate == nil && simulation == nil
                                ? "宽 \(sizeX) 格"
                                : "宽 \(sizeX) × 高 \(sizeY) 格",
                            cells: data.sideCells, cols: data.cols,
@@ -165,7 +201,7 @@ struct WorkshopTowerPreview: View {
                 legend(chainColor, "连锁")
                 legend(buttonColor, "按钮")
                 Spacer()
-                Text(estimate == nil
+                Text(estimate == nil && simulation == nil
                      ? "选曲解析后显示"
                      : "\(sizeX)×\(sizeY)×\(sizeZ) 格 · \(blocks) 块"
                         + (layerEnabled ? " · 叠加开" : ""))
@@ -174,12 +210,20 @@ struct WorkshopTowerPreview: View {
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
         }
-        .accessibilityLabel(estimate.map {
-            "结构预览：\(layout == .spiral ? "螺旋" : "紧凑满铺")，"
-                + "尺寸 \($0.sizeX) 乘 \($0.sizeY) 乘 \($0.sizeZ) 格，"
-                + "命令方块 \($0.blocks) 块，橙色首块、青色连锁、"
-                + "红色按钮"
-        } ?? "结构预览：尚未解析曲目")
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        guard estimate != nil || simulation != nil else {
+            return "结构预览：尚未解析曲目"
+        }
+        var parts: [String] = []
+        parts.append("结构预览："
+            + (layout == .spiral ? "螺旋" : "紧凑满铺"))
+        parts.append("尺寸 \(sizeX) 乘 \(sizeY) 乘 \(sizeZ) 格")
+        parts.append("命令方块 \(blocks) 块")
+        parts.append("橙色首块、青色连锁、红色按钮")
+        return parts.joined(separator: "，")
     }
 
     private func legend(_ color: Color, _ label: String) -> some View {
@@ -273,7 +317,7 @@ struct WorkshopTowerPreview: View {
                                       style: .continuous)
                 .stroke(pal.border, lineWidth: 1))
             .overlay {
-                if estimate == nil {
+                if estimate == nil && simulation == nil {
                     Text("待解析")
                         .font(.system(size: 11))
                         .foregroundStyle(pal.faint)

@@ -185,6 +185,10 @@ private func fpHash01(_ seed: Int, _ salt: Int) -> Double {
 private final class FpSpatialIndex {
     /// 方块种类：0 命令（橙）/ 1 连锁（青）/ 2 循环（紫）
     let kind: [Int]
+    /// 表面块标记（预览一一对应、渲染只表面）：六邻居
+    /// 任一为空才是表面块；内部块永不进候选，预算全
+    /// 花在表面，计数/导出不受渲染裁剪影响。
+    let surface: [Bool]
     /// 占位集：隐藏面剔除（相邻有块的面不绘，密塔省大半面）
     private var occupied: Set<Int64> = []
     private var buckets: [Int64: [Int]] = [:]
@@ -204,6 +208,14 @@ private final class FpSpatialIndex {
         // 按钮坐标一并占位（同安卓）：贴按钮的面不绘
         occupied.insert(Self.pack(sim.buttonX, sim.buttonY,
                                   sim.buttonZ))
+        let offsets = [(0, 1, 0), (0, -1, 0), (0, 0, -1),
+                       (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
+        surface = sim.blocks.map { b in
+            offsets.contains { n in
+                !occupied.contains(Self.pack(
+                    b.x + n.0, b.y + n.1, b.z + n.2))
+            }
+        }
     }
 
     func isOccupied(_ x: Int, _ y: Int, _ z: Int) -> Bool {
@@ -1378,6 +1390,11 @@ private struct McSimulator3DContent: View {
         let maxDistSq = (fpViewRadius + 1) * (fpViewRadius + 1)
         for bi in candidates {
             let b = sim.blocks[bi]
+            // 只渲染表面：内部块不进候选（选中/点亮恒画，
+            // 保证定位功能不丢）；表面判定与导出同一占位集。
+            if !index.surface[bi]
+                && selected != b.index
+                && activeIndex != b.index { continue }
             let dx = Double(b.x) + 0.5 - eyeX
             let dy = Double(b.y) + 0.5 - eyeY
             let dz = Double(b.z) + 0.5 - eyeZ

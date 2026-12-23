@@ -408,8 +408,11 @@ class Synth {
     }
 
     static int16_t toPcm(float x) {
+        if (!std::isfinite(x)) return 0;
         float clamped = std::clamp(x, -1.0f, 1.0f);
-        return static_cast<int16_t>(clamped * 32767.0f);
+        float v = clamped * 32767.0f;
+        // 四舍五入而非截断，低电平不偏置
+        return static_cast<int16_t>(v >= 0.0f ? v + 0.5f : v - 0.5f);
     }
 
     static float noise(Voice& v) {

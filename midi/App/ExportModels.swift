@@ -22,11 +22,13 @@ enum CommandSyntax {
     }
 }
 
-/// 命令样式三档：跟随导出格式 / 网易旧语法 / 国际版新语法。
-/// 工坊无持久化时默认明确选网易旧语法（不被设置页旧值带偏）；
-/// 两种世界格式各固定语法（网易世界 zip 固定网易旧语法、
-/// .mcworld 固定国际新语法，与安卓一致），此选择只决定
-/// .mcstructure / 注入存档与命令样例。
+/// 命令样式三档：跟随导出格式（自动）/ 网易旧语法 /
+/// 国际版新语法。不准强制固定语法（用户定版）：明确选了
+/// 网易/国际就所有导出格式都按所选语法生成，格式只给
+/// 建议语法；只有「跟随」自动档才按目标格式建议走
+/// （网易 zip/结构/注入建议网易旧语法，.mcworld 建议
+/// 国际新语法）。所选与建议不一致时界面只警告、由用户
+/// 决定继续或切换，不拦截、不偷偷改选择。
 enum CommandStyle: String, CaseIterable, Identifiable {
     case follow
     case netease
@@ -45,29 +47,57 @@ enum CommandStyle: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .follow:
-            return "跟随格式：.mcstructure / 注入存档用网易旧语法；"
-                + "网易世界 zip 固定网易旧语法、.mcworld 固定国际"
-                + "新语法（网易版导入 .mcworld 会无声）。"
+            var parts: [String] = []
+            parts.append("自动档：按导出目标建议语法——")
+            parts.append("网易世界 zip / .mcstructure / 注入存档用")
+            parts.append("网易旧语法，.mcworld 用国际新语法。")
+            parts.append("想固定一种语法请直接选网易或国际。")
+            return parts.joined()
         case .netease:
-            return "网易版及同内核版本选这个（execute @a ~~~ playsound），"
-                + "真机已验证能响。.mcstructure / 注入存档按此语法；"
-                + "网易世界 zip 本就固定此语法，.mcworld 固定国际"
-                + "新语法、网易版导入会无声。"
+            var parts: [String] = []
+            parts.append("所有格式都按网易旧语法导出")
+            parts.append("（execute @a ~~~ playsound，真机已验证能响），")
+            parts.append("包括 .mcworld；国际新版导入旧语法可能无声，")
+            parts.append("导出时会警告、由你决定是否继续。")
+            return parts.joined()
         case .international:
-            return "仅真正的新版国际版选这个。.mcstructure / 注入存档"
-                + "按此语法，网易版会语法错误没声音；网易世界 zip "
-                + "仍固定网易旧语法，.mcworld 固定国际新语法。"
+            var parts: [String] = []
+            parts.append("所有格式都按国际新语法导出，")
+            parts.append("包括网易世界 zip；网易版会语法错误没声音，")
+            parts.append("导出时会警告、由你决定是否继续。")
+            return parts.joined()
         }
     }
 
-    func resolve(isMcWorld: Bool) -> CommandSyntax {
-        // .mcworld 固定国际新语法（与 detail 文案一致，模型层保证）；
-        // 其余格式跟随用户选择，follow 默认网易旧语法
-        if isMcWorld { return .international }
+    /// 实际语法：明确选择永远优先；自动档才用目标建议。
+    func resolve(suggested: CommandSyntax) -> CommandSyntax {
         switch self {
-        case .follow, .netease: return .netease
+        case .follow: return suggested
+        case .netease: return .netease
         case .international: return .international
         }
+    }
+
+    /// 兼容旧调用点：isMcWorld 只作自动档建议，
+    /// 不再强制覆盖明确选择。
+    func resolve(isMcWorld: Bool) -> CommandSyntax {
+        resolve(suggested: isMcWorld ? .international : .netease)
+    }
+
+    /// 与目标建议不一致时的警告文案（一致/自动档返回 nil）。
+    /// 只警告不拦截：用户确认后按所选语法继续导出。
+    func mismatchWarning(suggested: CommandSyntax,
+                         targetLabel: String) -> String? {
+        guard self != .follow else { return nil }
+        let chosen = resolve(suggested: suggested)
+        guard chosen != suggested else { return nil }
+        var parts: [String] = []
+        parts.append("警告：你选的是\(chosen.label)，")
+        parts.append("而\(targetLabel)通常用\(suggested.label)，")
+        parts.append("语法不匹配进游戏可能无声。")
+        parts.append("再点一次该导出按钮按\(chosen.label)继续，")
+        parts.append("或回 02 模块切换语法。")
+        return parts.joined()
     }
 }
 

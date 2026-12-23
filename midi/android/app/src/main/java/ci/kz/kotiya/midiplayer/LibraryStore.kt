@@ -57,6 +57,16 @@ class LibraryStore(private val appContext: Context) {
     val songs: StateFlow<List<Song>> = _songs.asStateFlow()
     // 曲库扫描要逐个解析文件，绝不在主线程做（启动/删除时卡一下的来源之一）
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // 元数据缓存（路径 -> 长度/修改时间/Song）：reload 旧版每次
+    // 全量 readBytes+解析整个曲库，导入/删除/恢复后都要等一轮；
+    // 文件未变直接复用，导入新曲只解析新文件，列表秒回。
+    private data class CachedSong(
+        val length: Long,
+        val modified: Long,
+        val song: Song,
+    )
+    private val songCache =
+        java.util.concurrent.ConcurrentHashMap<String, CachedSong>()
 
     private val directory: File
         get() {
@@ -88,6 +98,9 @@ class LibraryStore(private val appContext: Context) {
         for (file in files) {
             makeSong(file = file)?.let { result.add(it) }
         }
+        // 缓存只留现存文件，删曲/改名后旧条目不堆积
+        val alivePaths = files.mapTo(mutableSetOf()) { it.absolutePath }
+        songCache.keys.retainAll(alivePaths)
         _songs.value = result
         // 只清文件已不存在曲目的收藏/最近/断点残留；文件还在但
         // 本次解析失败（写入中/暂时损坏）的曲目保留记忆，不永久清
@@ -108,8 +121,17 @@ class LibraryStore(private val appContext: Context) {
             // 且 OOM 不是 Exception 抓不住。超限直接跳过该文件，
             // 曲库其余曲目照常可用。
             if (file.length() > MAX_MIDI_BYTES) return null
+            val length = file.length()
+            val modified = file.lastModified()
+            songCache[file.absolutePath]?.let { cached ->
+                if (cached.length == length &&
+                    cached.modified == modified
+                ) {
+                    return cached.song
+                }
+            }
             val parsed = ParsedMidi.parse(file.readBytes())
-            Song(
+            val song = Song(
                 id = file.absolutePath,
                 title = file.nameWithoutExtension,
                 file = file,
@@ -117,6 +139,9 @@ class LibraryStore(private val appContext: Context) {
                 channelCount = parsed.channels.size,
                 noteCount = parsed.notes.size,
             )
+            songCache[file.absolutePath] =
+                CachedSong(length, modified, song)
+            song
         } catch (_: Exception) {
             null
         } catch (_: OutOfMemoryError) {

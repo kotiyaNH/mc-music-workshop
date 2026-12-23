@@ -29,7 +29,7 @@ struct LyricEvent: Identifiable {
     let text: String
 }
 
-/// 通道控制器事件（音符盒调度用：CC7 音量 / CC11 表情）
+/// 通道控制器事件（音符盒调度用：CC7 音量 / CC10 声像 / CC11 表情）
 struct ControlEvent {
     let time: Double
     let channel: Int
@@ -90,7 +90,9 @@ struct ParsedMIDI {
     let keySignatureSharps: Int         // 正=升号数，负=降号数
     let division: Int
     let maxNoteDuration: Double
-    let controlEvents: [ControlEvent]   // CC7/CC11，按时间排序
+    /// 最长音符 tick 跨度（renderData 跨切片长音窗口二分用）
+    let maxNoteTickDuration: Int
+    let controlEvents: [ControlEvent]   // CC7/CC10/CC11，按时间排序
     let programEvents: [ProgramEvent]
 
     private let format: Int
@@ -295,6 +297,7 @@ struct ParsedMIDI {
                 continue
             }
             var events: [RawEvent] = []
+            events.reserveCapacity(min(chunkLen / 3 + 16, 262_144))
             var tick = 0
             var runningStatus: UInt8 = 0
             var p = pos
@@ -410,7 +413,7 @@ struct ParsedMIDI {
                             programByChannel[channel] = Int(d1)
                         }
                         rawPrograms.append((tick, channel, Int(d1)))
-                    case 0xB0 where d1 == 7 || d1 == 11:
+                    case 0xB0 where d1 == 7 || d1 == 10 || d1 == 11:
                         rawControls.append((tick, channel, Int(d1), Int(d2)))
                     default:
                         break
@@ -448,9 +451,10 @@ struct ParsedMIDI {
             .sorted { $0.startTick < $1.startTick }
             .enumerated()
             .map { idx, n in
-                MIDINote(id: idx,
-                         start: tickToSeconds(n.startTick),
-                         end: max(tickToSeconds(n.endTick), tickToSeconds(n.startTick) + 0.05),
+                let startSec = tickToSeconds(n.startTick)
+                return MIDINote(id: idx,
+                         start: startSec,
+                         end: max(tickToSeconds(n.endTick), startSec + 0.05),
                          startTick: n.startTick, endTick: n.endTick,
                          pitch: n.pitch, channel: n.channel, velocity: n.velocity)
             }
@@ -485,6 +489,7 @@ struct ParsedMIDI {
             keySignatureSharps: keySharps,
             division: division,
             maxNoteDuration: notes.map { $0.end - $0.start }.max() ?? 1,
+            maxNoteTickDuration: notes.map { $0.endTick - $0.startTick }.max() ?? 0,
             controlEvents: rawControls.sorted { $0.tick < $1.tick }.map {
                 ControlEvent(time: tickToSeconds($0.tick), channel: $0.channel,
                              controller: $0.controller, value: $0.value)
@@ -523,6 +528,8 @@ struct ParsedMIDI {
         var program: [Int: Int] = [:]
         var controllers: [Int: [Int: Int]] = [:] // channel -> cc -> value
         var pitchBend: [Int: (Int, Int)] = [:]
+        var channelAftertouch: [Int: Int] = [:]
+        var polyAftertouch: [Int: [Int: Int]] = [:]
         let tempoMPQ = segment(forTick: startTick).microsPerQuarter
         if startTick > 0 {
             for events in tracks {
@@ -536,6 +543,11 @@ struct ParsedMIDI {
                         controllers[ch, default: [:]][Int(event.bytes[1])] = Int(event.bytes[2])
                     case 0xE0 where event.bytes.count >= 3:
                         pitchBend[ch] = (Int(event.bytes[1]), Int(event.bytes[2]))
+                    case 0xD0:
+                        channelAftertouch[ch] = Int(event.bytes[1])
+                    case 0xA0 where event.bytes.count >= 3:
+                        polyAftertouch[ch, default: [:]][Int(event.bytes[1])]
+                            = Int(event.bytes[2])
                     default:
                         break
                     }
@@ -603,11 +615,53 @@ struct ParsedMIDI {
                         body.append((0, [0xE0 | ch, UInt8(clamping: bend.0),
                                          UInt8(clamping: bend.1)]))
                     }
+                    // 其余控制器快照（CC1 调制/CC2 呼吸/CC5 滑音时间/
+                    // CC65 滑音开关/CC66/67 踏板/CC71-79 音色包络/
+                    // CC84/85/87-90/92/94/95 等）：旧版只 chase 固定
+                    // 几项，seek 后调制/踏板/音色细节全丢。排除已写
+                    // 项、瞬时消息（120/121/123）与 RPN/NRPN 选择+
+                    // 数据录入（6/38/96-101，乱序重放会改错参数）。
+                    let handledCC: Set<Int> = [0, 6, 7, 10, 11, 32, 38,
+                        64, 91, 93, 96, 97, 98, 99, 100, 101, 120, 121, 123]
+                    for (ccNum, ccVal) in cc.sorted(by: { $0.key < $1.key })
+                    where !handledCC.contains(ccNum) {
+                        body.append((0, [0xB0 | ch, UInt8(clamping: ccNum),
+                                         UInt8(clamping: ccVal)]))
+                    }
+                    if let after = channelAftertouch[info.channel] {
+                        body.append((0, [0xD0 | ch, UInt8(clamping: after)]))
+                    }
+                    if let poly = polyAftertouch[info.channel] {
+                        for (noteNum, after) in poly.sorted(by: { $0.key < $1.key })
+                        where after > 0 {
+                            if let pitch = shiftedPitch(channel: info.channel,
+                                                        pitch: noteNum) {
+                                body.append((0, [0xA0 | ch, UInt8(pitch),
+                                                 UInt8(clamping: after)]))
+                            }
+                        }
+                    }
                 }
                 // chase 跨切片长音：剩余时长重新触发（力度略降，避免突兀）
                 if startTick > 0 {
-                    for note in notes where note.startTick < startTick
-                        && note.endTick > startTick && !muted.contains(note.channel) {
+                    // notes 按 start 排序：二分到跨切片窗口，
+                    // 长曲 seek 不再全表扫描（旧版每轮 render O(n)）
+                    let earliestTick = startTick - maxNoteTickDuration
+                    var spanLo = 0
+                    var spanHi = notes.count
+                    while spanLo < spanHi {
+                        let mid = (spanLo + spanHi) / 2
+                        if notes[mid].startTick <= earliestTick {
+                            spanLo = mid + 1
+                        } else {
+                            spanHi = mid
+                        }
+                    }
+                    for index in spanLo..<notes.count {
+                        let note = notes[index]
+                        if note.startTick >= startTick { break }
+                        guard note.endTick > startTick,
+                              !muted.contains(note.channel) else { continue }
                         guard let pitch = shiftedPitch(channel: note.channel,
                                                        pitch: note.pitch) else { continue }
                         let ch = UInt8(note.channel & 0x0F)
@@ -632,8 +686,10 @@ struct ParsedMIDI {
                                                        pitch: Int(bytes[1])) else { continue }
                         bytes[1] = UInt8(pitch)
                     } else if kind == 0xB0, bytes.count >= 3,
-                              bytes[1] == 7 || bytes[1] == 11 {
-                        // CC11 表情同样随用户音量缩放，防表情顶满绕过音量
+                              bytes[1] == 7 {
+                        // 只缩放 CC7：CC11 是相对表情，再乘用户音量
+                        // 会让总增益变平方（旧版双缩放，表情段明显
+                        // 变小、细节被压扁）。快照 CC7 已缩放兜底。
                         bytes[2] = scaledVolume(channel: ch, original: Int(bytes[2]))
                     } else if kind == 0xB0, bytes.count >= 3, bytes[1] == 10 {
                         bytes[2] = panValue(channel: ch, original: Int(bytes[2]))
@@ -721,13 +777,13 @@ struct ParsedMIDI {
 
     static func vlq(_ value: Int) -> [UInt8] {
         var v = min(max(0, value), 0x0FFF_FFFF)
-        var bytes: [UInt8] = [UInt8(v & 0x7F)]
+        var reversed: [UInt8] = [UInt8(v & 0x7F)]
         v >>= 7
         while v > 0 {
-            bytes.insert(UInt8(v & 0x7F) | 0x80, at: 0)
+            reversed.append(UInt8(v & 0x7F) | 0x80)
             v >>= 7
         }
-        return bytes
+        return reversed.reversed()
     }
 
     static func u16Bytes(_ v: Int) -> [UInt8] {

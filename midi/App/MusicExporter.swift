@@ -1237,8 +1237,8 @@ enum MusicExporter {
 
     /// 网易版平坦世界：塔直接预生成在区块里（与 .mcworld 同一
     /// 区块生成，含按钮与结构模板兜底），level.dat 用网易模板
-    /// 不走国际 patch、命令用网易旧语法（opt.syntax 应为
-    /// .netease，调用方保证），进游戏按按钮即播。
+    /// 不走国际 patch；命令语法尊重调用方 opt.syntax（用户
+    /// 选择，不强制固定），进游戏按按钮即播。
     /// 旧版只放结构模板记录、世界里没塔没按钮，导入像没导出。
     static func buildFlatWorldZip(
         song: MidiSong,
@@ -1306,7 +1306,7 @@ enum MusicExporter {
 
     /// 国际版基岩存档：平坦地面区块 + 命令方块塔直接写进区块
     /// （subchunk + 方块实体），进游戏按按钮即播；同时附结构模板记录兜底。
-    /// 命令用国际版语法（opt.syntax 应为 .international，调用方保证）。
+    /// 命令语法尊重调用方 opt.syntax（用户选择，不强制固定）。
     /// 塔底 y=10（草方块 y=9 之上），出生点 (0,10,0)，塔在出生点北侧 z>=4。
     static func buildMcWorld(
         song: MidiSong,
@@ -1331,11 +1331,10 @@ enum MusicExporter {
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws -> Data {
-        // 语法按世界格式强制覆盖，不靠调用方传对 opt.syntax：
-        // 网易世界 zip 固定网易旧语法、.mcworld 固定国际新
-        // 语法，传错一版进游戏全无声（与安卓一致）。
-        var opt = opt
-        opt.syntax = international ? .international : .netease
+        // 不准强制固定语法：international 只决定 level.dat
+        // 模板/patch 与网易 presets，命令语法一律按调用方
+        // opt.syntax（用户明确选择优先，自动档已在上层按
+        // 格式建议解析），这里绝不覆盖。
         onProgress(0.02, "生成命令链…")
         let blocks = buildBlocks(song, opt)
         try checkCancelled()

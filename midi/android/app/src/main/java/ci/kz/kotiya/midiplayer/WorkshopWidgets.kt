@@ -275,7 +275,11 @@ internal fun WsTowerPreview(
         val sampleStep = maxOf(1, (blocks + 5999) / 6000)
         var blockIndex = 0
         fun addSampled(x: Int, y: Int, z: Int) {
-            if (blockIndex % sampleStep == 0 || blockIndex == 0) {
+            // 首/末块恒采样：末块决定塔顶层，漏采会让侧视
+            // 预览高度比估算 sizeY 矮一层（与导出不一致）
+            if (blockIndex % sampleStep == 0 || blockIndex == 0 ||
+                blockIndex == blocks - 1
+            ) {
                 positions += Triple(x, y, z)
             }
             blockIndex++
@@ -570,7 +574,7 @@ internal fun WsTowerPreview(
             fontWeight = FontWeight.Bold,
         )
         Text(
-            "占地 ${estimate?.sizeX ?: side}×${estimate?.sizeZ ?: side}",
+            "占地 ${sizeX}×${sizeZ}",
             color = WsDim, fontSize = 12.sp,
         )
         Text(

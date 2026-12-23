@@ -139,9 +139,9 @@ object ExportHistoryStore {
  * 语法：唯一键 `command_style`（CommandStyle 名：FOLLOW /
  * NETEASE / INTERNATIONAL），设置页与工坊共读共写。旧双写键
  * `workshop_syntax` 只作一次性迁移：canonical 缺失时迁入，
- * 之后删除，永不再写。工坊二选一界面读有效语法（FOLLOW 时
- * 非 .mcworld 格式即网易旧语法，与 CommandStyle.resolve 一致）；
- * 工坊里显式切换才落盘，不在打开时覆盖设置的 FOLLOW。
+ * 之后删除，永不再写。工坊读样式本身：FOLLOW 为自动档
+ * （按格式/存档探测建议），显式网易/国际不被格式改写；
+ * 工坊里切换才落盘，不在打开时覆盖设置的 FOLLOW。
  */
 object WorkshopPrefs {
     private const val KEY_STYLE = "command_style"
@@ -168,7 +168,19 @@ object WorkshopPrefs {
         }
     }
 
-    /** 工坊内显式切换语法：只写 canonical 键。 */
+    /** 当前样式名（FOLLOW / NETEASE / INTERNATIONAL），未设置默认网易。 */
+    @Synchronized
+    fun styleName(context: Context): String {
+        syntaxName(context) // 触发旧键一次性迁移
+        val stored = midiPrefs(context).getString(KEY_STYLE, null)
+        return if (stored == "FOLLOW" || stored == "INTERNATIONAL") {
+            stored
+        } else {
+            "NETEASE"
+        }
+    }
+
+    /** 工坊内切换样式：只写 canonical 键。 */
     @Synchronized
     fun setSyntax(context: Context, syntaxName: String) {
         midiPrefs(context).edit()

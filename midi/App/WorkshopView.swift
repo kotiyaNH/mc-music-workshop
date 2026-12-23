@@ -241,7 +241,7 @@ struct WorkshopView: View {
                 muted: effectiveMuted,
                 transpose: effectiveTranspose,
                 volumes: effectiveVolumes,
-                syntax: store.commandStyle.resolve(isMcWorld: false))
+                syntax: primaryExportKind.syntax(style: store.commandStyle))
         }
         .sheet(item: $store.shareFile) { file in
             WorkshopShareSheet(url: file.url) {
@@ -457,7 +457,7 @@ struct WorkshopView: View {
     }
 
     // MARK: - 命令语法（独立模块：新旧二选一醒目，切换即落盘；
-    // 决定结构/注入与样例，两种世界格式各固定语法、08 明说）
+    // 明确选择决定所有格式语法，自动档才按格式建议）
 
     private var syntaxSection: some View {
         ModuleCard(number: "02", title: "命令语法", pal: pal,
@@ -489,7 +489,7 @@ struct WorkshopView: View {
                         Text("跟随格式（自动）")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(pal.text)
-                        Text("结构/注入用网易旧语法；网易世界固定网易、.mcworld 固定国际")
+                        Text("自动档按格式建议：网易 zip/结构/注入用网易旧语法，.mcworld 用国际新语法")
                             .font(.system(size: 11))
                             .foregroundStyle(pal.secondary)
                     }
@@ -825,10 +825,14 @@ struct WorkshopView: View {
         var parts: [String] = []
         parts.append("样例语法：")
         parts.append(store.commandStyle.resolve(isMcWorld: false).label)
-        parts.append("，与结构文件/注入副本导出同款；网易 zip 固定")
-        parts.append("网易旧语法、.mcworld 固定国际新语法，不随样例。")
+        parts.append("，所有导出格式都按你的语法选择生成；")
+        parts.append("自动档则按格式建议（网易 zip/结构/注入")
+        parts.append("网易旧语法、.mcworld 国际新语法）。")
         if store.commandStyle == .international {
-            parts.append("⚠ 此语法导到网易版会无声。")
+            parts.append("⚠ 此语法导到网易版会无声，导出时会警告确认。")
+        } else if store.commandStyle == .netease {
+            parts.append("⚠ 此语法导 .mcworld 到国际新版可能无声，")
+            parts.append("导出时会警告确认。")
         }
         parts.append("切换语法/音色/叠加后实时刷新。")
         return parts.joined()
@@ -840,16 +844,31 @@ struct WorkshopView: View {
         VStack(alignment: .leading, spacing: 10) {
             WorkshopTowerPreview(
                 estimate: store.estimate,
-                side: store.estimate?.sizeX ?? store.side,
+                simulation: store.simulation,
+                side: store.simulation?.sizeX
+                    ?? store.estimate?.sizeX ?? store.side,
                 layout: store.layoutKind,
                 layerEnabled: store.layerEnabled, pal: pal)
             if let estimate = store.estimate {
+                // 数字与导出同口径：有模拟塔（同 buildBlocks
+                // +layoutPositions）时尺寸/块数取模拟塔全量，
+                // 音符命令 = 总块 - 3（gamerule/标题/结束）；
+                // 无模拟塔才用估算公式值。
+                let sim = store.simulation
+                let statSizeY = sim?.sizeY ?? estimate.sizeY
+                let statSizeX = sim?.sizeX ?? estimate.sizeX
+                let statSizeZ = sim?.sizeZ ?? estimate.sizeZ
+                let statBlocks = sim?.blocks.count
+                    ?? estimate.blocks
+                let statEvents = sim.map {
+                    max(0, $0.blocks.count - 3)
+                } ?? estimate.events
                 HStack(spacing: 8) {
-                    previewStat("\(estimate.sizeY) 层", "塔高")
-                    previewStat("\(estimate.sizeX)×\(estimate.sizeZ)",
+                    previewStat("\(statSizeY) 层", "塔高")
+                    previewStat("\(statSizeX)×\(statSizeZ)",
                                 "占地")
-                    previewStat("\(estimate.events)", "命令条数")
-                    previewStat("\(estimate.blocks)", "命令方块")
+                    previewStat("\(statEvents)", "音符命令")
+                    previewStat("\(statBlocks)", "命令方块")
                 }
                 Text(previewSummaryText(estimate))
                     .font(.system(size: 11))
@@ -956,6 +975,41 @@ struct WorkshopView: View {
 
     // MARK: - 导出（按语法主推一种、其余折叠，同安卓）
 
+    /// 导出区语法说明：明确选择适用于所有格式，只警告
+    /// 不拦截、不强改（用户定版不准强制固定语法）。
+    private var exportSyntaxHeaderText: String {
+        var parts: [String] = []
+        switch store.commandStyle {
+        case .international:
+            parts.append("当前国际新语法：所有格式都按此导出，")
+            parts.append("主推国际版 .mcworld；")
+            parts.append("网易版导入国际语法会无声，别导错。")
+        case .follow:
+            parts.append("当前跟随格式（自动）：按格式建议语法，")
+            parts.append("主推网易版世界 zip，")
+            parts.append("导入网易版按按钮即播。")
+        case .netease:
+            parts.append("当前网易旧语法：所有格式都按此导出，")
+            parts.append("主推网易版世界 zip，")
+            parts.append("导入网易版按按钮即播。")
+        }
+        return parts.joined()
+    }
+
+    private var exportSyntaxWarnText: String {
+        var parts: [String] = []
+        if store.commandStyle == .international {
+            parts.append("⚠ 国际新语法导网易世界 zip/结构/注入到")
+            parts.append("网易版会无声，点导出会先警告确认，")
+            parts.append("确认后仍按国际新语法继续。")
+        } else {
+            parts.append("⚠ 网易旧语法导 .mcworld 到国际新版")
+            parts.append("可能无声，点导出会先警告确认，")
+            parts.append("确认后仍按网易旧语法继续。")
+        }
+        return parts.joined()
+    }
+
     private var exportSection: some View {
         ModuleCard(number: "11", title: "导出", pal: pal,
                    entranceIndex: 10) {
@@ -992,21 +1046,11 @@ struct WorkshopView: View {
                 .background(pal.panelAlt,
                             in: RoundedRectangle(cornerRadius: 14))
             } else {
-                Text(store.commandStyle == .international
-                     ? "当前国际新语法：主推国际版 .mcworld；"
-                         + "网易版导入国际语法会无声，别导错。"
-                     : store.commandStyle == .follow
-                         ? "当前跟随格式（结构/注入用网易旧语法）："
-                             + "主推网易版世界 zip，"
-                             + "导入网易版按按钮即播。"
-                         : "当前网易旧语法：主推网易版世界 zip，"
-                             + "导入网易版按按钮即播。")
+                Text(exportSyntaxHeaderText)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(pal.text)
-                if store.commandStyle == .international {
-                    Text("⚠ 当前国际新语法：结构文件/注入副本导到"
-                         + "网易版会无声，点它们会先警告确认；网易版"
-                         + "请回 02 模块改网易旧语法。")
+                if store.commandStyle != .follow {
+                    Text(exportSyntaxWarnText)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(pal.danger)
                 }

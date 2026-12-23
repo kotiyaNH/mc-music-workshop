@@ -75,7 +75,23 @@ internal val SIM_FACE_COMPARATOR = Comparator<SimFace> { a, b ->
     b.depth.compareTo(a.depth)
 }
 
-/** 3D 漫游：透视投影 + 画家算法，方块数超上限抽稀绘制保帧率，
+/** 坐标打包（表面判定用）：各轴 21 位，覆盖边长/塔高上限。 */
+internal fun simPackCoord(x: Int, y: Int, z: Int): Long =
+    ((x.toLong() and 0x1FFFFF) shl 42) or
+        ((y.toLong() and 0x1FFFFF) shl 21) or
+        (z.toLong() and 0x1FFFFF)
+
+/** 6 面邻格偏移，与 SIM_FACE_IDX 顶/底/北/南/西/东同序。 */
+internal val SIM_FACE_NEIGHBOR = arrayOf(
+    intArrayOf(0, 1, 0), intArrayOf(0, -1, 0),
+    intArrayOf(0, 0, -1), intArrayOf(0, 0, 1),
+    intArrayOf(-1, 0, 0), intArrayOf(1, 0, 0),
+)
+
+/** 轨道预览表面块预算：超限才等距抽表面块（见 SimTower3D）。 */
+internal const val SIM_MAX_SURFACE_CUBES = 4000
+
+/** 轨道预览：透视投影 + 画家算法，只渲染表面块/表面面，
  *  当前触发块永远绘制。颜色黑白灰：命令块浅、连锁深、按钮红、
  *  已触发变暗、当前白亮。tick/active 在 draw 阶段读 State，
  *  逐帧只重绘 Canvas；faces/Path/投影缓冲全部预分配复用。 */
@@ -112,6 +128,26 @@ internal fun SimTower3D(
         BooleanArray(sim.blocks.size) {
             sim.blocks[it].blockName.contains("chain")
         }
+    }
+    // 只渲染表面（用户定版）：占用集含按钮；表面块 = 任一
+    // 邻格为空（底面贴地不算露出）。内部块整块不画、表面
+    // 块的隐藏面逐面剔除，计数/导出仍走 sim 全量不受影响。
+    val occupied = remember(sim) {
+        HashSet<Long>(sim.blocks.size * 2).apply {
+            for (b in sim.blocks) add(simPackCoord(b.x, b.y, b.z))
+            add(simPackCoord(sim.buttonX, sim.buttonY, sim.buttonZ))
+        }
+    }
+    val surfaceIdx = remember(sim, occupied) {
+        val out = ArrayList<Int>()
+        for ((i, b) in sim.blocks.withIndex()) {
+            val exposed = SIM_FACE_NEIGHBOR.any { d ->
+                !(d[1] == -1 && b.y <= 0) &&
+                    simPackCoord(b.x + d[0], b.y + d[1], b.z + d[2]) !in occupied
+            }
+            if (exposed) out.add(i)
+        }
+        out
     }
     Canvas(
         Modifier.fillMaxWidth().height(heightDp.dp)
@@ -220,6 +256,16 @@ internal fun SimTower3D(
                 )
             }
             for (fi in 0 until 6) {
+                // 隐藏面剔除：邻格有块（或底面贴地）不画此面；
+                // 当前触发块描边面例外保可读（stroke=true）
+                if (!stroke) {
+                    val d = SIM_FACE_NEIGHBOR[fi]
+                    if ((d[1] == -1 && y <= 0) ||
+                        simPackCoord(x + d[0], y + d[1], z + d[2]) in occupied
+                    ) {
+                        continue
+                    }
+                }
                 val idx = SIM_FACE_IDX[fi]
                 val p0 = idx[0] * 3
                 val p1 = idx[1] * 3
@@ -253,18 +299,22 @@ internal fun SimTower3D(
                 face.stroke = stroke
             }
         }
-        // 浮点保留率+确定性哈希：整数 stride 在阈值处突变抽稀
-        val keepP = if (sim.blocks.size <= 2200) {
-            1f
+        // 只画表面块（内部块不渲染）；表面块超预算才等距抽
+        // 表面块保帧率（旧版哈希抽全量块会在塔面随机挖洞）。
+        // 当前触发块恒画；计数/尺寸文本仍是 sim 全量口径。
+        val surfStep = if (surfaceIdx.size <= SIM_MAX_SURFACE_CUBES) {
+            1
         } else {
-            2200f / sim.blocks.size
+            (surfaceIdx.size + SIM_MAX_SURFACE_CUBES - 1) /
+                SIM_MAX_SURFACE_CUBES
         }
-        for ((bi, block) in sim.blocks.withIndex()) {
-            if (keepP < 1f && block.index != activeIndex) {
-                var h = bi * 374761393 + 7919 * 668265263
-                h = (h xor (h ushr 13)) * 1274126177
-                val hash01 = ((h ushr 8) and 0xFFFF) / 65535f
-                if (hash01 >= keepP) continue
+        for ((si, bi) in surfaceIdx.withIndex()) {
+            val block = sim.blocks[bi]
+            if (surfStep > 1 && si % surfStep != 0 &&
+                block.index != activeIndex &&
+                si != surfaceIdx.lastIndex
+            ) {
+                continue
             }
             // 逐 tick 点亮：当前亮黄白、刚触发 12 tick 余辉
             // 渐衰、已触发去饱和变暗、未触发材质原色（同 iOS）

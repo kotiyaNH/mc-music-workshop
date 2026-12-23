@@ -159,6 +159,28 @@ float softClip(float x) {
     return std::tanh(x);
 }
 
+// TPDF 抖动转 PCM16：旧版 float 直接截断转 int16，低电平
+// （混响尾巴/长衰减/小音量）产生量化失真与直流偏置；
+// 三角分布抖动 ±1 LSB + 四舍五入把量化噪声白化，细节更干净。
+// xorshift32 极便宜，渲染线程内状态不加锁。
+inline int16_t toPcmDithered(float x) {
+    if (!std::isfinite(x)) return 0;
+    if (x == 0.0f) return 0;  // 真静音不加抖动噪声
+    static thread_local uint32_t rng = 0x9E3779B9u;
+    auto nextUniform = [&rng]() {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return static_cast<float>(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    float dither = (nextUniform() - nextUniform()) / 32767.0f;
+    float v = (x + dither) * 32767.0f;
+    v = v >= 0.0f ? v + 0.5f : v - 0.5f;
+    if (v > 32767.0f) v = 32767.0f;
+    if (v < -32768.0f) v = -32768.0f;
+    return static_cast<int16_t>(v);
+}
+
 // 浮点混音 scratch（渲染线程内复用不分配）。
 bool validChannel(jint channel) { return channel >= 0 && channel < 16; }
 jint clampInt(jint value, jint lo, jint hi) {
@@ -535,7 +557,7 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_render(JNIEnv* env, jobject /*thiz*/,
         tsf_render_float(synth, scratch, frames, 0);
         int16_t* out = data + offsetFrames * 2;
         for (int i = 0; i < frames * 2; i++) {
-            out[i] = static_cast<int16_t>(softClip(scratch[i]) * 32767.0f);
+            out[i] = toPcmDithered(softClip(scratch[i]));
         }
     }
 }
@@ -581,7 +603,7 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_renderMix(
     }
     int16_t* out = data + offsetFrames * 2;
     for (int i = 0; i < frames * 2; i++) {
-        out[i] = static_cast<int16_t>(softClip(scratch[i]) * 32767.0f);
+        out[i] = toPcmDithered(softClip(scratch[i]));
     }
 }
 

@@ -7,6 +7,10 @@ import Combine
 /// advance 永远读最新塔。10 工坊 3D 同法（各自 holder）。
 final class McSimLatest {
     var sim: Simulation?
+    /// 表面块缓存（只渲染表面）：按塔摘要+块数失效，
+    /// 每帧旋转不重建全占位集（大塔 15 万块）。
+    var surfaceKey: String = ""
+    var surfaceBlocks: [SimBlock] = []
 }
 
 /// 塔内容廉价摘要（FNV-1a）：按钮坐标 + 首尾及抽样
@@ -458,18 +462,61 @@ struct McSimulatorModule: View {
             }
             var faces: [Face] = []
             faces.reserveCapacity(4096)
-            // ceil 真封顶：旧版 count/2200 整数除法，
-            // 4399 块时 stride=1 全画（近 2 倍上限）。
-            let drawStride = max(1, (sim.blocks.count + 2199) / 2200)
+            // 只渲染表面（预览一一对应）：先按全占位集
+            // 筛表面块（六邻居任一为空，按钮占位），内部
+            // 块永不绘制；预算抽稀只在表面块里抽，不再
+            // 随机抽到内部块挖洞。计数仍是 sim.blocks
+            // 全量，与导出同源不受渲染裁剪影响。
+            let surfaceKey = "\(sim.blocks.count)"
+                + "|\(sim.sizeX)x\(sim.sizeY)x\(sim.sizeZ)"
+                + "|\(mcTowerDigest(sim))"
+            if latest.surfaceKey != surfaceKey {
+                var occupiedCells = Set<Int64>()
+                occupiedCells.reserveCapacity(
+                    sim.blocks.count + 1)
+                for block in sim.blocks {
+                    occupiedCells.insert(
+                        McSimulatorModule.packCell(
+                            block.x, block.y, block.z))
+                }
+                occupiedCells.insert(McSimulatorModule.packCell(
+                    sim.buttonX, sim.buttonY, sim.buttonZ))
+                latest.surfaceBlocks = sim.blocks.filter { block in
+                    McSimulatorModule.neighborOffsets
+                        .contains { n in
+                            !occupiedCells.contains(
+                                McSimulatorModule.packCell(
+                                    block.x + n.0,
+                                    block.y + n.1,
+                                    block.z + n.2))
+                        }
+                }
+                latest.surfaceKey = surfaceKey
+            }
+            var surfaceBlocks = latest.surfaceBlocks
+            if activeIndex >= 0,
+               activeIndex < sim.blocks.count,
+               !surfaceBlocks.contains(
+                   where: { $0.index == activeIndex }) {
+                surfaceBlocks.append(sim.blocks[activeIndex])
+            }
+            // ceil 真封顶：表面块超 2200 时按表面序号抽稀。
+            let drawStride = max(
+                1, (surfaceBlocks.count + 2199) / 2200)
+            var drawnBlocks: [SimBlock] = []
+            drawnBlocks.reserveCapacity(
+                min(surfaceBlocks.count, 2201))
+            for (order, block) in surfaceBlocks.enumerated()
+            where order % drawStride == 0
+                || block.index == activeIndex {
+                drawnBlocks.append(block)
+            }
             // 本帧实际绘制块占位集：隐藏面只在相邻块也
             // 被画时剔除（抽稀跳过的邻块不遮挡，剔了
             // 会挖洞透视）。
             var drawnCells = Set<Int64>()
-            drawnCells.reserveCapacity(
-                min(sim.blocks.count, 2201))
-            for block in sim.blocks
-            where block.index % drawStride == 0
-                || block.index == activeIndex {
+            drawnCells.reserveCapacity(drawnBlocks.count)
+            for block in drawnBlocks {
                 drawnCells.insert(McSimulatorModule.packCell(
                     block.x, block.y, block.z))
             }
@@ -514,9 +561,7 @@ struct McSimulatorModule: View {
                         stroke: stroke))
                 }
             }
-            for block in sim.blocks {
-                if block.index % drawStride != 0
-                    && block.index != activeIndex { continue }
+            for block in drawnBlocks {
                 // MC 实体材质（同 10）：命令橙、连锁青、
                 // 循环紫；逐 tick 点亮：当前块亮黄白、
                 // 刚触发 12 tick 内余辉渐衰、已触发去

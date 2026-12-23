@@ -1387,7 +1387,7 @@ private fun WorkshopSettings(onOpenWindow: (WinId) -> Unit) {
                     "网易版及同内核版本选这个，真机已验证能响。"
                 CommandStyle.INTERNATIONAL.name ->
                     "仅真正的新版国际版选这个，同内核版本会语法错误没声音。"
-                else -> "国际版存档用新语法，其余格式用网易旧语法。"
+                else -> "自动档：.mcworld 建议国际新语法、其余建议网易旧语法，注入按存档探测；显式选择不被格式改写，不匹配只警告。"
             },
             fontSize = 11.sp, color = Win.TextDisabled,
         )

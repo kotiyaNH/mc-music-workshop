@@ -176,12 +176,17 @@ final class PlayerEngine: ObservableObject {
     private var anchorTime: Double = 0
     private var anchorPosition: Double = 0
     private var nextNoteIndex = 0
+    /// 音符盒提前调度窗口（秒）：音符提前排进音频时钟，
+    /// 主线程抖动不传导为发声迟到；seek/暂停 stopAll 取消
+    /// 已排未响的 buffer，不残留。
+    private static let noteBlockLookahead = 0.10
     private var nextControlIndex = 0
     private var nextProgramIndex = 0
     private var nbProgram: [Int: Int] = [:]
     private var nbCCGain: [Int: Float] = [:]
     private var nbCC7: [Int: Int] = [:]
     private var nbCC11: [Int: Int] = [:]
+    private var nbCC10: [Int: Int] = [:] // 原曲声像（旧版音符盒忽略）
 
     init() {
         let defaults = UserDefaults.standard
@@ -404,16 +409,30 @@ final class PlayerEngine: ObservableObject {
         PlaybackMemory.shared.recordPlayed(song.id)
         position = startAt
         selectedChannel = parsedMIDI.channels.first?.channel ?? 0
-        // 后台预热音符盒波形，首音不再主线程合成掉帧
-        synth.prewarm(parsedMIDI.notes.prefix(512).map { note in
-            (note.channel == 9
+        // 后台预热全曲唯一（乐器,音高）波形（首次出现顺序）：
+        // 旧版只预热前 512 音符，中后段新音高在主线程现合成
+        // 1.8~2.4s 波形，是播放中掉帧/音符迟到的直接来源。
+        let programByChannel = Dictionary(
+            uniqueKeysWithValues: parsedMIDI.channels.map {
+                ($0.channel, $0.program)
+            })
+        var seenPrewarm: Set<String> = []
+        var prewarmItems: [(NBInstrument, Int)] = []
+        for note in parsedMIDI.notes {
+            let instrument = note.channel == 9
                 ? NBInstrument.forDrumPitch(note.pitch)
                 : NBInstrument.forProgram(
-                    parsedMIDI.channels.first {
-                        $0.channel == note.channel
-                    }?.program ?? 0),
-             note.pitch)
-        })
+                    programByChannel[note.channel] ?? 0)
+            // 移调后的实际音高一并预热（±12 内当前移调值）
+            let pitch = note.channel == 9
+                ? note.pitch : note.pitch + transpose
+            guard (0...127).contains(pitch) else { continue }
+            if seenPrewarm.insert("\(instrument.rawValue)-\(pitch)").inserted {
+                prewarmItems.append((instrument, pitch))
+            }
+            if prewarmItems.count >= 640 { break }
+        }
+        synth.prewarm(prewarmItems)
         if parsedMIDI.duration <= 0 {
             // 无音符/零时长：明确提示，不进入永不结束的假播放
             isPlaying = false
@@ -944,8 +963,9 @@ final class PlayerEngine: ObservableObject {
 
     private func startTimer() {
         stopTimer()
-        // 有音符盒组时 15ms 调度精度，纯 SF2 组 50ms 足够
-        let interval = hasSoundingNoteBlockGroup ? 0.015 : 0.05
+        // 音符盒提前 100ms 排进音频时钟后，25ms tick 足够
+        // （旧版到点触发需 15ms 且抖动直达发声）；纯 SF2 50ms
+        let interval = hasSoundingNoteBlockGroup ? 0.025 : 0.05
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             // 主 RunLoop 定时器直接同步 tick，不再每 15ms 建 Task 积压补跑
             MainActor.assumeIsolated { self?.tick() }
@@ -982,7 +1002,8 @@ final class PlayerEngine: ObservableObject {
             position = now
         }
         if playbackStarted, hasSoundingNoteBlockGroup {
-            scheduleNoteBlockNotes(upTo: now)
+            scheduleNoteBlockNotes(upTo: now + Self.noteBlockLookahead,
+                                   songNow: now)
         }
         if let a = abA, let b = abB, b > a, now >= b - 0.03, !abJumping {
             abJumping = true
@@ -1038,12 +1059,14 @@ final class PlayerEngine: ObservableObject {
         }
         nbCC7 = [:]
         nbCC11 = [:]
+        nbCC10 = [:]
         nextControlIndex = 0
         while nextControlIndex < parsed.controlEvents.count,
               parsed.controlEvents[nextControlIndex].time < start {
             let event = parsed.controlEvents[nextControlIndex]
             if event.controller == 7 { nbCC7[event.channel] = event.value }
             if event.controller == 11 { nbCC11[event.channel] = event.value }
+            if event.controller == 10 { nbCC10[event.channel] = event.value }
             nextControlIndex += 1
         }
         nbCCGain = [:]
@@ -1077,7 +1100,8 @@ final class PlayerEngine: ObservableObject {
     /// 触发一个音符盒音（调度与长音补触发共用）：静音由调用方
     /// 过滤；此处过滤非音符盒组与移调越界（越界直接丢弃，
     /// 不钳到边界音高，同安卓口径）。
-    private func playNoteBlock(_ note: MIDINote, duration: Double) {
+    private func playNoteBlock(_ note: MIDINote, duration: Double,
+                               atHostSeconds: Double? = nil) {
         let isDrums = note.channel == 9
         let pitch = isDrums ? note.pitch : note.pitch + transpose
         guard (0...127).contains(pitch) else { return }
@@ -1091,19 +1115,29 @@ final class PlayerEngine: ObservableObject {
             ? NBInstrument.forDrumPitch(note.pitch)
             : NBInstrument.forProgram(nbProgram[note.channel] ?? 0)
         // gain 只含力度×CC；通道用户音量/主音量走合成器缩放，
-        // 拖动滑杆时正在响的声部实时跟随
-        let gain = Float(note.velocity) / 127
-            * (nbCCGain[note.channel] ?? 0.79)
+        // 拖动滑杆时正在响的声部实时跟随。力度走感知曲线
+        // （旧版线性：弱音偏响、强弱对比被压平，细节糊）；
+        // 声像 = 原曲 CC10 + 用户偏移（旧版忽略原曲声像，
+        // 音符盒模式立体声定位全丢）。
+        let velocityGain = pow(Float(note.velocity) / 127, 1.35)
+        let gain = velocityGain * (nbCCGain[note.channel] ?? 0.79)
+        let originalPan = Float(nbCC10[note.channel] ?? 64) / 63.5 - 1
+        let pan = min(1, max(-1, originalPan + channelPan(note.channel)))
         synth.play(instrument: instrument, pitch: pitch,
                    velocity: note.velocity, gain: gain,
                    channel: note.channel,
-                   pan: channelPan(note.channel),
+                   pan: pan,
                    channelVolume: channelVolume(note.channel),
                    masterVolume: masterVolume,
-                   noteDuration: duration)
+                   noteDuration: duration,
+                   atHostSeconds: atHostSeconds)
     }
 
-    private func scheduleNoteBlockNotes(upTo now: Double) {
+    private func scheduleNoteBlockNotes(upTo horizon: Double,
+                                        songNow: Double) {
+        // 控制器/program 只追到当前时刻：提前窗口内的表情
+        // 变化在音符真正发声前由后续 tick 追上，不提前生效
+        let now = songNow
         guard let parsed else { return }
         while nextProgramIndex < parsed.programEvents.count,
               parsed.programEvents[nextProgramIndex].time <= now {
@@ -1116,6 +1150,8 @@ final class PlayerEngine: ObservableObject {
             let event = parsed.controlEvents[nextControlIndex]
             if event.controller == 7 {
                 nbCC7[event.channel] = event.value
+            } else if event.controller == 10 {
+                nbCC10[event.channel] = event.value
             } else {
                 nbCC11[event.channel] = event.value
             }
@@ -1127,15 +1163,23 @@ final class PlayerEngine: ObservableObject {
         // 按发声快照调度（playNoteBlock 内读 sounding 快照）：
         // 双缓冲重建期间旧组继续响，新指定在新后端切换后才
         // 生效，不叠声不断声
+        // AB 区间内不预排 B 点之后的音符（回跳 stopAll 也会
+        // 取消，这里源头不排，省声部占用）
+        let limit = (abA != nil && abB != nil) ? min(horizon, abB!)
+            : horizon
         while nextNoteIndex < parsed.notes.count,
-              parsed.notes[nextNoteIndex].start <= now {
+              parsed.notes[nextNoteIndex].start <= limit {
             let note = parsed.notes[nextNoteIndex]
             nextNoteIndex += 1
             // 主线程卡顿后过期的音符不补播，避免一串音符同时爆响
             if note.start < now - 0.25 { continue }
             if muted.contains(note.channel) { continue }
+            // 歌曲时刻 -> 墙钟发声时刻（锚点+rate 映射）
+            let hostSeconds = anchorTime
+                + (note.start - anchorPosition) / Double(max(rate, 0.1))
             playNoteBlock(note, duration: (note.end - note.start)
-                              / Double(rate))
+                              / Double(rate),
+                          atHostSeconds: hostSeconds)
         }
     }
 
@@ -1678,8 +1722,12 @@ final class PlayerEngine: ObservableObject {
 
     private func configureAudioSession() {
         do {
-            try AVAudioSession.sharedInstance().setCategory(
-                .playback, mode: .default)
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default)
+            // 10ms IO 缓冲：默认缓冲在密集声部+后台时易欠载
+            // 咔哒，10ms 在延迟与抗欠载间平衡（播放类应用
+            // 不需要录音级低延迟）
+            try? session.setPreferredIOBufferDuration(0.01)
         } catch {
             errorMessage = "音频会话设置失败：\(error.localizedDescription)"
         }
@@ -1692,7 +1740,7 @@ final class PlayerEngine: ObservableObject {
             MPMediaItemPropertyTitle: song.title,
             MPMediaItemPropertyArtist: "MC音乐工坊",
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentPositionNow(),
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0,
         ]
     }
@@ -1717,6 +1765,24 @@ final class PlayerEngine: ObservableObject {
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.onPrevious?() }
+            return .success
+        }
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.seekBy(15) }
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.seekBy(-15) }
+            return .success
+        }
+        center.changePlaybackRateCommand.supportedPlaybackRates =
+            Self.speeds.map { NSNumber(value: $0) }
+        center.changePlaybackRateCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangePlaybackRateCommandEvent
+            else { return .commandFailed }
+            Task { @MainActor in self?.setRate(Float(e.playbackRate)) }
             return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak self] event in

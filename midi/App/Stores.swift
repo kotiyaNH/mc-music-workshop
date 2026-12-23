@@ -380,7 +380,7 @@ final class LibraryStore: ObservableObject {
                 if let size, !sourceSizes.contains(size) { continue }
             }
             if let data = try? Data(contentsOf: url) {
-                hashToSong[Self.contentHash(data)] = song
+                hashToSong[importHash] = song
             }
         }
         var duplicates: [String] = []
@@ -404,7 +404,10 @@ final class LibraryStore: ObservableObject {
                     source.stopAccessingSecurityScopedResource()
                     scopedStopped = true
                 }
-                if let existing = hashToSong[Self.contentHash(data)] {
+                // 哈希只算一次（旧版去重查一次、入库后再算一次，
+                // 大文件导入主线程白跑一遍全量哈希）
+                let importHash = Self.contentHash(data)
+                if let existing = hashToSong[importHash] {
                     duplicates.append(existing.title)
                     if !imported.contains(where: { $0.id == existing.id }) {
                         imported.append(existing)
