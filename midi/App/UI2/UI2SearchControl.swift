@@ -723,19 +723,12 @@ struct UI2ControlView: View {
     private func recentThumb(_ track: CoreTrack, title: String)
         -> some View {
         let isCurrent = engine.currentTrack?.id == track.id
-        let isSelected = selectedIDs.contains(track.id)
         return Button {
-            if selecting {
-                if isSelected {
-                    selectedIDs.remove(track.id)
-                } else {
-                    selectedIDs.insert(track.id)
-                }
-            } else if isCurrent {
+            if isCurrent {
                 engine.isPlaying ? engine.pause() : engine.play()
             } else {
                 engine.playFromLibrary(track,
-                                       queue: filteredRows
+                                       queue: recentTracks
                                            .map(\.track),
                                        library: library)
             }
