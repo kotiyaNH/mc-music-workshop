@@ -13,11 +13,15 @@ import SwiftUI
 ///
 /// 集成方式（父级负责窗口/导航与落盘，本文件不写文件、不改曲库）：
 /// ```
-/// MidiEditorView(parsed: parsed, title: song.title,
+/// MidiEditorView(parsed: parsed, title: song.title, songID: song.id,
 ///                onExport: { data, suggestedName in
-///                    // 存为新文件并入库
+///                    // 存为新文件并入库；返回是否真的落盘成功，
+///                    // 失败返回 false，编辑器保留 dirty 与草稿
+///                    return true
 ///                },
 ///                onClose: { /* 关窗 */ })
+/// 父级须给编辑器加 `.id(songID)`：换歌强制重建编辑状态，
+/// 否则 @StateObject 初值只生效一次会串曲（26.4.6 P0-1）。
 /// ```
 /// 导出的是全新 SMF（format 1：指挥轨 + 每通道一轨，含标题/拍号/
 /// 速度图/每通道 program）。原曲的 CC、弯音、歌词、SysEx 不保留
@@ -31,7 +35,7 @@ import SwiftUI
 // MARK: - 纯逻辑：模型
 
 /// 可编辑音符（tick 域；id 在编辑会话内稳定，撤销/重做不换号）。
-struct EditableNote: Identifiable, Equatable {
+struct EditableNote: Identifiable, Equatable, Codable {
     let id: Int
     var startTick: Int
     var endTick: Int
@@ -86,6 +90,130 @@ enum MidiPitchNames {
     }
 }
 
+// MARK: - 草稿自动保存（26.4.6 P0-3）
+
+/// 编辑草稿：按曲目标识落本机 ApplicationSupport，重开同曲恢复。
+/// 含音符/标题/保存时间；division 不一致（同 id 换文件）不恢复。
+struct MidiEditorDraft: Codable {
+    let songID: String
+    let title: String
+    let savedAt: Date
+    let division: Int
+    let notes: [EditableNote]
+}
+
+enum MidiEditorDraftStore {
+    /// 加载缓存：View init 随父级 body 反复执行，按文件
+    /// 修改时间判新鲜，避免每帧读盘解码（仅主线程访问）。
+    private static var loadCache:
+        [String: (mtime: Date, draft: MidiEditorDraft?)] = [:]
+
+    private static func fileURL(songID: String) -> URL? {
+        guard !songID.isEmpty,
+              let base = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask).first else { return nil }
+        // songID 可能含路径字符，base64url 编码作文件名
+        let encoded = Data(songID.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return base.appendingPathComponent("MidiEditorDrafts",
+                                           isDirectory: true)
+            .appendingPathComponent(encoded + ".json")
+    }
+
+    static func save(_ draft: MidiEditorDraft) {
+        guard let url = fileURL(songID: draft.songID) else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(draft) else { return }
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+        loadCache.removeValue(forKey: draft.songID)
+    }
+
+    static func load(songID: String) -> MidiEditorDraft? {
+        guard let url = fileURL(songID: songID) else { return nil }
+        let mtime = (try? FileManager.default.attributesOfItem(
+            atPath: url.path))?[.modificationDate] as? Date
+        guard let mtime else {
+            loadCache.removeValue(forKey: songID)
+            return nil
+        }
+        if let cached = loadCache[songID], cached.mtime == mtime {
+            return cached.draft
+        }
+        var draft: MidiEditorDraft?
+        if let data = try? Data(contentsOf: url) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let decoded = try? decoder.decode(MidiEditorDraft.self,
+                                                 from: data),
+               decoded.songID == songID {
+                draft = decoded
+            }
+        }
+        loadCache[songID] = (mtime: mtime, draft: draft)
+        return draft
+    }
+
+    static func clear(songID: String) {
+        loadCache.removeValue(forKey: songID)
+        guard let url = fileURL(songID: songID) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// 导出文件名消毒（26.4.6 P0-2）：曲名含 / \ .. 等不得拼出
+/// 子目录或越界路径，落盘方再消毒一次兜底。
+enum MidiExportFileName {
+    static func sanitizedBase(_ raw: String) -> String {
+        let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|.")
+            .union(.controlCharacters)
+        var cleaned = String(raw.unicodeScalars.map {
+            illegal.contains($0) ? Character("-") : Character($0)
+        })
+        while cleaned.contains("--") {
+            cleaned = cleaned.replacingOccurrences(of: "--", with: "-")
+        }
+        cleaned = cleaned.trimmingCharacters(
+            in: CharacterSet(charactersIn: " -"))
+        if cleaned.count > 76 { cleaned = String(cleaned.prefix(76)) }
+        cleaned = cleaned.trimmingCharacters(
+            in: CharacterSet(charactersIn: " -"))
+        return cleaned.isEmpty ? "未命名" : cleaned
+    }
+
+    static func suggestedName(title: String) -> String {
+        sanitizedBase("\(title)-编辑") + ".mid"
+    }
+
+    /// 落盘兜底：只取最后一段、剥离路径字符、保证 .mid 后缀。
+    static func sanitizedFileName(_ raw: String) -> String {
+        let last = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+            .last.map(String.init) ?? raw
+        let lower = last.lowercased()
+        if lower.hasSuffix(".mid") {
+            return sanitizedBase(String(last.dropLast(4))) + ".mid"
+        }
+        if lower.hasSuffix(".midi") {
+            return sanitizedBase(String(last.dropLast(5))) + ".mid"
+        }
+        return sanitizedBase(last) + ".mid"
+    }
+}
+
+/// 父级拦截切模式/换歌时调用的编辑器动作（26.4.6 P0-3）：
+/// export 返回落盘是否成功，discard 清草稿并放弃改动。
+struct MidiEditorActions {
+    let isDirty: () -> Bool
+    let export: () -> Bool
+    let discard: () -> Void
+}
+
 // MARK: - 纯逻辑：编辑状态（选中 + 变更 + 撤销栈）
 
 /// 编辑会话状态。所有变更方法返回是否真的改动（无选中/越界钳制后
@@ -131,8 +259,40 @@ final class MidiEditorState: ObservableObject {
     /// 与打开/最近导出时相比是否有未导出改动。
     var isDirty: Bool { notes != (exportedNotes ?? initialNotes) }
 
-    /// 导出成功后调用（UI 在 onExport 后调），dirty 基准前移。
+    /// 导出成功后调用（UI 在 onExport 返回 true 后调），
+    /// dirty 基准前移；导出失败绝不调用。
     func markExported() { exportedNotes = notes }
+
+    /// 恢复草稿音符（基准仍为打开时的原曲，恢复后 isDirty=true）。
+    /// 草稿文件可能被改坏：字段全部钳制，id 重复则重新编号。
+    func applyDraft(_ draftNotes: [EditableNote]) {
+        let uniqueIDs = Set(draftNotes.map(\.id)).count == draftNotes.count
+        let cleaned = draftNotes.enumerated().map { index, note in
+            EditableNote(
+                id: uniqueIDs ? note.id : index,
+                startTick: max(0, note.startTick),
+                endTick: max(max(0, note.startTick) + 1, note.endTick),
+                pitch: min(127, max(0, note.pitch)),
+                channel: min(15, max(0, note.channel)),
+                velocity: min(127, max(1, note.velocity)))
+        }
+        notes = Self.sortNotes(cleaned)
+        nextID = (notes.map(\.id).max() ?? -1) + 1
+        selectedID = nil
+        exportedNotes = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
+        refreshUndoFlags()
+    }
+
+    /// 放弃未导出改动，回到打开/最近导出基准。
+    func discardEdits() {
+        notes = exportedNotes ?? initialNotes
+        selectedID = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
+        refreshUndoFlags()
+    }
 
     /// 出现过的通道（含只有 program 无音符的通道），升序。
     var channels: [Int] {
@@ -595,13 +755,20 @@ enum MidiSMFWriter {
 // MARK: - UI：编号模块玻璃黑白灰（复用 Theme 的 Palette / ModuleCard）
 
 /// 编辑器整屏（整页滚动，窗口/页面内均可放）。
-/// `onExport` 收到新 MIDI 数据与建议文件名，落盘/入库由父级负责；
-/// 本屏不写文件。点卷帘音符选中，点空白设加音光标，长按空白直接加音。
+/// `onExport` 收到新 MIDI 数据与已消毒的建议文件名，落盘/入库
+/// 由父级负责并返回是否成功；失败保留 dirty 与草稿（P0-2）。
+/// `songID` 为曲目稳定标识（Song.id），草稿按它存取，父级须
+/// 同时 `.id(songID)` 强制换歌重建（P0-1）。点卷帘音符选中，
+/// 点空白设加音光标，长按空白直接加音。
 struct MidiEditorView: View {
     @StateObject private var state: MidiEditorState
     let title: String
-    let onExport: (Data, String) -> Void
+    let songID: String
+    let onExport: (Data, String) -> Bool
     var onClose: (() -> Void)?
+    /// 向父级注册/注销拦截动作（切模式/换歌确认用）；
+    /// 注销带 songID，父级只注销当前注册者，防新旧编辑器竞态。
+    var onRegisterActions: ((String, MidiEditorActions?) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
     @State private var channelFilter: Int?
@@ -611,25 +778,103 @@ struct MidiEditorView: View {
     @State private var cursorTick = 0
     @State private var cursorPitch = 60
     @State private var exportedOnce = false
+    @State private var exportFailed = false
+    @State private var showCloseConfirm = false
+    @State private var draftRestoredAt: Date?
+    @State private var draftWork: DispatchWorkItem?
 
-    init(parsed: ParsedMIDI, title: String,
-         onExport: @escaping (Data, String) -> Void,
-         onClose: (() -> Void)? = nil) {
-        _state = StateObject(wrappedValue:
-            MidiEditorState.fromParsed(parsed, title: title))
+    init(parsed: ParsedMIDI, title: String, songID: String = "",
+         onExport: @escaping (Data, String) -> Bool,
+         onClose: (() -> Void)? = nil,
+         onRegisterActions: ((String, MidiEditorActions?) -> Void)? = nil) {
+        let session = MidiEditorState.fromParsed(parsed, title: title)
+        var restoredAt: Date?
+        if let draft = MidiEditorDraftStore.load(songID: songID),
+           draft.division == session.document.division,
+           draft.notes != session.notes {
+            session.applyDraft(draft.notes)
+            restoredAt = draft.savedAt
+        }
+        _state = StateObject(wrappedValue: session)
+        _draftRestoredAt = State(initialValue: restoredAt)
         self.title = title
+        self.songID = songID
         self.onExport = onExport
         self.onClose = onClose
+        self.onRegisterActions = onRegisterActions
     }
 
     /// 编辑会话由父级持有时用（可预置/续编/单测注入）。
-    init(state: MidiEditorState, title: String,
-         onExport: @escaping (Data, String) -> Void,
-         onClose: (() -> Void)? = nil) {
+    init(state: MidiEditorState, title: String, songID: String = "",
+         onExport: @escaping (Data, String) -> Bool,
+         onClose: (() -> Void)? = nil,
+         onRegisterActions: ((String, MidiEditorActions?) -> Void)? = nil) {
         _state = StateObject(wrappedValue: state)
         self.title = title
+        self.songID = songID
         self.onExport = onExport
         self.onClose = onClose
+        self.onRegisterActions = onRegisterActions
+    }
+
+    /// 导出并按结果更新 dirty/草稿：成功才 markExported+清草稿，
+    /// 失败原样保留（P0-2）。父级拦截确认也走这一条。
+    @discardableResult
+    private func performExport() -> Bool {
+        let ok = Self.export(state: state, title: title,
+                             songID: songID, onExport: onExport)
+        exportedOnce = ok || exportedOnce
+        exportFailed = !ok
+        if ok { draftRestoredAt = nil }
+        return ok
+    }
+
+    private static func export(state: MidiEditorState, title: String,
+                               songID: String,
+                               onExport: (Data, String) -> Bool) -> Bool {
+        let ok = onExport(state.exportData(),
+                          MidiExportFileName.suggestedName(title: title))
+        if ok {
+            state.markExported()
+            MidiEditorDraftStore.clear(songID: songID)
+        }
+        return ok
+    }
+
+    /// 放弃改动：清草稿并回基准，消失时不再写回草稿。
+    private func discardEdits() {
+        MidiEditorDraftStore.clear(songID: songID)
+        state.discardEdits()
+        draftRestoredAt = nil
+        exportFailed = false
+    }
+
+    private func requestClose() {
+        if state.isDirty {
+            showCloseConfirm = true
+        } else {
+            onClose?()
+        }
+    }
+
+    /// 草稿落盘：dirty 存、干净清（放弃后已回基准，只会清）。
+    private func flushDraft() {
+        guard !songID.isEmpty else { return }
+        if state.isDirty {
+            MidiEditorDraftStore.save(MidiEditorDraft(
+                songID: songID, title: title, savedAt: Date(),
+                division: state.document.division, notes: state.notes))
+        } else {
+            MidiEditorDraftStore.clear(songID: songID)
+        }
+    }
+
+    private func scheduleDraftSave() {
+        draftWork?.cancel()
+        let work = DispatchWorkItem { flushDraft() }
+        draftWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4,
+                                      execute: work)
     }
 
     var body: some View {
@@ -667,13 +912,32 @@ struct MidiEditorView: View {
                         state.redo()
                     }
                     chip(pal, "导出保存", filled: true) {
-                        onExport(state.exportData(), "\(title)-编辑.mid")
-                        state.markExported()
-                        exportedOnce = true
+                        performExport()
                     }
-                    if let onClose {
-                        chip(pal, "关闭") { onClose() }
+                    if onClose != nil {
+                        chip(pal, "关闭") { requestClose() }
                     }
+                }
+                // 有损重写明示（P1-2）：导出只保留音符层
+                Text("导出为有损重写：仅保留音符/标题/拍号/速度/每通道音色；CC（踏板等）、弯音、歌词、调号、轨名、音量/声像、曲中音色与拍号变化、SysEx 将丢失。原文件不覆盖，另存新曲。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let draftRestoredAt {
+                    HStack(spacing: 6) {
+                        Text("已恢复未保存草稿（\(draftRestoredAt.formatted(date: .omitted, time: .shortened)) 自动保存）")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                        chip(pal, "放弃草稿") { discardEdits() }
+                        Spacer(minLength: 0)
+                    }
+                }
+                if exportFailed {
+                    Text("导出失败：未保存改动与草稿仍保留，请重试")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(pal.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -845,6 +1109,45 @@ struct MidiEditorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .confirmationDialog("有未保存改动", isPresented: $showCloseConfirm,
+                            titleVisibility: .visible) {
+            Button("导出保存") {
+                if performExport() { onClose?() }
+            }
+            Button("放弃改动", role: .destructive) {
+                discardEdits()
+                onClose?()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("关闭编辑器前如何处理未导出的改动？草稿已自动保存，放弃将删除草稿。")
+        }
+        .onAppear {
+            let session = state
+            let exportTitle = title
+            let exportSongID = songID
+            let exportHandler = onExport
+            onRegisterActions?(songID, MidiEditorActions(
+                isDirty: { session.isDirty },
+                export: {
+                    Self.export(state: session, title: exportTitle,
+                                songID: exportSongID,
+                                onExport: exportHandler)
+                },
+                discard: {
+                    MidiEditorDraftStore.clear(songID: exportSongID)
+                    session.discardEdits()
+                }))
+        }
+        .onDisappear {
+            draftWork?.cancel()
+            flushDraft()
+            onRegisterActions?(songID, nil)
+        }
+        .onChange(of: state.notes) { _, _ in
+            exportFailed = false
+            scheduleDraftSave()
         }
     }
 

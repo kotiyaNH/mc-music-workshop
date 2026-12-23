@@ -160,6 +160,7 @@ private val FP_SELECT_STROKE = Color(0xFFC65B5B)
 // 材质种类：0 命令 1 连锁 2 循环 3 按钮
 private const val FP_KIND_BUTTON = 3
 private val FP_STROKE = Stroke(width = 2.5f)
+private val FP_RIVET_UV = floatArrayOf(0.125f, 0.875f)
 private val FP_CHAIN_DARK = Color(0xFF7A7A82)
 private val FP_CHAIN_LIGHT = Color(0xFF8E8E96)
 private val FP_BLOCK_DARK = Color(0xFFD8D8DC)
@@ -201,6 +202,23 @@ private val FP_FACE_COMPARATOR = Comparator<FpFace> { a, b ->
  * 不全表扫描（命令块上限 15 万）。chain 判定一并预计算，
  * 不在每帧对每块做字符串 contains。
  */
+/** 可复用 Int 缓冲：候选下标不装箱、跨帧复用。 */
+private class FpIntBuffer {
+    var arr = IntArray(1024)
+        private set
+    var size = 0
+        private set
+
+    fun clear() {
+        size = 0
+    }
+
+    fun add(v: Int) {
+        if (size == arr.size) arr = arr.copyOf(arr.size * 2)
+        arr[size++] = v
+    }
+}
+
 private class FpSpatialIndex(sim: Simulation) {
     val isChain = BooleanArray(sim.blocks.size) {
         sim.blocks[it].blockName.contains("chain")
@@ -216,22 +234,28 @@ private class FpSpatialIndex(sim: Simulation) {
         }).toByte()
     }
 
-    /** 占用集（隐藏面剔除）：相邻有块的面不画，密塔内部面
-     *  全省。按钮坐标一并占位。 */
-    private val occupied = HashSet<Long>(sim.blocks.size * 2)
+    // 坐标数组：query 距离预过滤不碰 SimBlock 对象
+    private val xs = IntArray(sim.blocks.size) { sim.blocks[it].x }
+    private val ys = IntArray(sim.blocks.size) { sim.blocks[it].y }
+    private val zs = IntArray(sim.blocks.size) { sim.blocks[it].z }
 
-    init {
-        for (b in sim.blocks) occupied.add(pack(b.x, b.y, b.z))
-        occupied.add(pack(sim.buttonX, sim.buttonY, sim.buttonZ))
+    /** 占用集（隐藏面剔除）：排序 LongArray + 二分，零装箱。 */
+    private val occupied: LongArray = run {
+        val arr = LongArray(sim.blocks.size + 1)
+        for ((i, b) in sim.blocks.withIndex()) arr[i] = pack(b.x, b.y, b.z)
+        arr[sim.blocks.size] = pack(sim.buttonX, sim.buttonY, sim.buttonZ)
+        arr.sort()
+        arr
     }
 
     fun isOccupied(x: Int, y: Int, z: Int): Boolean =
-        occupied.contains(pack(x, y, z))
+        occupied.binarySearch(pack(x, y, z)) >= 0
 
     private fun pack(x: Int, y: Int, z: Int): Long =
         ((x + 1_000_000).toLong() shl 42) or
             ((y + 1_000_000).toLong() shl 21) or
             (z + 1_000_000).toLong()
+
     private val buckets = HashMap<Long, IntArray>()
 
     init {
@@ -243,12 +267,17 @@ private class FpSpatialIndex(sim: Simulation) {
         for ((k, v) in tmp) buckets[k] = v.toIntArray()
     }
 
-    /** 把半径内桶的方块下标写入 out（先清空），返回 out。 */
+    /**
+     * 半径内候选写入 out：格长 8 + 平方距离预过滤，
+     * 桶内远块不进候选（旧版整桶塞入虚高候选触发过度抽稀）。
+     */
     fun query(
         x: Float, y: Float, z: Float, radius: Float,
-        out: ArrayList<Int>,
-    ): ArrayList<Int> {
+        out: FpIntBuffer,
+    ): FpIntBuffer {
         out.clear()
+        val maxDist = radius + 1f
+        val maxDistSq = maxDist * maxDist
         val x0 = cellOf(floor(x - radius).toInt())
         val x1 = cellOf(floor(x + radius).toInt())
         val y0 = cellOf(floor(y - radius).toInt())
@@ -257,7 +286,14 @@ private class FpSpatialIndex(sim: Simulation) {
         val z1 = cellOf(floor(z + radius).toInt())
         for (cx in x0..x1) for (cy in y0..y1) for (cz in z0..z1) {
             val arr = buckets[key(cx, cy, cz)] ?: continue
-            for (i in arr) out.add(i)
+            for (i in arr) {
+                val dx = xs[i] + 0.5f - x
+                val dy = ys[i] + 0.5f - y
+                val dz = zs[i] + 0.5f - z
+                if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
+                    out.add(i)
+                }
+            }
         }
         return out
     }
@@ -270,7 +306,7 @@ private class FpSpatialIndex(sim: Simulation) {
             (cz + 2048).toLong()
 
     private companion object {
-        const val CELL = 16
+        const val CELL = 8
     }
 }
 
@@ -313,7 +349,9 @@ private class McFp3DState(sim: Simulation) {
 
     /** 出生点：塔正前方（-Z 侧）外，望向塔心。 */
     fun reset(sim: Simulation) {
+        // 出生钳在视距内：大塔出生看不见/首次移动瞬移
         val dist = max(12f, max(sim.sizeX, sim.sizeZ) * 0.9f)
+            .coerceAtMost(FP_VIEW_RADIUS - 4f)
         eyeX.value = sim.sizeX / 2f
         eyeY.value = max(3f, sim.sizeY * 0.55f + 2f)
         eyeZ.value = -dist
@@ -435,17 +473,18 @@ private class McFp3DState(sim: Simulation) {
         val dz = fz + rz * ax + uz * ay
 
         val candidates = index.query(
-            ex, ey, ez, FP_PICK_RADIUS, ArrayList(256),
+            ex, ey, ez, FP_PICK_RADIUS, FpIntBuffer(),
         )
         var bestT = Float.POSITIVE_INFINITY
         var best = -2
-        for (bi in candidates) {
-            val b = sim.blocks[bi]
+        for (ci in 0 until candidates.size) {
+            val b = sim.blocks[candidates.arr[ci]]
             val t = rayAabb(
                 ex, ey, ez, dx, dy, dz,
                 b.x.toFloat(), b.y.toFloat(), b.z.toFloat(),
             ) ?: continue
-            if (t < bestT) {
+            // 点选半径钳制：不选雾外/视距外块
+            if (t <= FP_PICK_RADIUS && t < bestT) {
                 bestT = t
                 best = b.index
             }
@@ -455,7 +494,7 @@ private class McFp3DState(sim: Simulation) {
             sim.buttonX.toFloat(), sim.buttonY.toFloat(),
             sim.buttonZ.toFloat(),
         )?.let { t ->
-            if (t < bestT) {
+            if (t <= FP_PICK_RADIUS && t < bestT) {
                 bestT = t
                 best = -1
             }
@@ -463,8 +502,8 @@ private class McFp3DState(sim: Simulation) {
         if (best == -2) {
             // 兜底：块心投影离触点最近且在 30px 内
             var bestDist = 30f
-            for (bi in candidates) {
-                val b = sim.blocks[bi]
+            for (ci in 0 until candidates.size) {
+                val b = sim.blocks[candidates.arr[ci]]
                 val px = b.x + 0.5f - ex
                 val py = b.y + 0.5f - ey
                 val pz = b.z + 0.5f - ez
@@ -666,15 +705,23 @@ private fun McSimulator3DContent(
                             sim.totalTicks.toFloat(),
                             state.tickFloat.value + dt * 20f,
                         )
-                        var next = state.activeIndex.value + 1
-                        while (next < sim.blocks.size &&
-                            sim.blocks[next].tick <=
-                            state.tickFloat.value
-                        ) {
-                            state.activeIndex.value =
-                                sim.blocks[next].index
-                            next++
+                        // 二分找当前 tick 的最后一块，不假设
+                        // index==下标
+                        var lo = 0
+                        var hi = sim.blocks.size - 1
+                        var ans = -1
+                        while (lo <= hi) {
+                            val mid = (lo + hi) ushr 1
+                            if (sim.blocks[mid].tick <=
+                                state.tickFloat.value
+                            ) {
+                                ans = mid; lo = mid + 1
+                            } else {
+                                hi = mid - 1
+                            }
                         }
+                        state.activeIndex.value =
+                            if (ans >= 0) sim.blocks[ans].index else -1
                         if (state.tickFloat.value >=
                             sim.totalTicks.toFloat()
                         ) {
@@ -796,14 +843,20 @@ private fun McSimulator3DContent(
             }
             state.tickPlaying.value = !state.tickPlaying.value
         }
-        Text(
-            "tick ${state.tickFloat.value.toInt()} / ${sim.totalTicks}",
-            color = Win.TextDim, fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-        )
+        FpTickText(state = state, totalTicks = sim.totalTicks)
     }
     Spacer(Modifier.height(8.dp))
     FpSelectedInfo(sim = sim, state = state)
+}
+
+/** tick 文字叶子：逐帧只重组这一行，不连带整个 Content。 */
+@Composable
+private fun FpTickText(state: McFp3DState, totalTicks: Int) {
+    Text(
+        "tick ${state.tickFloat.value.toInt()} / $totalTicks",
+        color = Win.TextDim, fontSize = 11.sp,
+        fontFamily = FontFamily.Monospace,
+    )
 }
 
 /** 玻璃胶囊小按钮（点击型）。 */
@@ -1029,9 +1082,18 @@ private fun FpCanvas(
     val clipIn = remember { FloatArray(18) } // 面多边形入（6 点）
     val clipOut = remember { FloatArray(18) } // 裁剪出
     val segPts = remember { FloatArray(6) } // 网格线两端相机空间
-    val candidates = remember { ArrayList<Int>(512) }
+    val candidates = remember { FpIntBuffer() }
+    val candDistHolder = remember { arrayOf(FloatArray(4096)) }
     val renderLayer = rememberGraphicsLayer()
     val quadPt = remember { FloatArray(2) } // 纹理格双线性点
+    val skyBrush = remember(dark) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(
+                if (dark) Color(0xFF050510) else Color(0xFF77A4FF),
+                if (dark) Color(0xFF1B2A4A) else Color(0xFFC0D8FF),
+            ),
+        )
+    }
 
     Canvas(
         modifier.pointerInput(state, sim, index) {
@@ -1131,17 +1193,7 @@ private fun FpCanvas(
         // 雾化目标 = 原版天空地平线/雾色
         val bg = if (dark) Color(0xFF1B2A4A) else Color(0xFFC0D8FF)
         // 原版天空渐变：天顶蓝 -> 地平线雾色（夜：深蓝黑）
-        drawRect(
-            brush = androidx.compose.ui.graphics.Brush
-                .verticalGradient(
-                    listOf(
-                        if (dark) Color(0xFF050510)
-                        else Color(0xFF77A4FF),
-                        bg,
-                    ),
-                ),
-            size = Size(viewW, viewH),
-        )
+        drawRect(brush = skyBrush, size = Size(viewW, viewH))
         // 方太阳/方月亮（原版）：固定世界方向投影，屏幕外不画
         run {
             val sunX = 0.45f; val sunY = 0.72f; val sunZ = 0.35f
@@ -1390,6 +1442,9 @@ private fun FpCanvas(
         }
 
         var faceCount = 0
+        // LOD 抽稀生效时关隐藏面剔除：被抽邻居仍算占用会
+        // 把保留块的面剔掉出透视空洞
+        var lodThinning = false
         fun addCube(
             bx: Int, by: Int, bz: Int, base: Color, stroke: Boolean,
             kind: Int, seed: Int,
@@ -1437,7 +1492,7 @@ private fun FpCanvas(
                 if (!faceVisible) continue
                 // 隐藏面剔除：相邻格有块（或底面贴地）不画，
                 // 密塔内部面全省；选中块例外保描边恒可见
-                if (!stroke) {
+                if (!stroke && !lodThinning) {
                     val hidden = when (fi) {
                         0 -> index.isOccupied(bx, by + 1, bz)
                         1 -> by <= 0 ||
@@ -1549,38 +1604,57 @@ private fun FpCanvas(
         }
 
         index.query(ex, ey, ez, FP_VIEW_RADIUS, candidates)
-        // 距离 LOD 稳定抽稀：保留率随距离平滑下降（11 格内
-        // 全画，28 格外留 22%），去留由块下标确定性哈希定，
-        // 同块不随帧/桶序变化而闪烁（旧版 stride 按桶序抽，
-        // 移动时整片跳变）；候选超预算再乘全局系数（量化到
-        // 0.05 档防系数微变引发大批去留翻转）。选中/当前
-        // 点亮块恒画。tick 状态只读一次（旧版逐块读）。
+        // 距离 LOD：11 格内近档永不抽稀（旧版全局系数乘到
+        // 近档，密塔近处 95% 块被抽+隐藏面剔除=看穿塔身）；
+        // 预算只分配给远档，抽稀时关隐藏面剔除防空洞。
+        // 去留由块下标确定性哈希定，同块不闪烁。
         val tickNow = state.tickFloat.value
         val activeNow = state.activeIndex.value
-        val globalKeep = if (candidates.size <= FP_MAX_CUBES) {
+        if (candDistHolder[0].size < candidates.size) {
+            candDistHolder[0] = FloatArray(candidates.size * 2)
+        }
+        val candDistArr = candDistHolder[0]
+        var nearCount = 0
+        var farCount = 0
+        for (ci in 0 until candidates.size) {
+            val block = sim.blocks[candidates.arr[ci]]
+            val dx = block.x + 0.5f - ex
+            val dy = block.y + 0.5f - ey
+            val dz = block.z + 0.5f - ez
+            val distSq = dx * dx + dy * dy + dz * dz
+            candDistArr[ci] = distSq
+            if (distSq <= 121f) nearCount++ else farCount++
+        }
+        val farBudget = max(0, FP_MAX_CUBES - nearCount)
+        val farKeep = if (farCount <= farBudget) {
             1f
+        } else if (farBudget == 0) {
+            0f
         } else {
             (kotlin.math.floor(
-                FP_MAX_CUBES.toFloat() / candidates.size * 20f,
-            ) / 20f).coerceAtLeast(0.05f)
+                farBudget.toFloat() / farCount * 20f,
+            ) / 20f).coerceAtLeast(0.02f)
         }
+        lodThinning = farKeep < 1f
         var selectedDrawn = false
-        for (bi in candidates) {
+        for (ci in 0 until candidates.size) {
+            val bi = candidates.arr[ci]
             val block = sim.blocks[bi]
             val isSel = block.index == selected
             if (isSel) selectedDrawn = true
             if (!isSel && block.index != activeNow) {
-                val dx = block.x + 0.5f - ex
-                val dy = block.y + 0.5f - ey
-                val dz = block.z + 0.5f - ez
-                val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
-                val keepP = (when {
-                    dist <= 11f -> 1f
-                    dist >= 28f -> 0.22f
-                    else -> 1f - (dist - 11f) / 17f * 0.78f
-                }) * globalKeep
-                if (keepP < 1f && fpHash01(bi, 7919) >= keepP) {
-                    continue
+                val distSq = candDistArr[ci]
+                if (distSq > 121f) {
+                    val dist = kotlin.math.sqrt(distSq)
+                    val curve = if (dist >= 28f) {
+                        0.22f
+                    } else {
+                        1f - (dist - 11f) / 17f * 0.78f
+                    }
+                    val keepP = curve * farKeep
+                    if (keepP < 1f && fpHash01(bi, 7919) >= keepP) {
+                        continue
+                    }
                 }
             }
             // MC 原版材质 + 逐 tick 点亮余辉
@@ -1769,8 +1843,8 @@ private fun FpCanvas(
                     )
                     // 四角铆钉
                     val rivetR = max(1.4f, spread * 0.045f)
-                    for (ru in floatArrayOf(0.125f, 0.875f)) {
-                        for (rv in floatArrayOf(0.125f, 0.875f)) {
+                    for (ru in FP_RIVET_UV) {
+                        for (rv in FP_RIVET_UV) {
                             quadInto(face, ru, rv)
                             drawCircle(
                                 Color.Black.copy(alpha = 0.38f),

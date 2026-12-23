@@ -18,10 +18,15 @@ enum MusicExporter {
     /// 塔高接近上限的预警线（估算界面提示长曲已自动放大边长）。
     static let towerHeightWarn = 220
 
-    /// 螺旋结构体积上限（格）：1200 万格时 indices + NBT
-    /// 两层索引约 300MB，再大 iOS 必被系统杀；约对应
-    /// 5.4 万命令块，超出请换紧凑满铺（体积≈块数）。
-    static let maxSpiralVolume = 12_000_000
+    /// 分配前总量上限（移植安卓 checkLayoutLimits，kt:36,43）：
+    /// 命令块 <= 150000、结构体积 <= 800 万格、边长 2..2048。
+    /// 旧版 iOS 只有螺旋结构 1200 万格一限，估算/模拟/世界
+    /// zip 无拦截，长曲在分配阶段被系统杀或整数溢出崩溃。
+    static let maxExportBlocks = 150_000
+    static let maxStructureVolume = 8_000_000
+    static let maxLayoutSide = 2048
+    /// 旧名保留（外部引用兼容），口径已与安卓体积上限统一。
+    static let maxSpiralVolume = maxStructureVolume
 
     private struct CmdBlock {
         var blockName: String
@@ -49,25 +54,39 @@ enum MusicExporter {
     /// 音量各除以 sqrt(2) 并按 2 位小数口径取整；鼓不叠加，
     /// 同音色不重复。展开后再走既有去重（同刻同音色同音高合并）。
     static func effectiveNotes(_ song: MidiSong, _ opt: ExportOptions) -> [NoteEvent] {
-        let speedFactor = opt.speed > 0.0 ? opt.speed : 1.0
+        // 入口钳制（审计 P2-8）：speed NaN/无穷/极小会让 tick
+        // 换算 Int(Double) 溢出崩溃或全曲塌到同一刻；transpose
+        // 极端值 ev.midi + transpose 溢出。先钳到合理域再算。
+        let speedFactor = opt.speed.isFinite
+            ? min(20.0, max(0.05, opt.speed)) : 1.0
+        let transpose = min(127, max(-127, opt.transpose))
         // 音量归零（原曲力度 0 / 通道音量拉到 0）不生成命令：
         // volume<=0 的 playsound 本就无声，只白占命令方块（同安卓）
         let base = song.notes.filter {
-            !opt.mutedChannels.contains($0.channel) && $0.volume > 0
+            !opt.mutedChannels.contains($0.channel)
+                && $0.volume.isFinite && $0.volume > 0
         }.map { ev in
             let sound = opt.soundOverrides[ev.channel] ?? ev.sound
             let isDrums = sound == .drums
-            let shiftedMidi = isDrums ? ev.midi
-                : min(127, max(0, ev.midi + opt.transpose))
-            let pitch = isDrums ? MidiEngine.drumPitch(ev.midi)
+            let clampedMidi = min(127, max(0, ev.midi))
+            let shiftedMidi = isDrums ? clampedMidi
+                : min(127, max(0, clampedMidi + transpose))
+            let pitch = isDrums ? MidiEngine.drumPitch(clampedMidi)
                 : MidiEngine.pitchFor(sound, shiftedMidi)
-            let tick = speedFactor == 1.0 ? ev.gameTick
-                : 5 + Int((Double(ev.gameTick - 5) / speedFactor).rounded())
-            let volMul = min(1.0, max(0.0, opt.channelVolumes[ev.channel] ?? 1.0))
+            // 负 tick 钳到 0；变速结果钳到有限域再转 Int，
+            // 防极端 gameTick/speed 溢出崩溃（delay 亦非负）。
+            let baseTick = min(100_000_000, max(0, ev.gameTick))
+            let scaled = speedFactor == 1.0 ? Double(baseTick)
+                : 5.0 + (Double(baseTick - 5) / speedFactor).rounded()
+            let tick = Int(min(100_000_000.0, max(0.0, scaled)))
+            let rawVolMul = opt.channelVolumes[ev.channel] ?? 1.0
+            let volMul = rawVolMul.isFinite
+                ? min(1.0, max(0.0, rawVolMul)) : 1.0
             let volume = volMul == 1.0 ? ev.volume
                 : (ev.volume * volMul * 100.0).rounded() / 100.0
             if sound == ev.sound && shiftedMidi == ev.midi &&
-                tick == ev.gameTick && volume == ev.volume {
+                tick == ev.gameTick && volume == ev.volume &&
+                ev.pitch.isFinite {
                 return ev
             }
             var copy = ev
@@ -112,16 +131,22 @@ enum MusicExporter {
     static func sanitizeFileBase(_ raw: String, fallback: String) -> String {
         let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
             .union(.controlCharacters)
-        var cleaned = raw.unicodeScalars.map { scalar -> String in
-            invalid.contains(scalar) ? "_" : String(scalar)
-        }.joined()
+        var cleaned = String(String.UnicodeScalarView(
+            raw.unicodeScalars.map { scalar in
+                invalid.contains(scalar) ? "_" : scalar
+            }))
+        // 首尾空格/点一次性切除（旧版逐字 removeFirst/removeLast
+        // + 每删一字重算 utf8.count，超长粘贴名 O(n^2) 卡界面；
+        // 同安卓一次性截断口径 kt:150-176）。
         cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix(".") || cleaned.hasPrefix(" ") {
-            cleaned.removeFirst()
+        var view = Substring(cleaned)
+        while let first = view.first, first == "." || first == " " {
+            view = view.dropFirst()
         }
-        while cleaned.hasSuffix(".") || cleaned.hasSuffix(" ") {
-            cleaned.removeLast()
+        while let last = view.last, last == "." || last == " " {
+            view = view.dropLast()
         }
+        cleaned = String(view)
         let reserved: Set<String> = [
             "CON", "PRN", "AUX", "NUL",
             "COM1", "COM2", "COM3", "COM4", "COM5",
@@ -130,12 +155,63 @@ enum MusicExporter {
             "LPT6", "LPT7", "LPT8", "LPT9",
         ]
         if reserved.contains(cleaned.uppercased()) { cleaned += "_" }
-        // 基底最多 120 字节，给后缀与扩展名留余量
-        while cleaned.utf8.count > 120 { cleaned.removeLast() }
-        while cleaned.hasSuffix(".") || cleaned.hasSuffix(" ") {
+        // 基底最多 120 字节，给后缀与扩展名留余量；按标量
+        // 累计字节一次性截断，不拆多字节字符。
+        cleaned = truncateUtf8(cleaned, maxBytes: 120)
+        var tail = Substring(cleaned)
+        while let last = tail.last, last == "." || last == " " {
+            tail = tail.dropLast()
+        }
+        cleaned = String(tail)
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+
+    /// 按 UTF-8 字节上限截断（不拆标量），单次扫描 O(n)。
+    private static func truncateUtf8(_ s: String, maxBytes: Int) -> String {
+        if s.utf8.count <= maxBytes { return s }
+        var bytes = 0
+        var end = s.unicodeScalars.startIndex
+        for scalar in s.unicodeScalars {
+            let n = scalar.utf8.count
+            if bytes + n > maxBytes { break }
+            bytes += n
+            end = s.unicodeScalars.index(after: end)
+        }
+        return String(s.unicodeScalars[..<end])
+    }
+
+    /// 结构名净化限长（审计 P1-9）：模板键与预置结构名共用
+    /// 同一净化结果，两处才对得上。控制字符/空白/路径分隔符
+    /// 换下划线（防键名穿越与游戏内加载名对不上），保留命名
+    /// 空间冒号与中文（默认名 mystructure:音乐），限 64 字，
+    /// 空则回落默认名。超长旧版会让预置 NBT 字符串超限整单失败。
+    private static func sanitizeStructureName(_ raw: String) -> String {
+        let bad = CharacterSet.controlCharacters
+            .union(.whitespacesAndNewlines)
+            .union(CharacterSet(charactersIn: "/\\"))
+        var cleaned = String(String.UnicodeScalarView(
+            raw.unicodeScalars.map { scalar in
+                bad.contains(scalar) ? "_" : scalar
+            }))
+        cleaned = String(cleaned.prefix(64))
+        while cleaned.hasPrefix(".") || cleaned.hasPrefix("_") {
+            cleaned.removeFirst()
+        }
+        while cleaned.hasSuffix(".") || cleaned.hasSuffix("_") {
             cleaned.removeLast()
         }
-        return cleaned.isEmpty ? fallback : cleaned
+        return cleaned.isEmpty ? "mystructure:music" : cleaned
+    }
+
+    /// 实际生效结构名：预置名非空优先，否则用导出结构名，
+    /// 统一净化（模板键/预置 tag 两处必须同值）。
+    private static func effectiveStructureName(
+        _ opt: ExportOptions, presetFirst: Bool = false
+    ) -> String {
+        if presetFirst, !opt.inventoryPreset.structureName.isEmpty {
+            return sanitizeStructureName(opt.inventoryPreset.structureName)
+        }
+        return sanitizeStructureName(opt.structureName)
     }
 
     /// 命令内曲名净化：换行/控制字符会截断 title 命令，换空格；
@@ -156,21 +232,27 @@ enum MusicExporter {
     }
 
     private static func fmtVol(_ v: Double) -> String {
-        // 与安卓一致：2 位小数去尾零 0.85 / 0.5 / 1
+        // 与安卓一致：2 位小数去尾零 0.85 / 0.5 / 1；
+        // NaN/无穷钳到有限域，不让 nan/inf 进命令
+        let safe = v.isFinite ? min(1.0, max(0.0, v)) : 0.0
         var s = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"),
-                       (v * 100.0).rounded() / 100.0)
+                       (safe * 100.0).rounded() / 100.0)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return s
     }
 
     private static func fmtPitch(_ ev: NoteEvent) -> String {
+        // pitch NaN 旧版鼓分支 Int64(NaN) 崩溃、非鼓把 nan
+        // 写进命令；钳到有限域（真实 pitch 远在此范围内）。
+        let pitch = ev.pitch.isFinite
+            ? min(1000.0, max(0.0, ev.pitch)) : 1.0
         if ev.sound == .drums {
-            return ev.pitch == Double(Int64(ev.pitch))
-                ? "\(Int64(ev.pitch))" : "\(ev.pitch)"
+            return pitch == Double(Int64(pitch))
+                ? "\(Int64(pitch))" : "\(pitch)"
         }
         // 3 位小数去尾零：0.472 / 2.37 / 1
-        var s = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), ev.pitch)
+        var s = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), pitch)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return s
@@ -252,15 +334,15 @@ enum MusicExporter {
         for (tick, cmd) in commands {
             blocks.append(CmdBlock(
                 blockName: "minecraft:chain_command_block",
-                command: cmd, auto: 1, lpMode: 2, delay: tick - prev
+                command: cmd, auto: 1, lpMode: 2, delay: max(0, tick - prev)
             ))
-            prev = tick
+            prev = max(prev, tick)
         }
-        let end = (commands.last?.0 ?? 0) + 30
+        let end = min(100_000_030, max(0, commands.last?.0 ?? 0) + 30)
         blocks.append(CmdBlock(
             blockName: "minecraft:chain_command_block",
             command: "title @a actionbar ♪ 播放结束 ♪",
-            auto: 1, lpMode: 2, delay: end - prev
+            auto: 1, lpMode: 2, delay: max(0, end - prev)
         ))
         return blocks
     }
@@ -318,29 +400,97 @@ enum MusicExporter {
     /// 螺旋塔高：每升 1 格正好放 s 个块，高 = ceil(blocks/s)，
     /// 小曲因按钮占 y=1 至少 2（同安卓）。
     private static func spiralHeight(blocks: Int, side: Int) -> Int {
-        max(2, (blocks + side - 1) / side)
+        // (blocks-1)/side+1 与 ceil 等价且不溢出（极端 blocks）
+        max(2, (max(1, blocks) - 1) / max(1, side) + 1)
     }
 
     /// 塔高不超过上限所需的最小边长（螺旋取偶数与界面口径一致）。
     private static func minSideForTower(
         blocks: Int, layout: LayoutKind
     ) -> Int {
+        // 全程 checked 口径：旧版 s*s 在极端 blocks 下溢出崩溃，
+        // 且逐 +2 试探对巨值是天文循环。改除法先行 + 开方定界。
+        let b = max(1, blocks)
         if layout == .spiral {
-            let need = (blocks + maxTowerHeight - 1) / maxTowerHeight
+            let need = (b - 1) / maxTowerHeight + 1
             return max(8, need % 2 == 0 ? need : need + 1)
         }
-        var s = 2
-        while (blocks + s * s - 1) / (s * s) > maxTowerHeight { s += 2 }
+        // ceil(b/s^2) <= 246  <=>  s^2 >= ceil(b/246)
+        let needArea = (b - 1) / maxTowerHeight + 1
+        var s = Int(Double(needArea).squareRoot().rounded(.up))
+        if s < 2 { s = 2 }
+        if s % 2 != 0 { s += 1 }
+        while Int64(s) * Int64(s) < Int64(needArea) { s += 2 }
+        while s > 2, Int64(s - 2) * Int64(s - 2) >= Int64(needArea) {
+            s -= 2
+        }
         return s
     }
 
     /// 实际布局边长：所选边长太小会让长曲塔高超限必失败时，
     /// 自动放大到塔高 <= 上限（估算与布局共用，含手动边长）。
     static func effectiveSide(blocks: Int, opt: ExportOptions) -> Int {
-        var chosen = max(opt.side, 2)
+        // side 先钳到上限域：极端持久化值（Int.max 等）旧版
+        // dense 奇数 +1 直接溢出；超限的真实值由
+        // checkLayoutLimits 在导出入口明确报错，不在此静默吞。
+        var chosen = min(max(opt.side, 2), maxLayoutSide)
         if opt.layout == .dense, chosen % 2 != 0 { chosen += 1 }
         return max(chosen, minSideForTower(blocks: blocks,
                                            layout: opt.layout))
+    }
+
+    /// 分配前上限校验（移植安卓 checkLayoutLimits kt:387-411，
+    /// 估算标记与布局共用口径）：块数/边长/预测体积超限在
+    /// 分配 positions/indices 前抛错，不等 OOM/溢出。返回实际边长。
+    private static func checkLayoutLimits(
+        count: Int, opt: ExportOptions
+    ) throws -> Int {
+        guard count >= 1, count <= maxExportBlocks else {
+            throw EngineError(
+                "命令块 \(count) 个，超过上限 \(maxExportBlocks) 个，"
+                    + "继续导出会内存不足。请删减音符/关叠加，"
+                    + "或拆分曲目后重试。")
+        }
+        guard opt.side <= maxLayoutSide else {
+            throw EngineError("布局边长 \(opt.side) 不合理，无法导出")
+        }
+        let s = effectiveSide(blocks: count, opt: opt)
+        guard s >= 2, s <= maxLayoutSide else {
+            throw EngineError("布局边长 \(s) 不合理，无法导出")
+        }
+        let sizeY = opt.layout == .dense
+            ? (count - 1) / (s * s) + 1
+            : spiralHeight(blocks: count, side: s)
+        let sizeZ = opt.layout == .dense ? s + 1 : s
+        let volume = Int64(s) * Int64(sizeY) * Int64(sizeZ)
+        guard volume <= Int64(maxStructureVolume) else {
+            throw EngineError(
+                "结构体积 \(s)×\(sizeY)×\(sizeZ)=\(volume) 格，"
+                    + "超过上限 \(maxStructureVolume) 格，"
+                    + "继续导出会内存不足。"
+                    + (opt.layout == .spiral
+                        ? "螺旋布局长曲占地随块数平方膨胀，"
+                            + "请换紧凑满铺布局后重试。"
+                        : "请删减音符或拆分曲目后重试。"))
+        }
+        return s
+    }
+
+    /// 超限原因（nil=未超限）：estimate 签名非 throwing（调用方
+    /// WorkshopStore 同步调用，改签名会破其他文件），故估算走
+    /// 「返回真实块数 + 本标记可查」方案，导出/模拟入口在
+    /// layoutPositions 内抛错拦截。界面后续可直接显示本原因。
+    static func layoutLimitError(
+        blocks: Int, opt: ExportOptions
+    ) -> String? {
+        do {
+            _ = try checkLayoutLimits(count: blocks, opt: opt)
+            return nil
+        } catch let error as EngineError {
+            return error.message
+        } catch {
+            return "布局超过导出上限"
+        }
     }
 
     /// 自动边长：紧凑目标高度不超过约 20 层；螺旋默认 8，
@@ -351,7 +501,7 @@ enum MusicExporter {
             return minSideForTower(blocks: blocks, layout: layout)
         }
         for s in [8, 12, 16, 20, 24, 32] {
-            if (blocks + s * s - 1) / (s * s) <= 20 { return s }
+            if (max(1, blocks) - 1) / (s * s) + 1 <= 20 { return s }
         }
         return max(32, minSideForTower(blocks: blocks, layout: layout))
     }
@@ -359,8 +509,9 @@ enum MusicExporter {
     private static func layoutPositions(
         count: Int, opt: ExportOptions
     ) throws -> ([Pos], Pos, [Int]) {
-        // 长曲自动放大边长，塔高必 <= 上限，不再导出时才失败
-        let s = effectiveSide(blocks: count, opt: opt)
+        // 分配前先过块数/边长/体积上限（P0-3，同安卓）；
+        // 长曲自动放大边长，塔高必 <= 上限
+        let s = try checkLayoutLimits(count: count, opt: opt)
         var positions: [Pos] = []
         positions.reserveCapacity(count)
         let button: Pos
@@ -452,11 +603,14 @@ enum MusicExporter {
             baseEvents = events
         }
         let blocks = events + 3
-        // 与布局同一实际边长（长曲自动放大），sizeX 即实际边长
-        let s = effectiveSide(blocks: blocks, opt: opt)
+        // 超限不抛错（签名兼容，见 layoutLimitError）：返回真实
+        // 块数与钳制边长下的尺寸作超限标记，导出入口再拦截。
+        // s 钳到 2048 防极端块数下 s*s 溢出；尺寸公式除法先行。
+        let s = min(effectiveSide(blocks: blocks, opt: opt),
+                    maxLayoutSide)
         let size: [Int]
         if opt.layout == .dense {
-            size = [s, (blocks + s * s - 1) / (s * s), s + 1]
+            size = [s, (max(1, blocks) - 1) / (s * s) + 1, s + 1]
         } else {
             size = [s, spiralHeight(blocks: blocks, side: s), s]
         }
@@ -622,24 +776,19 @@ enum MusicExporter {
             return palette.count - 1
         }
 
-        // 螺旋体积上限：螺旋边长随块数线性涨、塔高顶格，
-        // 体积按块数平方涨（indices 数组 + 两层 block_indices
-        // 各 8 字节/格），超限必内存爆掉/被系统杀，明确报错
-        // 并给改法。紧凑满铺体积≈块数，不受此限；模拟器/
-        // 世界 zip 不分配整塔体积数组，不在此拦截。
-        if opt.layout == .spiral,
-           sx > Self.maxSpiralVolume / max(1, sy * sz) {
-            throw EngineError(
-                "螺旋布局体积超过上限 \(Self.maxSpiralVolume) 格"
-                    + "（长曲螺旋占地过大，导出会内存不足）。"
-                    + "请换紧凑满铺布局后重试。")
-        }
+        // 体积上限已由 layoutPositions 的 checkLayoutLimits
+        // 在分配前统一拦截（双布局 <=800 万格，同安卓）；
+        // indices 用 Int32（4 字节/格，旧版 [Int] 8 字节/格
+        // 与两层 NBT 索引叠加峰值过高，审计 P1-2）。
         func idxOf(_ p: Pos) -> Int { p.x * sy * sz + p.y * sz + p.z }
-        var indices = [Int](repeating: -1, count: sx * sy * sz)
-        let bpd = NbtWriter(capacity: blocks.count * 320)
+        let volume = Int(Int64(sx) * Int64(sy) * Int64(sz))
+        var indices = [Int32](repeating: -1, count: volume)
+        let bpd = NbtWriter(
+            capacity: min(blocks.count * 320, 1 << 20))
         for (i, block) in blocks.enumerated() {
             let p = positions[i]
-            indices[idxOf(p)] = paletteId(block.blockName, blockFacings[i])
+            indices[idxOf(p)] = Int32(
+                paletteId(block.blockName, blockFacings[i]))
             // block_entity_data（字段照幻想市现有命令方块抄写）
             bpd.compoundStart("\(idxOf(p))")
             bpd.compoundStart("block_entity_data")
@@ -652,7 +801,8 @@ enum MusicExporter {
                      "写入方块实体 \(i + 1)/\(blocks.count)…")
             }
         }
-        indices[idxOf(button)] = paletteId("minecraft:stone_button", buttonFacing)
+        indices[idxOf(button)] = Int32(
+            paletteId("minecraft:stone_button", buttonFacing))
         prog(0.72, "组装结构 NBT…")
 
         let w = NbtWriter()
@@ -663,7 +813,7 @@ enum MusicExporter {
         // block_indices: 两层 int list
         w.byte(9); w.name("block_indices"); w.byte(9); w.intLE(2)
         w.byte(3); w.intLE(indices.count)
-        for v in indices { w.intLE(v) }
+        for v in indices { w.intLE(Int(v)) }
         w.byte(3); w.intLE(indices.count)
         for _ in indices { w.intLE(-1) }
         // entities: 空 compound list
@@ -788,8 +938,8 @@ enum MusicExporter {
             w.tByte("rotation", 0)
             w.tLong("seed", 0)
             w.tByte("showBoundingBox", 1)
-            w.tStr("structureName", preset.structureName.isEmpty
-                ? opt.structureName : preset.structureName)
+            w.tStr("structureName",
+                   effectiveStructureName(opt, presetFirst: true))
             w.tInt("xStructureOffset", 0)
             w.tInt("xStructureSize", size.0)
             w.tInt("yStructureOffset", 0)
@@ -1112,8 +1262,19 @@ enum MusicExporter {
             throw EngineError("level.dat 模板缺少 LevelName")
         }
         let lenAt = at + marker.count
+        // 越界改抛错（审计 P1-5）：标记在文件尾/旧长度声明
+        // 超出实际时旧版直接下标/切片崩溃，模板损坏应报错。
+        guard lenAt + 2 <= data.count else {
+            throw EngineError("level.dat 模板损坏（LevelName 截断）")
+        }
         let oldLen = Int(data[lenAt]) | (Int(data[lenAt + 1]) << 8)
+        guard oldLen <= data.count - (lenAt + 2) else {
+            throw EngineError("level.dat 模板损坏（LevelName 长度越界）")
+        }
         let newName = [UInt8](worldName.utf8)
+        guard newName.count <= 0xFFFF else {
+            throw EngineError("世界名过长，无法写入 level.dat")
+        }
         var out: [UInt8] = []
         out.append(contentsOf: data[0..<lenAt])
         out.append(UInt8(newName.count & 0xFF))
@@ -1255,7 +1416,8 @@ enum MusicExporter {
                         if $0.2 != $1.2 { return $0.2 < $1.2 }
                         return $0.0 < $1.0
                     }
-                    let out = NbtWriter(capacity: entityPositions.count * 320)
+                    let out = NbtWriter(capacity: min(
+                        entityPositions.count * 320, 1 << 20))
                     for (wx, wy, wz) in entityPositions {
                         let cx = floorDiv(wx, 16)
                         let cz = floorDiv(wz, 16)
@@ -1285,14 +1447,18 @@ enum MusicExporter {
             }
         }
         // 结构模板兜底：小曲附带；大曲跳过——塔已预生成在区块里。
+        // 跳过属降级：原因带回最终完成文案，不只进度一闪（P1-6）。
+        var degradeNote: String? = nil
         if blocks.count <= templateFallbackMaxBlocks {
             let template = try buildStructureFromBlocks(
                 blocks, opt: opt, onProgress: onProgress,
                 checkCancelled: checkCancelled, from: 0.55, to: 0.72
             )
-            let templateKey = Data("structuretemplate_\(opt.structureName)".utf8)
+            let templateKey = Data(
+                "structuretemplate_\(effectiveStructureName(opt))".utf8)
             records.append((templateKey, template))
         } else {
+            degradeNote = "大曲已跳过兜底结构模板，塔已预生成在区块里"
             onProgress(0.6, "大曲跳过兜底模板（塔已预生成）…")
         }
         if opt.inventoryPreset.enabled {
@@ -1301,7 +1467,10 @@ enum MusicExporter {
             )))
         }
         try checkCancelled()
-        let worldName = String("音乐演示-\(opt.title)".prefix(32))
+        // 世界名净化限长（P1-9）：控制字符/换行旧版直入
+        // level.dat LevelName 与 levelname.txt。
+        let worldName = String(
+            "音乐演示-\(sanitizeCommandTitle(opt.title))".prefix(32))
         // 网易版 level.dat 只改名、保留网易字段，不走国际 patch
         // （清网易字段/草方块新名会让网易版导入异常）。
         let levelDat = international
@@ -1331,7 +1500,8 @@ enum MusicExporter {
                                  data: Data("{}".utf8)))
         }
         let zip = ZipArchive.write(entries: entries)
-        onProgress(1, "导出完成")
+        onProgress(1, degradeNote.map { "导出完成（\($0)）" }
+            ?? "导出完成")
         return zip
     }
 
@@ -1501,19 +1671,68 @@ enum MusicExporter {
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void = {}
     ) throws {
-        guard saveURL.standardizedFileURL != outputURL.standardizedFileURL
-        else { throw EngineError("注入输出不能覆盖原存档") }
+        // P0-1 别名守卫：解析符号链接比路径 + 比设备/inode。
+        // 旧版只比 standardizedFileURL，输出为原存档的符号/
+        // 硬链接时 createFile 截断覆写原存档，失败清理还会
+        // 把原存档删掉。写同目录临时文件、成功后原子改名；
+        // 失败只删自建临时文件，绝不删既有 outputURL。
+        func guardNotAlias() throws {
+            let saveResolved = saveURL.resolvingSymlinksInPath()
+                .standardizedFileURL
+            let outResolved = outputURL.resolvingSymlinksInPath()
+                .standardizedFileURL
+            guard saveResolved != outResolved else {
+                throw EngineError("注入输出不能覆盖原存档")
+            }
+            if let saveId = fileIdentity(saveURL),
+               let outId = fileIdentity(outputURL),
+               saveId == outId {
+                throw EngineError("注入输出不能覆盖原存档")
+            }
+        }
+        try guardNotAlias()
+        let parent = outputURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: true)
+        let tempURL = parent.appendingPathComponent(
+            ".ws-inject-\(UUID().uuidString).tmp")
+        let degradeNote: String?
         do {
-            try injectStreaming(
-                saveURL: saveURL, outputURL: outputURL, song: song,
+            degradeNote = try injectStreaming(
+                saveURL: saveURL, outputURL: tempURL, song: song,
                 opt: opt, onProgress: onProgress,
                 checkCancelled: checkCancelled)
+            // 改名前复核别名（防写出期间 output 被换成原存档链接）
+            try guardNotAlias()
+            // POSIX rename 原子替换目标目录项（输出为符号链接
+            // 时替换链接本身、不跟随写穿目标，比旧版更安全）。
+            guard rename(tempURL.path, outputURL.path) == 0 else {
+                throw EngineError(
+                    "注入结果落盘失败（\(String(cString: strerror(errno)))）")
+            }
         } catch {
-            try? FileManager.default.removeItem(at: outputURL)
+            try? FileManager.default.removeItem(at: tempURL)
             throw error
         }
+        // 临时文件已 close+sync、改名成功后才报完成（P1-3：
+        // 旧版 onProgress(1) 先于 handle 关闭发出）。
+        onProgress(1, degradeNote.map { "导出完成（\($0)）" }
+            ?? "导出完成")
     }
 
+    /// 文件身份（设备号:inode），符号/硬链接别名同值；
+    /// 文件不存在或取不到返回 nil（路径比较仍兜底）。
+    private static func fileIdentity(_ url: URL) -> String? {
+        guard let attrs = try? FileManager.default
+            .attributesOfItem(atPath: url.path),
+              let dev = attrs[.systemNumber] as? NSNumber,
+              let ino = attrs[.systemFileNumber] as? NSNumber
+        else { return nil }
+        return "\(dev.int64Value):\(ino.int64Value)"
+    }
+
+    /// 返回降级说明（预置放弃等，nil=无降级），由调用方
+    /// 带回完成文案（P1-6）。outputURL 为自建临时文件。
     private static func injectStreaming(
         saveURL: URL,
         outputURL: URL,
@@ -1521,7 +1740,7 @@ enum MusicExporter {
         opt: ExportOptions,
         onProgress: @escaping ExportProgress,
         checkCancelled: () throws -> Void
-    ) throws {
+    ) throws -> String? {
         let input = try FileHandle(forReadingFrom: saveURL)
         defer { try? input.close() }
         func readExact(at offset: UInt64, count: Int) throws -> Data {
@@ -1751,9 +1970,17 @@ enum MusicExporter {
             let padded = String(
                 format: "%06lld",
                 locale: Locale(identifier: "en_US_POSIX"), num)
+            // P0-2：MANIFEST 引用的存活表缺失=残缺存档，拒绝
+            // 注入（对齐安卓 kt:1705-1715）。旧版 continue 静默
+            // 跳过，seq/玩家扫描不全，产物进游戏才暴露丢数据。
             guard let tableMeta = entryMeta(dbPrefix + padded + ".ldb")
                 ?? entryMeta(dbPrefix + padded + ".sst")
-            else { continue }
+            else {
+                throw EngineError(
+                    "存档残缺：MANIFEST 引用的表文件 \(padded).ldb "
+                        + "缺失，已拒绝注入。"
+                        + "请重新导出/解密完整存档后重试。")
+            }
             let tableBytes = try entryData(
                 tableMeta, maxBytes: 256 * 1024 * 1024)
             for (ikey, value) in try LevelDb.readTable(tableBytes)
@@ -1765,20 +1992,25 @@ enum MusicExporter {
                 }
                 let recordSeq = Int64(bitPattern: tag >> 8)
                 if recordSeq > maxSeq { maxSeq = recordSeq }
+                // 删除墓碑（type=0）同样参与 seq 竞争（对齐安卓
+                // kt:1735-1745）：墓碑最新时玩家已删除，不能让
+                // 更旧的值记录复活被预置改写。
                 if opt.inventoryPreset.enabled,
                    ikey.count == localPlayerKey.count + 8,
                    ikey.prefix(localPlayerKey.count) == localPlayerKey,
-                   tag & 0xFF == 1,
+                   tag & 0xFF <= 1,
                    recordSeq > existingPlayerSeq {
-                    existingPlayer = value
+                    existingPlayer = tag & 0xFF == 1 ? value : nil
                     existingPlayerSeq = recordSeq
                 }
             }
         }
         onProgress(0.62, "扫描原存档数据库…")
         try checkCancelled()
-        let key = Data("structuretemplate_\(opt.structureName)".utf8)
+        let key = Data(
+            "structuretemplate_\(effectiveStructureName(opt))".utf8)
         var records: [(Data, Data)] = [(key, template)]
+        var degradeNote: String? = nil
         if opt.inventoryPreset.enabled {
             let size = presetSize(song, opt)
             if let existingPlayer = existingPlayer {
@@ -1786,11 +2018,16 @@ enum MusicExporter {
                     existingPlayer, opt: opt, size: size
                 ) {
                     records.append((localPlayerKey, patched))
+                } else {
+                    degradeNote = "玩家数据解析失败，已放弃背包预置"
+                        + "（结构模板已注入）"
                 }
             } else {
-                records.append((localPlayerKey, try defaultPlayerNbt(
-                    opt: opt, size: size
-                )))
+                // 无玩家记录（或最新为删除墓碑）不合成默认玩家
+                // （对齐安卓 kt:1761-1771）：合成会覆盖游戏本应
+                // 生成/恢复的玩家状态。放弃预置，原因带回文案。
+                degradeNote = "存档无本地玩家记录，已放弃背包预置"
+                    + "（结构模板已注入）"
             }
         }
         let seq = maxSeq + 1
@@ -1816,15 +2053,17 @@ enum MusicExporter {
         try checkCancelled()
         onProgress(0.85, "压缩存档 zip…")
 
-        // 流式写出：未改条目原样拷贝压缩载荷，MANIFEST 换新内容，
-        // 末尾追加新表；中央目录只累积元数据。
-        let parent = outputURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: parent, withIntermediateDirectories: true)
-        _ = FileManager.default.createFile(
-            atPath: outputURL.path, contents: nil)
+        // 流式写出到自建临时文件（调用方原子改名到最终路径）：
+        // 未改条目原样拷贝压缩载荷，MANIFEST 换新内容，末尾
+        // 追加新表；中央目录只累积元数据。临时名唯一，不截断
+        // 任何既有文件。
+        guard FileManager.default.createFile(
+            atPath: outputURL.path, contents: nil) else {
+            throw EngineError("无法创建注入临时文件")
+        }
         let output = try FileHandle(forWritingTo: outputURL)
-        defer { try? output.close() }
+        var outputClosed = false
+        defer { if !outputClosed { try? output.close() } }
         var centralOut = Data()
         var offset: UInt64 = 0
         var writtenCount = 0
@@ -1960,31 +2199,12 @@ enum MusicExporter {
         append32(centralStart, to: &eocdOut)
         append16(0, to: &eocdOut)
         try output.write(contentsOf: eocdOut)
-        onProgress(1, "导出完成")
+        // close 成功后才返回（完成进度由调用方改名后发出）；
+        // synchronize 落盘，防改名后断电留空文件。
+        try output.synchronize()
+        try output.close()
+        outputClosed = true
+        return degradeNote
     }
 
-    /// 旧 Data 入口（兼容保留）：经临时文件走流式实现。
-    static func injectIntoSaveZip(
-        saveZip: Data,
-        song: MidiSong,
-        opt: ExportOptions,
-        onProgress: @escaping ExportProgress,
-        checkCancelled: () throws -> Void = {}
-    ) throws -> Data {
-        let dir = FileManager.default.temporaryDirectory
-        let inputURL = dir.appendingPathComponent(
-            "ws-inject-in-\(UUID().uuidString).zip")
-        let outputURL = dir.appendingPathComponent(
-            "ws-inject-out-\(UUID().uuidString).zip")
-        defer {
-            try? FileManager.default.removeItem(at: inputURL)
-            try? FileManager.default.removeItem(at: outputURL)
-        }
-        try saveZip.write(to: inputURL)
-        try injectIntoSaveZipFile(
-            saveURL: inputURL, outputURL: outputURL, song: song,
-            opt: opt, onProgress: onProgress,
-            checkCancelled: checkCancelled)
-        return try Data(contentsOf: outputURL)
-    }
 }

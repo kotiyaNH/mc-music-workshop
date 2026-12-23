@@ -70,7 +70,9 @@ struct ScoreView: View {
                 .frame(maxWidth: .infinity)
                 .background(pal.headerBG)
                 Divider()
-                ScoreCanvas(parsed: parsed, channel: engine.selectedChannel,
+                ScoreCanvas(parsed: parsed,
+                            songID: engine.currentSong?.id ?? "",
+                            channel: engine.selectedChannel,
                             page: page, measuresPerPage: measuresPerPage,
                             zoom: zoom, position: engine.position,
                             pal: pal) { time in
@@ -153,8 +155,11 @@ struct ScoreView: View {
     @MainActor
     private func exportPNG(parsed: ParsedMIDI, page: Int,
                            measuresPerPage: Int, pal: Palette) {
-        let content = ScoreCanvas(parsed: parsed, channel: engine.selectedChannel,
-                                  page: page, measuresPerPage: measuresPerPage,
+        let content = ScoreCanvas(parsed: parsed,
+                                  songID: engine.currentSong?.id ?? "",
+                                  channel: engine.selectedChannel,
+                                  page: page,
+                                  measuresPerPage: measuresPerPage,
                                   zoom: zoom, position: engine.position,
                                   pal: pal) { _ in }
             .frame(width: 1200, height: 640)
@@ -187,6 +192,8 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 struct ScoreCanvas: View {
     let parsed: ParsedMIDI
+    /// 曲目稳定标识（Song.id），布局缓存键的一部分（P1-1）。
+    var songID: String = ""
     let channel: Int
     let page: Int
     let measuresPerPage: Int
@@ -207,7 +214,7 @@ struct ScoreCanvas: View {
 
     var body: some View {
         GeometryReader { geo in
-            let layout = makeLayout(size: geo.size)
+            let layout = cachedLayout(size: geo.size)
             Canvas { context, size in
                 draw(context: context, size: size, layout: layout)
             }
@@ -244,6 +251,75 @@ struct ScoreCanvas: View {
         let leftMargin: CGFloat
         let measureWidth: CGFloat
         let firstMeasure: Int
+        /// 本页无音符起始的小节偏移（休止判定预计算，
+        /// 替代每小节全扫 channelNotes，P1-1）。
+        let restMeasures: Set<Int>
+        /// tie 后继索引：placed 下标 -> 首尾相接同音高音符下标
+        /// （字典索引替代 O(P²) 线性查找，P1-1）。
+        let tieNext: [Int: Int]
+        /// beam 预计算（原每帧排序成组，现随布局缓存）。
+        let beamStemEnd: [Int: CGFloat]
+        let beamUp: [Int: Bool]
+        let beamBars: [(CGPoint, CGPoint, Bool)]
+    }
+
+    /// 布局缓存键：曲目/channel/页/每页小节/zoom 为主，
+    /// 尺寸与内容指纹防同 id 换内容、窗口缩放后误用旧布局。
+    private struct LayoutKey: Hashable {
+        let songID: String
+        let channel: Int
+        let page: Int
+        let measuresPerPage: Int
+        let zoomBits: UInt64
+        let width: Double
+        let height: Double
+        let notesCount: Int
+        let durationBits: UInt64
+        let ticksPerBar: Int
+        let ticksPerBeat: Int
+        let keySharps: Int
+        let timeNumerator: Int
+        let timeDenominator: Int
+    }
+
+    /// 布局缓存（仅主线程访问：SwiftUI body/ImageRenderer）。
+    /// position 变化只重绘高亮，不重算布局（P1-1）。
+    private final class LayoutCache {
+        private var entries: [LayoutKey: Layout] = [:]
+        private var order: [LayoutKey] = []
+        private let capacity = 12
+
+        func layout(for key: LayoutKey,
+                    build: () -> Layout) -> Layout {
+            if let hit = entries[key] { return hit }
+            let built = build()
+            entries[key] = built
+            order.append(key)
+            while order.count > capacity {
+                entries.removeValue(forKey: order.removeFirst())
+            }
+            return built
+        }
+    }
+
+    private static let layoutCache = LayoutCache()
+
+    private func cachedLayout(size: CGSize) -> Layout {
+        let key = LayoutKey(
+            songID: songID, channel: channel, page: page,
+            measuresPerPage: measuresPerPage,
+            zoomBits: zoom.bitPattern,
+            width: Double(size.width), height: Double(size.height),
+            notesCount: parsed.notes.count,
+            durationBits: parsed.duration.bitPattern,
+            ticksPerBar: parsed.ticksPerBar,
+            ticksPerBeat: parsed.ticksPerBeat,
+            keySharps: parsed.keySignatureSharps,
+            timeNumerator: parsed.timeSignatureNumerator,
+            timeDenominator: parsed.timeSignatureDenominator)
+        return Self.layoutCache.layout(for: key) {
+            makeLayout(size: size)
+        }
     }
 
     private func makeLayout(size: CGSize) -> Layout {
@@ -281,9 +357,113 @@ struct ScoreCanvas: View {
                                      treble: treble, sharp: sharp,
                                      dotted: dotted, flag: durationBeats < 0.9))
         }
+        // 休止判定预计算：placed 即本页本通道起始音符，
+        // 无起始音符的小节偏移集合（与旧逐小节 contains 等价）。
+        var measuresWithNotes = Set<Int>()
+        for placedNote in placed {
+            measuresWithNotes.insert(
+                placedNote.note.startTick / parsed.ticksPerBar
+                    - firstMeasure)
+        }
+        let restMeasures = Set(0..<measuresPerPage)
+            .subtracting(measuresWithNotes)
+        // tie 字典索引：(pitch, channel, startTick) -> 首个下标，
+        // 与旧 first{} 取首个匹配的语义一致。
+        var indexByStart: [String: Int] = [:]
+        for (index, placedNote) in placed.enumerated() {
+            let key = "\(placedNote.note.pitch)|"
+                + "\(placedNote.note.channel)|"
+                + "\(placedNote.note.startTick)"
+            if indexByStart[key] == nil { indexByStart[key] = index }
+        }
+        var tieNext: [Int: Int] = [:]
+        for (index, placedNote) in placed.enumerated() {
+            let key = "\(placedNote.note.pitch)|"
+                + "\(placedNote.note.channel)|"
+                + "\(placedNote.note.endTick)"
+            if let next = indexByStart[key] { tieNext[index] = next }
+        }
+        // 连音线 beam（26.3.0，与安卓 beamPass 对齐；26.4.6
+        // 随布局缓存预计算）：同谱表、
+        // 同小节内相邻八分/十六分音符成组，统一符干方向
+        // （离中线最远音决定），梁斜率随音高走向并钳制，
+        // 每根符干至少 2.2 个线距；成组音符不再画符尾。
+        var beamStemEnd: [Int: CGFloat] = [:]
+        var beamUp: [Int: Bool] = [:]
+        var beamBars: [(CGPoint, CGPoint, Bool)] = []
+        let sortedIdx = placed.indices.sorted {
+            placed[$0].note.startTick
+                < placed[$1].note.startTick
+        }
+        for treble in [true, false] {
+            var group: [Int] = []
+            func closeGroup() {
+                defer { group = [] }
+                guard group.count >= 2 else { return }
+                let top = treble ? trebleTop : bassTop
+                let middleY = top + staffHeight / 2
+                let far = group.max {
+                    abs(placed[$0].point.y - middleY)
+                        < abs(placed[$1].point.y - middleY)
+                }!
+                let up = placed[far].point.y > middleY
+                let ys = group.map { placed[$0].point.y }
+                var beamY = up ? ys.min()! - lineGap * 3.3
+                               : ys.max()! + lineGap * 3.3
+                let slope = (placed[group.last!].point.y
+                             - placed[group.first!].point.y) * 0.3
+                let dy = min(lineGap * 0.7, max(-lineGap * 0.7, slope))
+                for (i, idx) in group.enumerated() {
+                    let t = CGFloat(i) / CGFloat(group.count - 1)
+                    let yAt = beamY + dy * t
+                    let y = placed[idx].point.y
+                    if up, yAt > y - lineGap * 2.2 {
+                        beamY -= yAt - (y - lineGap * 2.2)
+                    }
+                    if !up, yAt < y + lineGap * 2.2 {
+                        beamY += (y + lineGap * 2.2) - yAt
+                    }
+                }
+                let headHalf = lineGap * 1.25 / 2 - 1
+                for (i, idx) in group.enumerated() {
+                    let t = CGFloat(i) / CGFloat(group.count - 1)
+                    beamStemEnd[idx] = beamY + dy * t
+                    beamUp[idx] = up
+                }
+                let first = placed[group.first!].point
+                let last = placed[group.last!].point
+                beamBars.append((
+                    CGPoint(x: first.x + (up ? headHalf : -headHalf),
+                            y: beamY),
+                    CGPoint(x: last.x + (up ? headHalf : -headHalf),
+                            y: beamY + dy), up))
+            }
+            for idx in sortedIdx {
+                let placedNote = placed[idx]
+                guard placedNote.treble == treble, placedNote.flag else {
+                    continue
+                }
+                if let prev = group.last {
+                    let prevNote = placed[prev].note
+                    let gap = placedNote.note.startTick - prevNote.startTick
+                    let sameMeasure = placedNote.note.startTick
+                        / parsed.ticksPerBar
+                        == prevNote.startTick / parsed.ticksPerBar
+                    if gap <= 0 || gap > parsed.ticksPerBeat / 2
+                        || !sameMeasure {
+                        closeGroup()
+                    }
+                }
+                group.append(idx)
+            }
+            closeGroup()
+        }
         return Layout(notes: placed, trebleTop: trebleTop, bassTop: bassTop,
                       lineGap: lineGap, leftMargin: leftMargin,
-                      measureWidth: measureWidth, firstMeasure: firstMeasure)
+                      measureWidth: measureWidth, firstMeasure: firstMeasure,
+                      restMeasures: restMeasures, tieNext: tieNext,
+                      beamStemEnd: beamStemEnd, beamUp: beamUp,
+                      beamBars: beamBars)
     }
 
     private func draw(context: GraphicsContext, size: CGSize, layout: Layout) {
@@ -356,15 +536,9 @@ struct ScoreCanvas: View {
                              anchor: .leading)
             }
         }
-        // 休止符：选中轨小节内无音符的整拍空缺（简化：整小节空 → 全休止）
-        let channelNotes = parsed.notes(channel: channel)
+        // 休止符：整小节空 → 全休止（判定已随布局预计算，P1-1）
         for measure in 0..<measuresPerPage {
-            let mStart = (layout.firstMeasure + measure) * parsed.ticksPerBar
-            let mEnd = mStart + parsed.ticksPerBar
-            let hasNote = channelNotes.contains {
-                $0.startTick >= mStart && $0.startTick < mEnd
-            }
-            if !hasNote {
+            if layout.restMeasures.contains(measure) {
                 let x = layout.leftMargin + CGFloat(measure) * layout.measureWidth
                     + layout.measureWidth / 2
                 for top in [layout.trebleTop, layout.bassTop] {
@@ -375,80 +549,6 @@ struct ScoreCanvas: View {
                                  with: .color(ink.opacity(0.8)))
                 }
             }
-        }
-        // 连音线 beam（26.3.0，与安卓 beamPass 对齐）：同谱表、
-        // 同小节内相邻八分/十六分音符成组，统一符干方向
-        // （离中线最远音决定），梁斜率随音高走向并钳制，
-        // 每根符干至少 2.2 个线距；成组音符不再画符尾。
-        var beamStemEnd: [Int: CGFloat] = [:]
-        var beamUp: [Int: Bool] = [:]
-        var beamBars: [(CGPoint, CGPoint, Bool)] = []
-        let sortedIdx = layout.notes.indices.sorted {
-            layout.notes[$0].note.startTick
-                < layout.notes[$1].note.startTick
-        }
-        for treble in [true, false] {
-            var group: [Int] = []
-            func closeGroup() {
-                defer { group = [] }
-                guard group.count >= 2 else { return }
-                let top = treble ? layout.trebleTop : layout.bassTop
-                let middleY = top + staffHeight / 2
-                let far = group.max {
-                    abs(layout.notes[$0].point.y - middleY)
-                        < abs(layout.notes[$1].point.y - middleY)
-                }!
-                let up = layout.notes[far].point.y > middleY
-                let ys = group.map { layout.notes[$0].point.y }
-                var beamY = up ? ys.min()! - lineGap * 3.3
-                               : ys.max()! + lineGap * 3.3
-                let slope = (layout.notes[group.last!].point.y
-                             - layout.notes[group.first!].point.y) * 0.3
-                let dy = min(lineGap * 0.7, max(-lineGap * 0.7, slope))
-                for (i, idx) in group.enumerated() {
-                    let t = CGFloat(i) / CGFloat(group.count - 1)
-                    let yAt = beamY + dy * t
-                    let y = layout.notes[idx].point.y
-                    if up, yAt > y - lineGap * 2.2 {
-                        beamY -= yAt - (y - lineGap * 2.2)
-                    }
-                    if !up, yAt < y + lineGap * 2.2 {
-                        beamY += (y + lineGap * 2.2) - yAt
-                    }
-                }
-                let headHalf = lineGap * 1.25 / 2 - 1
-                for (i, idx) in group.enumerated() {
-                    let t = CGFloat(i) / CGFloat(group.count - 1)
-                    beamStemEnd[idx] = beamY + dy * t
-                    beamUp[idx] = up
-                }
-                let first = layout.notes[group.first!].point
-                let last = layout.notes[group.last!].point
-                beamBars.append((
-                    CGPoint(x: first.x + (up ? headHalf : -headHalf),
-                            y: beamY),
-                    CGPoint(x: last.x + (up ? headHalf : -headHalf),
-                            y: beamY + dy), up))
-            }
-            for idx in sortedIdx {
-                let placed = layout.notes[idx]
-                guard placed.treble == treble, placed.flag else {
-                    continue
-                }
-                if let prev = group.last {
-                    let prevNote = layout.notes[prev].note
-                    let gap = placed.note.startTick - prevNote.startTick
-                    let sameMeasure = placed.note.startTick
-                        / parsed.ticksPerBar
-                        == prevNote.startTick / parsed.ticksPerBar
-                    if gap <= 0 || gap > parsed.ticksPerBeat / 2
-                        || !sameMeasure {
-                        closeGroup()
-                    }
-                }
-                group.append(idx)
-            }
-            closeGroup()
         }
         // 音符
         for (noteIndex, placed) in layout.notes.enumerated() {
@@ -483,17 +583,17 @@ struct ScoreCanvas: View {
             context.fill(Path(ellipseIn: head), with: .color(color))
             // 符干：高音区向下、低音区向上；beam 成组时统一方向
             // 并延长到梁（见上方 beamPass）
-            let stemUp = beamUp[noteIndex]
+            let stemUp = layout.beamUp[noteIndex]
                 ?? (placed.point.y > top + staffHeight / 2)
             let stemX = stemUp ? head.maxX - 1 : head.minX + 1
-            let stemEndY = beamStemEnd[noteIndex]
+            let stemEndY = layout.beamStemEnd[noteIndex]
                 ?? (stemUp ? placed.point.y - lineGap * 3.2
                            : placed.point.y + lineGap * 3.2)
             var stem = Path()
             stem.move(to: CGPoint(x: stemX, y: placed.point.y))
             stem.addLine(to: CGPoint(x: stemX, y: stemEndY))
             context.stroke(stem, with: .color(color), lineWidth: 1.4)
-            if placed.flag, beamStemEnd[noteIndex] == nil {
+            if placed.flag, layout.beamStemEnd[noteIndex] == nil {
                 var flag = Path()
                 flag.move(to: CGPoint(x: stemX, y: stemEndY))
                 flag.addQuadCurve(
@@ -512,7 +612,7 @@ struct ScoreCanvas: View {
             }
         }
         // 连梁本体：斜四边形，厚度 0.45 线距，向符干内侧
-        for (p1, p2, up) in beamBars {
+        for (p1, p2, up) in layout.beamBars {
             let thick = lineGap * 0.45 * (up ? 1 : -1)
             var bar = Path()
             bar.move(to: p1)
@@ -526,13 +626,10 @@ struct ScoreCanvas: View {
         // 首尾相接的音符画弧，弧在符干反侧；跨页时画到页尾。
         let pageEndTick = (layout.firstMeasure + measuresPerPage)
             * parsed.ticksPerBar
-        for placed in layout.notes {
+        for (noteIndex, placed) in layout.notes.enumerated() {
             let note = placed.note
-            let next = layout.notes.first {
-                $0.note.pitch == note.pitch
-                    && $0.note.channel == note.channel
-                    && $0.note.startTick == note.endTick
-            }
+            let next = layout.tieNext[noteIndex]
+                .map { layout.notes[$0] }
             let top = placed.treble ? layout.trebleTop : layout.bassTop
             let stemUp = placed.point.y > top + staffHeight / 2
             let dir: CGFloat = stemUp ? 1 : -1

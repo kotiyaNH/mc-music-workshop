@@ -171,29 +171,34 @@ struct Palette {
     /// 上下文处（标题栏等叠在窗底之上的层）使用。
     var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.26)
                                     : Color.white.opacity(0.26) }
-    /// 模糊设置（0~30%）档位映射（26.4.5）：
-    /// 0% = 无 material + 全不透明底（真关）；
-    /// (0,8) thin + 底 0.30；[8,20) regular + 底 0.26
-    /// （默认 12% 落此档）；[20,30] thick + 底 0.22。
-    /// 档越高 material 越厚、底色越透，壁纸莫奈色块透过
-    /// 模糊显形，下层文字仍被 material 糊到不可读。
-    /// 返回值 nil = 不叠 material。
+    /// 模糊设置（0~30%，与安卓 percent 语义对齐）：material
+    /// 五档 + 底色不透明度连续插值，滑杆每 1% 都有可见变化
+    /// （旧版三档+三档底色，12→19% 拖动零变化=假连续）。
+    /// 0% = 无 material + 全不透明底（真关）；percent 越高
+    /// material 越厚、底色越透（0.34→0.18 线性），壁纸莫奈
+    /// 色块透过模糊显形。NaN/越界先钳制。
+    private func clampedBlur(_ percent: Double) -> Double {
+        percent.isFinite ? min(30, max(0, percent)) : 12
+    }
     func blurMaterial(blurPercent: Double) -> Material? {
-        switch blurPercent {
+        switch clampedBlur(blurPercent) {
         case ..<0.5: return nil
-        case ..<8: return .thinMaterial
-        case ..<20: return .regularMaterial
-        default: return .thickMaterial
+        case ..<6: return .ultraThinMaterial
+        case ..<12: return .thinMaterial
+        case ..<18: return .regularMaterial
+        case ..<24: return .thickMaterial
+        default: return .ultraThickMaterial
         }
     }
+    /// 窗底色不透明度（连续）：0% 为 1（真关），>0 后
+    /// 0.34 线性降到 30% 时的 0.18。
+    func windowGlassOpacity(blurPercent: Double) -> Double {
+        let percent = clampedBlur(blurPercent)
+        guard percent >= 0.5 else { return 1.0 }
+        return 0.34 - (percent / 30.0) * 0.16
+    }
     func windowGlass(blurPercent: Double) -> Color {
-        let opacity: Double
-        switch blurPercent {
-        case ..<0.5: opacity = 1.0
-        case ..<8: opacity = 0.30
-        case ..<20: opacity = 0.26
-        default: opacity = 0.22
-        }
+        let opacity = windowGlassOpacity(blurPercent: blurPercent)
         return isDark ? hex(0x0B0B0D).opacity(opacity)
                       : Color.white.opacity(opacity)
     }
@@ -207,13 +212,21 @@ struct Palette {
     /// 透出莫奈色，文字对比仍足。
     var barGlass: Color { isDark ? hex(0x17171B).opacity(0.55)
                                  : Color.white.opacity(0.55) }
-    var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
-    var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
-    var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
-    var panelAlt: Color { isDark ? hex(0x1E1E1E) : hex(0xECECEC) }
-    var titleFocused: Color { isDark ? hex(0x1E1E1E) : hex(0xECECEC) }
-    var titleUnfocused: Color { isDark ? hex(0x0A0A0A) : hex(0xF2F2F2) }
-    var headerBG: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
+    var chrome: Color { isDark ? hex(0x0A0A0A).opacity(0.60) : hex(0xF7F7F7).opacity(0.60) }
+    var windowBG: Color { isDark ? hex(0x101010).opacity(0.72) : Color.white.opacity(0.72) }
+    // 窗内面半透明（26.4.6）：旧版全不透明铺满内容区，把窗口
+    // material 玻璃盖死。panel/header/lane 降到 0.5–0.65，
+    // 模糊与壁纸透得出来，文字对比仍由窗底+面双层保证。
+    var panel: Color { isDark ? hex(0x161616).opacity(0.55)
+                              : hex(0xF7F7F7).opacity(0.55) }
+    var panelAlt: Color { isDark ? hex(0x1E1E1E).opacity(0.65)
+                                 : hex(0xECECEC).opacity(0.65) }
+    var titleFocused: Color { isDark ? hex(0x1E1E1E).opacity(0.65)
+                                     : hex(0xECECEC).opacity(0.65) }
+    var titleUnfocused: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
+                                       : hex(0xF2F2F2).opacity(0.50) }
+    var headerBG: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
+                                 : hex(0xF7F7F7).opacity(0.50) }
 
     // 文字
     var text: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
@@ -258,8 +271,10 @@ struct Palette {
     var focusGlow: Color { borderStrong }
 
     // 编辑区
-    var laneBG: Color { isDark ? hex(0x0A0A0A) : hex(0xFFFFFF) }
-    var laneAlt: Color { isDark ? hex(0x141414) : hex(0xF2F2F2) }
+    var laneBG: Color { isDark ? hex(0x0A0A0A).opacity(0.55)
+                               : Color.white.opacity(0.55) }
+    var laneAlt: Color { isDark ? hex(0x141414).opacity(0.50)
+                                : hex(0xF2F2F2).opacity(0.50) }
     var grid: Color { isDark ? Color.white.opacity(0.10)
                              : Color.black.opacity(0.12) }
     var gridBar: Color { isDark ? Color.white.opacity(0.30)
@@ -287,7 +302,7 @@ struct Palette {
     var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD9D9D9) }
     var faderThumb: Color { isDark ? hex(0xF2F2F2) : hex(0xFFFFFF) }
 
-    var staffBG: Color { isDark ? hex(0x141414) : hex(0xFFFFFF) }
+    var staffBG: Color { isDark ? hex(0x141414).opacity(0.65) : Color.white.opacity(0.65) }
 
     private func hex(_ value: Int) -> Color {
         Color(red: Double((value >> 16) & 0xFF) / 255,

@@ -157,6 +157,18 @@ final class SoundFontStore: ObservableObject {
         selectedID = UserDefaults.standard.string(forKey: "selectedSoundFont")
             ?? Self.fallbackID
         reload()
+        // 旧版自定义库 id 为绝对路径：迁移选中与每轨引用到文件名
+        if selectedID.contains("/") {
+            let name = (selectedID as NSString).lastPathComponent
+            if items.contains(where: { $0.id == name }) {
+                selectedID = name
+            }
+        }
+        for item in items where !item.isBuiltin {
+            ChannelTimbreStore.migrateFontID(
+                from: directory.appendingPathComponent(item.id).path,
+                to: item.id)
+        }
         if !items.contains(where: { $0.id == selectedID }) {
             selectedID = Self.fallbackID
         }
@@ -218,6 +230,12 @@ final class SoundFontStore: ObservableObject {
     }
 
     func reload() {
+        // 清理导入中断留下的临时文件，不列成自定义库
+        for file in (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix(".importing-") {
+            try? FileManager.default.removeItem(at: file)
+        }
         var result = Self.builtinItems
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
@@ -225,7 +243,7 @@ final class SoundFontStore: ObservableObject {
             .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             result.append(SoundFontItem(
-                id: url.path,
+                id: url.lastPathComponent,
                 name: url.deletingPathExtension().lastPathComponent,
                 url: url,
                 sizeText: ByteCountFormatter.string(fromByteCount: Int64(size),
@@ -234,10 +252,49 @@ final class SoundFontStore: ObservableObject {
                 sha256: nil, expectedBytes: nil))
         }
         items = result
+        cleanupOrphans()
         // 已下载库的残留失败/暂停状态清掉（行内以已下载为准）
         for item in result where item.isDownloaded {
             if downloadStates[item.id]?.isDownloading != true {
                 downloadStates.removeValue(forKey: item.id)
+            }
+        }
+    }
+
+    /// 孤儿清理：无对应下载任务的 staging、未知 id 的 resume、
+    /// 大小不对的已下载文件（校验后落盘，大小不对即损坏）。
+    private func cleanupOrphans() {
+        let fm = FileManager.default
+        let dir = Self.downloadedDirectory
+        let knownIDs = Set(Self.builtinItems.map(\.id))
+        for file in (try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil)) ?? [] {
+            let name = file.lastPathComponent
+            if name.hasPrefix(".staging-") {
+                let owner = knownIDs.first {
+                    name.hasPrefix(".staging-\($0)")
+                }
+                if owner == nil
+                    || downloadStates[owner!]?.isDownloading != true {
+                    try? fm.removeItem(at: file)
+                }
+            } else if name.hasPrefix(".resume-") {
+                let owner = knownIDs.first {
+                    name == ".resume-\($0).data"
+                }
+                if owner == nil { try? fm.removeItem(at: file) }
+            }
+        }
+        for item in Self.builtinItems where item.isDownloadable {
+            guard downloadStates[item.id]?.isDownloading != true,
+                  let downloadURL = item.downloadURL,
+                  let expected = item.expectedBytes else { continue }
+            let dest = dir.appendingPathComponent(
+                downloadURL.lastPathComponent)
+            let size = (try? dest.resourceValues(forKeys: [.fileSizeKey])
+                .fileSize).map(Int64.init)
+            if let size, size != expected {
+                try? fm.removeItem(at: dest)
             }
         }
     }
@@ -248,9 +305,11 @@ final class SoundFontStore: ObservableObject {
 
     // MARK: - 按需下载
 
-    private func stagingURL(for id: String) -> URL {
+    private func stagingURL(for id: String,
+                            generation: Int = 0) -> URL {
+        // 带代次：取消后重下的旧任务不会误删/覆盖新 staging
         Self.downloadedDirectory
-            .appendingPathComponent(".staging-\(id).sf2")
+            .appendingPathComponent(".staging-\(id)-\(generation).sf2")
     }
 
     private func resumeDataURL(for id: String) -> URL {
@@ -294,7 +353,7 @@ final class SoundFontStore: ObservableObject {
             progress: previousProgress, isDownloading: true,
             errorMessage: nil)
         let resumeData = storedResumeData(for: item.id)
-        let staging = stagingURL(for: item.id)
+        let staging = stagingURL(for: item.id, generation: generation)
         let completion: @Sendable (URL?, URLResponse?, Error?) -> Void = {
             [weak self] location, response, error in
             // 临时文件在完成回调返回后即被系统删除：
@@ -544,12 +603,17 @@ final class SoundFontStore: ObservableObject {
         guard downloadTasks[item.id] != nil
                 || downloadStates[item.id]?.isDownloading == true
         else { return }
-        downloadGenerations[item.id] =
-            (downloadGenerations[item.id] ?? 0) + 1
+        let cancelGeneration = (downloadGenerations[item.id] ?? 0) + 1
+        downloadGenerations[item.id] = cancelGeneration
         downloadTasks[item.id]?.cancel(byProducingResumeData: {
             [weak self] data in
             guard let self, let data else { return }
-            Task { @MainActor in self.saveResumeData(data, for: item.id) }
+            Task { @MainActor in
+                // 已开始新一轮下载则不复活旧 resume 数据
+                guard self.downloadGenerations[item.id]
+                        == cancelGeneration else { return }
+                self.saveResumeData(data, for: item.id)
+            }
         })
         downloadTasks.removeValue(forKey: item.id)
         progressObservations.removeValue(forKey: item.id)
@@ -570,7 +634,12 @@ final class SoundFontStore: ObservableObject {
         progressObservations.removeValue(forKey: item.id)
         downloadStates.removeValue(forKey: item.id)
         saveResumeData(nil, for: item.id)
-        try? FileManager.default.removeItem(at: stagingURL(for: item.id))
+        for file in (try? FileManager.default.contentsOfDirectory(
+            at: Self.downloadedDirectory,
+            includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix(".staging-\(item.id)") {
+            try? FileManager.default.removeItem(at: file)
+        }
         if let downloadURL = item.downloadURL {
             let dest = Self.downloadedDirectory
                 .appendingPathComponent(downloadURL.lastPathComponent)
@@ -613,6 +682,21 @@ final class SoundFontStore: ObservableObject {
                 errorMessage = "这不是有效的 SF2 音色库（文件头校验失败）。"
                 return false
             }
+            let sourceSize = (try? FileManager.default
+                .attributesOfItem(atPath: source.path))?[.size]
+                as? Int64 ?? -1
+            guard sourceSize > 0,
+                  sourceSize <= 512 * 1024 * 1024 else {
+                errorMessage = "音色库文件过大（上限 512MB），未导入。"
+                return false
+            }
+            let free = (try? directory.resourceValues(
+                forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                .volumeAvailableCapacityForImportantUsage) ?? Int64.max
+            guard free > sourceSize + 16 * 1024 * 1024 else {
+                errorMessage = "存储空间不足，音色库未导入。"
+                return false
+            }
             var dest = directory.appendingPathComponent(source.lastPathComponent)
             var counter = 2
             while FileManager.default.fileExists(atPath: dest.path) {
@@ -620,11 +704,20 @@ final class SoundFontStore: ObservableObject {
                 dest = directory.appendingPathComponent("\(base) \(counter).sf2")
                 counter += 1
             }
-            try FileManager.default.copyItem(at: source, to: dest)
+            // 先拷到临时名再原子改名，失败不留半截库文件
+            let staging = directory.appendingPathComponent(
+                ".importing-\(UUID().uuidString).sf2")
+            do {
+                try FileManager.default.copyItem(at: source, to: staging)
+                try FileManager.default.moveItem(at: staging, to: dest)
+            } catch {
+                try? FileManager.default.removeItem(at: staging)
+                throw error
+            }
             selectionBeforeImportID = selectedID
             reload()
-            lastImportedID = dest.path
-            selectedID = dest.path
+            lastImportedID = dest.lastPathComponent
+            selectedID = dest.lastPathComponent
             return true
         } catch {
             errorMessage = "音色库导入失败：\(error.localizedDescription)"
@@ -662,7 +755,12 @@ final class SoundFontStore: ObservableObject {
         // 目录库不可按自定义库删（下载库走 deleteDownloaded，
         // 随包库不可删；UI 也不给对应按钮，这里再兜底）
         guard !item.isBuiltin, let url = item.url else { return }
-        try? FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            errorMessage = "删除音色库失败：\(error.localizedDescription)"
+            return
+        }
         if selectedID == item.id { selectedID = Self.fallbackID }
         reload()
     }

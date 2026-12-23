@@ -8,6 +8,10 @@ struct SoundFontView: View {
     @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
+    /// 待确认删除（自定义库删了不可恢复，必须先确认）
+    @State private var pendingDelete: (item: SoundFontItem,
+                                       downloaded: Bool,
+                                       wasSelected: Bool)?
 
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
@@ -84,6 +88,31 @@ struct SoundFontView: View {
                        value: soundFonts.selectedID)
         }
         .scrollDismissesKeyboard(.interactively)
+        .confirmationDialog(
+            "删除音色库「\(pendingDelete?.item.shortName ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                guard let pending = pendingDelete else { return }
+                pendingDelete = nil
+                if pending.downloaded {
+                    soundFonts.deleteDownloaded(pending.item)
+                } else {
+                    soundFonts.delete(pending.item)
+                }
+                engine.handleSoundFontDeleted(
+                    pending.item.id,
+                    wasGlobalSelected: pending.wasSelected)
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(pendingDelete?.downloaded == true
+                 ? "将删除已下载文件释放空间，之后可重新下载。"
+                 : "自定义音色库删除后不可恢复。")
+        }
     }
 
     // MARK: - 02 音色库行（随包 / 按需下载 / 自定义）
@@ -148,10 +177,7 @@ struct SoundFontView: View {
                     if (state?.progress ?? 0) > 0 {
                         // 清除暂停的下载进度与续传数据
                         Button(role: .destructive) {
-                            let wasSelected = isSelected
-                            soundFonts.deleteDownloaded(item)
-                            engine.handleSoundFontDeleted(
-                                item.id, wasGlobalSelected: wasSelected)
+                            pendingDelete = (item, true, isSelected)
                         } label: {
                             Image(systemName: "trash")
                         }
@@ -170,10 +196,7 @@ struct SoundFontView: View {
                 }
                 if item.isDownloaded {
                     Button(role: .destructive) {
-                        let wasSelected = isSelected
-                        soundFonts.deleteDownloaded(item)
-                        engine.handleSoundFontDeleted(
-                            item.id, wasGlobalSelected: wasSelected)
+                        pendingDelete = (item, true, isSelected)
                     } label: {
                         Image(systemName: "trash")
                     }
@@ -182,10 +205,7 @@ struct SoundFontView: View {
                     .accessibilityLabel("删除下载的音色库")
                 } else if !item.isBuiltin {
                     Button(role: .destructive) {
-                        let wasSelected = isSelected
-                        soundFonts.delete(item)
-                        engine.handleSoundFontDeleted(
-                            item.id, wasGlobalSelected: wasSelected)
+                        pendingDelete = (item, false, isSelected)
                     } label: {
                         Image(systemName: "trash")
                     }

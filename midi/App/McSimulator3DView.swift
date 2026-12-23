@@ -91,6 +91,77 @@ private let fpLookSens = 0.005
 private let fpPitchMax = 1.45
 private let fpFocalK = 0.85
 
+// 立方体拓扑/光照/材质常量（提文件级 static 免每帧
+// 分配；09 模拟器同值，改一处须同步另一处）。
+private let fpCubeCorners: [(Double, Double, Double)] = [
+    (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+    (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1),
+]
+private let fpCubeFaceIdx = [
+    [3, 2, 6, 7], [0, 1, 5, 4], [0, 1, 2, 3],
+    [4, 5, 6, 7], [0, 4, 7, 3], [1, 5, 6, 2],
+]
+// MC 面向光照：顶 1.0 / 底 0.5 / 北南 0.8 / 东西 0.6
+private let fpFaceShades = [1.0, 0.5, 0.8, 0.8, 0.6, 0.6]
+// 相邻占位偏移（隐藏面剔除）：顶/底/北/南/西/东
+private let fpNeighborOffsets: [(Int, Int, Int)] = [
+    (0, 1, 0), (0, -1, 0), (0, 0, -1),
+    (0, 0, 1), (-1, 0, 0), (1, 0, 0),
+]
+// 原版材质：命令橙 / 连锁青 / 循环紫；石按钮灰
+private let fpMaterials: [(Double, Double, Double)] = [
+    (0.85, 0.50, 0.20), (0.37, 0.61, 0.56),
+    (0.48, 0.31, 0.65),
+]
+private let fpButtonRGB = (0.55, 0.55, 0.55)
+private let fpCloudBlocks: [(Double, Double, Double, Double)] = [
+    (0, 8, 92, 16), (18, 0, 52, 16), (58, 4, 40, 14),
+]
+
+/// 最新塔持有者（引用类型）：时钟 sink 闭包捕获订阅
+/// 时刻的 struct 副本，let sim 是旧塔——换塔时若正按住
+/// 移动（时钟不重启），tick/眼位钳制继续按旧塔算。
+/// @State 持有 holder、body 每帧刷新，advance/step
+/// 永远读最新塔（同 09 McSimLatest 法）。
+private final class McSim3DLatest {
+    var sim: Simulation?
+    init(sim: Simulation) { self.sim = sim }
+}
+
+/// 玻璃胶囊按住按钮：@GestureState 驱动，按下/抬起/
+/// 被系统取消都经 onChange 通知（旧版 onChanged 每事件
+/// 重复写同值 @State，且取消时 hold 标志卡 true 时钟
+/// 常驻持续移动）。
+private struct McHoldPill: View {
+    let label: String
+    let pal: Palette
+    let onHold: (Bool) -> Void
+    @GestureState private var pressed = false
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(pal.text)
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(pal.barGlass, in: Capsule())
+            .overlay(Capsule().stroke(pal.glassHighlight,
+                                      lineWidth: 1))
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($pressed) { _, state, _ in
+                        state = true
+                    }
+            )
+            .onChange(of: pressed) { _, value in
+                onHold(value)
+            }
+            .onDisappear {
+                if pressed { onHold(false) }
+            }
+    }
+}
+
 /// 空间哈希（格长 16）：整塔再大，每帧/每次点选只碰眼位
 /// 附近桶，不全表扫描。chain 判定一并预计算。
 private final class FpSpatialIndex {
@@ -172,8 +243,24 @@ private struct McSimulator3DContent: View {
     @State private var eyeZ: Double
     @State private var yaw: Double
     @State private var pitch: Double
-    @State private var joyX: Double = 0
-    @State private var joyY: Double = 0
+    // 摇杆量由 @GestureState 位置派生：手势结束/取消
+    // 自动复位（旧版 joyX/joyY 只在 onEnded 清零，
+    // 取消残留致持续移动+时钟常驻）。
+    @GestureState private var joyLocation: CGPoint? = nil
+    private var joyVector: (Double, Double) {
+        guard let loc = joyLocation else { return (0, 0) }
+        var dx = (Double(loc.x) - 56) / 56
+        var dy = (Double(loc.y) - 56) / 56
+        let mag = hypot(dx, dy)
+        if mag > 1 {
+            dx /= mag
+            dy /= mag
+        }
+        return (abs(dx) < 0.08 ? 0 : dx,
+                abs(dy) < 0.08 ? 0 : -dy)
+    }
+    private var joyX: Double { joyVector.0 }
+    private var joyY: Double { joyVector.1 }
     @State private var holdFwd = false
     @State private var holdBack = false
     @State private var holdUp = false
@@ -181,9 +268,15 @@ private struct McSimulator3DContent: View {
     @State private var selected: Int? = nil
     @State private var index: FpSpatialIndex
     @State private var canvasSize: CGSize = .zero
-    @State private var lookLast: CGSize = .zero
+    // 视角拖动以手势起点朝向+总位移绝对计算（无增量
+    // 残留）；lookActive 由 @GestureState 驱动，取消时
+    // onChange 复位 lookStart/lookMoved，下次拖动不跳变。
+    @GestureState private var lookActive = false
     @State private var lookMoved = false
     @State private var lookStart: Date? = nil
+    @State private var lookStartYaw: Double = 0
+    @State private var lookStartPitch: Double = 0
+    @State private var latest: McSim3DLatest
     // 逐 tick 点亮（同 09 模拟器口径，无声只点亮）
     @State private var tickPlaying = false
     @State private var tickFloat: Double = 0
@@ -209,16 +302,25 @@ private struct McSimulator3DContent: View {
         _yaw = State(initialValue: spawn.yaw)
         _pitch = State(initialValue: spawn.pitch)
         _index = State(initialValue: FpSpatialIndex(sim: sim))
+        _latest = State(initialValue: McSim3DLatest(sim: sim))
     }
 
     /// 出生点：塔正前方（-Z 侧）外，望向塔心。
     private static func spawn(_ sim: Simulation)
         -> (x: Double, y: Double, z: Double,
             yaw: Double, pitch: Double) {
-        let dist = max(12.0, Double(max(sim.sizeX, sim.sizeZ)) * 0.9)
+        // 出生距离钳到视距内（≤24 < 视距 30/雾全距
+        // 34）：旧版 max(12, 占地*0.9) 占地>33 格时
+        // 出生点在视距外，开局看不见塔，且 ez 可越过
+        // 眼位钳制下限 -40 致首次移动视角跳变。大塔
+        // 出生在塔前 24 格看正面（走动/飞到此块看全）。
+        let dist = min(24.0, max(12.0,
+                                 Double(max(sim.sizeX,
+                                            sim.sizeZ)) * 0.9))
         let ex = Double(sim.sizeX) / 2
-        let ey = max(3.0, Double(sim.sizeY) * 0.55 + 2)
-        let ez = -dist
+        let ey = min(Double(sim.sizeY) + 40,
+                     max(3.0, Double(sim.sizeY) * 0.55 + 2))
+        let ez = max(-39.0, -dist)
         let dx = Double(sim.sizeX) / 2 - ex
         let dy = Double(sim.sizeY) / 2 - ey
         let dz = Double(sim.sizeZ) / 2 - ez
@@ -232,6 +334,7 @@ private struct McSimulator3DContent: View {
         resetKey + "|\(sim.totalTicks)|\(sim.blocks.count)"
             + "|\(sim.sizeX)x\(sim.sizeY)x\(sim.sizeZ)"
             + "|\(sim.syntax)|\(sim.layout)"
+            + "|\(mcTowerDigest(sim))"
     }
 
     private var anyInput: Bool {
@@ -240,7 +343,8 @@ private struct McSimulator3DContent: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        latest.sim = sim
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle().fill(pal.faint)
                     .frame(width: 6, height: 6)
@@ -285,6 +389,7 @@ private struct McSimulator3DContent: View {
         .onChange(of: anyInput) { _, _ in syncClock() }
         .onChange(of: tickPlaying) { _, _ in syncClock() }
         .onChange(of: resetFingerprint) { _, _ in
+            latest.sim = sim
             index = FpSpatialIndex(sim: sim)
             reset()
         }
@@ -310,6 +415,7 @@ private struct McSimulator3DContent: View {
     private func syncClock() {
         if anyInput || tickPlaying {
             guard clock == nil else { return }
+            lastTick = nil
             clock = Timer.publish(every: 1.0 / 30.0, on: .main,
                                   in: .common)
                 .autoconnect()
@@ -322,7 +428,8 @@ private struct McSimulator3DContent: View {
     }
 
     private func clearInput() {
-        joyX = 0; joyY = 0
+        // joyX/joyY 由 @GestureState 派生，手势结束/取消
+        // 自动归零，无需（也不能）在此清。
         holdFwd = false; holdBack = false
         holdUp = false; holdDown = false
         lastTick = nil
@@ -331,34 +438,37 @@ private struct McSimulator3DContent: View {
     // MARK: 移动
 
     private func advance() {
+        // 读 holder 最新塔：闭包捕获的 struct 里 sim 是
+        // 订阅时刻旧值，换塔且时钟未重启时不串旧塔。
+        guard let cur = latest.sim else { return }
+        // 墙钟 dt（点亮与移动共用）：旧版点亮固定步进
+        // 20/30，掉帧即慢放。dt 钳 0.25s 防长卡跳变，
+        // 移动另钳 0.05 保手感（同旧版）。
+        let now = Date()
+        let dt = lastTick.map {
+            min(0.25, max(0, now.timeIntervalSince($0)))
+        } ?? (1.0 / 30.0)
+        lastTick = now
         // 逐 tick 点亮推进（20 tick/秒，同 09 模拟器）
         if tickPlaying {
-            tickFloat = min(Double(sim.totalTicks),
-                            tickFloat + 20.0 / 30.0)
+            tickFloat = min(Double(cur.totalTicks),
+                            tickFloat + dt * 20)
             var next = activeIndex + 1
-            while next < sim.blocks.count
-                && Double(sim.blocks[next].tick) <= tickFloat {
-                activeIndex = sim.blocks[next].index
+            while next < cur.blocks.count
+                && Double(cur.blocks[next].tick) <= tickFloat {
+                activeIndex = cur.blocks[next].index
                 next += 1
             }
-            if tickFloat >= Double(sim.totalTicks) {
+            if tickFloat >= Double(cur.totalTicks) {
                 tickPlaying = false
             }
         }
-        guard anyInput else {
-            lastTick = nil
-            return
-        }
-        let now = Date()
-        let dt = lastTick.map {
-            min(0.05, max(0, now.timeIntervalSince($0)))
-        } ?? (1.0 / 30.0)
-        lastTick = now
-        step(dt: dt)
+        guard anyInput else { return }
+        step(dt: min(dt, 0.05), sim: cur)
     }
 
     /// 一帧移动：摇杆 + 按住键合成，水平面内走、升降独立。
-    private func step(dt: Double) {
+    private func step(dt: Double, sim: Simulation) {
         guard dt > 0 else { return }
         var strafe = joyX
         var forward = joyY + (holdFwd ? 1 : 0) - (holdBack ? 1 : 0)
@@ -427,51 +537,72 @@ private struct McSimulator3DContent: View {
         let dy = fy + uy * ay
         let dz = fz + rz * ax + uz * ay
 
-        func rayAabb(_ bx: Int, _ by: Int, _ bz: Int) -> Double? {
+        // 射线-AABB（slab 法，t 上限 maxT）：旧版 t 无
+        // 上限，候选桶盒角上 ~83 格外雾中不可见块也
+        // 能被点中；axes 元组数组逐候选分配一并去掉。
+        func rayAabb(_ bx: Int, _ by: Int, _ bz: Int,
+                     _ ox: Double, _ oy: Double, _ oz: Double,
+                     _ ddx: Double, _ ddy: Double, _ ddz: Double,
+                     maxT: Double) -> Double? {
             var tMin = 0.0
-            var tMax = Double.infinity
-            let axes: [(Double, Double, Double)] = [
-                (eyeX, dx, Double(bx)),
-                (eyeY, dy, Double(by)),
-                (eyeZ, dz, Double(bz)),
-            ]
-            for (o, d, lo) in axes {
+            var tMax = maxT
+            func slab(_ o: Double, _ d: Double,
+                      _ lo: Double) -> Bool {
                 if abs(d) < 1e-6 {
-                    if o < lo || o > lo + 1 { return nil }
-                } else {
-                    var t1 = (lo - o) / d
-                    var t2 = (lo + 1 - o) / d
-                    if t1 > t2 { swap(&t1, &t2) }
-                    tMin = max(tMin, t1)
-                    tMax = min(tMax, t2)
-                    if tMin > tMax { return nil }
+                    return o >= lo && o <= lo + 1
                 }
+                var t1 = (lo - o) / d
+                var t2 = (lo + 1 - o) / d
+                if t1 > t2 { swap(&t1, &t2) }
+                tMin = max(tMin, t1)
+                tMax = min(tMax, t2)
+                return tMin <= tMax
             }
+            guard slab(ox, ddx, Double(bx)),
+                  slab(oy, ddy, Double(by)),
+                  slab(oz, ddz, Double(bz)) else { return nil }
             return tMin
         }
 
         let candidates = index.query(x: eyeX, y: eyeY, z: eyeZ,
                                      radius: fpPickRadius)
-        var bestT = Double.infinity
+        var bestT = fpPickRadius
         var best: Int? = nil
         for bi in candidates {
             let b = sim.blocks[bi]
-            if let t = rayAabb(b.x, b.y, b.z), t < bestT {
+            if let t = rayAabb(b.x, b.y, b.z, eyeX, eyeY, eyeZ,
+                               dx, dy, dz, maxT: bestT),
+               t < bestT {
                 bestT = t
                 best = b.index
             }
         }
-        if let t = rayAabb(sim.buttonX, sim.buttonY, sim.buttonZ),
+        if let t = rayAabb(sim.buttonX, sim.buttonY, sim.buttonZ,
+                           eyeX, eyeY, eyeZ, dx, dy, dz,
+                           maxT: bestT),
            t < bestT {
+            bestT = t
             best = -1
         }
         if best == nil {
+            // 落空兜底：屏幕距离 30pt 内最近块心（按钮
+            // 一并参与），距离钳点选半径内；旧版不查
+            // 遮挡，隔墙能点中背后块——选出后向块心
+            // 发射线验遮挡，被挡则不选。
+            var fb: [(Int, Int, Int, Int)] = candidates.map {
+                let b = sim.blocks[$0]
+                return (b.index, b.x, b.y, b.z)
+            }
+            fb.append((-1, sim.buttonX, sim.buttonY,
+                       sim.buttonZ))
             var bestDist = 30.0
-            for bi in candidates {
-                let b = sim.blocks[bi]
-                let px = Double(b.x) + 0.5 - eyeX
-                let py = Double(b.y) + 0.5 - eyeY
-                let pz = Double(b.z) + 0.5 - eyeZ
+            var fbCenter: (Double, Double, Double)? = nil
+            for (idx, bx, by, bz) in fb {
+                let px = Double(bx) + 0.5 - eyeX
+                let py = Double(by) + 0.5 - eyeY
+                let pz = Double(bz) + 0.5 - eyeZ
+                let dist = sqrt(px * px + py * py + pz * pz)
+                guard dist <= fpPickRadius else { continue }
                 let camZ = px * fx + py * fy + pz * fz
                 guard camZ > fpNear else { continue }
                 let sx = w / 2 + (px * rx + pz * rz) / camZ * focal
@@ -481,7 +612,28 @@ private struct McSimulator3DContent: View {
                               syPx - Double(tap.y))
                 if d < bestDist {
                     bestDist = d
-                    best = b.index
+                    best = idx
+                    fbCenter = (px, py, pz)
+                }
+            }
+            if let chosen = best, let c = fbCenter {
+                let len = sqrt(c.0 * c.0 + c.1 * c.1 + c.2 * c.2)
+                if len > 0.6 {
+                    let ux2 = c.0 / len
+                    let uy2 = c.1 / len
+                    let uz2 = c.2 / len
+                    let limit = len - 0.6
+                    var occluded = false
+                    for (idx, bx, by, bz) in fb
+                    where idx != chosen {
+                        if rayAabb(bx, by, bz, eyeX, eyeY, eyeZ,
+                                   ux2, uy2, uz2,
+                                   maxT: limit) != nil {
+                            occluded = true
+                            break
+                        }
+                    }
+                    if occluded { best = nil }
                 }
             }
         }
@@ -560,20 +712,8 @@ private struct McSimulator3DContent: View {
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    var dx = (Double(value.location.x) - 56) / 56
-                    var dy = (Double(value.location.y) - 56) / 56
-                    let mag = hypot(dx, dy)
-                    if mag > 1 {
-                        dx /= mag
-                        dy /= mag
-                    }
-                    joyX = abs(dx) < 0.08 ? 0 : dx
-                    joyY = abs(dy) < 0.08 ? 0 : -dy
-                }
-                .onEnded { _ in
-                    joyX = 0
-                    joyY = 0
+                .updating($joyLocation) { value, state, _ in
+                    state = value.location
                 }
         )
     }
@@ -581,33 +721,22 @@ private struct McSimulator3DContent: View {
     private var holdButtons: some View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 6) {
-                holdPill("升") { holdUp = $0 }
-                holdPill("降") { holdDown = $0 }
+                McHoldPill(label: "升", pal: pal) {
+                    holdUp = $0
+                }
+                McHoldPill(label: "降", pal: pal) {
+                    holdDown = $0
+                }
             }
             HStack(spacing: 6) {
-                holdPill("前进") { holdFwd = $0 }
-                holdPill("后退") { holdBack = $0 }
+                McHoldPill(label: "前进", pal: pal) {
+                    holdFwd = $0
+                }
+                McHoldPill(label: "后退", pal: pal) {
+                    holdBack = $0
+                }
             }
         }
-    }
-
-    /// 玻璃胶囊按住按钮：按下置 true、抬起置 false。
-    private func holdPill(_ label: String,
-                          onHold: @escaping (Bool) -> Void)
-        -> some View {
-        Text(label)
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(pal.text)
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(pal.barGlass, in: Capsule())
-            .overlay(Capsule().stroke(pal.glassHighlight,
-                                      lineWidth: 1))
-            .contentShape(Capsule())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in onHold(true) }
-                    .onEnded { _ in onHold(false) }
-            )
     }
 
     private func pill(_ label: String,
@@ -675,24 +804,29 @@ private struct McSimulator3DContent: View {
         }
         .gesture(
             DragGesture(minimumDistance: 0)
+                .updating($lookActive) { _, state, _ in
+                    state = true
+                }
                 .onChanged { value in
-                    if lookStart == nil { lookStart = Date() }
-                    let delta = CGSize(
-                        width: value.translation.width
-                            - lookLast.width,
-                        height: value.translation.height
-                            - lookLast.height)
+                    if lookStart == nil {
+                        lookStart = Date()
+                        lookStartYaw = yaw
+                        lookStartPitch = pitch
+                        lookMoved = false
+                    }
                     if hypot(value.translation.width,
                              value.translation.height) > 6 {
                         lookMoved = true
                     }
                     if lookMoved {
-                        yaw += Double(delta.width) * fpLookSens
+                        yaw = lookStartYaw
+                            + Double(value.translation.width)
+                                * fpLookSens
                         pitch = min(fpPitchMax, max(-fpPitchMax,
-                            pitch - Double(delta.height)
-                                * fpLookSens))
+                            lookStartPitch
+                                - Double(value.translation.height)
+                                    * fpLookSens))
                     }
-                    lookLast = value.translation
                 }
                 .onEnded { value in
                     if !lookMoved,
@@ -700,11 +834,19 @@ private struct McSimulator3DContent: View {
                        Date().timeIntervalSince(start) < 0.5 {
                         pick(at: value.location)
                     }
-                    lookLast = .zero
                     lookMoved = false
                     lookStart = nil
                 }
         )
+        .onChange(of: lookActive) { _, active in
+            // 手势被系统取消时 onEnded 不来，靠
+            // @GestureState 复位清起点，下次拖动重新
+            // 捕获朝向不跳变。
+            if !active {
+                lookMoved = false
+                lookStart = nil
+            }
+        }
     }
 
     /// MC 原版风绘制（26.4.5）：天空（方块太阳/像素云/星）+
@@ -797,10 +939,7 @@ private struct McSimulator3DContent: View {
                     continue
                 }
                 let cloud = Color.white.opacity(0.62)
-                let blocks: [(Double, Double, Double, Double)] = [
-                    (0, 8, 92, 16), (18, 0, 52, 16), (58, 4, 40, 14),
-                ]
-                for b in blocks {
+                for b in fpCloudBlocks {
                     context.fill(Path(CGRect(
                         x: cx + b.0, y: cloudY + b.1,
                         width: b.2, height: b.3)),
@@ -889,8 +1028,9 @@ private struct McSimulator3DContent: View {
                         cam(gx, 0, gz + cellSize),
                     ])
                     if quad.count >= 3 {
-                        let depth = quad.map { $0.2 }
-                            .reduce(0, +) / Double(quad.count)
+                        var depth = 0.0
+                        for q in quad { depth += q.2 }
+                        depth /= Double(quad.count)
                         let jitter = 0.94 + 0.10 * abs(
                             sin(Double(cellIx * 31 + cellIz * 57)
                                 * 12.9898))
@@ -930,8 +1070,9 @@ private struct McSimulator3DContent: View {
         for side in skirt {
             let quad = clipNear(side.map { cam($0.0, $0.1, $0.2) })
             if quad.count >= 3 {
-                let depth = quad.map { $0.2 }.reduce(0, +)
-                    / Double(quad.count)
+                var depth = 0.0
+                for q in quad { depth += q.2 }
+                depth /= Double(quad.count)
                 fillPoly(quad.map(screen),
                          fogged(dirt, depth: depth))
             }
@@ -945,23 +1086,7 @@ private struct McSimulator3DContent: View {
             var seed: Int
         }
         var faces: [Face] = []
-        faces.reserveCapacity(2048)
-        let corners: [(Double, Double, Double)] = [
-            (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
-            (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1),
-        ]
-        let faceIdx = [
-            [3, 2, 6, 7], [0, 1, 5, 4], [0, 1, 2, 3],
-            [4, 5, 6, 7], [0, 4, 7, 3], [1, 5, 6, 2],
-        ]
-        // MC 面向光照：顶 1.0 / 底 0.5 / 北南 0.8 / 东西 0.6
-        let shades = [1.0, 0.5, 0.8, 0.8, 0.6, 0.6]
-        // 相邻占位偏移（隐藏面剔除）：顶/底/北/南/西/东
-        let neighbor: [(Int, Int, Int)] = [
-            (0, 1, 0), (0, -1, 0), (0, 0, -1),
-            (0, 0, 1), (-1, 0, 0), (1, 0, 0),
-        ]
-        let buttonRGB = (0.55, 0.55, 0.55) // 石按钮灰（原版）
+        faces.reserveCapacity(4096)
 
         func addCube(_ bx: Int, _ by: Int, _ bz: Int,
                      _ base: (Double, Double, Double),
@@ -982,14 +1107,14 @@ private struct McSimulator3DContent: View {
                 let limY = max(camZ, 0) * halfH / focal + 0.9
                 if abs(camX) > limX || abs(camY) > limY { return }
             }
-            let projected = corners.map {
+            let projected = fpCubeCorners.map {
                 cam(Double(bx) + $0.0, Double(by) + $0.1,
                     Double(bz) + $0.2)
             }
-            for (fi, idx) in faceIdx.enumerated() {
+            for (fi, idx) in fpCubeFaceIdx.enumerated() {
                 // 隐藏面剔除：相邻格有方块，此面永不可见
                 if cullHidden {
-                    let n = neighbor[fi]
+                    let n = fpNeighborOffsets[fi]
                     if index.isOccupied(bx + n.0, by + n.1,
                                         bz + n.2) {
                         continue
@@ -1010,17 +1135,27 @@ private struct McSimulator3DContent: View {
                 guard output.count >= 3 else { continue }
                 let pts = output.map(screen)
                 // 屏幕外剔除：面包围盒全在画布外不绘
-                let minX = pts.map(\.x).min() ?? 0
-                let maxX = pts.map(\.x).max() ?? 0
-                let minY = pts.map(\.y).min() ?? 0
-                let maxY = pts.map(\.y).max() ?? 0
-                if !stroke && (maxX < 0 || minX > size.width
-                               || maxY < 0 || minY > size.height) {
+                // （单轮求 bbox+depth，免四轮 map 分配）
+                var minX = Double.infinity
+                var maxX = -Double.infinity
+                var minY = Double.infinity
+                var maxY = -Double.infinity
+                for pt in pts {
+                    minX = min(minX, Double(pt.x))
+                    maxX = max(maxX, Double(pt.x))
+                    minY = min(minY, Double(pt.y))
+                    maxY = max(maxY, Double(pt.y))
+                }
+                if !stroke && (maxX < 0
+                               || minX > Double(size.width)
+                               || maxY < 0
+                               || minY > Double(size.height)) {
                     continue
                 }
-                let depth = output.map { $0.2 }.reduce(0, +)
-                    / Double(output.count)
-                let sh = shades[fi]
+                var depth = 0.0
+                for q in output { depth += q.2 }
+                depth /= Double(output.count)
+                let sh = fpFaceShades[fi]
                 faces.append(Face(
                     depth: depth, points: pts,
                     rgb: (base.0 * sh, base.1 * sh, base.2 * sh),
@@ -1030,14 +1165,9 @@ private struct McSimulator3DContent: View {
             }
         }
 
-        // 原版材质：命令橙 / 连锁青 / 循环紫
-        let materials: [(Double, Double, Double)] = [
-            (0.85, 0.50, 0.20), (0.37, 0.61, 0.56),
-            (0.48, 0.31, 0.65),
-        ]
         func baseColor(_ block: SimBlock, _ bi: Int)
             -> (Double, Double, Double) {
-            let material = materials[index.kind[bi]]
+            let material = fpMaterials[index.kind[bi]]
             if selected == block.index { return (1, 1, 1) }
             if block.index == activeIndex { return (1, 0.95, 0.75) }
             let age = tickFloat - Double(block.tick)
@@ -1085,7 +1215,10 @@ private struct McSimulator3DContent: View {
             }
             visible.append(bi)
         }
-        let stride = max(1, visible.count / fpMaxCubes)
+        // ceil 真封顶：旧版 visible/1800 整数除法，
+        // 3599 可见时 stride=1 全画（近 2 倍上限）。
+        let stride = max(1, (visible.count + fpMaxCubes - 1)
+                             / fpMaxCubes)
         var selectedDrawn = false
         var activeDrawn = false
         var ci = 0
@@ -1114,7 +1247,7 @@ private struct McSimulator3DContent: View {
                     cullHidden: true)
         }
         addCube(sim.buttonX, sim.buttonY, sim.buttonZ,
-                selected == -1 ? (1, 1, 1) : buttonRGB,
+                selected == -1 ? (1, 1, 1) : fpButtonRGB,
                 selected == -1, cullHidden: false)
         faces.sort { $0.depth > $1.depth }
         // LOD：近（<15 且面够大）4×4 像素纹理，预算 140 面；
@@ -1123,12 +1256,18 @@ private struct McSimulator3DContent: View {
         for face in faces {
             fillPoly(face.points,
                      fogged(face.rgb, depth: face.depth))
-            let fcx = face.points.map(\.x).reduce(0, +)
-                / Double(face.points.count)
-            let fcy = face.points.map(\.y).reduce(0, +)
-                / Double(face.points.count)
-            let radius = face.points
-                .map { hypot($0.x - fcx, $0.y - fcy) }.max() ?? 0
+            var sumX = 0.0, sumY = 0.0
+            for pt in face.points {
+                sumX += Double(pt.x)
+                sumY += Double(pt.y)
+            }
+            let fcx = sumX / Double(face.points.count)
+            let fcy = sumY / Double(face.points.count)
+            var radius = 0.0
+            for pt in face.points {
+                radius = max(radius, hypot(
+                    Double(pt.x) - fcx, Double(pt.y) - fcy))
+            }
             if face.points.count == 4, face.depth < 15,
                radius > 24, pixelBudget > 0 {
                 pixelBudget -= 1
@@ -1177,8 +1316,9 @@ private struct McSimulator3DContent: View {
             } else if face.depth < 22, radius > 14 {
                 var inner = Path()
                 for (i, pt) in face.points.enumerated() {
-                    let ip = CGPoint(x: fcx + (pt.x - fcx) * 0.58,
-                                     y: fcy + (pt.y - fcy) * 0.58)
+                    let ip = CGPoint(
+                        x: fcx + (Double(pt.x) - fcx) * 0.58,
+                        y: fcy + (Double(pt.y) - fcy) * 0.58)
                     if i == 0 { inner.move(to: ip) }
                     else { inner.addLine(to: ip) }
                 }

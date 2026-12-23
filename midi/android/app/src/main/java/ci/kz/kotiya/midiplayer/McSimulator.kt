@@ -78,15 +78,29 @@ import kotlin.math.sin
 private class SimAudio {
     private val lock = Any()
     @Volatile private var running = false
+    @Volatile private var generation = 0
     private var thread: Thread? = null
+    // handle 只在 lock 内读写；代次校验防旧线程销毁新句柄
     private var handle = 0L
+    @Volatile private var trackRef: AudioTrack? = null
     private val pendingOffs = ArrayDeque<Pair<Long, Pair<Int, Int>>>()
 
     fun start() {
+        val old: Thread?
         synchronized(lock) {
-            if (running) return
+            if (running && thread?.isAlive == true) return
+            old = thread
+        }
+        // 旧线程未退净不启动新线程（防双渲染/句柄互毁）
+        if (old != null && old.isAlive) {
+            old.join(500)
+            if (old.isAlive) return
+        }
+        synchronized(lock) {
+            if (running && thread?.isAlive == true) return
             running = true
-            thread = Thread({ renderLoop() }, "mc-sim-audio").apply {
+            val gen = ++generation
+            thread = Thread({ renderLoop(gen) }, "mc-sim-audio").apply {
                 isDaemon = true
                 start()
             }
@@ -97,62 +111,105 @@ private class SimAudio {
         val t: Thread?
         synchronized(lock) {
             running = false
+            generation++
             t = thread
             thread = null
+            pendingOffs.clear()
         }
+        // pause+flush 解阻塞 write，interrupt 对阻塞写无效
+        runCatching { trackRef?.pause(); trackRef?.flush() }
         t?.interrupt()
+        if (t != null && t !== Thread.currentThread()) t.join(500)
     }
 
-    fun playNotes(notes: List<NoteEvent>) {
-        val h = handle
-        if (h == 0L || !running) return
+    fun playNotes(notes: List<NoteEvent>, speed: Float = 1f) {
+        if (!running) return
         val now = System.currentTimeMillis()
+        val offDelay = (700f / speed.coerceIn(0.25f, 4f)).toLong()
         synchronized(lock) {
+            val h = handle
+            if (h == 0L || !running) return
             for (ev in notes) {
+                // 消费导出最终口径：音色+pitch 换算等效音高，
+                // 鼓组按导出 drumMap 的 sound id 选乐器
                 val instrument = when (ev.sound) {
                     Sound.HARP -> NoteBlockMapping.HARP
                     Sound.BASS -> NoteBlockMapping.BASS
                     Sound.GUITAR -> NoteBlockMapping.GUITAR
                     Sound.FLUTE -> NoteBlockMapping.FLUTE
                     Sound.BELL -> NoteBlockMapping.BELL
-                    Sound.DRUMS -> NoteBlockMapping.drumInstrumentForPitch(ev.midi)
+                    Sound.DRUMS -> when (
+                        ci.kz.kotiya.midiplayer.workshop.MidiEngine
+                            .drumSoundId(ev.midi)
+                    ) {
+                        "bd" -> NoteBlockMapping.BD
+                        "snare" -> NoteBlockMapping.SNARE
+                        else -> NoteBlockMapping.HAT
+                    }
+                }
+                val midiEq = if (ev.sound == Sound.DRUMS) {
+                    ev.midi
+                } else {
+                    val semis = 12.0 * kotlin.math.log2(
+                        ev.pitch.coerceIn(0.5, 2.0),
+                    )
+                    (ev.sound.base + semis).toInt().coerceIn(0, 127)
                 }
                 val velocity = (ev.volume * 127).toInt().coerceIn(1, 127)
+                val channel = ev.channel.coerceIn(0, 15)
+                // 同音重触发先 noteOff，防旧 off 掐断新音/挂音
+                pendingOffs.removeAll {
+                    it.second.first == channel && it.second.second == midiEq
+                }
                 runCatching {
+                    NoteBlockSynth.noteOff(h, channel, midiEq)
                     NoteBlockSynth.noteOn(
-                        h, ev.channel.coerceIn(0, 15), instrument,
-                        ev.midi.coerceIn(0, 127), velocity, 1f, 0f, 0f,
+                        h, channel, instrument,
+                        midiEq, velocity, 1f, 0f, 0f,
                     )
                 }
                 pendingOffs.addLast(
-                    (now + 700) to (ev.channel.coerceIn(0, 15) to
-                        ev.midi.coerceIn(0, 127)),
+                    (now + offDelay) to (channel to midiEq),
                 )
             }
-            // 防队列无界增长（快进/倍速时旧 noteOff 直接丢弃）
-            while (pendingOffs.size > 512) pendingOffs.removeFirst()
+            while (pendingOffs.size > 512) {
+                val (_, chPitch) = pendingOffs.removeFirst()
+                runCatching {
+                    NoteBlockSynth.noteOff(h, chPitch.first, chPitch.second)
+                }
+            }
         }
     }
 
     fun allOff() {
-        val h = handle
-        if (h == 0L) return
         synchronized(lock) {
+            val h = handle
             pendingOffs.clear()
+            if (h == 0L) return
             for (ch in 0..15) runCatching { NoteBlockSynth.soundsOff(h, ch) }
         }
     }
 
-    private fun renderLoop() {
+    private fun renderLoop(gen: Int) {
         val sampleRate = 44100
         var track: AudioTrack? = null
+        var myHandle = 0L
         try {
-            handle = NoteBlockSynth.create(sampleRate)
-            if (handle == 0L) return
+            myHandle = NoteBlockSynth.create(sampleRate)
+            if (myHandle == 0L) return
+            synchronized(lock) {
+                if (gen != generation || !running) {
+                    runCatching { NoteBlockSynth.destroy(myHandle) }
+                    myHandle = 0L
+                    return
+                }
+                handle = myHandle
+            }
             val minBuffer = AudioTrack.getMinBufferSize(
                 sampleRate, AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
+            require(minBuffer > 0) { "AudioTrack 缓冲不可用" }
             track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -170,49 +227,66 @@ private class SimAudio {
                 .setBufferSizeInBytes(max(minBuffer * 2, 24_576))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+            require(track.state == AudioTrack.STATE_INITIALIZED) {
+                "AudioTrack 初始化失败"
+            }
+            trackRef = track
             track.play()
             val frames = 1024
             val buffer = ByteBuffer.allocateDirect(frames * 4)
                 .order(ByteOrder.nativeOrder())
-            while (running) {
+            while (running && gen == generation) {
                 val now = System.currentTimeMillis()
+                buffer.clear()
                 synchronized(lock) {
+                    if (gen != generation || handle != myHandle) return
                     while (pendingOffs.isNotEmpty() &&
                         pendingOffs.first().first <= now
                     ) {
                         val (_, chPitch) = pendingOffs.removeFirst()
-                        if (handle != 0L) {
-                            runCatching {
-                                NoteBlockSynth.noteOff(
-                                    handle, chPitch.first, chPitch.second,
-                                )
-                            }
+                        runCatching {
+                            NoteBlockSynth.noteOff(
+                                myHandle, chPitch.first, chPitch.second,
+                            )
                         }
                     }
+                    // render 与 noteOn 同锁串行，native 非线程安全
+                    NoteBlockSynth.render(myHandle, buffer, 0, frames)
                 }
-                buffer.clear()
-                NoteBlockSynth.render(handle, buffer, 0, frames)
                 buffer.rewind()
                 var written = 0
-                while (written < frames * 4 && running) {
+                while (written < frames * 4 && running &&
+                    gen == generation
+                ) {
                     val result = track.write(
                         buffer, frames * 4 - written,
                         AudioTrack.WRITE_BLOCKING,
                     )
-                    if (result < 0) break
+                    if (result <= 0) {
+                        // 返 0 不忙等死循环：让出并退出本轮
+                        if (result == 0) Thread.sleep(2)
+                        break
+                    }
                     written += result
                 }
             }
         } catch (_: Exception) {
-            // 发声失败不拖垮模拟画面
+            // 发声失败不拖垮模拟画面；finally 复位可重试
         } finally {
             synchronized(lock) {
-                if (handle != 0L) {
-                    runCatching { NoteBlockSynth.destroy(handle) }
+                if (gen == generation) {
+                    running = false
+                    thread = null
+                    pendingOffs.clear()
+                }
+                if (handle == myHandle && myHandle != 0L) {
                     handle = 0L
                 }
-                pendingOffs.clear()
             }
+            if (myHandle != 0L) {
+                runCatching { NoteBlockSynth.destroy(myHandle) }
+            }
+            if (trackRef === track) trackRef = null
             runCatching { track?.pause(); track?.flush() }
             runCatching { track?.release() }
         }
@@ -275,7 +349,9 @@ internal fun McSimulatorModule(
         while (playing) {
             withFrameMillis { frameMs ->
                 if (lastMs >= 0) {
-                    val dtSec = (frameMs - lastMs) / 1000f
+                    // dt 钳制：切后台/卡顿回来不突发补播全部块
+                    val dtSec = ((frameMs - lastMs) / 1000f)
+                        .coerceIn(0f, 0.1f)
                     tickFloat = min(
                         sim.totalTicks.toFloat(),
                         tickFloat + dtSec * 20f * speed,
@@ -286,7 +362,7 @@ internal fun McSimulatorModule(
                         val block = sim.blocks[nextBlock]
                         activeIndex = block.index
                         if (block.notes.isNotEmpty()) {
-                            audio.playNotes(block.notes)
+                            audio.playNotes(block.notes, speed)
                         }
                         nextBlock++
                     }
@@ -409,8 +485,7 @@ internal fun McSimulatorModule(
                         audio.allOff()
                         tickFloat = fraction * sim.totalTicks
                         activeIndex = sim.blocks
-                            .lastOrNull { it.tick <= tickFloat }
-                            ?.index ?: -1
+                            .indexOfLast { it.tick <= tickFloat }
                     },
                 )
                 // 当前命令高亮（叶子读 activeState，逐块切换

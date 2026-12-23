@@ -83,7 +83,18 @@ enum MidiEngine {
         var channel: Int
         var midi: Int
         var velocity: Int
+        var program: Int // note-on 时刻该通道的 program（中途换乐器按时生效）
     }
+
+    // 26.4.6 安全上限（审计7-C P0-9/P1-1..5）
+    private static let maxFileBytes = 64 * 1024 * 1024
+    private static let maxNotes = 1_000_000
+    private static let maxEvents = 8_000_000
+    private static let maxTempos = 100_000
+    private static let maxTracks = 4096
+    private static let maxTrackNames = 10_000
+    private static let maxTick: Int64 = 1 << 42
+    private static let maxGameTick = 200_000_000
 
     // GM program 分组 -> 音符盒音色（与安卓 gmSound 一致）
     private static let gmSound: [(Int, Sound)] = [
@@ -115,14 +126,19 @@ enum MidiEngine {
     static func drumPitch(_ midi: Int) -> Double { drumMap[midi]?.1 ?? 1.0 }
 
     static func pitchFor(_ sound: Sound, _ midi: Int) -> Double {
-        pow(2.0, Double(midi - sound.base) / 12.0)
+        let clamped = min(max(midi, 0), 127)
+        return pow(2.0, Double(clamped - sound.base) / 12.0)
     }
 
     static func volumeFor(_ velocity: Int) -> Double {
-        ((0.35 + 0.65 * Double(velocity) / 127.0) * 100.0).rounded() / 100.0
+        let clamped = min(max(velocity, 0), 127)
+        return ((0.35 + 0.65 * Double(clamped) / 127.0) * 100.0).rounded() / 100.0
     }
 
     static func parse(_ data: Data, fileName: String) throws -> MidiSong {
+        guard data.count <= maxFileBytes else {
+            throw EngineError("MIDI 文件过大（超过 \(maxFileBytes / 1024 / 1024)MB）")
+        }
         let bytes = [UInt8](data)
         guard bytes.count >= 14,
               Array(bytes[0..<4]) == Array("MThd".utf8) else {
@@ -136,14 +152,34 @@ enum MidiEngine {
                 (Int64(bytes[off + 2]) << 8) | Int64(bytes[off + 3])
         }
 
+        // header length 须 ≥6 且不越文件；format 2（多曲独立）不支持明确拒绝；
+        // division 高位置位为 SMPTE 时基，拒绝而非当 PPQ 大数算错时序；0 拒绝
+        let headerLength = u32(4)
+        guard headerLength >= 6, headerLength <= Int64(bytes.count - 8) else {
+            throw EngineError("MIDI 头长度异常")
+        }
         let format = u16(8)
+        guard format == 0 || format == 1 else {
+            throw EngineError("不支持的 MIDI format \(format)")
+        }
         let trackCount = u16(10)
-        let division = max(u16(12), 1)
-        var pos = 14
+        guard trackCount >= 1, trackCount <= maxTracks,
+              format != 0 || trackCount == 1 else {
+            throw EngineError("MIDI 轨道数异常")
+        }
+        let rawDivision = u16(12)
+        guard rawDivision & 0x8000 == 0 else {
+            throw EngineError("不支持 SMPTE 时基的 MIDI 文件")
+        }
+        guard rawDivision >= 1 else { throw EngineError("MIDI division 异常") }
+        let division = rawDivision
+        var pos = 8 + Int(headerLength)
+        var eventCount = 0
 
         var rawNotes: [RawNote] = []
         var tempos: [(Int64, Int64)] = [(0, 500_000)] // tick -> 微秒/四分音符
-        var programs: [Int: Int] = [:]
+        var programs: [Int: Int] = [:] // 每通道首个 program（ChannelInfo 用）
+        var currentPrograms: [Int: Int] = [:] // 解析中的当前 program
         var trackNames: [String] = []
 
         for _ in 0..<trackCount {
@@ -151,29 +187,46 @@ enum MidiEngine {
                   Array(bytes[pos..<(pos + 4)]) == Array("MTrk".utf8) else {
                 throw EngineError("MIDI 轨道头损坏")
             }
-            let length = Int(u32(pos + 4))
+            let length64 = u32(pos + 4)
             let start = pos + 8
-            let end = min(start + length, bytes.count)
-            pos = start + length
+            // 轨道声明长度越文件即截断损坏，抛错不静默截短；轨道以 end 为界
+            guard length64 <= Int64(bytes.count - start) else {
+                throw EngineError("MIDI 轨道数据截断")
+            }
+            let length = Int(length64)
+            let end = start + length
+            pos = end
 
             var i = start
             var tick: Int64 = 0
             var running = -1
 
-            func readVlq() -> Int64 {
+            // VLQ 至多 4 字节（SMF 规范），值 ≤0x0FFFFFFF；超长/EOF 抛错，
+            // 不回绕为负（旧版负 len 使 i 倒退无限重解析）
+            func readVlq() throws -> Int64 {
                 var v: Int64 = 0
-                while i < end {
+                for _ in 0..<4 {
+                    guard i < end else { throw EngineError("MIDI VLQ 截断") }
                     let b = Int(bytes[i])
                     i += 1
                     v = (v << 7) | Int64(b & 0x7F)
-                    if b & 0x80 == 0 { break }
+                    if b & 0x80 == 0 { return v }
                 }
-                return v
+                throw EngineError("MIDI VLQ 过长")
             }
 
             while i < end {
-                tick += readVlq()
-                if i >= end { break }
+                eventCount += 1
+                guard eventCount <= maxEvents else {
+                    throw EngineError("MIDI 事件数超过上限")
+                }
+                let delta = try readVlq()
+                let (newTick, tickOverflow) = tick.addingReportingOverflow(delta)
+                guard !tickOverflow, newTick <= maxTick else {
+                    throw EngineError("MIDI tick 溢出")
+                }
+                tick = newTick
+                guard i < end else { throw EngineError("MIDI 事件截断") }
                 var status = Int(bytes[i])
                 if status & 0x80 != 0 {
                     i += 1
@@ -185,45 +238,88 @@ enum MidiEngine {
                     }
                 }
                 if status == 0xFF {
-                    guard i < end else { break }
+                    guard i < end else { throw EngineError("MIDI meta 事件截断") }
                     let meta = Int(bytes[i]); i += 1
-                    let len = Int(readVlq())
+                    let len64 = try readVlq()
+                    // meta 长度非负（VLQ 已保证）且不越轨道 end
+                    guard len64 <= Int64(end - i) else {
+                        throw EngineError("MIDI meta 长度越界")
+                    }
+                    let len = Int(len64)
                     let payloadStart = i
                     i += len
-                    if meta == 0x51 {
+                    if meta == 0x51, len == 3 {
                         var tempo: Int64 = 0
-                        for k in 0..<len where payloadStart + k < bytes.count {
+                        for k in 0..<len {
                             tempo = (tempo << 8) | Int64(bytes[payloadStart + k])
                         }
-                        tempos.append((tick, tempo))
+                        if tempo > 0 {
+                            guard tempos.count <= maxTempos else {
+                                throw EngineError("MIDI tempo 事件过多")
+                            }
+                            tempos.append((tick, tempo))
+                        }
                     } else if meta == 0x03 || meta == 0x04 {
-                        let sliceEnd = min(payloadStart + len, bytes.count)
-                        if payloadStart < sliceEnd {
+                        if trackNames.count < maxTrackNames {
                             let name = String(
-                                decoding: bytes[payloadStart..<sliceEnd],
+                                decoding: bytes[payloadStart..<(payloadStart + len)],
                                 as: UTF8.self
                             ).trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !name.isEmpty { trackNames.append(name) }
+                            if !name.isEmpty {
+                                trackNames.append(String(name.prefix(256)))
+                            }
                         }
                     }
                     running = -1
                 } else if status == 0xF0 || status == 0xF7 {
-                    let len = Int(readVlq())
-                    i += len
+                    let len64 = try readVlq()
+                    guard len64 <= Int64(end - i) else {
+                        throw EngineError("MIDI sysex 长度越界")
+                    }
+                    i += Int(len64)
                     running = -1
+                } else if status >= 0xF0 {
+                    // 系统消息按长度表消费，不当通道消息吞字节
+                    let nBytes: Int
+                    switch status {
+                    case 0xF1, 0xF3: nBytes = 1       // MTC / Song Select
+                    case 0xF2: nBytes = 2             // Song Position
+                    case 0xF6, 0xF8...0xFE: nBytes = 0 // Tune Req / 实时消息
+                    default: throw EngineError("MIDI 系统消息损坏")
+                    }
+                    guard i + nBytes <= end else {
+                        throw EngineError("MIDI 系统消息截断")
+                    }
+                    for k in 0..<nBytes {
+                        guard bytes[i + k] < 0x80 else {
+                            throw EngineError("MIDI 数据字节损坏")
+                        }
+                    }
+                    i += nBytes
+                    if status < 0xF8 { running = -1 } // 系统公共消息清除 running
                 } else {
                     let hi = status & 0xF0
                     let ch = status & 0x0F
                     let nBytes = (hi == 0xC0 || hi == 0xD0) ? 1 : 2
-                    guard i + nBytes <= bytes.count else { break }
+                    guard i + nBytes <= end else {
+                        throw EngineError("MIDI 通道事件截断")
+                    }
                     let d1 = Int(bytes[i])
                     let d2 = nBytes == 2 ? Int(bytes[i + 1]) : 0
+                    guard d1 < 128, d2 < 128 else {
+                        throw EngineError("MIDI 数据字节损坏")
+                    }
                     i += nBytes
                     if hi == 0x90 && d2 > 0 {
-                        rawNotes.append(RawNote(tick: tick, channel: ch,
-                                                midi: d1, velocity: d2))
-                    } else if hi == 0xC0 && programs[ch] == nil {
-                        programs[ch] = d1
+                        guard rawNotes.count < maxNotes else {
+                            throw EngineError("MIDI 音符数超过上限")
+                        }
+                        rawNotes.append(RawNote(
+                            tick: tick, channel: ch, midi: d1, velocity: d2,
+                            program: currentPrograms[ch] ?? 0))
+                    } else if hi == 0xC0 {
+                        currentPrograms[ch] = d1
+                        if programs[ch] == nil { programs[ch] = d1 }
                     }
                 }
             }
@@ -257,8 +353,11 @@ enum MidiEngine {
                 }
             }
             let (segTick, segTempo) = tempos[ans]
-            return segStartSec[ans] +
+            let sec = segStartSec[ans] +
                 Double(t - segTick) * Double(segTempo) / 1e6 / Double(division)
+            // 钳制有限非负，防 Int(Double) 溢出 trap
+            guard sec.isFinite else { return Double(maxGameTick) / 20.0 }
+            return min(max(sec, 0), Double(maxGameTick) / 20.0)
         }
 
         rawNotes.sort {
@@ -267,14 +366,19 @@ enum MidiEngine {
             if $0.midi != $1.midi { return $0.midi < $1.midi }
             return $0.velocity < $1.velocity
         }
-        let durationSec = rawNotes.isEmpty ? 0.0 : tickToSec(rawNotes[rawNotes.count - 1].tick)
+        let rawDuration = rawNotes.isEmpty ? 0.0 : tickToSec(rawNotes[rawNotes.count - 1].tick)
+        let durationSec = rawDuration.isFinite ? min(max(rawDuration, 0), Double(maxGameTick) / 20.0) : 0.0
 
         // Swift sorted(by:) 为稳定排序，与安卓 sortedBy 同刻顺序一致
         let notes: [NoteEvent] = rawNotes.map { raw in
             let isDrums = raw.channel == 9
-            let sound = isDrums ? Sound.drums : soundForProgram(programs[raw.channel] ?? 0)
+            let sound = isDrums ? Sound.drums : soundForProgram(raw.program)
+            // 先钳制 Double 再转 Int，极端 tempo/tick 不 trap
+            let gt = (tickToSec(raw.tick) * 20.0).rounded()
+            let clampedGt = gt.isFinite
+                ? Int(min(max(gt, 0), Double(maxGameTick))) : maxGameTick
             return NoteEvent(
-                gameTick: 5 + Int((tickToSec(raw.tick) * 20.0).rounded()),
+                gameTick: 5 + clampedGt,
                 channel: raw.channel,
                 midi: raw.midi,
                 velocity: raw.velocity,

@@ -10,6 +10,9 @@ import android.graphics.Typeface
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.lang.ref.WeakReference
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
@@ -26,8 +29,12 @@ import kotlin.math.min
  *   [ParsedMidi.keyMinor] 表示小调（调号与关系大调相同，渲染只影响导出副标题文案；
  *   和声小调升高的导音会按调外音自动标临时记号）。
  * - draw 的背景由调用方填（本类只画谱面，背景透明）；正在响的音用强调色高亮。
- * - 所有公开方法内部 synchronized：Paint/缓冲区为成员复用，draw（UI 线程）与
- *   exportPng（后台线程）并发调用不会互相踩。
+ * - Paint/缓冲区为成员复用：draw/noteTimeAt 全程 synchronized；exportPng 只在
+ *   逐行渲染时短暂持锁，PNG 压缩与落盘在锁外（调用方仍须在后台线程调用，
+ *   压缩本身耗时）。导出写同目录临时文件后原子 rename，失败不毁旧导出。
+ * - 拍号分母：ParsedMidi 模型暂无 beatUnit 字段（解析器只读了分子），
+ *   故谱面分母画「?」、副标题注明未解析，绝不硬编码 4 误导 6/8 等曲目。
+ *   模型补字段后此处应改画真分母。
  */
 object ScoreRenderer {
 
@@ -93,8 +100,9 @@ object ScoreRenderer {
     private var bassClefGlyph = -1
     private var accGlyphMask = -1 // bit0 ♯ bit1 ♭ bit2 ♮ bit3 𝄽
 
-    // 谱表模式缓存（单条目）：避免每帧全扫音域
-    private var cachedParsed: ParsedMidi? = null
+    // 谱表模式缓存（单条目）：避免每帧全扫音域。弱引用持有，
+    // 单例不强留最后一首曲子（切歌/关窗后可被 GC 回收）
+    private var cachedParsed: WeakReference<ParsedMidi>? = null
     private var cachedChannel = Int.MIN_VALUE
     private var cachedMode = MODE_GRAND
 
@@ -191,8 +199,24 @@ object ScoreRenderer {
         var scratchColD = IntArray(8)
 
         fun ensure(n: Int) {
-            if (n <= cap) return
-            val newCap = max(n, max(cap * 2, 64))
+            if (n > cap) {
+                alloc(max(n, max(cap * 2, 64)))
+            } else if (cap > 16384 && n < cap / 16) {
+                // 大曲后缓冲只增不减会常驻数十个平行数组：
+                // 需求骤降时缩回（阈值拉开防大小窗口交替时反复重分配）
+                alloc(max(n * 2, 2048))
+            }
+        }
+
+        /** 强制缩回小容量（releaseCache 用）。 */
+        fun release() {
+            if (cap > 64) alloc(64)
+            count = 0
+            groupCount = 0
+            seqCount = 0
+        }
+
+        private fun alloc(newCap: Int) {
             cap = newCap
             idx = IntArray(newCap); d = IntArray(newCap); acc = IntArray(newCap)
             cat = IntArray(newCap); tails = IntArray(newCap); stemDir = IntArray(newCap)
@@ -220,6 +244,9 @@ object ScoreRenderer {
     }
 
     private val buf = Buf()
+
+    // 最近一次 collect 的输入是否按 start 升序（drawTies 扫描提前终止的前提）
+    private var collectInputSorted = true
 
     // ================= 公开 API =================
 
@@ -269,6 +296,8 @@ object ScoreRenderer {
             computeLayout(parsed, channel, areaWidth, areaHeight, scale, showTimeSig = true)
             collect(parsed, channel, viewStart, viewStart + windowSeconds, areaHeight, Double.NEGATIVE_INFINITY)
             val g = layout.gap
+            // 谱号/调号/拍号区不命中（行首钳位的音不能隔区点中）
+            if (tapX < layout.musicLeft - 0.7f * g) return null
             val rx = 1.35f * g
             val ry = 0.95f * g
             var best = -1
@@ -288,48 +317,70 @@ object ScoreRenderer {
 
     /**
      * 导出整曲乐谱 PNG：多行系统（每行约 4 小节），白底黑谱，带标题/调号/拍号。
-     * 长图高度钳制防 OOM，超长截断并在图上注明。写文件失败抛 [IOException]。
+     * 长图高度钳制 + RGB_565 防 OOM，超长截断并在图上注明；位图分配仍 OOM 时
+     * 逐次减半行数重试。写同目录临时文件、压缩成功后原子 rename 到目标：
+     * 失败/被杀只留临时文件，旧导出不被截断毁掉。渲染逐行短暂持锁
+     * （与 UI draw 交错），压缩与落盘全程锁外。须在后台线程调用。
+     * 写文件失败抛 [IOException]。
      */
     fun exportPng(parsed: ParsedMidi, channel: Int, title: String, outFile: File) {
-        synchronized(this) {
-            val bpb = max(1, parsed.beatsPerBar)
-            val beatLen0 = beatLenAt(parsed, 0.0)
-            val barDur0 = bpb * beatLen0
-            val beats = parsed.beatTimes
-            // 小节起始时间表
-            val barStarts: DoubleArray
-            val totalBars: Int
-            if (beats.isNotEmpty()) {
-                totalBars = max(1, (beats.size + bpb - 1) / bpb)
-                barStarts = DoubleArray(totalBars) { k ->
-                    val bi = k * bpb
-                    if (bi < beats.size) beats[bi] else beats[beats.size - 1] + (bi - beats.size + 1) * beatLen0
-                }
-            } else {
-                totalBars = max(1, ceil(max(parsed.duration, 0.0) / barDur0).toInt())
-                barStarts = DoubleArray(totalBars) { k -> k * barDur0 }
+        if (outFile.isDirectory) {
+            throw IOException("导出目标是目录: ${outFile.path}")
+        }
+        val bpb = max(1, parsed.beatsPerBar)
+        val beatLen0 = beatLenAt(parsed, 0.0)
+        val barDur0 = bpb * beatLen0
+        val beats = parsed.beatTimes
+        // 小节起始时间表（纯读 parsed，锁外算）
+        val barStarts: DoubleArray
+        val totalBars: Int
+        if (beats.isNotEmpty()) {
+            totalBars = max(1, (beats.size + bpb - 1) / bpb)
+            barStarts = DoubleArray(totalBars) { k ->
+                val bi = k * bpb
+                if (bi < beats.size) beats[bi] else beats[beats.size - 1] + (bi - beats.size + 1) * beatLen0
             }
-            val endTime = max(parsed.duration, barStarts[totalBars - 1]) + beatLen0 * 0.5
+        } else {
+            totalBars = max(1, ceil(max(parsed.duration, 0.0) / barDur0).toInt())
+            barStarts = DoubleArray(totalBars) { k -> k * barDur0 }
+        }
+        val endTime = max(parsed.duration, barStarts[totalBars - 1]) + beatLen0 * 0.5
 
-            val mode = modeFor(parsed, channel)
-            val imgW = 1240
-            val titleH = 150
-            val footerH = 56
-            val rowH = if (mode == MODE_GRAND) 320 else 248
-            val maxImgH = 10000
-            val rowsTotal = max(1, (totalBars + 3) / 4)
-            val maxRows = max(1, (maxImgH - titleH - footerH) / rowH)
-            val rowsDrawn = min(rowsTotal, maxRows)
-            val truncated = rowsDrawn < rowsTotal
-            val barsDrawn = min(totalBars, rowsDrawn * 4)
-            val imgH = titleH + rowsDrawn * rowH + footerH
-
-            val bitmap = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888)
+        val mode = synchronized(this) { modeFor(parsed, channel) }
+        val imgW = 1240
+        val titleH = 150
+        val footerH = 56
+        val rowH = if (mode == MODE_GRAND) 320 else 248
+        // 1240x8000 RGB_565 约 19.8MB（旧版 1240x10000 ARGB 约 49.6MB）；
+        // 白底黑谱色阶简单，565 无可见损失
+        val maxImgH = 8000
+        val rowsTotal = max(1, (totalBars + 3) / 4)
+        val maxRows = max(1, (maxImgH - titleH - footerH) / rowH)
+        var rowsDrawn = min(rowsTotal, maxRows)
+        var bitmap: Bitmap? = null
+        while (bitmap == null) {
             try {
-                val canvas = Canvas(bitmap)
-                canvas.drawColor(Color.WHITE)
+                bitmap = Bitmap.createBitmap(
+                    imgW, titleH + rowsDrawn * rowH + footerH,
+                    Bitmap.Config.RGB_565,
+                )
+            } catch (e: OutOfMemoryError) {
+                if (rowsDrawn <= 1) {
+                    throw IOException("内存不足，乐谱导出失败", e)
+                }
+                rowsDrawn = max(1, rowsDrawn / 2)
+            }
+        }
+        val bmp = bitmap ?: throw IOException("内存不足，乐谱导出失败")
+        val truncated = rowsDrawn < rowsTotal
+        val barsDrawn = min(totalBars, rowsDrawn * 4)
+        val imgH = bmp.height
+        try {
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.WHITE)
 
-                // 标题 + 副标题
+            // 标题 + 副标题（textPaint 为成员复用，持锁画）
+            synchronized(this) {
                 textPaint.typeface = serifBold
                 textPaint.textAlign = Paint.Align.LEFT
                 textPaint.color = Color.BLACK
@@ -345,14 +396,19 @@ object ScoreRenderer {
                 } else {
                     MAJOR_NAMES[fifths + 7] + " 大调"
                 }
-                val sub = "通道 ${channel + 1} · $bpb/4 · $keyName · 共 $totalBars 小节"
+                // 分母模型未解析（见类注释），如实标注不写死 /4
+                val sub = "通道 ${channel + 1} · $bpb/? 拍号（分母未解析）" +
+                    " · $keyName · 共 $totalBars 小节"
                 canvas.drawText(ellipsize(sub, imgW - 96f), 48f, 118f, textPaint)
+            }
 
-                for (r in 0 until rowsDrawn) {
-                    val barFrom = r * 4
-                    val rowStart = barStarts[barFrom]
-                    val rowEnd = if (barFrom + 4 < totalBars) barStarts[barFrom + 4] else endTime
-                    val win = if (rowEnd > rowStart) rowEnd - rowStart else barDur0
+            for (r in 0 until rowsDrawn) {
+                val barFrom = r * 4
+                val rowStart = barStarts[barFrom]
+                val rowEnd = if (barFrom + 4 < totalBars) barStarts[barFrom + 4] else endTime
+                val win = if (rowEnd > rowStart) rowEnd - rowStart else barDur0
+                // 逐行持锁：行间释放，UI draw/noteTimeAt 不被整图导出堵死
+                synchronized(this) {
                     canvas.save()
                     canvas.translate(24f, (titleH + r * rowH).toFloat())
                     drawInternal(
@@ -365,8 +421,12 @@ object ScoreRenderer {
                     )
                     canvas.restore()
                 }
+            }
 
-                // 页脚
+            // 页脚
+            synchronized(this) {
+                textPaint.typeface = Typeface.SERIF
+                textPaint.textAlign = Paint.Align.LEFT
                 textPaint.textSize = 26f
                 textPaint.color = if (truncated) Color.rgb(178, 34, 34) else Color.rgb(120, 120, 120)
                 val footer = if (truncated) {
@@ -375,16 +435,55 @@ object ScoreRenderer {
                     "共 $totalBars 小节"
                 }
                 canvas.drawText(footer, 48f, (imgH - 20).toFloat(), textPaint)
+            }
 
-                outFile.parentFile?.mkdirs()
-                FileOutputStream(outFile).buffered().use { out ->
-                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+            // 锁外压缩到同目录临时文件，成功后原子 rename；
+            // 任一步失败都删临时文件、保留旧导出原样
+            val parent = outFile.absoluteFile.parentFile
+                ?: throw IOException("导出路径无父目录: ${outFile.path}")
+            if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+                throw IOException("无法创建导出目录: ${parent.path}")
+            }
+            val tmp = File(parent, ".${outFile.name}.tmp-${System.nanoTime()}")
+            var moved = false
+            try {
+                FileOutputStream(tmp).use { fos ->
+                    val out = fos.buffered()
+                    if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                         throw IOException("PNG 编码失败: ${outFile.path}")
                     }
+                    out.flush()
+                    runCatching { fos.fd.sync() }
                 }
+                try {
+                    Files.move(
+                        tmp.toPath(), outFile.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (e: IOException) {
+                    // 原子 move 不支持/目标已存在等：临时文件还在就
+                    // 回退普通 rename（同目录 POSIX rename 覆盖目标），
+                    // 仍失败才抛错，旧导出始终未被动过
+                    if (!tmp.exists() || !tmp.renameTo(outFile)) {
+                        throw IOException("导出落盘失败: ${outFile.path}", e)
+                    }
+                }
+                moved = true
             } finally {
-                bitmap.recycle()
+                if (!moved) tmp.delete()
             }
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /** 释放单例缓存（谱表模式弱引用 + 大缓冲缩回），关曲/切歌时可调。 */
+    fun releaseCache() {
+        synchronized(this) {
+            cachedParsed = null
+            cachedChannel = Int.MIN_VALUE
+            buf.release()
         }
     }
 
@@ -392,7 +491,7 @@ object ScoreRenderer {
 
     /** 按选中轨实际音域选谱表：全在 C4 及以上只高音、全在 C4 以下只低音、跨域大谱表。 */
     private fun modeFor(parsed: ParsedMidi, channel: Int): Int {
-        if (cachedParsed === parsed && cachedChannel == channel) return cachedMode
+        if (cachedParsed?.get() === parsed && cachedChannel == channel) return cachedMode
         val notes = parsed.notesByChannel[channel].orEmpty()
         var lo = Int.MAX_VALUE
         var hi = Int.MIN_VALUE
@@ -406,7 +505,7 @@ object ScoreRenderer {
             hi < 60 -> MODE_BASS
             else -> MODE_GRAND
         }
-        cachedParsed = parsed
+        cachedParsed = WeakReference(parsed)
         cachedChannel = channel
         cachedMode = mode
         return mode
@@ -574,6 +673,24 @@ object ScoreRenderer {
 
     // ================= 收集可见音符并分组 =================
 
+    /** time 所在小节的起始时间（临时记号预扫的起点）。 */
+    private fun barStartTime(parsed: ParsedMidi, time: Double): Double {
+        val bpb = max(1, parsed.beatsPerBar)
+        val beatLen = beatLenAt(parsed, time)
+        val bar = barIndexAt(parsed, time, beatLen)
+        val beats = parsed.beatTimes
+        if (beats.isNotEmpty()) {
+            val idx = bar * bpb
+            return when {
+                idx in beats.indices -> beats[idx]
+                idx < 0 -> beats[0] + idx * beatLen
+                else -> beats[beats.size - 1] +
+                    (idx - beats.size + 1) * beatLen
+            }
+        }
+        return bar * bpb * beatLen
+    }
+
     private fun collect(
         parsed: ParsedMidi,
         channel: Int,
@@ -586,33 +703,75 @@ object ScoreRenderer {
         val windowSeconds = viewEnd - viewStart
         val notes = parsed.notesByChannel[channel].orEmpty()
         val range = parsed.channelNoteRangeInWindow(channel, viewStart, viewEnd)
-        buf.ensure(if (range.isEmpty()) 1 else range.last - range.first + 1)
         buf.count = 0
         buf.groupCount = 0
         buf.seqCount = 0
+        collectInputSorted = true
         if (notes.isEmpty() || range.isEmpty()) return
+
+        // 临时记号预扫：窗口从小节中间开始时，同小节窗口外先出现的
+        // 升/降/还原必须计入状态，否则窗口内同音级漏标/多标读错音高。
+        // 扫描起点扩到本小节头（上限 4096 个音，防极端密集小节拖慢每帧），
+        // 预扫音只更新记号状态、不入 buf（与可见音同一趟按 start 顺序处理，
+        // 长音与短音交错时顺序才对）。
+        var scanFirst = range.first
+        val barStart = barStartTime(parsed, viewStart)
+        if (barStart < viewStart - 1e-9) {
+            var lo = 0
+            var hi = notes.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (notes[mid].start < barStart - 1e-9) lo = mid + 1 else hi = mid
+            }
+            if (lo < scanFirst) scanFirst = lo
+            if (range.first - scanFirst > 4096) {
+                scanFirst = range.first - 4096
+            }
+        }
+
+        // 排序校验：分组/记号/连梁都假设 start 升序（解析器契约）。
+        // 乱序时按 start 重排本趟扫描下标，不让错误静默扩散；
+        // 注：range 的二分选取本身仍依赖该契约，乱序输入可能漏选窗口外音。
+        var sorted = true
+        for (i in scanFirst + 1..range.last) {
+            if (notes[i].start < notes[i - 1].start - 1e-9) {
+                sorted = false
+                break
+            }
+        }
+        collectInputSorted = sorted
+        val order: IntArray? = if (sorted) {
+            null
+        } else {
+            (scanFirst..range.last)
+                .sortedWith(compareBy({ notes[it].start }, { notes[it].pitch }))
+                .toIntArray()
+        }
+        buf.ensure(range.last - scanFirst + 1)
 
         val fifths = parsed.keyFifths.coerceIn(-7, 7)
         val g = layout.gap
         accState.fill(0)
         var lastBar = Int.MIN_VALUE
         var m = 0
-        for (i in range) {
+        val scanCount = range.last - scanFirst + 1
+        for (pos in 0 until scanCount) {
+            val i = order?.get(pos) ?: (scanFirst + pos)
             val note = notes[i]
-            if (note.end < viewStart - 1e-9 || note.start > viewEnd) continue
+            if (note.start > viewEnd) continue
             if (!includeEnd && note.start >= viewEnd - 1e-9) continue
             val packed = spell(note.pitch, fifths)
             val d = Math.floorDiv(packed, 4)
             val alter = packed - d * 4 - 1
-            val y = yForD(d)
-            if (y < -2.2f * g || y > areaHeight + 2.2f * g) continue
             val beatLen = beatLenAt(parsed, note.start)
             val bar = barIndexAt(parsed, note.start, beatLen)
             if (bar != lastBar) {
                 accState.fill(0)
                 lastBar = bar
             }
-            // 临时记号：与调号/同小节内上一次同音级状态不同才标（♯/♭/♮）
+            // 临时记号：与调号/同小节内上一次同音级状态不同才标（♯/♭/♮）。
+            // 状态更新先于可见性过滤：窗口外/纵坐标越界的音同样改变
+            // 本小节记号状态，跳过会让后续同音级标错。
             val letter = ((d % 7) + 7) % 7
             val stateIdx = d + 16
             val prevAlter = if (stateIdx in accState.indices && accState[stateIdx] != 0) {
@@ -629,6 +788,10 @@ object ScoreRenderer {
                 }
                 if (stateIdx in accState.indices) accState[stateIdx] = alter + 2
             }
+            // 以下才是可见性过滤（预扫音在此被挡下，只留记号状态）
+            if (note.end < viewStart - 1e-9) continue
+            val y = yForD(d)
+            if (y < -2.2f * g || y > areaHeight + 2.2f * g) continue
             val cat = classify((note.end - note.start) / beatLen)
             buf.idx[m] = i
             buf.d[m] = d
@@ -1133,9 +1296,12 @@ object ScoreRenderer {
         textPaint.textSize = 1.95f * g
         textPaint.color = color
         val cx = layout.timeX + 0.72f * g
-        val numerator = if (beatsPerBar in DIGITS.indices) DIGITS[beatsPerBar] else beatsPerBar.toString()
+        val bpb = max(1, beatsPerBar)
+        val numerator = if (bpb in DIGITS.indices) DIGITS[bpb] else bpb.toString()
         canvas.drawText(numerator, cx, staffTop + 1.68f * g, textPaint)
-        canvas.drawText("4", cx, staffTop + 3.68f * g, textPaint)
+        // 分母：ParsedMidi 无 beatUnit 字段（见类注释），画「?」如实标注，
+        // 不硬编码 4 把 6/8、2/2 显示成 x/4
+        canvas.drawText("?", cx, staffTop + 3.68f * g, textPaint)
     }
 
     private fun ensureAccGlyphMask() {
@@ -1342,7 +1508,8 @@ object ScoreRenderer {
             var scanned = 0
             while (j < notes.size && scanned++ < 256) {
                 val next = notes[j]
-                if (next.start > note.end + tol) break
+                // 提前终止只在输入确已按 start 升序时成立（collect 已校验）
+                if (collectInputSorted && next.start > note.end + tol) break
                 if (next.pitch == note.pitch && next.start > note.start &&
                     next.start >= note.end - tol
                 ) {
@@ -1556,7 +1723,13 @@ object ScoreRenderer {
 
     private fun ellipsize(text: String, maxWidthPx: Float): String {
         if (textPaint.measureText(text) <= maxWidthPx) return text
-        val count = textPaint.breakText(text, true, maxWidthPx, null)
+        var count = textPaint.breakText(text, true, maxWidthPx, null)
+        // 不切开代理对（emoji 等），截断点落在高代理上就再退一格
+        if (count > 1 && count - 1 < text.length &&
+            Character.isHighSurrogate(text[count - 2])
+        ) {
+            count--
+        }
         return if (count > 1) text.substring(0, count - 1) + "…" else "…"
     }
 }

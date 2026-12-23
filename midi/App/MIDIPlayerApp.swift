@@ -2,14 +2,51 @@ import SwiftUI
 
 @main
 struct MIDIPlayerApp: App {
-    @StateObject private var library = LibraryStore()
-    @StateObject private var engine = PlayerEngine()
-    @StateObject private var soundFonts = SoundFontStore()
+    @StateObject private var library: LibraryStore
+    @StateObject private var engine: PlayerEngine
+    @StateObject private var soundFonts: SoundFontStore
     @StateObject private var windows = WindowManager()
     @StateObject private var ui = UIState()
     @StateObject private var memory = PlaybackMemory.shared
     @StateObject private var desktop = DesktopStore.shared
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
+
+    init() {
+        let library = LibraryStore()
+        let engine = PlayerEngine()
+        let soundFonts = SoundFontStore()
+        // provider 接线在 init 完成：冷启动 onOpenURL 可能先于
+        // onAppear，未接线时导入库会播错库/校验失败且不自愈
+        engine.soundFontURLProvider = { [weak soundFonts] id in
+            soundFonts?.url(forID: id)
+        }
+        engine.globalSoundFontIDProvider = { [weak soundFonts] in
+            soundFonts?.selectedID ?? SoundFontStore.fallbackID
+        }
+        engine.soundFontNeedsDownloadProvider = { [weak soundFonts] id in
+            soundFonts?.needsDownload(id: id) ?? false
+        }
+        engine.soundFontDownloadHandler = { [weak soundFonts] id in
+            guard let soundFonts,
+                  let item = soundFonts.item(forID: id),
+                  item.isDownloadable, !item.isDownloaded
+            else { return false }
+            soundFonts.download(item)
+            return true
+        }
+        soundFonts.onDownloadFinished = { [weak engine] id in
+            engine?.handleSoundFontDownloaded(id)
+        }
+        engine.soundFontExistsProvider = { [weak soundFonts] id in
+            soundFonts?.item(forID: id) != nil
+        }
+        engine.soundFontNameProvider = { [weak soundFonts] id in
+            soundFonts?.item(forID: id)?.shortName
+        }
+        _library = StateObject(wrappedValue: library)
+        _engine = StateObject(wrappedValue: engine)
+        _soundFonts = StateObject(wrappedValue: soundFonts)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -31,37 +68,6 @@ struct MIDIPlayerApp: App {
                 .toolbarColorScheme(
                     ThemeMode(rawValue: themeModeRaw)?.colorScheme,
                     for: .navigationBar, .tabBar, .bottomBar)
-                .onAppear {
-                    engine.soundFontURLProvider = { [weak soundFonts] id in
-                        soundFonts?.url(forID: id)
-                    }
-                    engine.globalSoundFontIDProvider = { [weak soundFonts] in
-                        soundFonts?.selectedID
-                            ?? SoundFontStore.fallbackID
-                    }
-                    engine.soundFontNeedsDownloadProvider = {
-                        [weak soundFonts] id in
-                        soundFonts?.needsDownload(id: id) ?? false
-                    }
-                    engine.soundFontDownloadHandler = {
-                        [weak soundFonts] id in
-                        guard let soundFonts,
-                              let item = soundFonts.item(forID: id),
-                              item.isDownloadable, !item.isDownloaded
-                        else { return false }
-                        soundFonts.download(item)
-                        return true
-                    }
-                    soundFonts.onDownloadFinished = { [weak engine] id in
-                        engine?.handleSoundFontDownloaded(id)
-                    }
-                    engine.soundFontExistsProvider = { [weak soundFonts] id in
-                        soundFonts?.item(forID: id) != nil
-                    }
-                    engine.soundFontNameProvider = { [weak soundFonts] id in
-                        soundFonts?.item(forID: id)?.shortName
-                    }
-                }
                 .onOpenURL { url in
                     let ext = url.pathExtension.lowercased()
                     if ["sf2", "sf3", "dls"].contains(ext) {

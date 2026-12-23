@@ -16,6 +16,7 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var desktopSize: CGSize = .zero
     @State private var showStartMenu = false
+    @State private var isPhoneLayout = false
 
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
@@ -31,6 +32,13 @@ struct ContentView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear { isPhoneLayout = phone }
+            .onChange(of: phone) { _, isPhone in
+                isPhoneLayout = isPhone
+                // 切手机布局自动关开始菜单：菜单挂根 overlay，
+                // 不关会残留盖在单窗布局上
+                if isPhone { closeStartMenu() }
+            }
         }
         // 背景铺满安全区外（状态栏/刘海/灵动岛/横屏左右/Home 条
         // 区域同色），内容仍在安全区内不被遮。旧版背景只到安全区
@@ -55,7 +63,14 @@ struct ContentView: View {
         // 深色白字/浅色黑字，手动与跟随系统都即时生效。
         .statusBarHidden(false)
         .persistentSystemOverlays(.automatic)
-        .onAppear { InterfaceStyleSync.apply(isDark: scheme == .dark) }
+        .onAppear {
+            InterfaceStyleSync.apply(isDark: scheme == .dark)
+            // 隐藏模块即关窗口本体（DesktopStore 靠回调解耦，
+            // 不持有 WindowManager）
+            desktop.onHideKind = { [weak windows] kind in
+                windows?.close(kind)
+            }
+        }
         .onChange(of: scheme) { _, newScheme in
             InterfaceStyleSync.apply(isDark: newScheme == .dark)
         }
@@ -76,7 +91,19 @@ struct ContentView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
                 .frame(maxWidth: 520)
-                .background(pal.glassFill, in: Capsule())
+                .background {
+                    // 导入胶囊真玻璃：material 跟随模糊设置
+                    // （0% 关 material + 实底），旧版只有半透明
+                    // 填充是假玻璃
+                    ZStack {
+                        if let material = pal.blurMaterial(
+                            blurPercent: desktop.config.blurPercent) {
+                            Capsule().fill(material)
+                        }
+                        Capsule().fill(desktop.config.blurPercent < 0.5
+                                       ? pal.chrome : pal.glassFill)
+                    }
+                }
                 .overlay(Capsule().stroke(
                     LinearGradient(colors: [pal.glassHighlight, .clear],
                                    startPoint: .top, endPoint: .bottom),
@@ -243,13 +270,11 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     startTile("收藏", icon: "star", entranceIndex: 1) {
                         ui.libraryFavoritesOnly = true
-                        windows.openWindow(.library)
-                        closeStartMenu()
+                        openFromStartMenu(.library)
                     }
                     startTile("最近", icon: "clock.arrow.circlepath", entranceIndex: 2) {
                         ui.libraryFavoritesOnly = false
-                        windows.openWindow(.library)
-                        closeStartMenu()
+                        openFromStartMenu(.library)
                     }
                 }
                 HStack(spacing: 8) {
@@ -264,13 +289,11 @@ struct ContentView: View {
                 }
                 HStack(spacing: 8) {
                     startTile("MC工坊", icon: "cube.box", entranceIndex: 5) {
-                        windows.openWindow(.workshop)
-                        closeStartMenu()
+                        openFromStartMenu(.workshop)
                     }
                     startTile("导出记录", icon: "clock.arrow.circlepath", entranceIndex: 6) {
                         ui.workshopFocusRecords = true
-                        windows.openWindow(.workshop)
-                        closeStartMenu()
+                        openFromStartMenu(.workshop)
                     }
                 }
             }
@@ -315,11 +338,21 @@ struct ContentView: View {
         .help(label)
     }
 
+    /// 开始菜单开窗统一入口：桌面开窗置顶；手机布局下同步
+    /// 切 phoneTab（只 openWindow 在单窗布局看不到变化）；
+    /// 被隐藏模块不打开不切页
+    private func openFromStartMenu(_ kind: WindowKind) {
+        if !desktop.isHidden(kind) {
+            windows.openWindow(kind)
+            if isPhoneLayout { ui.phoneTab = kind }
+        }
+        closeStartMenu()
+    }
+
     private func startWindowRow(_ kind: WindowKind) -> some View {
         let visible = windows.isVisible(kind)
         return Button {
-            windows.openWindow(kind)
-            closeStartMenu()
+            openFromStartMenu(kind)
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: kind.icon)
@@ -377,6 +410,7 @@ struct ImportBridge: ViewModifier {
     @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
+    @EnvironmentObject private var desktop: DesktopStore
 
     func body(content: Content) -> some View {
         content
@@ -465,9 +499,15 @@ struct ImportBridge: ViewModifier {
                 let imported = library.importFiles(at: urls)
                 if let first = imported.first {
                     engine.load(song: first, autoplay: true)
-                    windows.openWindow(.transport)
-                    windows.openWindow(.project)
-                    ui.phoneTab = .project
+                    // 被隐藏模块不强开（openWindow 亦有守卫），
+                    // 手机页只切到未隐藏的音轨
+                    if !desktop.isHidden(.transport) {
+                        windows.openWindow(.transport)
+                    }
+                    if !desktop.isHidden(.project) {
+                        windows.openWindow(.project)
+                        ui.phoneTab = .project
+                    }
                     ui.setImportStatus(imported.count > 1
                         ? "已导入 \(imported.count) 首，正在播放《\(first.title)》"
                         : "已导入《\(first.title)》")
@@ -654,6 +694,7 @@ struct MenuBarView: View {
             Button { windows.close(windows.focused) } label: {
                 Label("关闭当前窗口", systemImage: "xmark")
             }
+            .disabled(!windows.hasVisibleFocusedWindow)
             Button { windows.resetLayout(for: desktopSize) } label: {
                 Label("重置窗口布局（DAW 平铺）",
                       systemImage: "rectangle.3.group")
@@ -853,6 +894,8 @@ struct MenuBarView: View {
                 Label("最大化/还原当前窗口",
                       systemImage: "arrow.up.left.and.arrow.down.right")
             }
+            // focused 不可见时禁用，不凭空最大化打开没在看的窗
+            .disabled(!windows.hasVisibleFocusedWindow)
             Button { windows.minimizeAll() } label: {
                 Label("最小化全部窗口", systemImage: "minus.rectangle")
             }
@@ -922,6 +965,7 @@ struct StatusTaskBarView: View {
     @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var taskbarNS
@@ -953,7 +997,11 @@ struct StatusTaskBarView: View {
             .accessibilityLabel("开始菜单")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 3) {
-                    ForEach(WindowKind.allCases) { kind in
+                    // 与开始菜单/视图菜单同一可见性口径：
+                    // 被隐藏模块不在任务栏出现
+                    ForEach(WindowKind.allCases.filter {
+                        !desktop.isHidden($0)
+                    }) { kind in
                         taskbarButton(kind)
                     }
                 }
@@ -970,9 +1018,15 @@ struct StatusTaskBarView: View {
         .padding(.horizontal, 8)
         .frame(height: 52)
         .background {
+            // material 跟随模糊设置（旧版写死 ultraThin，
+            // 0% 档关不掉）；0% = 无 material + 实底
             ZStack {
-                Capsule().fill(.ultraThinMaterial)
-                Capsule().fill(pal.barGlass)
+                if let material = pal.blurMaterial(
+                    blurPercent: desktop.config.blurPercent) {
+                    Capsule().fill(material)
+                }
+                Capsule().fill(desktop.config.blurPercent < 0.5
+                               ? pal.chrome : pal.barGlass)
             }
         }
         .overlay(Capsule().stroke(
@@ -1206,8 +1260,12 @@ struct PhoneBottomNavView: View {
         .padding(.vertical, 4)
         .background(pal.chrome)
         .onChange(of: desktop.config.hiddenKinds) { _, _ in
-            // 当前页模块被删除时回退音轨，不留空白页
-            if desktop.isHidden(ui.phoneTab) { ui.phoneTab = .project }
+            // 当前页模块被删除时回退首个未隐藏页（音轨也可能
+            // 被删，设置永不隐藏兜底），不留空白页
+            if desktop.isHidden(ui.phoneTab) {
+                ui.phoneTab = [.project, .roll, .library, .settings]
+                    .first { !desktop.isHidden($0) } ?? .settings
+            }
         }
         .overlay(alignment: .top) {
             Rectangle().fill(pal.border).frame(height: 1)
@@ -1223,18 +1281,31 @@ struct DesktopView: View {
     let isDark: Bool
     @Binding var desktopSize: CGSize
     @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var desktop: DesktopStore
 
     var body: some View {
         let pal = Palette(isDark: isDark)
         GeometryReader { geo in
             ZStack {
-                LinearGradient(colors: [pal.desktopTop, pal.desktopBottom],
-                               startPoint: .top, endPoint: .bottom)
+                // 极低 alpha 染色只加纵深：旧版不透明渐变整层
+                // 盖住根层莫奈网格壁纸，窗口 material 只能模糊
+                // 平色渐变=「模糊不生效」根因，被盖的网格动画
+                // 还白烧一层全屏渲染。染色后网格透出，窗口/
+                // 小部件玻璃真模糊它。
+                LinearGradient(
+                    colors: [pal.desktopTop.opacity(0.15),
+                             pal.desktopBottom.opacity(0.15)],
+                    startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
                 // 桌面图标 + 小部件层（26.3.7，窗口之下）
                 DesktopLayerView(size: geo.size)
                 ForEach(WindowKind.allCases) { kind in
-                    // 关闭/最小化动画播完前保持渲染（isRendered）
-                    if windows.isRendered(kind) {
+                    // 关闭/最小化动画播完前保持渲染（isRendered）；
+                    // 被隐藏模块不渲染本体（关闭动画期间除外，
+                    // 播完 Direct Exit 再消失），与菜单/任务栏一致
+                    if windows.isRendered(kind),
+                       !desktop.isHidden(kind)
+                           || windows.phase(kind) == .closing {
                         WindowChrome(kind: kind, desktopSize: geo.size,
                                      phase: windows.phase(kind))
                     }

@@ -15,6 +15,9 @@ jobs:
     steps:
       - checkout
       - run:
+          name: Run tests (Smarter Testing)
+          command: circleci testsuite run "ci tests"
+      - run:
           name: Check JDK 17
           command: java -version
       - run:

@@ -1,6 +1,23 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension Notification.Name {
+    /// 命令语法（UserDefaults 键 "commandStyle"）已变更。
+    /// 设置页改值后发此通知，userInfo["rawValue"] 为新 raw 值。
+    ///
+    /// 跨路需求（WorkshopStore.swift，本路不改该文件）：
+    /// WorkshopStore 必须观察此通知（或 UserDefaults
+    /// .didChangeNotification），收到后重读 "commandStyle"、
+    /// 非法 raw 回退 .netease（与本页一致），与现值不同才
+    /// 更新 @Published commandStyle（并重置
+    /// intlSyntaxConfirmed）。在此之前，设置页改语法后已
+    /// 存活的工坊仍用旧语法导出，须重启才生效（6c P0-1）。
+    /// 工坊内改值时也应发同一通知，设置页靠观察
+    /// UserDefaults 变化刷新显示。
+    static let commandStyleDidChange =
+        Notification.Name("mc.commandStyleDidChange")
+}
+
 // MARK: - 设置（26.3.7 Windows 11 样式）
 //
 // 左分类导航 + 右详情卡片；宽屏双栏、窄屏（手机竖屏/小窗）
@@ -599,6 +616,8 @@ private struct FileSettings: View {
     @State private var deleteFontsConfirm = false
     @State private var syncStatus = ""
     @State private var syncShareURL: URL?
+    @State private var clearTempConfirm = false
+    @State private var syncGateTick = 0
 
     private var exportRecords: [WorkshopExportRecord] {
         ExportRecordStore.load()
@@ -616,6 +635,9 @@ private struct FileSettings: View {
     var body: some View {
         // 曲库同步（26.4.2）：导出生成 JSON 走系统分享，
         // 导入走文档选择器合并；云端未配置置灰
+        // 云同步启用前必修（version 条件写/RLS/同步码高熵/
+        // 包体加密，见 LibrarySync.swift 建表注释）未完成，
+        // cloudEnabled 保持 false，不假装可用。
         LibrarySyncCard(
             pal: pal,
             statusText: syncStatus,
@@ -623,6 +645,7 @@ private struct FileSettings: View {
             onExport: exportSync,
             onImport: importSync,
             onCloudSync: {})
+        corruptGateCard
         SettingsCard(number: "01", title: "曲库文件", pal: pal) {
             if library.songs.isEmpty {
                 Text("曲库是空的，导入 MIDI 后在这里管理。")
@@ -724,23 +747,17 @@ private struct FileSettings: View {
             }
         }
         SettingsCard(number: "04", title: "缓存与音色库", pal: pal) {
-            // 临时文件与已下载大库分开清：清缓存不连带删大库
+            // 临时文件与已下载大库分开清：清缓存不连带删大库。
+            // 只删自有前缀/子目录（见 clearOwnTempFiles），
+            // 先确认：待分享的同步包/工坊导出暂存也在其中。
             Button {
-                let tmp = FileManager.default.temporaryDirectory
-                if let files = try? FileManager.default
-                    .contentsOfDirectory(atPath: tmp.path) {
-                    for name in files {
-                        try? FileManager.default.removeItem(
-                            at: tmp.appendingPathComponent(name))
-                    }
-                }
-                statusText = "临时文件已清理（音色库与曲库不受影响）"
+                clearTempConfirm = true
             } label: {
                 Label("只清临时文件", systemImage: "trash")
                     .font(.system(size: 13.5, weight: .medium))
             }
             .buttonStyle(.plain).foregroundStyle(pal.text)
-            Text("只删系统临时目录文件，不动音色库与曲库。")
+            Text("只删本 App 的同步包、日志与工坊导出等临时文件，不动音色库、曲库与其它临时文件。")
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
             Button(role: .destructive) {
                 deleteFontsConfirm = true
@@ -817,6 +834,16 @@ private struct FileSettings: View {
         } message: {
             Text("只清记录列表，已导出的文件不受影响。")
         }
+        .confirmationDialog("清理临时文件？", isPresented:
+                            $clearTempConfirm,
+                            titleVisibility: .visible) {
+            Button("清理", role: .destructive) {
+                clearOwnTempFiles()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除本 App 的同步包、日志导出与工坊导出暂存等临时文件（含刚生成待分享的同步包），不可恢复。曲库、音色库与其它临时文件不受影响。")
+        }
         .confirmationDialog("删除已下载音色库？", isPresented:
                             $deleteFontsConfirm,
                             titleVisibility: .visible) {
@@ -841,6 +868,92 @@ private struct FileSettings: View {
             set: { if $0 == nil { syncShareURL = nil } })) { file in
             ShareSheet(items: [file.url])
         }
+    }
+
+    /// 本地同步状态损坏闸门（6d P0-3）：损坏时导出/导入/
+    /// 云同步全拒（防空包扩散覆盖他端），只能从 .bak 恢复
+    /// 或确认重置后解除。无闸门时不显示。
+    @ViewBuilder
+    private var corruptGateCard: some View {
+        let _ = syncGateTick
+        if LibrarySyncStore.isCorruptGateActive {
+            SettingsCard(number: "!", title: "同步状态已损坏",
+                         pal: pal) {
+                Text("本机同步状态解析失败，原文已备份。为防空状态覆盖另一台设备，同步包导出、导入与云同步已暂停。请先尝试从备份恢复；恢复不了再确认重置（重置会丢本机播放列表与删除记录，收藏/音色/断点本身不受影响）。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(pal.secondary)
+                Button {
+                    do {
+                        try LibrarySyncStore.recoverFromBackup()
+                        syncStatus = "已从备份恢复同步状态，闸门解除"
+                    } catch {
+                        syncStatus = "备份恢复失败："
+                            + error.localizedDescription
+                    }
+                    syncGateTick += 1
+                } label: {
+                    Label("从备份恢复", systemImage: "arrow.uturn.backward")
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .buttonStyle(.plain).foregroundStyle(pal.text)
+                Button(role: .destructive) {
+                    do {
+                        try LibrarySyncStore.confirmResetCorruptState()
+                        syncStatus = "同步状态已重置，闸门解除"
+                    } catch {
+                        syncStatus = "重置失败："
+                            + error.localizedDescription
+                    }
+                    syncGateTick += 1
+                } label: {
+                    Text("确认重置同步状态")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(pal.danger)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// 只清本 App 自有临时文件（6c P0-2）：按本仓实际命名
+    /// 白名单删，绝不全删系统临时目录（会误删在途分享/
+    /// 系统与他方暂存）。自有命名（grep temporaryDirectory
+    /// 核实）：mc-library-sync-*（同步包）、mc-music-log-*
+    /// （日志导出）、ws-inject-in-*/ws-inject-out-*（注入
+    /// 中间 zip）、WorkshopExports/ 子目录（工坊导出暂存）。
+    /// 编辑器导出暂存用曲名命名、无自有前缀，不在此清。
+    private func clearOwnTempFiles() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        let prefixes = ["mc-library-sync-", "mc-music-log-",
+                        "ws-inject-in-", "ws-inject-out-"]
+        var removed = 0
+        var failed = 0
+        if let names = try? fm.contentsOfDirectory(atPath: tmp.path) {
+            for name in names
+            where prefixes.contains(where: { name.hasPrefix($0) }) {
+                do {
+                    try fm.removeItem(
+                        at: tmp.appendingPathComponent(name))
+                    removed += 1
+                } catch { failed += 1 }
+            }
+        }
+        let exports = tmp.appendingPathComponent(
+            "WorkshopExports", isDirectory: true)
+        if let names = try? fm.contentsOfDirectory(
+            atPath: exports.path) {
+            for name in names {
+                do {
+                    try fm.removeItem(
+                        at: exports.appendingPathComponent(name))
+                    removed += 1
+                } catch { failed += 1 }
+            }
+        }
+        statusText = "已清理本 App 临时文件 \(removed) 个"
+            + (failed > 0 ? "，\(failed) 个删除失败" : "")
+            + "（曲库、音色库与其它临时文件不受影响）"
     }
 
     /// 导出同步包：生成 JSON 写临时文件后系统分享
@@ -904,21 +1017,46 @@ private struct FileSettings: View {
 
 private struct WorkshopSettings: View {
     let pal: Palette
-    // 与工坊共用唯一键 commandStyle；从未设置时默认网易
-    // 旧语法，与工坊口径一致（不显示假的「跟随」）
+    // 与工坊共用唯一键 commandStyle；从未设置或 raw 非法时
+    // 一律回退网易旧语法，与 WorkshopStore 口径一致
+    // （防网易导入国际语法无声；不显示假的「跟随」）。
     @AppStorage("commandStyle") private var commandStyleRaw =
         CommandStyle.netease.rawValue
     @EnvironmentObject private var windows: WindowManager
+    // 外部（工坊内）改 UserDefaults 时刷新本页显示
+    @State private var defaultsTick = 0
+
+    /// 规范化选中值：非法 raw 显示为 .netease（与生效一致，
+    /// CapsuleTabs 必有匹配项）；改值写回并广播通知，
+    /// WorkshopStore 须观察 .commandStyleDidChange 刷新
+    /// 其 @Published commandStyle（跨路需求见文件头注释）。
+    private var selection: Binding<String> {
+        Binding(
+            get: {
+                (CommandStyle(rawValue: commandStyleRaw)
+                    ?? .netease).rawValue
+            },
+            set: { newRaw in
+                let style = CommandStyle(rawValue: newRaw)
+                    ?? .netease
+                commandStyleRaw = style.rawValue
+                NotificationCenter.default.post(
+                    name: .commandStyleDidChange,
+                    object: nil,
+                    userInfo: ["rawValue": style.rawValue])
+            })
+    }
 
     var body: some View {
+        let _ = defaultsTick
         SettingsCard(number: "01", title: "默认命令语法", pal: pal) {
             CapsuleTabs(
                 options: CommandStyle.allCases.map {
                     ($0.rawValue, $0.label)
                 },
-                selection: $commandStyleRaw, pal: pal)
-            Text((CommandStyle(rawValue: commandStyleRaw) ?? .follow)
-                .detail)
+                selection: selection, pal: pal)
+            Text((CommandStyle(rawValue: commandStyleRaw)
+                    ?? .netease).detail)
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
             Button {
                 windows.openWindow(.workshop)
@@ -929,6 +1067,10 @@ private struct WorkshopSettings: View {
             .buttonStyle(.plain).foregroundStyle(pal.text)
             Text("导出格式、塔布局与叠加音色在工坊窗口内逐曲调整；这里定的是默认语法。")
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UserDefaults.didChangeNotification)) { _ in
+            defaultsTick += 1
         }
     }
 }

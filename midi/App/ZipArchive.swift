@@ -48,10 +48,22 @@ enum ZipArchive {
         return Data(dst[0..<written])
     }
 
-    /// raw deflate 解压。expectedSize 已知时精确分配，否则倍增试探。
+    /// 解压输出硬上限：LevelDb 单块/条目远小于此，超限按损坏处理，
+    /// 防 zip 炸弹先分配后报错（旧版未知大小可分配约 1GB）。
+    static let maxInflatedBytes = 128 * 1024 * 1024
+
+    /// raw deflate 解压。expectedSize 已知时精确分配，否则倍增试探，
+    /// 全程不超过 maxInflatedBytes，压缩比异常（>200:1 且 >1MB）亦拒绝。
     static func inflateRaw(_ data: Data, expectedSize: Int? = nil) throws -> Data {
         if data.isEmpty { return Data() }
-        var capacity = expectedSize ?? max(65536, data.count * 4)
+        if let expectedSize {
+            guard expectedSize >= 0,
+                  expectedSize <= Self.maxInflatedBytes else {
+                throw EngineError("deflate 解压数据过大")
+            }
+        }
+        var capacity = expectedSize
+            ?? min(Self.maxInflatedBytes, max(65536, data.count * 4))
         while true {
             var dst = [UInt8](repeating: 0, count: capacity)
             let written: Int = data.withUnsafeBytes { srcRaw in
@@ -70,13 +82,16 @@ enum ZipArchive {
                 return Data(dst[0..<written])
             }
             if written < capacity {
+                if written > 1024 * 1024, written > data.count * 200 {
+                    throw EngineError("deflate 压缩比异常，疑似解压炸弹")
+                }
                 return Data(dst[0..<written])
             }
-            // 恰好填满可能被截断，扩容重试（上限防爆）
-            guard capacity < 512 * 1024 * 1024 else {
+            // 恰好填满可能被截断，扩容重试（硬上限防爆，不超分配）
+            guard capacity < Self.maxInflatedBytes else {
                 throw EngineError("deflate 解压数据过大")
             }
-            capacity *= 2
+            capacity = min(Self.maxInflatedBytes, capacity * 2)
         }
     }
 
@@ -98,6 +113,11 @@ enum ZipArchive {
             for i in 0..<4 { data.append(UInt8((v >> UInt32(8 * i)) & 0xFF)) }
         }
 
+        // 超 zip32 表示范围的条目跳过而非 UInt 转换 trap 崩溃
+        let entries = Array(entries.prefix(0xFFFF)).filter {
+            $0.name.utf8.count <= 0xFFFF
+                && $0.data.count <= Int(UInt32.max)
+        }
         for entry in entries {
             let nameBytes = [UInt8](entry.name.utf8)
             let crc = crc32(entry.data)
@@ -148,84 +168,12 @@ enum ZipArchive {
         append32(0x06054B50, to: &out)              // EOCD
         append16(0, to: &out)
         append16(0, to: &out)
-        append16(UInt16(entries.count), to: &out)
-        append16(UInt16(entries.count), to: &out)
+        append16(UInt16(clamping: entries.count), to: &out)
+        append16(UInt16(clamping: entries.count), to: &out)
         append32(UInt32(central.count), to: &out)
         append32(centralOffset, to: &out)
         append16(0, to: &out)                       // comment len
         return out
     }
 
-    // MARK: - 读 zip
-
-    /// 读 zip 全部文件条目（保序，跳过目录）。支持 stored/deflate 与 data descriptor。
-    static func read(_ data: Data) throws -> [Entry] {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 22 else { throw EngineError("不是 zip 文件（太小）") }
-        func u16(_ off: Int) -> Int {
-            Int(bytes[off]) | (Int(bytes[off + 1]) << 8)
-        }
-        func u32(_ off: Int) -> Int {
-            Int(bytes[off]) | (Int(bytes[off + 1]) << 8) |
-                (Int(bytes[off + 2]) << 16) | (Int(bytes[off + 3]) << 24)
-        }
-        // 从尾部找 EOCD
-        var eocd = -1
-        var i = bytes.count - 22
-        while i >= 0 {
-            if u32(i) == 0x06054B50 { eocd = i; break }
-            i -= 1
-        }
-        guard eocd >= 0 else { throw EngineError("不是 zip 文件（找不到目录）") }
-        let total = u16(eocd + 10)
-        var pos = u32(eocd + 16)
-        var entries: [Entry] = []
-        for _ in 0..<total {
-            guard pos + 46 <= bytes.count, u32(pos) == 0x02014B50 else {
-                throw EngineError("zip 中央目录损坏")
-            }
-            let method = u16(pos + 10)
-            let compSize = u32(pos + 20)
-            let rawSize = u32(pos + 24)
-            let nameLen = u16(pos + 28)
-            let extraLen = u16(pos + 30)
-            let commentLen = u16(pos + 32)
-            let localOffset = u32(pos + 42)
-            guard compSize != 0xFFFFFFFF, rawSize != 0xFFFFFFFF,
-                  localOffset != 0xFFFFFFFF else {
-                throw EngineError("不支持 zip64 存档")
-            }
-            let nameStart = pos + 46
-            guard nameStart + nameLen <= bytes.count else {
-                throw EngineError("zip 中央目录损坏")
-            }
-            let name = String(decoding: bytes[nameStart..<(nameStart + nameLen)],
-                              as: UTF8.self)
-            pos = nameStart + nameLen + extraLen + commentLen
-            if name.hasSuffix("/") { continue }
-            // 本地头定位数据
-            guard localOffset + 30 <= bytes.count,
-                  u32(localOffset) == 0x04034B50 else {
-                throw EngineError("zip 本地头损坏")
-            }
-            let localNameLen = u16(localOffset + 26)
-            let localExtraLen = u16(localOffset + 28)
-            let dataStart = localOffset + 30 + localNameLen + localExtraLen
-            guard dataStart + compSize <= bytes.count else {
-                throw EngineError("zip 数据越界")
-            }
-            let payload = Data(bytes[dataStart..<(dataStart + compSize)])
-            let content: Data
-            switch method {
-            case 0:
-                content = payload
-            case 8:
-                content = try inflateRaw(payload, expectedSize: rawSize)
-            default:
-                throw EngineError("zip 压缩方法不支持（\(method)）")
-            }
-            entries.append(Entry(name: name, data: content))
-        }
-        return entries
-    }
 }

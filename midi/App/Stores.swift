@@ -51,18 +51,34 @@ final class PlaybackMemory: ObservableObject {
                 && $0.value <= 30 * 24 * 3600 }
     }
 
-    private func save() {
-        defaults.set(Array(favorites), forKey: "favSongs")
-        defaults.set(lastPlayed, forKey: "lastPlayedSongs")
-        defaults.set(resume, forKey: "resumeSongs")
+    private var saveWork: DispatchWorkItem?
+
+    /// 落盘防抖：断点每 5 秒保存不再三键全写；收藏/迁移等
+    /// 重要变更走 immediate 立即写。
+    private func save(immediate: Bool = false) {
+        saveWork?.cancel()
+        let write = { [weak self] in
+            guard let self else { return }
+            self.defaults.set(Array(self.favorites), forKey: "favSongs")
+            self.defaults.set(self.lastPlayed, forKey: "lastPlayedSongs")
+            self.defaults.set(self.resume, forKey: "resumeSongs")
+        }
+        if immediate {
+            write()
+        } else {
+            let work = DispatchWorkItem(block: write)
+            saveWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5,
+                                          execute: work)
+        }
     }
 
     func isFavorite(_ id: String) -> Bool { favorites.contains(id) }
 
     func toggleFavorite(_ id: String) {
         if favorites.contains(id) { favorites.remove(id) }
-        else { favorites.insert(id) }
-        save()
+        else if favorites.count < 1000 { favorites.insert(id) }
+        save(immediate: true)
     }
 
     func recordPlayed(_ id: String) {
@@ -109,7 +125,7 @@ final class PlaybackMemory: ObservableObject {
            resume[newID] == nil {
             resume[newID] = v
         }
-        save()
+        save(immediate: true)
     }
 
     func clear(id: String) {
@@ -119,17 +135,53 @@ final class PlaybackMemory: ObservableObject {
         save()
     }
 
-    /// 曲库扫描后清掉不存在曲目的残留（回收站原路径保留）。
+    /// 旧版 id 为绝对路径：按文件名迁移收藏/最近/断点到新 id，
+    /// 容器路径变化（重装恢复/迁移）不再丢记忆。
+    func migrateLegacyIDs(validIDs: Set<String>) {
+        let legacy = Set(favorites)
+            .union(lastPlayed.keys).union(resume.keys)
+            .filter { $0.contains("/") }
+        for old in legacy {
+            let name = (old as NSString).lastPathComponent
+            if validIDs.contains(name) {
+                migrate(from: old, to: name)
+            }
+        }
+    }
+
+    /// 未知 id 不立即删：首次缺失记时间戳，宽限 7 天后才删，
+    /// 删除前整份备份到 playbackMemoryPruneBackup。
     func pruneUnknown(validIDs: Set<String>) {
-        let fav = favorites.intersection(validIDs)
-        let played = lastPlayed.filter { validIDs.contains($0.key) }
-        let res = resume.filter { validIDs.contains($0.key) }
-        guard fav != favorites || played != lastPlayed
-                || res != resume else { return }
-        favorites = fav
-        lastPlayed = played
-        resume = res
-        save()
+        migrateLegacyIDs(validIDs: validIDs)
+        let graceKey = "playbackMemoryPruneGrace"
+        var grace = defaults.dictionary(forKey: graceKey)
+            as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        let unknown = Set(favorites)
+            .union(lastPlayed.keys).union(resume.keys)
+            .subtracting(validIDs)
+        var expired: Set<String> = []
+        for id in unknown {
+            if let first = grace[id] {
+                if now - first > 7 * 24 * 3600 { expired.insert(id) }
+            } else {
+                grace[id] = now
+            }
+        }
+        grace = grace.filter { unknown.contains($0.key)
+            && !expired.contains($0.key) }
+        defaults.set(grace, forKey: graceKey)
+        guard !expired.isEmpty else { return }
+        defaults.set(
+            ["favorites": Array(favorites),
+             "lastPlayed": lastPlayed, "resume": resume] as [String: Any],
+            forKey: "playbackMemoryPruneBackup")
+        favorites.subtract(expired)
+        for id in expired {
+            lastPlayed.removeValue(forKey: id)
+            resume.removeValue(forKey: id)
+        }
+        save(immediate: true)
     }
 
     func recentIDs(limit: Int = 5) -> [String] {
@@ -147,6 +199,7 @@ final class LibraryStore: ObservableObject {
     /// 已解析曲目缓存（路径 -> 修改时间/大小/曲目）：reload 时
     /// 未变文件直接复用，不再全库重解析卡主线程。
     private var songCache: [String: (mtime: Date, size: Int, song: Song)] = [:]
+    private var reloadGeneration = 0
 
     private var directory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -157,55 +210,144 @@ final class LibraryStore: ObservableObject {
 
     init() { reload() }
 
+    /// 扫描+解析放后台（旧版 @MainActor init 同步全库 parse，
+    /// 大曲库启动冻结）；结果回主线程发布，代次防旧扫描覆盖新。
     func reload() {
-        var result: [Song] = []
-        // 扫描失败绝不清空曲库与收藏/断点/每轨音色：
-        // 保留旧数据，下次扫描成功再对齐（同安卓）
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        let dir = directory
+        let cache = songCache
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let scanned = Self.scan(directory: dir, cache: cache)
+            await MainActor.run {
+                guard let self,
+                      generation == self.reloadGeneration,
+                      let scanned else { return }
+                self.applyScan(scanned)
+            }
+        }
+    }
+
+    /// 变更后同步对齐（导入/删除/重命名后调用方依赖 songs 立即更新）。
+    private func reloadSync() {
+        reloadGeneration += 1
+        if let scanned = Self.scan(directory: directory,
+                                   cache: songCache) {
+            applyScan(scanned)
+        }
+    }
+
+    private struct ScanResult {
+        var songs: [Song]
+        var cache: [String: (mtime: Date, size: Int, song: Song)]
+        var knownIDs: Set<String>
+        var trashScanOK: Bool
+    }
+
+    private nonisolated static func scan(
+        directory: URL,
+        cache: [String: (mtime: Date, size: Int, song: Song)]
+    ) -> ScanResult? {
+        // 扫描失败绝不清空曲库与收藏/断点/每轨音色
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey])
-        else { return }
-        let midiFiles = files
-            .filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
-            .sorted {
-                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey])
-                    .contentModificationDate) ?? .distantPast
-                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey])
-                    .contentModificationDate) ?? .distantPast
-                return a > b
-            }
+            includingPropertiesForKeys: [.contentModificationDateKey,
+                                         .fileSizeKey])
+        else { return nil }
+        // 排序键预计算，比较器内不再同步 IO
+        var mtimes: [String: Date] = [:]
+        var sizes: [String: Int] = [:]
+        let midiFiles = files.filter {
+            ["mid", "midi"].contains($0.pathExtension.lowercased())
+        }
         for url in midiFiles {
             let values = try? url.resourceValues(
                 forKeys: [.contentModificationDateKey, .fileSizeKey])
-            let mtime = values?.contentModificationDate ?? .distantPast
-            let size = values?.fileSize ?? -1
-            if let cached = songCache[url.path],
+            mtimes[url.path] = values?.contentModificationDate
+                ?? .distantPast
+            sizes[url.path] = values?.fileSize ?? -1
+        }
+        let sorted = midiFiles.sorted {
+            (mtimes[$0.path] ?? .distantPast)
+                > (mtimes[$1.path] ?? .distantPast)
+        }
+        var result: [Song] = []
+        var newCache: [String: (mtime: Date, size: Int, song: Song)] = [:]
+        for url in sorted {
+            let mtime = mtimes[url.path] ?? .distantPast
+            let size = sizes[url.path] ?? -1
+            if let cached = cache[url.lastPathComponent],
                cached.mtime == mtime, cached.size == size {
                 result.append(cached.song)
-            } else if let song = Self.makeSong(url: url) {
-                songCache[url.path] = (mtime, size, song)
+                newCache[url.lastPathComponent] = cached
+            } else if let song = makeSong(url: url) {
+                newCache[url.lastPathComponent] = (mtime, size, song)
                 result.append(song)
             }
         }
-        // 清掉已删文件的缓存项
-        let alive = Set(midiFiles.map(\.path))
-        songCache = songCache.filter { alive.contains($0.key) }
-        songs = result
-        // 收藏/最近/断点/每轨音色只清真不存在的曲目；
-        // 回收站里的按原路径保留，恢复后不丢
-        var known = alive
-        for trashed in trashFiles() {
-            known.insert(directory
-                .appendingPathComponent(trashOriginalName(trashed)).path)
+        // 回收站按原文件名保留记忆；回收站扫描失败时不 prune
+        // （旧版 trashFiles 失败返回空导致误清回收站记忆）
+        let trashDir = directory.appendingPathComponent(
+            "trash", isDirectory: true)
+        var known = Set(result.map(\.id))
+        var trashOK = true
+        if FileManager.default.fileExists(atPath: trashDir.path) {
+            if let trashed = try? FileManager.default
+                .contentsOfDirectory(at: trashDir,
+                                     includingPropertiesForKeys: nil) {
+                for file in trashed
+                where ["mid", "midi"].contains(
+                    file.pathExtension.lowercased()) {
+                    known.insert(file.lastPathComponent
+                        .replacingOccurrences(
+                            of: "^\\d+_", with: "",
+                            options: .regularExpression))
+                }
+            } else {
+                trashOK = false
+            }
         }
-        PlaybackMemory.shared.pruneUnknown(validIDs: known)
-        ChannelTimbreStore.pruneUnknown(validIDs: known)
+        return ScanResult(songs: result, cache: newCache,
+                          knownIDs: known, trashScanOK: trashOK)
     }
 
-    private static func makeSong(url: URL) -> Song? {
-        guard let data = try? Data(contentsOf: url),
+    private func applyScan(_ scanned: ScanResult) {
+        songCache = scanned.cache
+        songs = scanned.songs
+        guard scanned.trashScanOK else { return }
+        // 旧绝对路径键先迁移（含封面别名），再宽限 prune
+        Self.migrateLegacyAliases(validIDs: scanned.knownIDs)
+        PlaybackMemory.shared.pruneUnknown(validIDs: scanned.knownIDs)
+        ChannelTimbreStore.pruneUnknown(validIDs: scanned.knownIDs)
+    }
+
+    private static func migrateLegacyAliases(validIDs: Set<String>) {
+        let key = "librarySongAliases"
+        guard var aliases = UserDefaults.standard
+            .dictionary(forKey: key) as? [String: String] else { return }
+        var changed = false
+        for old in Array(aliases.keys) where old.contains("/") {
+            let name = (old as NSString).lastPathComponent
+            guard validIDs.contains(name),
+                  let value = aliases.removeValue(forKey: old)
+            else { continue }
+            if aliases[name] == nil { aliases[name] = value }
+            changed = true
+        }
+        if changed {
+            UserDefaults.standard.set(aliases, forKey: key)
+        }
+    }
+
+    private nonisolated static func makeSong(url: URL) -> Song? {
+        // 先查大小再读入：超限文件不整份读进内存
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))
+            .flatMap { $0.fileSize } ?? -1
+        guard size >= 0, size <= ParsedMIDI.maxFileBytes,
+              let data = try? Data(contentsOf: url),
               let parsed = try? ParsedMIDI.parse(data) else { return nil }
-        return Song(id: url.path,
+        // id = 文件名（相对键）：容器路径变化不失效收藏/断点/音色
+        return Song(id: url.lastPathComponent,
                     title: url.deletingPathExtension().lastPathComponent,
                     url: url,
                     duration: parsed.duration,
@@ -246,6 +388,17 @@ final class LibraryStore: ObservableObject {
             let scoped = source.startAccessingSecurityScopedResource()
             var scopedStopped = false
             do {
+                let sourceSize = (try? FileManager.default
+                    .attributesOfItem(atPath: source.path))?[.size]
+                    as? Int ?? -1
+                guard sourceSize >= 0,
+                      sourceSize <= ParsedMIDI.maxFileBytes else {
+                    failures.append("\(source.lastPathComponent)：文件过大（上限 64MB），未导入")
+                    if scoped {
+                        source.stopAccessingSecurityScopedResource()
+                    }
+                    continue
+                }
                 let data = try Data(contentsOf: source)
                 if scoped {
                     source.stopAccessingSecurityScopedResource()
@@ -262,7 +415,7 @@ final class LibraryStore: ObservableObject {
                     failures.append("\(source.lastPathComponent)：不是 MIDI 文件（文件头不是 MThd）")
                     continue
                 }
-                _ = try ParsedMIDI.parse(data)
+                let parsedImport = try ParsedMIDI.parse(data)
                 var name = source.lastPathComponent
                 if name.isEmpty { name = "未命名.mid" }
                 if !["mid", "midi"].contains((name as NSString).pathExtension.lowercased()) {
@@ -276,17 +429,17 @@ final class LibraryStore: ObservableObject {
                     dest = directory.appendingPathComponent("\(base) \(counter).\(ext)")
                     counter += 1
                 }
-                try data.write(to: dest)
-                if let song = Self.makeSong(url: dest) {
-                    imported.append(song)
-                    // 同批重复文件也去重
-                    hashToSong[Self.contentHash(data)] = song
-                } else {
-                    // 写盘后解析不出曲目：删掉坏副本并明确报错，
-                    // 不留「文件在目录里但曲库看不见」的静默失败
-                    try? FileManager.default.removeItem(at: dest)
-                    failures.append("\(source.lastPathComponent)：解析失败，未入库")
-                }
+                try data.write(to: dest, options: .atomic)
+                // 复用已解析结果构造 Song，不再写盘后重读重解析
+                let song = Song(
+                    id: dest.lastPathComponent,
+                    title: dest.deletingPathExtension().lastPathComponent,
+                    url: dest, duration: parsedImport.duration,
+                    channelCount: parsedImport.channels.count,
+                    noteCount: parsedImport.notes.count)
+                imported.append(song)
+                // 同批重复文件也去重
+                hashToSong[Self.contentHash(data)] = song
             } catch {
                 if scoped && !scopedStopped {
                     source.stopAccessingSecurityScopedResource()
@@ -294,8 +447,8 @@ final class LibraryStore: ObservableObject {
                 failures.append("\(source.lastPathComponent)：\(error.localizedDescription)")
             }
         }
-        reload()
-        // reload 后 id 以路径为准，回填最新对象
+        reloadSync()
+        // reload 后按文件名 id 回填最新对象
         let ids = Set(imported.map(\.id))
         let result = songs.filter { ids.contains($0.id) }
         if result.count < imported.count {
@@ -336,18 +489,19 @@ final class LibraryStore: ObservableObject {
             at: trashDirectory,
             includingPropertiesForKeys: [.contentModificationDateKey]))
             ?? []
-        return files
-            .filter { ["mid", "midi"].contains(
-                $0.pathExtension.lowercased()) }
-            .sorted {
-                let a = (try? $0.resourceValues(
-                    forKeys: [.contentModificationDateKey])
-                    .contentModificationDate) ?? .distantPast
-                let b = (try? $1.resourceValues(
-                    forKeys: [.contentModificationDateKey])
-                    .contentModificationDate) ?? .distantPast
-                return a > b
-            }
+        let filtered = files.filter {
+            ["mid", "midi"].contains($0.pathExtension.lowercased())
+        }
+        var mtimes: [String: Date] = [:]
+        for url in filtered {
+            mtimes[url.path] = (try? url.resourceValues(
+                forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+        }
+        return filtered.sorted {
+            (mtimes[$0.path] ?? .distantPast)
+                > (mtimes[$1.path] ?? .distantPast)
+        }
     }
 
     func delete(song: Song) {
@@ -373,8 +527,8 @@ final class LibraryStore: ObservableObject {
                 return
             }
         }
-        songCache.removeValue(forKey: song.url.path)
-        reload()
+        songCache.removeValue(forKey: song.id)
+        reloadSync()
     }
 
     /// 从回收站恢复一首（同名自动加序号并迁移记忆/每轨音色）。
@@ -402,15 +556,13 @@ final class LibraryStore: ObservableObject {
                 return false
             }
         }
-        let originalPath = directory
-            .appendingPathComponent(original).path
-        if dest.path != originalPath {
+        if dest.lastPathComponent != original {
             PlaybackMemory.shared.migrate(
-                from: originalPath, to: dest.path)
+                from: original, to: dest.lastPathComponent)
             ChannelTimbreStore.migrate(
-                from: originalPath, to: dest.path)
+                from: original, to: dest.lastPathComponent)
         }
-        reload()
+        reloadSync()
         return true
     }
 
@@ -423,7 +575,7 @@ final class LibraryStore: ObservableObject {
                 removed += 1
             }
         }
-        if removed > 0 { reload() }
+        if removed > 0 { reloadSync() }
         return removed
     }
 
@@ -455,11 +607,13 @@ final class LibraryStore: ObservableObject {
         } catch {
             return nil
         }
-        PlaybackMemory.shared.migrate(from: song.id, to: dest.path)
-        ChannelTimbreStore.migrate(from: song.id, to: dest.path)
-        songCache.removeValue(forKey: song.url.path)
-        reload()
-        return songs.first { $0.id == dest.path }
+        PlaybackMemory.shared.migrate(
+            from: song.id, to: dest.lastPathComponent)
+        ChannelTimbreStore.migrate(
+            from: song.id, to: dest.lastPathComponent)
+        songCache.removeValue(forKey: song.id)
+        reloadSync()
+        return songs.first { $0.id == dest.lastPathComponent }
     }
 
     private static func contentHash(_ data: Data) -> String {

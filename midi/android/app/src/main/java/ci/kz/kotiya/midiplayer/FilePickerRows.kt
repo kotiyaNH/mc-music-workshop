@@ -1,96 +1,37 @@
 package ci.kz.kotiya.midiplayer
 
-import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.os.Environment
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -141,6 +82,11 @@ internal fun FileRow(
     onToggleCheck: (Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    // stat 只按路径算一次，选中态重组不重复打文件系统
+    val meta = remember(file.absolutePath) {
+        Triple(file.isDirectory, file.lastModified(), file.length())
+    }
+    val isDir = meta.first
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
@@ -155,7 +101,7 @@ internal fun FileRow(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (mode == PickerMode.MIDI && !file.isDirectory) {
+        if (mode == PickerMode.MIDI && !isDir) {
             Checkbox(
                 checked = isSelected,
                 onCheckedChange = onToggleCheck,
@@ -164,10 +110,10 @@ internal fun FileRow(
             Spacer(Modifier.width(48.dp))
         }
         val (icon, tint) = when {
-            file.isDirectory -> Icons.Filled.Folder to Win.TextDim
-            file.extension.lowercase() in listOf("mid", "midi") ->
+            isDir -> Icons.Filled.Folder to Win.TextDim
+            file.extension.lowercase(Locale.ROOT) in listOf("mid", "midi") ->
                 Icons.Filled.MusicNote to Win.TextMain
-            file.extension.lowercase() == "sf2" ->
+            file.extension.lowercase(Locale.ROOT) == "sf2" ->
                 Icons.Filled.AudioFile to Win.TextDim
             else -> Icons.Filled.InsertDriveFile to Win.TextDim
         }
@@ -197,7 +143,7 @@ internal fun FileRow(
         }
         if (showDate) {
             Text(
-                formatFileDate(file.lastModified()),
+                formatFileDate(meta.second),
                 color = Win.TextDim,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.width(150.dp).padding(start = 8.dp),
@@ -215,7 +161,7 @@ internal fun FileRow(
             )
         }
         Text(
-            if (file.isDirectory) "" else formatBytes(file.length()),
+            if (isDir) "" else formatBytes(meta.third),
             color = Win.TextDim,
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.width(96.dp).padding(start = 8.dp),
@@ -226,16 +172,20 @@ internal fun FileRow(
 
 internal fun typeLabel(file: File): String = when {
     file.isDirectory -> "文件夹"
-    file.extension.lowercase() in listOf("mid", "midi") -> "MIDI 文件"
-    file.extension.lowercase() == "sf2" -> "音色库文件"
+    file.extension.lowercase(Locale.ROOT) in listOf("mid", "midi") -> "MIDI 文件"
+    file.extension.lowercase(Locale.ROOT) == "sf2" -> "音色库文件"
     file.extension.isBlank() -> "文件"
     else -> file.extension.uppercase(Locale.US) + " 文件"
 }
 
+private val fileDateFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.CHINA)
+}
+
 internal fun formatFileDate(millis: Long): String {
     if (millis <= 0) return ""
-    return SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.CHINA)
-        .format(Date(millis))
+    return fileDateFormat.get()!!.format(Date(millis))
 }
 
 /** 上一级目录；到内部存储根/应用数据根再上一级回「此电脑」。 */
@@ -304,12 +254,15 @@ internal fun loadEntries(
     sortAsc: Boolean,
     libraryDir: File,
     soundFontDir: File,
+    isCancelled: () -> Boolean = { false },
 ): Pair<List<File>, String?> {
+    val normalizedExts = extensions
+        ?.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
     fun visible(file: File): Boolean =
         showHidden || !file.name.startsWith(".")
     fun matchesType(file: File): Boolean =
-        file.isDirectory || extensions == null ||
-            file.extension.lowercase() in extensions
+        file.isDirectory || normalizedExts == null ||
+            file.extension.lowercase(Locale.ROOT) in normalizedExts
 
     val raw: List<File>
     if (dir == null) {
@@ -326,9 +279,9 @@ internal fun loadEntries(
             places
         } else {
             // 在内部存储里递归搜（无权限时自然搜不到，只剩应用目录）
-            searchRecursive(storageRoot(), query, extensions, showHidden) +
-                searchRecursive(libraryDir, query, extensions, showHidden) +
-                searchRecursive(soundFontDir, query, extensions, showHidden)
+            searchRecursive(storageRoot(), query, normalizedExts, showHidden, isCancelled) +
+                searchRecursive(libraryDir, query, normalizedExts, showHidden, isCancelled) +
+                searchRecursive(soundFontDir, query, normalizedExts, showHidden, isCancelled)
         }
     } else {
         if (!dir.exists()) {
@@ -346,21 +299,34 @@ internal fun loadEntries(
                 "无法读取此目录（没有权限）。授权「所有文件访问」后即可浏览。"
             listed.filter { visible(it) && matchesType(it) }
         } else {
-            searchRecursive(dir, query, extensions, showHidden)
+            searchRecursive(dir, query, normalizedExts, showHidden, isCancelled)
         }
     }
+    return sortEntries(
+        raw.distinctBy { it.absolutePath }, sortKey, sortAsc,
+    ) to null
+}
+
+/** 内存内排序（目录恒置顶）；改排序不重读目录时直接复用。 */
+internal fun sortEntries(
+    entries: List<File>,
+    sortKey: SortKey,
+    sortAsc: Boolean,
+): List<File> {
     val comparator = compareByDescending<File> { it.isDirectory }
         .thenComparator { a, b ->
             val compared = when (sortKey) {
-                SortKey.NAME -> a.name.lowercase()
-                    .compareTo(b.name.lowercase())
+                SortKey.NAME -> a.name.lowercase(Locale.ROOT)
+                    .compareTo(b.name.lowercase(Locale.ROOT))
                 SortKey.DATE -> a.lastModified().compareTo(b.lastModified())
                 SortKey.TYPE -> typeLabel(a).compareTo(typeLabel(b))
-                SortKey.SIZE -> a.length().compareTo(b.length())
-            }
+                // 目录大小显示为空，排序同样按 0，不拿目录 length 参与
+                SortKey.SIZE -> (if (a.isDirectory) 0L else a.length())
+                    .compareTo(if (b.isDirectory) 0L else b.length())
+            }.coerceIn(-1, 1)
             if (sortAsc) compared else -compared
         }
-    return raw.distinctBy { it.absolutePath }.sortedWith(comparator) to null
+    return entries.sortedWith(comparator)
 }
 
 internal fun searchRecursive(
@@ -368,18 +334,24 @@ internal fun searchRecursive(
     query: String,
     extensions: Set<String>?,
     showHidden: Boolean,
+    isCancelled: () -> Boolean = { false },
 ): List<File> {
     if (!root.isDirectory) return emptyList()
+    val normalizedExts = extensions
+        ?.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
     val result = mutableListOf<File>()
     try {
         for (file in root.walkTopDown()
             .maxDepth(8)
-            .onEnter { dir -> showHidden || !dir.name.startsWith(".") }) {
-            if (result.size >= 1000) break
+            // 显式进入的根目录即使隐藏也搜；其下隐藏目录仍按开关过滤
+            .onEnter { dir ->
+                dir == root || showHidden || !dir.name.startsWith(".")
+            }) {
+            if (result.size >= 1000 || isCancelled()) break
             if (file.isFile &&
                     file.name.contains(query, ignoreCase = true) &&
-                    (extensions == null ||
-                        file.extension.lowercase() in extensions) &&
+                    (normalizedExts == null ||
+                        file.extension.lowercase(Locale.ROOT) in normalizedExts) &&
                     (showHidden || !file.name.startsWith("."))
             ) {
                 result.add(file)

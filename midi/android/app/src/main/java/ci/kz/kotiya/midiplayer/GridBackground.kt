@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -25,36 +24,47 @@ import androidx.compose.ui.unit.dp
  * 黑白灰：深色白线、浅色黑线，不抢内容。
  */
 @Composable
-internal fun GridBackground(modifier: Modifier = Modifier) {
-    val animated = DesktopStore.config.elegantMotion
-    val transition = rememberInfiniteTransition(label = "gridBg")
-    val drift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(14_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "gridDrift",
-    )
-    val breath by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3_500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "gridBreath",
-    )
-    val rise by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "gridRise",
-    )
+internal fun GridBackground(
+    modifier: Modifier = Modifier,
+    // 被最大化窗口完全盖住时 false：停动画时钟不白烧
+    active: Boolean = true,
+) {
+    val animated = active && DesktopStore.config.elegantMotion
+    // 关优雅动画/被遮盖时不建 InfiniteTransition，时钟真停
+    // （旧版无条件运行，只是绘制时不用相位值）
+    var drift = 0f
+    var breath = 0.5f
+    var rise = 0f
+    if (animated) {
+        val transition = rememberInfiniteTransition(label = "gridBg")
+        drift = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(14_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "gridDrift",
+        ).value
+        breath = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(3_500, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "gridBreath",
+        ).value
+        rise = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(9_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "gridRise",
+        ).value
+    }
     val dark = Win.isDark
     Canvas(modifier.fillMaxSize()) {
         val cell = 36.dp.toPx()

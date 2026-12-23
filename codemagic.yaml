@@ -2,55 +2,6 @@
 # 无 triggering 段 = 只能手动/API 触发, 日常 push 不烧 Codemagic 免费分钟。
 # 构建步骤与 .github/workflows 的 iOS workflow 逐项对齐, 改那边记得同步这边。
 workflows:
-  ios-race:
-    name: MC音乐工坊 iOS 未签名 (竞速)
-    instance_type: mac_mini_m2
-    max_build_duration: 15
-    environment:
-      xcode: latest
-    scripts:
-    - name: Select Xcode 26
-      script: |
-        cd ios
-        xcodebuild -version
-    - name: Restore binary resources from base64
-      script: |
-        cd ios
-        base64 -D -i App/Resources/level.dat.b64 -o App/Resources/level.dat
-        for f in App/Resources/samples/*.wav.b64; do
-          base64 -D -i "$f" -o "${f%.b64}"
-        done
-        ls -l App/Resources/level.dat App/Resources/samples/*.wav
-    - name: Install XcodeGen
-      script: |
-        cd ios
-        command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-    - name: Generate icon and project
-      script: |
-        cd ios
-        python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
-        python3 scripts/make_icon.py App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-        xcodegen generate
-    - name: Build (unsigned)
-      script: |
-        cd ios
-        xcodebuild -project McMusicWorkshop.xcodeproj -scheme McMusicWorkshop \
-          -configuration Release -sdk iphoneos \
-          -derivedDataPath build \
-          CODE_SIGNING_ALLOWED=NO build
-    - name: Package IPA
-      script: |
-        cd ios
-        mkdir -p Payload
-        cp -R build/Build/Products/Release-iphoneos/McMusicWorkshop.app Payload/
-        cp App/Resources/level.dat Payload/McMusicWorkshop.app/
-        mkdir -p Payload/McMusicWorkshop.app/samples
-        cp App/Resources/samples/*.wav Payload/McMusicWorkshop.app/samples/
-        test -f Payload/McMusicWorkshop.app/level.dat
-        ls Payload/McMusicWorkshop.app/samples/*.wav
-        zip -r mc-music-workshop-ios-unsigned.ipa Payload
-    artifacts:
-    - ios/mc-music-workshop-ios-unsigned.ipa
   midi-ios-race:
     name: MIDI播放器 iOS 未签名 (竞速)
     instance_type: mac_mini_m2

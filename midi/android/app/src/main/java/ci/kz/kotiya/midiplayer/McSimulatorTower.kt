@@ -138,6 +138,16 @@ internal fun SimTower3D(
     // 8 角投影缓冲（x/y/depth×8）、网格端点缓冲
     val facePool = remember { ArrayList<SimFace>(256) }
     val facePath = remember { Path() }
+    val groundPath = remember { Path() }
+    val skyBrush = remember(dark) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            if (dark) {
+                listOf(Color(0xFF0A0F24), Color(0xFF294061))
+            } else {
+                listOf(Color(0xFF8CB8E6), Color(0xFFE0EDF7))
+            },
+        )
+    }
     val proj = remember { FloatArray(24) }
     val gridPts = remember { FloatArray(6) }
     // chain 判定预计算：不在每帧对每块做字符串 contains
@@ -184,27 +194,19 @@ internal fun SimTower3D(
             val rz = dx * sinY + dz * cosY
             val ry = dy * cosP - rz * sinP
             val depth = dy * sinP + rz * cosP
-            // 轻透视：越远越小
-            val persp = 1f / (1f + depth * 0.012f)
+            // 轻透视：越远越小；分母钳制防大塔深度过零翻转爆炸
+            val persp = (1f / max(0.35f, 1f + depth * 0.012f))
+                .coerceAtMost(2.2f)
             out[o] = halfW + rx * scale * persp
             out[o + 1] = halfH - ry * scale * persp
             out[o + 2] = depth
         }
 
         // 天空渐变（MC 实体感，同 iOS）：夜空 / 莫奈蓝天
-        drawRect(
-            brush = androidx.compose.ui.graphics.Brush
-                .verticalGradient(
-                    if (dark) {
-                        listOf(Color(0xFF0A0F24), Color(0xFF294061))
-                    } else {
-                        listOf(Color(0xFF8CB8E6), Color(0xFFE0EDF7))
-                    },
-                ),
-        )
+        drawRect(brush = skyBrush)
         // 地面：占地外扩 3 格填充 + 网格
         val margin = 3f
-        val groundPath = Path()
+        groundPath.reset()
         projectInto(gridPts, 0, -margin, 0f, -margin)
         groundPath.moveTo(gridPts[0], gridPts[1])
         projectInto(gridPts, 0, sim.sizeX + margin, 0f, -margin)
@@ -223,7 +225,8 @@ internal fun SimTower3D(
         val gridColor = Color.White.copy(
             alpha = if (dark) 0.14f else 0.28f,
         )
-        for (i in -3..(sim.sizeX + 3)) {
+        val gridStepX = max(1, sim.sizeX / 48)
+        for (i in -3..(sim.sizeX + 3) step gridStepX) {
             projectInto(gridPts, 0, i.toFloat(), 0f, -margin)
             projectInto(
                 gridPts, 3, i.toFloat(), 0f, sim.sizeZ + margin,
@@ -235,7 +238,8 @@ internal fun SimTower3D(
                 strokeWidth = 1f,
             )
         }
-        for (i in -3..(sim.sizeZ + 3)) {
+        val gridStepZ = max(1, sim.sizeZ / 48)
+        for (i in -3..(sim.sizeZ + 3) step gridStepZ) {
             projectInto(gridPts, 0, -margin, 0f, i.toFloat())
             projectInto(
                 gridPts, 3, sim.sizeX + margin, 0f, i.toFloat(),
@@ -293,12 +297,18 @@ internal fun SimTower3D(
                 face.stroke = stroke
             }
         }
-        val stride = max(1, sim.blocks.size / 2200)
+        // 浮点保留率+确定性哈希：整数 stride 在阈值处突变抽稀
+        val keepP = if (sim.blocks.size <= 2200) {
+            1f
+        } else {
+            2200f / sim.blocks.size
+        }
         for ((bi, block) in sim.blocks.withIndex()) {
-            if (block.index % stride != 0 &&
-                block.index != activeIndex
-            ) {
-                continue
+            if (keepP < 1f && block.index != activeIndex) {
+                var h = bi * 374761393 + 7919 * 668265263
+                h = (h xor (h ushr 13)) * 1274126177
+                val hash01 = ((h ushr 8) and 0xFFFF) / 65535f
+                if (hash01 >= keepP) continue
             }
             // 逐 tick 点亮：当前亮黄白、刚触发 12 tick 余辉
             // 渐衰、已触发去饱和变暗、未触发材质原色（同 iOS）

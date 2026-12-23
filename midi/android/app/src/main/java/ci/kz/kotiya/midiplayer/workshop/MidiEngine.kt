@@ -90,14 +90,19 @@ object MidiEngine {
     fun drumSoundId(midi: Int): String = drumMap[midi]?.first ?: "hat"
     fun drumPitch(midi: Int): Double = drumMap[midi]?.second ?: 1.0
 
+    /** 音符盒 pitch 有效域 0.5..2.0，超出钳制（旧版可远超致无声）。 */
     fun pitchFor(sound: Sound, midi: Int): Double =
-        2.0.pow((midi - sound.base) / 12.0)
+        2.0.pow((midi.coerceIn(0, 127) - sound.base) / 12.0)
+            .coerceIn(0.5, 2.0)
 
     fun volumeFor(velocity: Int): Double =
-        round((0.35 + 0.65 * velocity / 127.0) * 100.0) / 100.0
+        round((0.35 + 0.65 * velocity.coerceIn(0, 127) / 127.0) * 100.0) / 100.0
 
     fun parse(bytes: ByteArray, fileName: String): MidiSong {
-        require(bytes.size >= 14 && bytes.copyOfRange(0, 4).contentEquals("MThd".toByteArray())) {
+        require(bytes.size in 14..67_108_864) {
+            "MIDI 文件大小异常（${bytes.size} 字节）"
+        }
+        require(bytes.copyOfRange(0, 4).contentEquals("MThd".toByteArray())) {
             "不是 MIDI 文件（缺少 MThd 头）"
         }
         fun u16(off: Int): Int = ((bytes[off].toInt() and 0xFF) shl 8) or (bytes[off + 1].toInt() and 0xFF)
@@ -105,25 +110,50 @@ object MidiEngine {
             ((bytes[off].toLong() and 0xFF) shl 24) or ((bytes[off + 1].toLong() and 0xFF) shl 16) or
                 ((bytes[off + 2].toLong() and 0xFF) shl 8) or (bytes[off + 3].toLong() and 0xFF)
 
+        val headerLen = u32(4)
+        require(headerLen >= 6 && 8 + headerLen <= bytes.size) {
+            "MIDI 头长度异常，文件损坏"
+        }
         val format = u16(8)
+        require(format in 0..1) { "不支持的 MIDI 格式 $format" }
         val trackCount = u16(10)
-        val division = u16(12).coerceAtLeast(1)
-        var pos = 14
+        require(trackCount in 1..4096) { "MIDI 轨道数异常（$trackCount）" }
+        val division = u16(12)
+        require(division != 0) { "MIDI division 为 0，文件损坏" }
+        // SMPTE division：高位 1，高字节为负帧率、低字节每帧 tick
+        val smpteTicksPerSec: Double? = if (division and 0x8000 != 0) {
+            val fps = 256 - (division ushr 8)
+            val tpf = division and 0xFF
+            require(fps in 1..60 && tpf in 1..255) {
+                "MIDI SMPTE division 异常，文件损坏"
+            }
+            (fps * tpf).toDouble()
+        } else {
+            null
+        }
+        var pos = (8 + headerLen).toInt()
 
         val rawNotes = ArrayList<RawNote>()
         val tempos = ArrayList<Pair<Long, Long>>() // tick -> 微秒/四分音符
         tempos.add(0L to 500_000L)
-        val programs = HashMap<Int, Int>()
+        // program change 按 tick 记录，音符取当时乐器（旧版只记
+        // 每通道第一个且回溯套用到之前音符，换乐器全错）
+        val programChanges = ArrayList<Triple<Long, Int, Int>>()
         val trackNames = ArrayList<String>()
 
-        repeat(trackCount) {
-            require(pos + 8 <= bytes.size && bytes.copyOfRange(pos, pos + 4).contentEquals("MTrk".toByteArray())) {
-                "MIDI 轨道头损坏"
-            }
-            val length = u32(pos + 4).toInt()
+        var tracksRead = 0
+        while (tracksRead < trackCount) {
+            require(pos + 8 <= bytes.size) { "MIDI 轨道头损坏（截断）" }
+            val chunkId = String(bytes, pos, 4, Charsets.US_ASCII)
+            val length = u32(pos + 4)
             val start = pos + 8
-            val end = minOf(start + length, bytes.size)
-            pos = start + length
+            require(length <= (bytes.size - start).toLong()) {
+                "MIDI 轨道长度越界，文件损坏"
+            }
+            val end = start + length.toInt()
+            pos = end
+            if (chunkId != "MTrk") continue // 未知 chunk 跳过
+            tracksRead++
 
             var i = start
             var tick = 0L
@@ -131,18 +161,20 @@ object MidiEngine {
 
             fun readVlq(): Long {
                 var v = 0L
-                while (i < end) {
+                for (n in 0 until 4) {
+                    require(i < end) { "MIDI 变长数截断，文件损坏" }
                     val b = bytes[i].toInt() and 0xFF
                     i++
                     v = (v shl 7) or (b and 0x7F).toLong()
-                    if (b and 0x80 == 0) break
+                    if (b and 0x80 == 0) return v
                 }
-                return v
+                throw IllegalArgumentException("MIDI 变长数过长，文件损坏")
             }
 
             while (i < end) {
                 tick += readVlq()
-                if (i >= end) break
+                require(tick in 0..(1L shl 40)) { "MIDI tick 溢出，文件损坏" }
+                require(i < end) { "MIDI 事件截断，文件损坏" }
                 var status = bytes[i].toInt() and 0xFF
                 if (status and 0x80 != 0) {
                     i++
@@ -153,41 +185,78 @@ object MidiEngine {
                 }
                 when {
                     status == 0xFF -> {
+                        require(i < end) { "MIDI meta 事件截断" }
                         val meta = bytes[i].toInt() and 0xFF; i++
-                        val len = readVlq().toInt()
+                        val len = readVlq()
+                        require(len <= (end - i).toLong()) {
+                            "MIDI meta 长度越界，文件损坏"
+                        }
                         val payloadStart = i
-                        i += len
+                        i += len.toInt()
                         when (meta) {
                             0x51 -> {
+                                require(len == 3L) { "MIDI tempo 长度异常" }
                                 var tempo = 0L
-                                for (k in 0 until len) {
-                                    tempo = (tempo shl 8) or (bytes[payloadStart + k].toLong() and 0xFF)
+                                for (k in 0 until 3) {
+                                    tempo = (tempo shl 8) or
+                                        (bytes[payloadStart + k].toLong() and 0xFF)
                                 }
+                                require(tempo > 0) { "MIDI tempo 为 0，文件损坏" }
+                                require(tempos.size < 100_000) { "MIDI tempo 过多" }
                                 tempos.add(tick to tempo)
                             }
                             0x03, 0x04 -> {
-                                val name = String(bytes, payloadStart, len, Charsets.UTF_8).trim()
-                                if (name.isNotEmpty()) trackNames.add(name)
+                                if (len in 1..4096 && trackNames.size < 1024) {
+                                    val name = String(
+                                        bytes, payloadStart, len.toInt(),
+                                        Charsets.UTF_8,
+                                    ).trim()
+                                    if (name.isNotEmpty()) trackNames.add(name)
+                                }
                             }
                         }
                         running = -1
                     }
                     status == 0xF0 || status == 0xF7 -> {
-                        val len = readVlq().toInt()
-                        i += len
+                        val len = readVlq()
+                        require(len <= (end - i).toLong()) {
+                            "MIDI SysEx 长度越界，文件损坏"
+                        }
+                        i += len.toInt()
                         running = -1
+                    }
+                    status >= 0xF0 -> {
+                        // 系统公共/实时消息按各自长度消费，不错位
+                        val nBytes = when (status) {
+                            0xF1, 0xF3 -> 1
+                            0xF2 -> 2
+                            else -> 0
+                        }
+                        require(nBytes <= end - i) { "MIDI 系统消息截断" }
+                        i += nBytes
+                        if (status < 0xF8) running = -1
                     }
                     else -> {
                         val hi = status and 0xF0
                         val ch = status and 0x0F
                         val nBytes = if (hi == 0xC0 || hi == 0xD0) 1 else 2
+                        require(nBytes <= end - i) { "MIDI 声道事件截断" }
                         val d1 = bytes[i].toInt() and 0xFF
                         val d2 = if (nBytes == 2) bytes[i + 1].toInt() and 0xFF else 0
+                        require(d1 < 128 && d2 < 128) {
+                            "MIDI 数据字节异常，文件损坏"
+                        }
                         i += nBytes
                         if (hi == 0x90 && d2 > 0) {
+                            require(rawNotes.size < 2_000_000) {
+                                "MIDI 音符过多，无法导出"
+                            }
                             rawNotes.add(RawNote(tick, ch, d1, d2))
-                        } else if (hi == 0xC0 && ch !in programs) {
-                            programs[ch] = d1
+                        } else if (hi == 0xC0) {
+                            require(programChanges.size < 1_000_000) {
+                                "MIDI 乐器变更过多"
+                            }
+                            programChanges.add(Triple(tick, ch, d1))
                         }
                     }
                 }
@@ -203,7 +272,11 @@ object MidiEngine {
             var tempo = 500_000L
             for (idx in tempos.indices) {
                 val (tt, tp) = tempos[idx]
-                sec += (tt - prevTick).toDouble() * tempo / 1e6 / division
+                sec += if (smpteTicksPerSec != null) {
+                    (tt - prevTick).toDouble() / smpteTicksPerSec
+                } else {
+                    (tt - prevTick).toDouble() * tempo / 1e6 / division
+                }
                 segStartSec[idx] = sec
                 prevTick = tt
                 tempo = tp
@@ -220,7 +293,11 @@ object MidiEngine {
                 } else hi = mid - 1
             }
             val (segTick, segTempo) = tempos[ans]
-            return segStartSec[ans] + (t - segTick).toDouble() * segTempo / 1e6 / division
+            return segStartSec[ans] + if (smpteTicksPerSec != null) {
+                (t - segTick).toDouble() / smpteTicksPerSec
+            } else {
+                (t - segTick).toDouble() * segTempo / 1e6 / division
+            }
         }
 
         rawNotes.sortWith(
@@ -229,11 +306,36 @@ object MidiEngine {
         )
         val durationSec = if (rawNotes.isEmpty()) 0.0 else tickToSec(rawNotes.last().tick)
 
+        // 每通道 program 时间线：音符取其 tick 时刻的乐器
+        val programsByChannel = programChanges
+            .sortedWith(compareBy({ it.first }, { it.second }))
+            .groupBy { it.second }
+        fun programAt(channel: Int, tick: Long): Int {
+            val list = programsByChannel[channel] ?: return 0
+            var result = 0
+            for ((t, _, program) in list) {
+                if (t <= tick) result = program else break
+            }
+            return result
+        }
+        val firstPrograms = HashMap<Int, Int>()
+        for ((_, ch, program) in programChanges) {
+            if (ch !in firstPrograms) firstPrograms[ch] = program
+        }
+
         val notes = rawNotes.map { raw ->
             val isDrums = raw.channel == 9
-            val sound = if (isDrums) Sound.DRUMS else soundForProgram(programs[raw.channel] ?: 0)
+            val sound = if (isDrums) {
+                Sound.DRUMS
+            } else {
+                soundForProgram(programAt(raw.channel, raw.tick))
+            }
+            val sec = tickToSec(raw.tick)
+            require(sec.isFinite() && sec in 0.0..1.0e8) {
+                "MIDI 时长异常，文件损坏"
+            }
             NoteEvent(
-                gameTick = 5 + (tickToSec(raw.tick) * 20.0).roundToInt(),
+                gameTick = 5 + (sec * 20.0).roundToInt(),
                 channel = raw.channel,
                 midi = raw.midi,
                 velocity = raw.velocity,
@@ -246,11 +348,11 @@ object MidiEngine {
         val channels = notes.groupBy { it.channel }.entries.sortedBy { it.key }.map { (ch, list) ->
             ChannelInfo(
                 channel = ch,
-                program = programs[ch] ?: 0,
+                program = firstPrograms[ch] ?: 0,
                 noteCount = list.size,
                 minMidi = list.minOf { it.midi },
                 maxMidi = list.maxOf { it.midi },
-                defaultSound = if (ch == 9) Sound.DRUMS else soundForProgram(programs[ch] ?: 0),
+                defaultSound = if (ch == 9) Sound.DRUMS else soundForProgram(firstPrograms[ch] ?: 0),
                 isDrums = ch == 9,
             )
         }

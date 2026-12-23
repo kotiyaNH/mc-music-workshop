@@ -63,6 +63,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -189,7 +190,12 @@ internal fun WorkshopPanel(
         mutableStateOf(wsOptions.presetEnabled)
     }
     var presetBlockId by rememberSaveable {
-        mutableStateOf(wsOptions.presetBlockId)
+        // 持久化值不在白名单（损坏/旧版）回落默认，显示与导出一致
+        mutableStateOf(
+            wsOptions.presetBlockId.takeIf { id ->
+                HIDDEN_BLOCK_PRESETS.any { it.first == id }
+            } ?: "minecraft:structure_block",
+        )
     }
     var presetSlot by rememberSaveable {
         mutableStateOf(wsOptions.presetSlot)
@@ -221,6 +227,10 @@ internal fun WorkshopPanel(
         mutableStateOf(wsPrefs.getBoolean("workshop_apply_mixer", false))
     }
     var mixerConfirmed by remember { mutableStateOf(false) }
+    // 风险快照变化即失效确认（确认后又静音/拉零须重新警告）
+    LaunchedEffect(
+        mutedChannels, soloChannels, channelUserVolumes, applyMixer,
+    ) { mixerConfirmed = false }
     var showAllExports by rememberSaveable {
         mutableStateOf(wsOptions.showAllExports)
     }
@@ -281,7 +291,9 @@ internal fun WorkshopPanel(
     }
 
     fun optionsFor(sideValue: Int): ExportOptions = ExportOptions(
-        title = displayTitle(song).ifBlank { "音乐" },
+        title = displayTitle(song)
+            .filter { it.code >= 0x20 && it.code != 0x7F }
+            .trim().take(512).ifBlank { "音乐" },
         structureName = WS_STRUCTURE_NAME,
         layout = layout,
         side = sideValue,
@@ -293,25 +305,28 @@ internal fun WorkshopPanel(
                 (parsed?.channels?.map { it.channel } ?: emptyList())
                     .filter { it !in soloChannels }.toSet()
             }
-            mutedChannels + soloMuted
+            (mutedChannels + soloMuted).filter { it in 0..15 }.toSet()
         } else {
             emptySet()
         },
-        transpose = if (mixerApplies) transpose else 0,
+        transpose = if (mixerApplies) transpose.coerceIn(-48, 48) else 0,
         channelVolumes = if (mixerApplies) {
             channelUserVolumes
-                .filterValues { it != 1f }
-                .mapValues { it.value.toDouble() }
+                .filterKeys { it in 0..15 }
+                .filterValues { it.isFinite() && it != 1f }
+                .mapValues { it.value.toDouble().coerceIn(0.0, 1.0) }
         } else {
             emptyMap()
         },
-        soundOverrides = soundOverrides,
+        soundOverrides = soundOverrides.filterKeys { it in 0..15 },
         layerEnabled = layerEnabled,
         layerSound = layerSound,
         syntax = syntax,
         inventoryPreset = InventoryPreset(
             enabled = presetEnabled,
-            blockId = presetBlockId,
+            blockId = presetBlockId.takeIf { id ->
+                HIDDEN_BLOCK_PRESETS.any { it.first == id }
+            } ?: "minecraft:structure_block",
             slot = presetSlot.coerceIn(0, 35),
             count = presetCount.coerceIn(1, 64),
         ),
@@ -374,9 +389,9 @@ internal fun WorkshopPanel(
         }
     }
 
-    fun startExport(kind: WsExportKind, saveFile: java.io.File? = null) {
-        val current = parsed ?: return
-        if (exporting) return
+    fun startExport(kind: WsExportKind, saveFile: java.io.File? = null): Boolean {
+        val current = parsed ?: return false
+        if (exporting) return false
         // 入口复检（按钮禁用之外的兜底，含选存档后直达路径）：
         // 估算中或当前设置无可导出命令都不导出
         if (estimating || (estimate?.events ?: 0) <= 0) {
@@ -385,7 +400,7 @@ internal fun WorkshopPanel(
             } else {
                 "当前设置没有可导出的命令：检查混音台静音/独奏是否把声部全关了。"
             }
-            return
+            return false
         }
         // 防呆：国际新语法导结构/注入，网易版导入会无声。
         // 第一次只警告不导出，再点一次才确认（注入在选文件前
@@ -405,7 +420,7 @@ internal fun WorkshopPanel(
                 "在网易版里会无声（语法不兼容）。只在新版国际基岩" +
                 "用才继续；再点一次该导出按钮确认，或回 02 模块" +
                 "改回网易旧语法。"
-            return
+            return false
         }
         // 混音台异常拦截：带入且有静音/独奏/通道音量归零时，
         // 第一次点导出只警告不导出，再点一次才确认
@@ -419,7 +434,7 @@ internal fun WorkshopPanel(
                 "独奏 ${soloChannels.size} 轨、音量归零 $zeroVol 轨），" +
                 "导出的音乐会缺声部甚至无声。再点一次导出确认，" +
                 "或到 05 模块关掉带入。"
-            return
+            return false
         }
         // 曲名/存档名净化：非法字符、控制字符、".." 穿越、超长
         val title = MusicExporter.sanitizeFileBase(
@@ -463,6 +478,7 @@ internal fun WorkshopPanel(
                 "上方语法选择保持国际新语法不变"
         }
         exporting = true
+        var injectNote: String? = null
         lastExport = null
         progress = 0f
         stage = "准备导出…"
@@ -472,7 +488,11 @@ internal fun WorkshopPanel(
                 // 文件名已净化，再校验落点确在缓存目录内防穿越）
                 val cacheDir = java.io.File(context.cacheDir, "exports")
                     .apply { mkdirs() }
-                val cacheFile = java.io.File(cacheDir, fileName)
+                // 每次唯一缓存文件：同名/重复导出不覆盖上一份，
+                // 保存框/分享异步读旧文件不串新内容；展示名走 fileName
+                val cacheFile = java.io.File.createTempFile(
+                    "ws-export-", "-" + fileName, cacheDir,
+                )
                 require(
                     cacheFile.canonicalFile.parentFile ==
                         cacheDir.canonicalFile,
@@ -522,19 +542,60 @@ internal fun WorkshopPanel(
                                 ?: throw IllegalArgumentException(
                                     "没有选存档文件",
                                 )
-                            if (save.length() > 1024L * 1024 * 1024) {
-                                throw IllegalArgumentException(
-                                    "存档太大了（超过 1GB），无法注入",
-                                )
+                            require(save.isFile && save.canRead()) {
+                                "存档文件不存在或不可读"
                             }
+                            require(save.length() in 1..1024L * 1024 * 1024) {
+                                "存档大小异常（超过 1GB 或为空），无法注入"
+                            }
+                            require(
+                                save.canonicalPath != cacheFile.canonicalPath,
+                            ) { "注入输出不能覆盖原存档" }
+                            val magic = save.inputStream().use { input ->
+                                ByteArray(2).also {
+                                    require(input.read(it) == 2) {
+                                        "存档文件损坏"
+                                    }
+                                }
+                            }
+                            require(
+                                magic[0] == 'P'.code.toByte() &&
+                                    magic[1] == 'K'.code.toByte(),
+                            ) { "选的不是存档 zip 文件" }
                             onProgress(0.02f, "读取存档…")
                             // 流式注入：原存档只读、逐条分块拷贝，
                             // 副本直接落分享缓存文件，不整读进内存；
                             // onExport 传文件，主界面流式拷贝落盘
-                            MusicExporter.injectIntoSaveZipToFile(
-                                save, cacheFile, current, options,
-                                onProgress, checkCancelled,
-                            )
+                            val injectResult =
+                                MusicExporter.injectIntoSaveZipToFile(
+                                    save, cacheFile, current, options,
+                                    onProgress, checkCancelled,
+                                )
+                            injectNote =
+                                "注入完成：模板 ${injectResult.templateName}，" +
+                                    "语法 " + if (
+                                        injectResult.syntax ==
+                                        CommandSyntax.NETEASE
+                                    ) {
+                                        "网易旧语法"
+                                    } else {
+                                        "国际新语法"
+                                    } + if (injectResult.syntaxDetected) {
+                                        "（已探测存档平台）"
+                                    } else {
+                                        "（未能探测，按所选）"
+                                    } + "；预置" +
+                                    if (injectResult.presetApplied) {
+                                        injectResult.presetNote
+                                    } else {
+                                        injectResult.presetNote
+                                    } + if (injectResult.commandsPatched) {
+                                        "；副本已打开命令开关（原存档不动）"
+                                    } else {
+                                        ""
+                                    } + (injectResult.warning?.let {
+                                        "；$it"
+                                    } ?: "")
                             null to true
                         }
                     }
@@ -546,24 +607,29 @@ internal fun WorkshopPanel(
                 // （ExportHistoryStore 唯一写入方），避免重复+假记录。
                 // 分享缓存后台写盘（导出协程内），分享点击不再主线程
                 // 写大文件；注入已流式写好缓存，不重复写。
-                lastExport = try {
-                    if (!prewritten) {
-                        withContext(Dispatchers.IO) {
-                            cacheFile.writeBytes(
-                                bytes ?: throw IllegalStateException(
-                                    "导出内容为空",
-                                ),
-                            )
+                // 缓存写失败/截断绝不交保存框（旧版把截断文件
+                // 当成功导出）；校验长度后才 onExport
+                if (!prewritten) {
+                    val data = bytes
+                        ?: throw IllegalStateException("导出内容为空")
+                    withContext(Dispatchers.IO) {
+                        cacheFile.outputStream().use { out ->
+                            out.write(data)
+                            out.flush()
+                        }
+                        require(cacheFile.length() == data.size.toLong()) {
+                            "导出缓存写入不完整，请重试"
                         }
                     }
-                    cacheFile to fileName
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    status = "文件已生成；分享缓存写入失败，" +
-                        "本次不能用「分享刚导出的文件」，请在保存框保存。"
-                    null
+                } else {
+                    require(cacheFile.length() > 0) {
+                        "注入副本为空，请重试"
+                    }
                 }
+                // 最后阶段取消不弹保存框
+                currentCoroutineContext().ensureActive()
+                lastExport = cacheFile to fileName
+                injectNote?.let { status = it }
                 onExport(cacheFile, fileName)
             } catch (e: CancellationException) {
                 status = "导出已取消"
@@ -574,21 +640,23 @@ internal fun WorkshopPanel(
                 exportJob = null
             }
         }
+        return true
     }
 
     // 注入存档：选择器选完文件回来自动开导（时间戳防重复触发；
     // 原存档只读，生成的是注入副本，落盘走 SAVE 选择器另存）
-    var consumedSavePick by remember { mutableStateOf(0L) }
+    var consumedSavePick by rememberSaveable { mutableStateOf(0L) }
     LaunchedEffect(savePick?.second) {
         val pick = savePick ?: return@LaunchedEffect
         if (pick.second == consumedSavePick) return@LaunchedEffect
-        consumedSavePick = pick.second
         if (parsed == null) {
             status = "导出失败：先选一首曲目并等解析完成，再注入存档"
         } else if (exporting) {
             status = "正在导出，等当前导出完成后再注入存档"
-        } else {
-            startExport(WsExportKind.INJECT_SAVE, pick.first)
+        } else if (startExport(WsExportKind.INJECT_SAVE, pick.first)) {
+            // 真正开始才消费；被确认/估算拦截时保留选择，
+            // 用户再点注入按钮确认后重选同一文件即可继续
+            consumedSavePick = pick.second
         }
     }
 

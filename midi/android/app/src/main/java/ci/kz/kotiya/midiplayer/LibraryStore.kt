@@ -103,6 +103,11 @@ class LibraryStore(private val appContext: Context) {
 
     private fun makeSong(file: File): Song? {
         return try {
+            // 曲库已有文件（同步/手动放入/恢复）也要限长：超大
+            // 文件每次 reload 全量 readBytes+解析会启动 OOM 循环，
+            // 且 OOM 不是 Exception 抓不住。超限直接跳过该文件，
+            // 曲库其余曲目照常可用。
+            if (file.length() > MAX_MIDI_BYTES) return null
             val parsed = ParsedMidi.parse(file.readBytes())
             Song(
                 id = file.absolutePath,
@@ -113,6 +118,9 @@ class LibraryStore(private val appContext: Context) {
                 noteCount = parsed.notes.size,
             )
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            // 单个畸形文件解析爆内存只跳过它，不拖垮整个曲库扫描
             null
         }
     }
@@ -143,7 +151,23 @@ class LibraryStore(private val appContext: Context) {
         if (file.length() > MAX_MIDI_BYTES) {
             throw MidiParseException("文件太大了（超过 64MB），不是正常的 MIDI")
         }
-        return importBytes(file.readBytes(), file.name)
+        // 限读防 TOCTOU：length 检查后文件被换大时 readBytes 仍爆内存
+        val data = file.inputStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > MAX_MIDI_BYTES) {
+                    throw MidiParseException(
+                        "文件太大了（超过 64MB），不是正常的 MIDI"
+                    )
+                }
+            }
+            out.toByteArray()
+        }
+        return importBytes(data, file.name)
     }
 
     // 导入/删除/恢复/重命名共用文件锁：并发导入同名或与

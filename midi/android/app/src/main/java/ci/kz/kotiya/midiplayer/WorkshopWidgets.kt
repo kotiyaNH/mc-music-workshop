@@ -270,11 +270,21 @@ internal fun WsTowerPreview(
     // 两投影分箱（每轴最多 56 箱，命令/按钮标记不被抽稀）
     val projections = remember(estimate, layout, side) {
         val positions = mutableListOf<Triple<Int, Int, Int>>()
+        // 主线程预览只采样至多约 6000 点分箱（最终每轴 ≤56 箱），
+        // 不为十万块建等长坐标表
+        val sampleStep = maxOf(1, (blocks + 5999) / 6000)
+        var blockIndex = 0
+        fun addSampled(x: Int, y: Int, z: Int) {
+            if (blockIndex % sampleStep == 0 || blockIndex == 0) {
+                positions += Triple(x, y, z)
+            }
+            blockIndex++
+        }
         if (blocks > 0) {
             val s = sizeX
             if (layout == LayoutKind.DENSE) {
                 var y = 0
-                while (positions.size < blocks) {
+                while (blockIndex < blocks) {
                     val zOrder = if (y % 2 == 0) {
                         (0 until s).toList()
                     } else {
@@ -287,8 +297,8 @@ internal fun WsTowerPreview(
                             (0 until s).reversed()
                         }
                         for (x in xOrder) {
-                            if (positions.size < blocks) {
-                                positions += Triple(x, y, z + 1)
+                            if (blockIndex < blocks) {
+                                addSampled(x, y, z + 1)
                             }
                         }
                     }
@@ -298,21 +308,21 @@ internal fun WsTowerPreview(
                 var x = 0
                 var y = 0
                 var z = s - 1
-                positions += Triple(x, y, z)
+                addSampled(x, y, z)
                 val dirs = listOf(1 to 0, 0 to -1, -1 to 0, 0 to 1)
                 var run = 0
-                while (positions.size < blocks) {
+                while (blockIndex < blocks) {
                     val (dx, dz) = dirs[run % 4]
                     var step = 0
-                    while (step < s - 1 && positions.size < blocks) {
+                    while (step < s - 1 && blockIndex < blocks) {
                         x += dx
                         z += dz
-                        positions += Triple(x, y, z)
+                        addSampled(x, y, z)
                         step++
                     }
-                    if (positions.size >= blocks) break
+                    if (blockIndex >= blocks) break
                     y++
-                    positions += Triple(x, y, z)
+                    addSampled(x, y, z)
                     run++
                 }
             }

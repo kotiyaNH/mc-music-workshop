@@ -251,6 +251,10 @@ object PlayerEngine {
     private val synthOps =
         java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
 
+    /** 试听任务是否还在跑（它同样进 native 渲染）。 */
+    private fun previewActive(): Boolean =
+        previewFuture?.let { !it.isDone } == true
+
     private fun postSynthOp(op: () -> Unit) {
         // 以渲染线程存活为准而非 isPlaying：播完回调未到时 isPlaying
         // 仍为 true 但线程已死，旧版把操作排进无人 drain 的队列，
@@ -258,12 +262,19 @@ object PlayerEngine {
         // 超时僵尸线程还活着时 isPlaying 已 false，旧版直接在控制
         // 线程并发进 native。线程活着就排队（僵尸的队列由下一次
         // stop/start 清掉，宁可丢一次控制也不并发），死了才直执行。
-        if (renderThread?.isAlive == true) {
+        // 试听线程同样在 renderMix 里：只看正式渲染线程时，
+        // 非播放试听中调音量/移调/静音/duck 会在 control 线程
+        // 与试听并发进非线程安全合成器（P0）。试听活着也排队，
+        // 由试听任务 finally 的 drainSynthOps 在其线程串行执行。
+        if (renderThread?.isAlive == true || previewActive()) {
             synthOps.add(op)
             // 封顶防堆积：渲染线程异常停滞时滑杆高频操作不无限涨内存，
             // 只保留最新一批（旧操作已被新值覆盖）
             while (synthOps.size > 256) synthOps.poll()
         } else {
+            // 无渲染/试听使用者：先把此前排队残留按序执行完，
+            // 再执行本 op，避免旧操作被新值越过或永久滞留队列
+            drainSynthOps()
             op()
         }
     }
@@ -554,6 +565,12 @@ object PlayerEngine {
             }
             val settledPosition = positionNow()
             if (!stopRenderOrReport()) return@execute
+            // 切歌先作废并等试听退出：否则试听 finally 的状态
+            // 恢复会污染新曲，且后续 prune 可能 destroy 它在用句柄
+            if (!cancelPreviewAndWait()) {
+                reportError("试听未结束，播放引擎忙，请稍后再切歌")
+                return@execute
+            }
             try {
                 val data = song.file?.readBytes()
                     ?: throw MidiParseException("这不是有效的 MIDI 文件")
@@ -945,6 +962,9 @@ object PlayerEngine {
                     // 已被开播/新试听作废且还没开跑：不碰 native 与
                     // 通道状态直接退出（开跑后由开播方等本任务清理完）
                     if (previewGen != previewGeneration.get()) {
+                        // 作废任务也要把排队控制操作补执行掉，
+                        // 否则音量/移调等滞留队列等下一次操作
+                        drainSynthOps()
                         return@Runnable
                     }
                     // saved 在试听线程内捕获：单线程池保证上一试听
@@ -1048,13 +1068,27 @@ object PlayerEngine {
                                 renderChunk(buffer, 0, CHUNK_FRAMES)
                                 buffer.clear()
                                 var written = 0
+                                var zeroWrites = 0
                                 while (written < CHUNK_FRAMES * 4) {
+                                    if (previewGen !=
+                                        previewGeneration.get()
+                                    ) {
+                                        break
+                                    }
                                     val result = track.write(
                                         buffer,
                                         CHUNK_FRAMES * 4 - written,
                                         AudioTrack.WRITE_BLOCKING,
                                     )
                                     if (result < 0) break
+                                    if (result == 0) {
+                                        // 写 0 忙等会让试听永不退出、
+                                        // cancelPreviewAndWait 恒超时
+                                        if (++zeroWrites > 50) break
+                                        Thread.sleep(2)
+                                    } else {
+                                        zeroWrites = 0
+                                    }
                                     written += result
                                 }
                             }
@@ -1103,6 +1137,10 @@ object PlayerEngine {
                         channelExpressions[spare] = savedExpression
                         channelPans[spare] = savedPan
                         channelBends[spare] = savedBend
+                        // 试听期间排队的控制操作（音量/移调/静音等）
+                        // 在本线程串行补执行：此时试听声部已清理、
+                        // 正式渲染未启（开播方等本任务结束），不并发
+                        drainSynthOps()
                     }
                 })
             } catch (e: Exception) {
@@ -2183,6 +2221,10 @@ object PlayerEngine {
         // 渲染线程停超时未退出时绝不 destroy 句柄（它可能还在
         // renderMix 里用）；延后到下一次 prune（线程退出后）再清
         if (renderThread?.isAlive == true) return
+        // 试听线程同样可能正在 renderMix 用句柄（P0 UAF）：
+        // 先作废并等它退出，超时则整批延后、绝不 destroy。
+        // 本函数所有调用方都在 control 线程，不会自等死锁。
+        if (previewActive() && !cancelPreviewAndWait()) return
         val needed = neededFontIds()
         for ((fontId, handle) in fontHandles.entries.toList()) {
             if (fontId !in needed &&
@@ -2581,6 +2623,19 @@ object PlayerEngine {
         )
     }
 
+    // applyStateAt 扫描结果缓存：AB 循环每圈都从头全量扫描
+    // position 之前全部事件，循环点在渲染线程欠载爆音。
+    // 同一 parsed+position 命中时直接复用扫描结论（乐器/CC/
+    // 弯音/Bank/eventIndex），只重发状态与长音补触发。
+    private var stateCacheParsed: ParsedMidi? = null
+    private var stateCachePosition: Double = Double.NaN
+    private var stateCacheIndex: Int = 0
+    private var stateCachePrograms: IntArray? = null
+    private var stateCacheBankSelects: List<PlayEvent> = emptyList()
+    private var stateCacheControls: Map<Pair<Int, Int>, PlayEvent> =
+        emptyMap()
+    private var stateCachePitchWheels: Map<Int, PlayEvent> = emptyMap()
+
     /**
      * 把各合成器状态恢复到 position 处（乐器/CC/弯音/延音 + 正在响的音），
      * 每通道按有效音色路由到对应库句柄或音符盒。
@@ -2592,12 +2647,28 @@ object PlayerEngine {
         if (noteBlockHandle != 0L) {
             NoteBlockSynth.reset(noteBlockHandle)
         }
-        val programs = IntArray(16)
-        val bankSelects = mutableListOf<PlayEvent>()
-        val controls = mutableMapOf<Pair<Int, Int>, PlayEvent>()
-        val pitchWheels = mutableMapOf<Int, PlayEvent>()
-        var index = 0
-        while (index < parsed.events.size && parsed.events[index].time < position) {
+        val cached = stateCacheParsed === parsed &&
+            stateCachePosition == position &&
+            stateCachePrograms != null
+        val programs: IntArray
+        val bankSelects: MutableList<PlayEvent>
+        val controls: MutableMap<Pair<Int, Int>, PlayEvent>
+        val pitchWheels: MutableMap<Int, PlayEvent>
+        var index: Int
+        if (cached) {
+            programs = stateCachePrograms!!.copyOf()
+            bankSelects = stateCacheBankSelects.toMutableList()
+            controls = stateCacheControls.toMutableMap()
+            pitchWheels = stateCachePitchWheels.toMutableMap()
+            index = stateCacheIndex
+        } else {
+            programs = IntArray(16)
+            bankSelects = mutableListOf()
+            controls = mutableMapOf()
+            pitchWheels = mutableMapOf()
+            index = 0
+        }
+        while (!cached && index < parsed.events.size && parsed.events[index].time < position) {
             val event = parsed.events[index]
             when (event.kind) {
                 0xC0 -> programs[event.channel] = event.data1
@@ -2622,6 +2693,15 @@ object PlayerEngine {
                 0xE0 -> pitchWheels[event.channel] = event
             }
             index += 1
+        }
+        if (!cached) {
+            stateCacheParsed = parsed
+            stateCachePosition = position
+            stateCacheIndex = index
+            stateCachePrograms = programs.copyOf()
+            stateCacheBankSelects = bankSelects.toList()
+            stateCacheControls = controls.toMap()
+            stateCachePitchWheels = pitchWheels.toMap()
         }
         // 通道状态跟踪（各音色共用；音符盒靠它映射乐器/音量/声像/弯音）
         for (channel in 0 until 16) {

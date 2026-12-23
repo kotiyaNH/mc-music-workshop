@@ -38,50 +38,13 @@ struct WorkshopTowerPreview: View {
         var button = false
     }
 
-    /// 与 MusicExporter.layoutPositions 同算法的真实坐标
-    /// （螺旋周边盘旋升格 / 紧凑蛇形满铺，z 偏移 1 留按钮行）。
-    private func positions() -> [(x: Int, y: Int, z: Int)] {
-        guard blocks > 0 else { return [] }
-        let s = sizeX
-        var result: [(x: Int, y: Int, z: Int)] = []
-        result.reserveCapacity(blocks)
-        if layout == .dense {
-            var y = 0
-            while result.count < blocks {
-                let zOrder: [Int] = y % 2 == 0
-                    ? Array(0..<s) : Array((0..<s).reversed())
-                for (rowIdx, z) in zOrder.enumerated() {
-                    let xOrder: [Int] = rowIdx % 2 == 0
-                        ? Array(0..<s) : Array((0..<s).reversed())
-                    for x in xOrder where result.count < blocks {
-                        result.append((x: x, y: y, z: z + 1))
-                    }
-                }
-                y += 1
-            }
-        } else {
-            var x = 0
-            var y = 0
-            var z = s - 1
-            result.append((x: x, y: y, z: z))
-            let dirs = [(1, 0), (0, -1), (-1, 0), (0, 1)]
-            var run = 0
-            while result.count < blocks {
-                let dir = dirs[run % 4]
-                var step = 0
-                while step < s - 1, result.count < blocks {
-                    x += dir.0
-                    z += dir.1
-                    result.append((x: x, y: y, z: z))
-                    step += 1
-                }
-                if result.count >= blocks { break }
-                y += 1
-                result.append((x: x, y: y, z: z))
-                run += 1
-            }
-        }
-        return result
+    /// 两投影分箱结果（每轴 ≤56 箱，固定大小数组）。
+    private struct Binned {
+        var sideCells: [Cell]
+        var topCells: [Cell]
+        var cols: Int
+        var sideRows: Int
+        var topRows: Int
     }
 
     private var buttonPos: (x: Int, y: Int, z: Int) {
@@ -89,65 +52,113 @@ struct WorkshopTowerPreview: View {
             : (x: 0, y: 1, z: sizeX - 1)
     }
 
-    /// 投影分箱：每轴最多 56 箱，长曲大塔也不糊不卡；
-    /// 箱内保留最高亮度与命令/按钮标记，标记不被抽稀吃掉。
-    private func cells(sideView: Bool,
-                       positions: [(x: Int, y: Int, z: Int)])
-        -> (cells: [Int: Cell], cols: Int, rows: Int) {
-        let dimCols = sizeX
-        let dimRows = sideView ? max(1, sizeY) : sizeZ
+    /// 单遍分箱（P0 修复）：不再生成全量坐标数组、不再
+    /// reserveCapacity(blocks)、两投影一遍算完；块数超
+    /// 抽稀上限时按步长抽样进箱（首/末块必进，命令/按钮
+    /// 标记不被抽稀吃掉），主线程工作量有硬上限，
+    /// 导出进度高频重渲染也不冻结。
+    private func binned() -> Binned {
+        let dimCols = max(1, sizeX)
+        let dimSideRows = max(1, sizeY)
+        let dimTopRows = max(1, sizeZ)
         let cols = min(dimCols, 56)
-        let rows = min(dimRows, 56)
-        var map: [Int: Cell] = [:]
-        func put(col: Int, row: Int, intensity: Double,
-                 command: Bool, button: Bool) {
-            let bc = min(cols - 1, col * cols / max(1, dimCols))
-            let br = min(rows - 1, row * rows / max(1, dimRows))
-            let key = br * 1000 + bc
-            var cell = map[key] ?? Cell()
-            cell.intensity = max(cell.intensity, intensity)
-            cell.command = cell.command || command
-            cell.button = cell.button || button
-            map[key] = cell
+        let sideRows = min(dimSideRows, 56)
+        let topRows = min(dimTopRows, 56)
+        var result = Binned(
+            sideCells: Array(repeating: Cell(), count: cols * sideRows),
+            topCells: Array(repeating: Cell(), count: cols * topRows),
+            cols: cols, sideRows: sideRows, topRows: topRows)
+        guard blocks > 0 else { return result }
+        let stride = max(1, blocks / 60_000)
+        func bin(x: Int, y: Int, z: Int, command: Bool) {
+            let bc = min(cols - 1, max(0, x) * cols / dimCols)
+            let sideRow = min(sideRows - 1,
+                              max(0, y) * sideRows / dimSideRows)
+            let topRow = min(topRows - 1,
+                             max(0, z) * topRows / dimTopRows)
+            let sideIdx = sideRow * cols + bc
+            result.sideCells[sideIdx].intensity = max(
+                result.sideCells[sideIdx].intensity,
+                min(1, Double(z + 1) / Double(max(1, sizeZ))))
+            result.sideCells[sideIdx].command =
+                result.sideCells[sideIdx].command || command
+            let topIdx = topRow * cols + bc
+            result.topCells[topIdx].intensity = max(
+                result.topCells[topIdx].intensity,
+                sizeY > 0 ? min(1, Double(y + 1) / Double(sizeY)) : 1)
+            result.topCells[topIdx].command =
+                result.topCells[topIdx].command || command
         }
-        for (index, pos) in positions.enumerated() {
-            if sideView {
-                put(col: pos.x, row: pos.y,
-                    intensity: Double(pos.z + 1) / Double(sizeZ),
-                    command: index == 0, button: false)
-            } else {
-                put(col: pos.x, row: pos.z,
-                    intensity: sizeY > 0
-                        ? Double(pos.y + 1) / Double(sizeY) : 1,
-                    command: index == 0, button: false)
+        // 第 i 块坐标 O(1) 公式（与 MusicExporter.
+        // layoutPositions 同算法：螺旋周边盘旋升格 / 紧凑
+        // 蛇形满铺，z 偏移 1 留按钮行）：只迭代抽样下标，
+        // 迭代次数也封顶 ~60k，不随 blocks 线性增长。
+        let s = sizeX
+        func position(_ i: Int) -> (x: Int, y: Int, z: Int) {
+            if layout == .dense {
+                let layer = i / (s * s)
+                let rem = i % (s * s)
+                let rowIdx = rem / s
+                let within = rem % s
+                let z = layer % 2 == 0 ? rowIdx : s - 1 - rowIdx
+                let x = rowIdx % 2 == 0 ? within : s - 1 - within
+                return (x: x, y: layer, z: z + 1)
+            }
+            if i == 0 { return (x: 0, y: 0, z: s - 1) }
+            let cycle = (i - 1) / (4 * s)
+            let k = (i - 1) % (4 * s) + 1
+            let run = (k - 1) / s
+            let t = (k - 1) % s + 1
+            let tp = min(t, s - 1)
+            let y = 4 * cycle + run + (t == s ? 1 : 0)
+            switch run {
+            case 0: return (x: tp, y: y, z: s - 1)
+            case 1: return (x: s - 1, y: y, z: s - 1 - tp)
+            case 2: return (x: s - 1 - tp, y: y, z: 0)
+            default: return (x: 0, y: y, z: tp)
             }
         }
-        if blocks > 0 {
-            let b = buttonPos
-            if sideView {
-                put(col: b.x, row: b.y, intensity: 1,
-                    command: false, button: true)
-            } else {
-                put(col: b.x, row: b.z, intensity: 1,
-                    command: false, button: true)
-            }
+        var i = 0
+        while i < blocks {
+            let pos = position(i)
+            bin(x: pos.x, y: pos.y, z: pos.z, command: i == 0)
+            i += stride
         }
-        return (map, cols, rows)
+        if (blocks - 1) % stride != 0 {
+            let pos = position(blocks - 1)
+            bin(x: pos.x, y: pos.y, z: pos.z, command: false)
+        }
+        // 按钮标记最后盖上，不被抽稀/覆盖吃掉
+        let b = buttonPos
+        let bc = min(cols - 1, max(0, b.x) * cols / dimCols)
+        let sideRow = min(sideRows - 1,
+                          max(0, b.y) * sideRows / dimSideRows)
+        result.sideCells[sideRow * cols + bc].button = true
+        result.sideCells[sideRow * cols + bc].intensity = max(
+            result.sideCells[sideRow * cols + bc].intensity, 1)
+        let topRow = min(topRows - 1,
+                         max(0, b.z) * topRows / dimTopRows)
+        result.topCells[topRow * cols + bc].button = true
+        result.topCells[topRow * cols + bc].intensity = max(
+            result.topCells[topRow * cols + bc].intensity, 1)
+        return result
     }
 
     var body: some View {
-        // 真实坐标只复算一次，两投影共用
-        let allPositions = positions()
+        // 分箱只算一次（单遍、抽稀封顶），两投影共用
+        let data = binned()
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 projection(title: "侧视", sideView: true,
                            dim: estimate == nil
                                ? "宽 \(sizeX) 格"
                                : "宽 \(sizeX) × 高 \(sizeY) 格",
-                           positions: allPositions)
+                           cells: data.sideCells, cols: data.cols,
+                           rows: data.sideRows)
                 projection(title: "俯视", sideView: false,
                            dim: "\(sizeX) × \(sizeZ) 格",
-                           positions: allPositions)
+                           cells: data.topCells, cols: data.cols,
+                           rows: data.topRows)
             }
             HStack(spacing: 10) {
                 legend(commandColor, "命令方块")
@@ -184,8 +195,7 @@ struct WorkshopTowerPreview: View {
 
     private func projection(
         title: String, sideView: Bool, dim: String,
-        positions: [(x: Int, y: Int, z: Int)]) -> some View {
-        let data = cells(sideView: sideView, positions: positions)
+        cells: [Cell], cols: Int, rows: Int) -> some View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(title)
@@ -202,10 +212,10 @@ struct WorkshopTowerPreview: View {
                 let availW = max(10, size.width - pad * 2)
                 let availH = max(10, size.height - pad * 2)
                 // 方块等比：格边长取两轴较小者，居中
-                let cellSide = min(availW / CGFloat(data.cols),
-                                   availH / CGFloat(data.rows))
-                let gridW = cellSide * CGFloat(data.cols)
-                let gridH = cellSide * CGFloat(data.rows)
+                let cellSide = min(availW / CGFloat(cols),
+                                   availH / CGFloat(rows))
+                let gridW = cellSide * CGFloat(cols)
+                let gridH = cellSide * CGFloat(rows)
                 let originX = (size.width - gridW) / 2
                 let originY = (size.height - gridH) / 2
                 // 占地/立面轮廓
@@ -216,12 +226,13 @@ struct WorkshopTowerPreview: View {
                                with: .color(pal.borderStrong),
                                lineWidth: 1)
                 let gap: CGFloat = cellSide >= 6 ? 1 : 0.5
-                for (key, cell) in data.cells {
-                    let bc = key % 1000
-                    let br = key / 1000
+                for (key, cell) in cells.enumerated()
+                where cell.intensity > 0 || cell.command || cell.button {
+                    let bc = key % cols
+                    let br = key / cols
                     // 侧视 y 向上、俯视 z 向下（北在上）
                     let drawRow = sideView
-                        ? data.rows - 1 - br : br
+                        ? rows - 1 - br : br
                     let rect = CGRect(
                         x: originX + CGFloat(bc) * cellSide + gap / 2,
                         y: originY + CGFloat(drawRow) * cellSide

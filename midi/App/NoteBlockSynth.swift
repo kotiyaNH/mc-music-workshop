@@ -136,6 +136,7 @@ final class NoteBlockSynth {
         var busyUntil: Double = 0
         /// 音符本身增益（力度 × CC），不含用户通道/主音量
         var noteGain: Float = 1
+        var token = 0
     }
 
     init() {
@@ -149,13 +150,20 @@ final class NoteBlockSynth {
         engine.attach(limiter)
         // DynamicsProcessor 参数 ID：0 阈值 1 余量 4 起音 5 释放 6 主增益
         let au = limiter.audioUnit
-        AudioUnitSetParameter(au, 0, kAudioUnitScope_Global, 0, -6, 0)
-        AudioUnitSetParameter(au, 1, kAudioUnitScope_Global, 0, 0.1, 0)
-        AudioUnitSetParameter(au, 4, kAudioUnitScope_Global, 0, 0.001, 0)
-        AudioUnitSetParameter(au, 5, kAudioUnitScope_Global, 0, 0.05, 0)
-        AudioUnitSetParameter(au, 6, kAudioUnitScope_Global, 0, 0, 0)
-        engine.connect(mixer, to: limiter, format: format)
-        engine.connect(limiter, to: engine.mainMixerNode, format: format)
+        let limiterOK = [
+            AudioUnitSetParameter(au, 0, kAudioUnitScope_Global, 0, -6, 0),
+            AudioUnitSetParameter(au, 1, kAudioUnitScope_Global, 0, 0.1, 0),
+            AudioUnitSetParameter(au, 4, kAudioUnitScope_Global, 0, 0.001, 0),
+            AudioUnitSetParameter(au, 5, kAudioUnitScope_Global, 0, 0.05, 0),
+            AudioUnitSetParameter(au, 6, kAudioUnitScope_Global, 0, 0, 0),
+        ].allSatisfy { $0 == noErr }
+        if limiterOK {
+            engine.connect(mixer, to: limiter, format: format)
+            engine.connect(limiter, to: engine.mainMixerNode, format: format)
+        } else {
+            // 限幅器不可用时直连主混音，不带病挂载（防 AU 异常崩）
+            engine.connect(mixer, to: engine.mainMixerNode, format: format)
+        }
         mixer.outputVolume = 0.75
         for _ in 0..<40 {
             let voice = Voice()
@@ -200,11 +208,17 @@ final class NoteBlockSynth {
               gain: Float, channel: Int, pan: Float = 0,
               channelVolume: Float = 1, masterVolume: Float = 1,
               noteDuration: Double = 1) {
+        // NaN/Inf 不入声部（旧版 NaN 毒死声部音量）
+        let safeGain = gain.isFinite ? gain : 0
+        let safePan = pan.isFinite ? pan : 0
+        let safeDuration = noteDuration.isFinite ? noteDuration : 1
         // 每次触发同步当前缩放，切歌重置音量后不会沿用旧值
         if channel >= 0 {
-            channelScales[channel] = min(1, max(0, channelVolume))
+            channelScales[channel] = channelVolume.isFinite
+                ? min(1, max(0, channelVolume)) : 1
         }
-        masterScale = min(1, max(0, masterVolume))
+        masterScale = masterVolume.isFinite
+            ? min(1, max(0, masterVolume)) : 1
         guard startIfNeeded() else { return }
         let now = CACurrentMediaTime()
         // 同通道同音高：停旧声部，不叠加
@@ -220,16 +234,36 @@ final class NoteBlockSynth {
         voice.node.stop()
         voice.channel = channel
         voice.pitch = pitch
-        voice.noteGain = max(0, min(1, gain))
+        voice.noteGain = max(0, min(1, safeGain))
         voice.node.volume = effectiveGain(voice)
-        voice.node.pan = max(-1, min(1, pan))
+        voice.node.pan = max(-1, min(1, safePan))
         // 声部占用 = 音符时长+衰减尾（封顶合成时长）：旧版占满
         // 1.8~2.4s，密集段 40 声部很快耗尽、频繁抢占断音。
         voice.busyUntil = now + min(instrument.duration,
-                                    max(0.15, noteDuration + 0.3))
-        voice.node.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+                                    max(0.15, safeDuration + 0.3))
+        voice.token += 1
+        let token = voice.token
+        voice.node.scheduleBuffer(buffer, at: nil, options: []) {
+            [weak self, weak voice] in
+            // buffer 真正播完释放声部，占用与实际发声对齐
+            Task { @MainActor in
+                guard let self, let voice,
+                      voice.token == token else { return }
+                _ = self
+                voice.busyUntil = 0
+            }
+        }
         voice.node.play()
         _ = velocity // 力度已并入 gain 计算（引擎侧）
+    }
+
+    /// 媒体服务重置后引擎失效：停全部声部并标记未启动，
+    /// 下次触发重新 startIfNeeded。
+    func resetAfterMediaServicesReset() {
+        stopAll()
+        engine.stop()
+        started = false
+        errorReported = false
     }
 
     func stopAll() {
@@ -258,13 +292,13 @@ final class NoteBlockSynth {
 
     /// 通道用户音量实时变化：同步已在响声部（绝对值，可从 0 恢复）
     func setChannelVolumeScale(_ channel: Int, _ value: Float) {
-        channelScales[channel] = min(1, max(0, value))
+        channelScales[channel] = value.isFinite ? min(1, max(0, value)) : 1
         refreshVoices(channel: channel)
     }
 
     /// 主音量实时变化：同步全部已在响声部
     func setMasterVolumeScale(_ value: Float) {
-        masterScale = min(1, max(0, value))
+        masterScale = value.isFinite ? min(1, max(0, value)) : 1
         refreshVoices(channel: nil)
     }
 
@@ -280,7 +314,7 @@ final class NoteBlockSynth {
     func setPan(channel: Int, pan: Float) {
         let now = CACurrentMediaTime()
         for voice in nodes where voice.busyUntil > now && voice.channel == channel {
-            voice.node.pan = max(-1, min(1, pan))
+            voice.node.pan = pan.isFinite ? max(-1, min(1, pan)) : 0
         }
     }
 
@@ -288,7 +322,14 @@ final class NoteBlockSynth {
 
     private func bufferFor(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer? {
         let key = "\(instrument.rawValue)-\(pitch)"
-        if let cached = bufferCache[key] { return cached }
+        if let cached = bufferCache[key] {
+            // LRU：命中刷新热度，热点波形不被 FIFO 误淘汰
+            if let index = bufferCacheOrder.firstIndex(of: key) {
+                bufferCacheOrder.remove(at: index)
+                bufferCacheOrder.append(key)
+            }
+            return cached
+        }
         guard let buffer = synthesize(instrument: instrument, pitch: pitch)
         else { return nil }
         let bytes = Int(buffer.frameLength) * MemoryLayout<Float>.size
@@ -306,15 +347,78 @@ final class NoteBlockSynth {
         return buffer
     }
 
-    private func synthesize(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer? {
+    /// 后台预热波形缓存（切歌后调用）：首次触发不再在主线程合成。
+    func prewarm(_ items: [(NBInstrument, Int)]) {
+        var seen: Set<String> = []
+        var jobs: [(NBInstrument, Int)] = []
+        for (instrument, pitch) in items {
+            let key = "\(instrument.rawValue)-\(pitch)"
+            if bufferCache[key] == nil, seen.insert(key).inserted {
+                jobs.append((instrument, pitch))
+            }
+            if jobs.count >= 256 { break }
+        }
+        guard !jobs.isEmpty else { return }
         let sampleRate = format.sampleRate
-        let frames = Int(instrument.duration * sampleRate)
+        Task.detached(priority: .utility) { [weak self] in
+            for (instrument, pitch) in jobs {
+                if Task.isCancelled { return }
+                // 采样计算在后台，buffer 组装回主线程
+                let samples = Self.samples(instrument: instrument,
+                                           pitch: pitch,
+                                           sampleRate: sampleRate)
+                await MainActor.run {
+                    guard let self,
+                          let buffer = self.makeBuffer(samples: samples)
+                    else { return }
+                    self.insertCache(instrument: instrument,
+                                     pitch: pitch, buffer: buffer)
+                }
+            }
+        }
+    }
+
+    private func insertCache(instrument: NBInstrument, pitch: Int,
+                             buffer: AVAudioPCMBuffer) {
+        let key = "\(instrument.rawValue)-\(pitch)"
+        guard bufferCache[key] == nil else { return }
+        let bytes = Int(buffer.frameLength) * MemoryLayout<Float>.size
+        bufferCache[key] = buffer
+        bufferCacheOrder.append(key)
+        bufferCacheBytes += bytes
+        while bufferCacheBytes > bufferCacheBudget,
+              let oldest = bufferCacheOrder.first {
+            bufferCacheOrder.removeFirst()
+            if let evicted = bufferCache.removeValue(forKey: oldest) {
+                bufferCacheBytes -= Int(evicted.frameLength)
+                    * MemoryLayout<Float>.size
+            }
+        }
+    }
+
+    private func synthesize(instrument: NBInstrument, pitch: Int) -> AVAudioPCMBuffer? {
+        makeBuffer(samples: Self.samples(instrument: instrument,
+                                         pitch: pitch,
+                                         sampleRate: format.sampleRate))
+    }
+
+    private func makeBuffer(samples: [Float]) -> AVAudioPCMBuffer? {
         guard let buffer = AVAudioPCMBuffer(
                 pcmFormat: format,
-                frameCapacity: AVAudioFrameCount(frames)),
+                frameCapacity: AVAudioFrameCount(samples.count)),
               let channelData = buffer.floatChannelData else { return nil }
-        buffer.frameLength = AVAudioFrameCount(frames)
-        let out = channelData[0]
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        for (index, sample) in samples.enumerated() {
+            channelData[0][index] = sample
+        }
+        return buffer
+    }
+
+    private nonisolated static func samples(
+        instrument: NBInstrument, pitch: Int,
+        sampleRate: Double) -> [Float] {
+        let frames = Int(instrument.duration * sampleRate)
+        var out = [Float](repeating: 0, count: frames)
         let freq = 440.0 * pow(2.0, Double(pitch - 69) / 12.0)
         var rng: UInt32 = 0x1234_5678 &+ UInt32(truncatingIfNeeded: pitch &* 2654435761)
         func noise() -> Double {
@@ -379,6 +483,6 @@ final class NoteBlockSynth {
             }
             out[i] = Float(max(-0.92, min(0.92, sample * attack * 0.62)))
         }
-        return buffer
+        return out
     }
 }

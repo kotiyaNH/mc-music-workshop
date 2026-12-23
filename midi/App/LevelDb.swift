@@ -5,6 +5,16 @@ import Foundation
 /// CRC32C 软件查表（Castagnoli 多项式），deflate 用 Compression 框架。
 enum LevelDb {
 
+    // 26.4.6 安全上限（审计7-C P0-5..8/P1-1,10..13）：外部存档表/MANIFEST
+    // 一律先验界再切片/分配，超限抛 EngineError，不零填充不静默截断。
+    static let maxTableBytes = 512 * 1024 * 1024
+    static let maxManifestBytes = 64 * 1024 * 1024
+    static let maxTableEntries = 4_000_000
+    static let maxDecodedBytes = 512 * 1024 * 1024
+    static let maxIndexEntries = 100_000
+    static let maxLiveTables = 100_000
+    static let maxLogRecords = 1_000_000
+
     struct TableResult {
         var bytes: Data
         var smallest: Data
@@ -76,29 +86,67 @@ enum LevelDb {
     private struct Cursor {
         var data: Data
         var pos: Int = 0
-        mutating func varint() -> Int64 {
+        var remaining: Int { data.count - pos }
+        /// varint64：至多 10 字节、shift<64、第 10 字节只许 bit0；
+        /// EOF 未终止/超长抛错（旧版 overshift trap 且高位静默丢失翻符号）。
+        mutating func varint() throws -> Int64 {
             var result: UInt64 = 0
-            var shift: UInt64 = 0
-            while pos < data.count {
+            for i in 0..<10 {
+                guard pos >= 0, pos < data.count else {
+                    throw EngineError("LevelDB varint 截断")
+                }
                 let b = data[data.startIndex + pos]
                 pos += 1
-                result |= UInt64(b & 0x7F) << shift
-                if b & 0x80 == 0 { break }
-                shift += 7
+                if i == 9 {
+                    guard b <= 1 else { throw EngineError("LevelDB varint 溢出") }
+                    result |= UInt64(b) << 63
+                    return Int64(bitPattern: result)
+                }
+                result |= UInt64(b & 0x7F) << UInt64(7 * i)
+                if b & 0x80 == 0 { return Int64(bitPattern: result) }
             }
-            return Int64(bitPattern: result)
+            throw EngineError("LevelDB varint 过长")
         }
-        mutating func skip(_ n: Int) { pos += n }
+        /// 非负且不超过上限的 varint（长度/偏移专用，先验界再用）。
+        mutating func varintBounded(_ maxValue: Int) throws -> Int {
+            let v = try varint()
+            guard v >= 0, v <= Int64(maxValue) else {
+                throw EngineError("LevelDB 长度/偏移越界")
+            }
+            return Int(v)
+        }
+        mutating func skip(_ n: Int) throws {
+            guard n >= 0, n <= remaining else {
+                throw EngineError("LevelDB 跳过长度越界")
+            }
+            pos += n
+        }
+        /// 读长度前缀字节串：长度非负且 ≤ 剩余才切片。
+        mutating func lengthPrefixed() throws -> Data {
+            // 长度须 ≤ 读完 varint 后的剩余字节（不能含 varint 自身）
+            let rawLen = try varint()
+            guard rawLen >= 0, rawLen <= Int64(remaining) else {
+                throw EngineError("LevelDB 长度前缀越界")
+            }
+            let len = Int(rawLen)
+            let out = data.subdata(
+                in: (data.startIndex + pos)..<(data.startIndex + pos + len))
+            pos += len
+            return out
+        }
     }
 
     static func fileNumberOf(_ name: String) -> Int64? {
         let base = name.split(separator: "/").last.map(String.init) ?? name
         if base.hasPrefix("MANIFEST-") {
-            return Int64(base.dropFirst("MANIFEST-".count))
+            let stem = base.dropFirst("MANIFEST-".count)
+            guard !stem.isEmpty,
+                  stem.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            return Int64(stem)
         }
         for ext in [".ldb", ".sst", ".log"] where base.hasSuffix(ext) {
             let stem = String(base.dropLast(ext.count))
-            if !stem.isEmpty, stem.allSatisfy({ $0.isNumber }) {
+            if !stem.isEmpty, stem.allSatisfy({ $0.isASCII && $0.isNumber }) {
                 return Int64(stem)
             }
             return nil
@@ -114,8 +162,10 @@ enum LevelDb {
         private var counter = 0
         private var lastKey = Data()
         private(set) var entries = 0
+        private var finished = false
 
         func add(key: Data, value: Data) {
+            guard !finished else { return } // finish 后封口，防追加到已封块尾
             var shared = 0
             if counter < 16 {
                 let limit = min(lastKey.count, key.count)
@@ -138,6 +188,7 @@ enum LevelDb {
         }
 
         func finish() -> Data {
+            finished = true
             var out = buf
             for r in restarts { LevelDb.writeIntLE(&out, Int32(r)) }
             LevelDb.writeIntLE(&out, Int32(restarts.count))
@@ -182,7 +233,26 @@ enum LevelDb {
         onProgress: ((Float) -> Void)? = nil
     ) throws -> TableResult {
         guard !records.isEmpty else { throw EngineError("SSTable 记录为空") }
+        guard records.count <= maxTableEntries else {
+            throw EngineError("SSTable 记录数超过上限")
+        }
+        // sequence 须落在 56 位内且 seqStart+i 不溢出（内部键 (seq<<8)|type）
+        guard seqStart >= 0,
+              seqStart <= (Int64(1) << 56) - Int64(records.count) else {
+            throw EngineError("SSTable sequence 越界")
+        }
+        var totalBytes = 0
+        for (k, v) in records {
+            totalBytes += k.count + v.count
+            guard totalBytes <= maxDecodedBytes else {
+                throw EngineError("SSTable 数据量超过上限")
+            }
+        }
         let sorted = records.sorted { compareBytes($0.0, $1.0) < 0 }
+        // 重复 userKey 拒绝：内部键序（seq 降）下取舍不可控，宁可报错
+        for i in 1..<sorted.count where compareBytes(sorted[i - 1].0, sorted[i].0) == 0 {
+            throw EngineError("SSTable 含重复键")
+        }
         var out = Data()
         var dataBlock = BlockBuilder()
         let indexBlock = BlockBuilder()
@@ -253,31 +323,90 @@ enum LevelDb {
         guard back.count == sorted.count else {
             throw EngineError("SSTable 回读条数不一致")
         }
+        // 自校验逐条比对键（去 8 字节内部键尾）与值，不只比条数
+        for (idx, entry) in back.enumerated() {
+            let userKey = entry.0.dropLast(8)
+            guard entry.0.count >= 8,
+                  compareBytes(Data(userKey), sorted[idx].0) == 0,
+                  entry.1 == sorted[idx].1 else {
+                throw EngineError("SSTable 回读内容不一致")
+            }
+        }
         onProgress?(1)
         return TableResult(bytes: bytes, smallest: smallest, largest: largest)
     }
 
     // MARK: - SSTable 读取（校验 / 扫最大 sequence）
 
-    private static func parseBlock(_ data: Data) -> [(Data, Data)] {
-        guard data.count >= 4 else { return [] }
+    /// 解析块预算：总条数/总解码字节跨块累计封顶，防重复 handle 内存放大。
+    private struct BlockBudget {
+        var entriesLeft: Int
+        var bytesLeft: Int
+    }
+
+    private static func parseBlock(
+        _ data: Data, budget: inout BlockBudget
+    ) throws -> [(Data, Data)] {
+        guard data.count >= 4 else { throw EngineError("SSTable 块太小") }
+        guard data.count <= maxDecodedBytes else {
+            throw EngineError("SSTable 块过大")
+        }
         let restartCount = Int(readIntLE(data, data.count - 4))
+        // restartCount 非负且 restart 数组须落在块内，先验界再算 end
+        guard restartCount >= 1,
+              restartCount <= (data.count - 4) / 4 else {
+            throw EngineError("SSTable restart 数异常")
+        }
         let end = data.count - 4 - 4 * restartCount
+        // restart 偏移：首个为 0、单调不减、且不越过条目区
+        var prevRestart = 0
+        for i in 0..<restartCount {
+            let off = Int(readIntLE(data, end + 4 * i))
+            guard off >= prevRestart, off <= end else {
+                throw EngineError("SSTable restart 偏移异常")
+            }
+            if i == 0, off != 0 { throw EngineError("SSTable restart 起点异常") }
+            prevRestart = off
+        }
         var result: [(Data, Data)] = []
         var cursor = Cursor(data: data)
         var lastKey = Data()
         while cursor.pos < end {
-            let shared = Int(cursor.varint())
-            let nonShared = Int(cursor.varint())
-            let valueLen = Int(cursor.varint())
+            let startPos = cursor.pos
+            // 三个长度全部先验界：非负、shared≤lastKey、key/value 不越条目区
+            let shared = try cursor.varintBounded(lastKey.count)
+            let nonShared = try cursor.varintBounded(end - cursor.pos)
+            let valueLen = try cursor.varintBounded(end - cursor.pos)
+            guard nonShared <= end - cursor.pos,
+                  valueLen <= end - cursor.pos - nonShared else {
+                throw EngineError("SSTable 条目长度越界")
+            }
+            guard budget.entriesLeft > 0 else {
+                throw EngineError("SSTable 条目数超过上限")
+            }
+            let entryBytes = shared + nonShared + valueLen
+            guard entryBytes <= budget.bytesLeft else {
+                throw EngineError("SSTable 解码数据量超过上限")
+            }
+            budget.entriesLeft -= 1
+            budget.bytesLeft -= entryBytes
             var key = Data(lastKey.prefix(shared))
-            key.append(data.subdata(in: (data.startIndex + cursor.pos)..<(data.startIndex + cursor.pos + nonShared)))
-            cursor.skip(nonShared)
-            let value = data.subdata(in: (data.startIndex + cursor.pos)..<(data.startIndex + cursor.pos + valueLen))
-            cursor.skip(valueLen)
+            key.append(data.subdata(
+                in: (data.startIndex + cursor.pos)
+                    ..< (data.startIndex + cursor.pos + nonShared)))
+            cursor.pos += nonShared
+            let value = data.subdata(
+                in: (data.startIndex + cursor.pos)
+                    ..< (data.startIndex + cursor.pos + valueLen))
+            cursor.pos += valueLen
+            // 防死循环：每条至少推进 3 个 varint 字节，显式断言推进
+            guard cursor.pos > startPos, cursor.pos <= end else {
+                throw EngineError("SSTable 条目未推进")
+            }
             lastKey = key
             result.append((key, value))
         }
+        guard cursor.pos == end else { throw EngineError("SSTable 块尾对齐异常") }
         return result
     }
 
@@ -298,44 +427,85 @@ enum LevelDb {
     }
 
     private static func readBlock(_ table: Data, offset: Int, size: Int) throws -> Data {
+        // 偏移/长度先校验（含 5 字节 type+CRC 尾）再切片，CRC 在其后
+        guard offset >= 0, size >= 0,
+              offset <= table.count,
+              size <= table.count - offset - 5 else {
+            throw EngineError("SSTable 块偏移/长度越界")
+        }
         let raw = table.subdata(in: (table.startIndex + offset)..<(table.startIndex + offset + size))
         let type = Int(table[table.startIndex + offset + size])
         let stored = readIntLE(table, offset + size + 1)
         guard UInt32(bitPattern: stored) == maskCrc(crc32cBlock(raw, typeByte: type)) else {
             throw EngineError("SSTable 块 CRC 不一致")
         }
+        let decoded: Data
         switch type {
         case 0:
-            return raw
+            decoded = raw
         case 4:
             // raw deflate（MC LevelDB 实际格式）
-            return try ZipArchive.inflateRaw(raw)
+            decoded = try ZipArchive.inflateRaw(raw)
         case 1:
             // zlib 包装：剥 2 字节头 + 4 字节 Adler 后 raw inflate
             guard raw.count > 6 else { throw EngineError("SSTable zlib 块损坏") }
             let stripped = raw.subdata(in: (raw.startIndex + 2)..<(raw.endIndex - 4))
-            return try ZipArchive.inflateRaw(stripped)
+            decoded = try ZipArchive.inflateRaw(stripped)
         default:
             throw EngineError("未知 SSTable 压缩类型 \(type)")
         }
+        guard decoded.count <= maxDecodedBytes else {
+            throw EngineError("SSTable 解压块过大")
+        }
+        return decoded
     }
 
     static func readTable(_ table: Data) throws -> [(Data, Data)] {
         guard table.count >= 48 else { throw EngineError("SSTable 太小") }
+        guard table.count <= maxTableBytes else { throw EngineError("SSTable 文件过大") }
         let footer = table.subdata(in: (table.endIndex - 48)..<table.endIndex)
         guard readLongLE(footer, 40) == Int64(bitPattern: 0xDB4775248B80FB57) else {
             throw EngineError("SSTable magic 不对")
         }
+        // footer 两 handle 均验界：块须完整落在 footer 之前的表内
+        let bodyLimit = table.count - 48
         var cursor = Cursor(data: footer)
-        _ = cursor.varint(); _ = cursor.varint() // metaindex handle
-        let indexOffset = Int(cursor.varint())
-        let indexSize = Int(cursor.varint())
+        let metaOffset = try cursor.varintBounded(bodyLimit)
+        let metaSize = try cursor.varintBounded(bodyLimit)
+        let indexOffset = try cursor.varintBounded(bodyLimit)
+        let indexSize = try cursor.varintBounded(bodyLimit)
+        guard cursor.pos <= 40 else { throw EngineError("SSTable footer 损坏") }
+        guard metaSize <= bodyLimit - metaOffset - 5,
+              indexSize <= bodyLimit - indexOffset - 5 else {
+            throw EngineError("SSTable footer handle 越界")
+        }
+        var budget = BlockBudget(
+            entriesLeft: maxTableEntries, bytesLeft: maxDecodedBytes)
+        let indexEntries = try parseBlock(
+            try readBlock(table, offset: indexOffset, size: indexSize),
+            budget: &budget)
+        guard indexEntries.count <= maxIndexEntries else {
+            throw EngineError("SSTable 索引条目过多")
+        }
         var result: [(Data, Data)] = []
-        for (_, handle) in parseBlock(try readBlock(table, offset: indexOffset, size: indexSize)) {
+        var seenHandles = Set<Int64>()
+        for (_, handle) in indexEntries {
             var hc = Cursor(data: handle)
-            let off = Int(hc.varint())
-            let sz = Int(hc.varint())
-            result.append(contentsOf: parseBlock(try readBlock(table, offset: off, size: sz)))
+            let off = try hc.varintBounded(bodyLimit)
+            let sz = try hc.varintBounded(bodyLimit)
+            guard hc.pos == handle.count else {
+                throw EngineError("SSTable 索引 handle 损坏")
+            }
+            guard sz <= bodyLimit - off - 5 else {
+                throw EngineError("SSTable 数据块 handle 越界")
+            }
+            // 重复 handle 指向同一块会重复解码放大内存，直接拒绝
+            let handleKey = (Int64(off) << 32) | Int64(UInt32(truncatingIfNeeded: sz))
+            guard seenHandles.insert(handleKey).inserted else {
+                throw EngineError("SSTable 索引含重复块")
+            }
+            result.append(contentsOf: try parseBlock(
+                try readBlock(table, offset: off, size: sz), budget: &budget))
         }
         return result
     }
@@ -360,12 +530,13 @@ enum LevelDb {
         smallest: Data,
         largest: Data
     ) -> Data {
+        // 签名非 throwing：入参钳制到合法域，防写出负文件号/负尺寸的坏 edit
         var out = Data()
-        writeVarint(&out, 3); writeVarint(&out, nextFile)
-        writeVarint(&out, 4); writeVarint(&out, lastSequence)
+        writeVarint(&out, 3); writeVarint(&out, max(nextFile, 1))
+        writeVarint(&out, 4); writeVarint(&out, max(lastSequence, 0))
         writeVarint(&out, 7); writeVarint(&out, 0) // level 0
-        writeVarint(&out, fileNum)
-        writeVarint(&out, fileSize)
+        writeVarint(&out, max(fileNum, 1))
+        writeVarint(&out, max(fileSize, 0))
         writeVarint(&out, Int64(smallest.count)); out.append(smallest)
         writeVarint(&out, Int64(largest.count)); out.append(largest)
         return out
@@ -378,7 +549,7 @@ enum LevelDb {
         writeVarint(&out, 1); writeVarint(&out, Int64(comparator.count)); out.append(comparator)
         writeVarint(&out, 2); writeVarint(&out, 2) // log_number
         writeVarint(&out, 3); writeVarint(&out, 4) // next_file
-        writeVarint(&out, 4); writeVarint(&out, lastSequence) // last_sequence
+        writeVarint(&out, 4); writeVarint(&out, max(lastSequence, 0)) // last_sequence
         writeVarint(&out, 7); writeVarint(&out, 0)
         writeVarint(&out, 3) // file number 000003.ldb
         writeVarint(&out, Int64(table.bytes.count))
@@ -388,37 +559,88 @@ enum LevelDb {
     }
 
     static func parseManifest(_ manifest: Data) throws -> ManifestInfo {
+        guard manifest.count <= maxManifestBytes else {
+            throw EngineError("MANIFEST 过大")
+        }
         var nextFile: Int64 = 0
         var lastSequence: Int64 = 0
+        var sawNextFile = false
         var live = Set<Int64>()
         try readLogRecords(manifest) { payload in
             var cursor = Cursor(data: payload)
             while cursor.pos < payload.count {
-                switch Int(cursor.varint()) {
-                case 1:
-                    cursor.skip(Int(cursor.varint()))
-                case 2:
-                    _ = cursor.varint()
-                case 3:
-                    nextFile = cursor.varint()
-                case 4:
-                    lastSequence = cursor.varint()
-                case 5:
-                    _ = cursor.varint(); cursor.skip(Int(cursor.varint()))
-                case 6:
-                    _ = cursor.varint(); live.remove(cursor.varint())
-                case 7:
-                    _ = cursor.varint()
-                    live.insert(cursor.varint())
-                    _ = cursor.varint()
-                    cursor.skip(Int(cursor.varint()))
-                    cursor.skip(Int(cursor.varint()))
-                case 9:
-                    _ = cursor.varint()
+                let startPos = cursor.pos
+                switch try cursor.varint() {
+                case 1: // comparator：内容必须与预期一致
+                    let name = try cursor.lengthPrefixed()
+                    guard name == Data("leveldb.BytewiseComparator".utf8) else {
+                        throw EngineError("MANIFEST comparator 不一致")
+                    }
+                case 2: // log_number
+                    guard try cursor.varint() >= 0 else {
+                        throw EngineError("MANIFEST log_number 为负")
+                    }
+                case 3: // next_file：>0 且不回退（防复用文件号覆盖现存表）
+                    let v = try cursor.varint()
+                    guard v > 0, v >= nextFile else {
+                        throw EngineError("MANIFEST next_file 异常")
+                    }
+                    nextFile = v
+                    sawNextFile = true
+                case 4: // last_sequence：≥0 且不回退
+                    let v = try cursor.varint()
+                    guard v >= 0, v >= lastSequence else {
+                        throw EngineError("MANIFEST last_sequence 异常")
+                    }
+                    lastSequence = v
+                case 5: // compact_pointer：level + 长度前缀 key，跳过须验界
+                    let level = try cursor.varint()
+                    guard level >= 0, level <= 16 else {
+                        throw EngineError("MANIFEST level 异常")
+                    }
+                    _ = try cursor.lengthPrefixed()
+                case 6: // deleted_file
+                    let level = try cursor.varint()
+                    guard level >= 0, level <= 16 else {
+                        throw EngineError("MANIFEST level 异常")
+                    }
+                    let num = try cursor.varint()
+                    guard num > 0 else { throw EngineError("MANIFEST 文件号异常") }
+                    live.remove(num)
+                case 7: // new_file：level/fileNum/fileSize/keys 全验语义
+                    let level = try cursor.varint()
+                    guard level >= 0, level <= 16 else {
+                        throw EngineError("MANIFEST level 异常")
+                    }
+                    let num = try cursor.varint()
+                    guard num > 0 else { throw EngineError("MANIFEST 文件号异常") }
+                    let fileSize = try cursor.varint()
+                    guard fileSize >= 0, fileSize <= Int64(maxTableBytes) else {
+                        throw EngineError("MANIFEST 表大小异常")
+                    }
+                    let smallest = try cursor.lengthPrefixed()
+                    let largest = try cursor.lengthPrefixed()
+                    guard compareBytes(smallest, largest) <= 0 else {
+                        throw EngineError("MANIFEST 键范围异常")
+                    }
+                    live.insert(num)
+                    guard live.count <= maxLiveTables else {
+                        throw EngineError("MANIFEST 存活表过多")
+                    }
+                case 9: // prev_log_number
+                    guard try cursor.varint() >= 0 else {
+                        throw EngineError("MANIFEST prev_log_number 为负")
+                    }
                 default:
                     throw EngineError("MANIFEST 含未知 VersionEdit 标签")
                 }
+                guard cursor.pos > startPos else {
+                    throw EngineError("MANIFEST 解析未推进")
+                }
             }
+        }
+        guard sawNextFile, nextFile > 0 else {
+            throw EngineError("MANIFEST 缺少 next_file")
         }
         return ManifestInfo(nextFile: nextFile, lastSequence: lastSequence, liveTables: live)
     }
@@ -429,13 +651,25 @@ enum LevelDb {
     ) throws {
         var fragment: Data? = nil
         var pos = 0
+        var recordCount = 0
         while pos < data.count {
             let blockRemaining = 32768 - (pos % 32768)
             if blockRemaining < 7 {
+                // 块尾 padding 必须全零，非零即截断/损坏
+                let padEnd = min(pos + blockRemaining, data.count)
+                for i in pos..<padEnd where data[data.startIndex + i] != 0 {
+                    throw EngineError("MANIFEST 块尾 padding 损坏")
+                }
                 pos += blockRemaining
                 continue
             }
-            if data.count - pos < 7 { break }
+            if data.count - pos < 7 {
+                // 尾部不足一条记录头：全零 padding 可接受，非零为截断
+                for i in pos..<data.count where data[data.startIndex + i] != 0 {
+                    throw EngineError("MANIFEST 尾部截断")
+                }
+                break
+            }
             let storedCrc = readIntLE(data, pos)
             let len = Int(data[data.startIndex + pos + 4]) |
                 (Int(data[data.startIndex + pos + 5]) << 8)
@@ -454,23 +688,46 @@ enum LevelDb {
                 throw EngineError("MANIFEST CRC 校验失败")
             }
             pos += 7 + len
+            recordCount += 1
+            guard recordCount <= maxLogRecords else {
+                throw EngineError("MANIFEST 记录数超过上限")
+            }
+            // 分片状态机：MIDDLE/LAST 必须有 FIRST，FULL/FIRST 前不得有未完成分片
             switch type {
             case 1:
-                fragment = nil
+                guard fragment == nil else {
+                    throw EngineError("MANIFEST 分片未完成")
+                }
                 try handler(payload)
             case 2:
+                guard fragment == nil else {
+                    throw EngineError("MANIFEST 分片未完成")
+                }
                 fragment = payload
             case 3:
+                guard fragment != nil else {
+                    throw EngineError("MANIFEST 分片缺少起始片")
+                }
                 fragment?.append(payload)
+                guard (fragment?.count ?? 0) <= maxManifestBytes else {
+                    throw EngineError("MANIFEST 分片过大")
+                }
             case 4:
-                var full = fragment ?? Data()
+                guard var full = fragment else {
+                    throw EngineError("MANIFEST 分片缺少起始片")
+                }
                 full.append(payload)
+                guard full.count <= maxManifestBytes else {
+                    throw EngineError("MANIFEST 分片过大")
+                }
                 fragment = nil
                 try handler(full)
             default:
                 throw EngineError("MANIFEST 记录类型异常 \(type)")
             }
         }
+        // EOF 收尾：未完成分片不得静默忽略（防 nextFile/liveTables 缺项）
+        guard fragment == nil else { throw EngineError("MANIFEST 分片未完成") }
     }
 
     /// 按 log 格式追加一条记录（padding / 分片处理与安卓一致）。

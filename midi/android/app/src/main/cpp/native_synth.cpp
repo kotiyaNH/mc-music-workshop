@@ -152,9 +152,11 @@ void sanitizeRegions(SynthWrapper* wrapper) {
 // 软削波（防爆音限幅）：小信号近线性，峰值压回 [-1,1]。
 float softClip(float x) {
     if (!std::isfinite(x)) return 0.0f;  // NaN/Inf 转 int16 是 UB
-    if (x > 1.5f) return 1.0f;
-    if (x < -1.5f) return -1.0f;
-    return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
+    // tanh 全程连续：旧分段公式在 |x|=1.5 处值≈0.929 却直接
+    // 跳 1.0，密集段穿越阈值产生 0.07 阶跃咔哒/失真。
+    // tanh 小信号与旧曲线几乎重合（x=0.5:0.462/0.466），
+    // 大信号平滑渐近 ±1，无阶跃。
+    return std::tanh(x);
 }
 
 // 浮点混音 scratch（渲染线程内复用不分配）。

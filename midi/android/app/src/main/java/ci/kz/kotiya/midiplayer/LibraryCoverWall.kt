@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
@@ -161,7 +163,16 @@ internal fun libraryDisplayNames(
     }
 }
 
-internal fun loadLibraryAliases(context: Context): Map<String, String> {
+// 别名读写锁：整表 JSON 单键存储，读-改-写必须串行，
+// 否则封面墙与工坊等两处并发改名会互相冲掉对方的新别名。
+private val aliasLock = Any()
+
+internal fun loadLibraryAliases(context: Context): Map<String, String> =
+    synchronized(aliasLock) { loadLibraryAliasesLocked(context) }
+
+private fun loadLibraryAliasesLocked(
+    context: Context,
+): Map<String, String> {
     val prefs = context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
     val raw = prefs.getString(ALIAS_KEY, null)
     if (raw.isNullOrBlank()) return emptyMap()
@@ -176,19 +187,50 @@ internal fun loadLibraryAliases(context: Context): Map<String, String> {
     } catch (_: Exception) {
         // 损坏先备份再清空，与 PlaybackMemory 同口径，不无声冲掉原文
         CorruptDataBackup.backup(prefs, ALIAS_KEY, raw)
-        prefs.edit().putString(ALIAS_KEY, "{}").apply()
+        prefs.edit().putString(ALIAS_KEY, "{}").commit()
         emptyMap()
     }
 }
 
+/**
+ * 整表保存（同步 commit，改完杀进程不丢）；返回是否落盘成功。
+ * 注意：整表覆盖仍可能冲掉别处刚写的新别名，单曲改名请用
+ * [updateLibraryAlias]（读最新表只改一键）。
+ */
 internal fun saveLibraryAliases(
     context: Context,
     aliases: Map<String, String>,
-) {
+): Boolean = synchronized(aliasLock) {
     context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
         .edit()
         .putString(ALIAS_KEY, JSONObject(aliases).toString())
-        .apply()
+        .commit()
+}
+
+/**
+ * 单曲别名更新：锁内重读最新整表、只改这一键、同步落盘，
+ * 返回合并后的最新表供 UI 刷新。[alias] 为 null/空白 = 恢复默认名。
+ * 别名仍以本机路径 id 为键：文件被移动/改名后别名失效
+ * （需 LibraryStore.migrate 钩子同步迁移，属其他文件任务）；
+ * 已删曲目的别名不清理——回收站恢复后同路径别名应保留。
+ */
+internal fun updateLibraryAlias(
+    context: Context,
+    songId: String,
+    alias: String?,
+): Map<String, String> = synchronized(aliasLock) {
+    val current = loadLibraryAliasesLocked(context).toMutableMap()
+    val value = alias?.trim().orEmpty()
+    if (value.isEmpty()) {
+        current.remove(songId)
+    } else {
+        current[songId] = value
+    }
+    context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putString(ALIAS_KEY, JSONObject(current).toString())
+        .commit()
+    current
 }
 
 // MARK: - 封面生成（id 哈希 -> 卷帘色块）
@@ -263,6 +305,20 @@ private val MONET_PASTELS = listOf(
 private fun LibraryCoverArt(songId: String, modifier: Modifier = Modifier) {
     val blocks = remember(songId) { coverBlocks(songId) }
     val dark = Win.isDark
+    // 灰阶表只随明暗变化，remember 后 Canvas 每绘不再新建 List
+    val greys = remember(dark) {
+        if (dark) {
+            listOf(
+                Color(0xFFF2F2F2), Color(0xFFC9C9CF),
+                Color(0xFF8A8A92), Color(0xFF55555E),
+            )
+        } else {
+            listOf(
+                Color(0xFF1A1A1E), Color(0xFF3D3D44),
+                Color(0xFF7A7A84), Color(0xFFB4B4BC),
+            )
+        }
+    }
     Canvas(modifier) {
         // 底：中性灰渐变（深色近黑、浅色近白），明暗随 id 微变
         val shade = (songId.hashCode() and 0xFF) / 255f
@@ -284,17 +340,6 @@ private fun LibraryCoverArt(songId: String, modifier: Modifier = Modifier) {
             drawLine(lane, Offset(0f, y), Offset(size.width, y), 1f)
         }
         // 音符块
-        val greys = if (dark) {
-            listOf(
-                Color(0xFFF2F2F2), Color(0xFFC9C9CF),
-                Color(0xFF8A8A92), Color(0xFF55555E),
-            )
-        } else {
-            listOf(
-                Color(0xFF1A1A1E), Color(0xFF3D3D44),
-                Color(0xFF7A7A84), Color(0xFFB4B4BC),
-            )
-        }
         val radius = CornerRadius(size.minDimension * 0.018f)
         for (block in blocks) {
             val base = if (block.colorIndex < 4) {
@@ -355,7 +400,7 @@ private fun LibraryWaveform(
             val barHeight = (height * size.height).coerceAtLeast(3f)
             val x = step * index + step / 2f
             drawLine(
-                color = if ((index + 1f) / heights.size <= fraction) {
+                color = if (index.toFloat() / heights.size < fraction) {
                     played
                 } else {
                     pending
@@ -389,21 +434,32 @@ internal fun LibraryCoverWallPanel(
     val resumeMap by PlaybackMemory.resume.collectAsState()
 
     var aliases by remember { mutableStateOf(loadLibraryAliases(context)) }
+    // 曲库变化时重读别名：别处（如工坊）改的别名不再被本面板旧表冲掉
+    LaunchedEffect(songs) {
+        aliases = loadLibraryAliases(context)
+    }
     val displayNames = remember(songs, aliases) {
         libraryDisplayNames(songs, aliases)
     }
 
-    var filterName by rememberSaveable {
-        mutableStateOf(
-            if (favoritesOnly) {
-                LibraryFilter.FAVORITES.name
-            } else {
-                LibraryFilter.ALL.name
-            },
-        )
+    // 筛选单一真源：savedFilterName 只记面板选择（可恢复），
+    // 外部收藏直达开关 favoritesOnly 派生覆盖，不再双向 effect
+    // 互相同步互相吞状态。规则：
+    //  - favoritesOnly=true -> 显示收藏（saved 的全部/最近保留，
+    //    外部关掉后自动回到原筛选）；
+    //  - favoritesOnly=false 且 saved=收藏 -> 显示全部
+    //    （收藏只能由开关进入，关掉即退出，不残留）；
+    //  - 其余显示 saved。进程恢复后两者组合也自洽。
+    var savedFilterName by rememberSaveable {
+        mutableStateOf(LibraryFilter.ALL.name)
     }
-    val filter = LibraryFilter.entries
-        .firstOrNull { it.name == filterName } ?: LibraryFilter.ALL
+    val savedFilter = LibraryFilter.entries
+        .firstOrNull { it.name == savedFilterName } ?: LibraryFilter.ALL
+    val filter = when {
+        favoritesOnly -> LibraryFilter.FAVORITES
+        savedFilter == LibraryFilter.FAVORITES -> LibraryFilter.ALL
+        else -> savedFilter
+    }
     var sortName by rememberSaveable {
         mutableStateOf(LibrarySort.IMPORTED.name)
     }
@@ -411,17 +467,9 @@ internal fun LibraryCoverWallPanel(
         .firstOrNull { it.name == sortName } ?: LibrarySort.IMPORTED
 
     fun selectFilter(next: LibraryFilter) {
-        filterName = next.name
+        savedFilterName = next.name
         // 与工具栏/开始菜单「收藏」直达共用同一开关，保持同步
         onFavoritesOnlyChange(next == LibraryFilter.FAVORITES)
-    }
-    // 外部（工具栏）切换收藏直达时，面板已打开也要跟上
-    LaunchedEffect(favoritesOnly) {
-        if (favoritesOnly && filter != LibraryFilter.FAVORITES) {
-            filterName = LibraryFilter.FAVORITES.name
-        } else if (!favoritesOnly && filter == LibraryFilter.FAVORITES) {
-            filterName = LibraryFilter.ALL.name
-        }
     }
 
     // 继续播放：当前曲优先，否则最近播放第一首（须仍在曲库）
@@ -458,7 +506,8 @@ internal fun LibraryCoverWallPanel(
             filter == LibraryFilter.RECENT ->
                 result.sortedByDescending { lastPlayed[it.id] ?: 0.0 }
             sort == LibrarySort.NAME -> result.sortedBy {
-                (displayNames[it.id] ?: it.title).lowercase()
+                (displayNames[it.id] ?: it.title)
+                    .lowercase(Locale.ROOT)
             }
             sort == LibrarySort.DURATION ->
                 result.sortedByDescending { it.duration }
@@ -483,8 +532,28 @@ internal fun LibraryCoverWallPanel(
         }
     }
 
-    var renameTarget by remember { mutableStateOf<Song?>(null) }
-    var renameText by remember { mutableStateOf("") }
+    // 重命名状态可恢复：只存曲目 id + 草稿文本，旋转/进程重建不丢输入
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameText by rememberSaveable { mutableStateOf("") }
+    val renameTarget = songs.firstOrNull { it.id == renameTargetId }
+
+    // 格子回调稳定化：以 Song 为参的单例 lambda，网格重组时
+    // 不再每格新建闭包，格子可跳过无谓重组
+    val currentAliases by rememberUpdatedState(aliases)
+    val onToggleFavoriteSong = remember {
+        { song: Song -> PlaybackMemory.toggleFavorite(song.id) }
+    }
+    val onRenameSong = remember {
+        { song: Song ->
+            renameText = currentAliases[song.id]
+                ?: if (isHashLikeTitle(song.title)) {
+                    ""
+                } else {
+                    song.title
+                }
+            renameTargetId = song.id
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -573,13 +642,17 @@ internal fun LibraryCoverWallPanel(
                     modifier = Modifier.weight(1f),
                 ) { index -> selectFilter(LibraryFilter.entries[index]) }
                 var sortExpanded by remember { mutableStateOf(false) }
+                // 「最近」固定时间序：排序器禁用置灰，不假装可点生效
+                val sortEnabled = filter != LibraryFilter.RECENT
                 Box {
                     Row(
                         Modifier.height(40.dp)
                             .clip(WinRadius.Capsule)
                             .background(Win.PanelHigh)
                             .border(1.dp, Win.Border, WinRadius.Capsule)
-                            .clickable { sortExpanded = true }
+                            .clickable(enabled = sortEnabled) {
+                                sortExpanded = true
+                            }
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -591,8 +664,12 @@ internal fun LibraryCoverWallPanel(
                             modifier = Modifier.size(17.dp),
                         )
                         Text(
-                            sort.label,
-                            color = Win.TextMain,
+                            if (sortEnabled) sort.label else "最近播放",
+                            color = if (sortEnabled) {
+                                Win.TextMain
+                            } else {
+                                Win.TextDisabled
+                            },
                             fontSize = 13.sp,
                             maxLines = 1,
                         )
@@ -710,20 +787,10 @@ internal fun LibraryCoverWallPanel(
                         } else {
                             resumeAtOf(song)
                         },
-                        onPlay = { onPlaySong(song) },
-                        onToggleFavorite = {
-                            PlaybackMemory.toggleFavorite(song.id)
-                        },
-                        onRename = {
-                            renameText = aliases[song.id]
-                                ?: if (isHashLikeTitle(song.title)) {
-                                    ""
-                                } else {
-                                    song.title
-                                }
-                            renameTarget = song
-                        },
-                        onDelete = { onDeleteSong(song) },
+                        onPlay = onPlaySong,
+                        onToggleFavorite = onToggleFavoriteSong,
+                        onRename = onRenameSong,
+                        onDelete = onDeleteSong,
                     )
                 }
             }
@@ -768,7 +835,7 @@ internal fun LibraryCoverWallPanel(
     // 收藏/最近/断点按 id 挂载不受影响
     renameTarget?.let { song ->
         AlertDialog(
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameTargetId = null },
             containerColor = Win.DialogGlass,
             titleContentColor = Win.TextMain,
             textContentColor = Win.TextDim,
@@ -805,9 +872,10 @@ internal fun LibraryCoverWallPanel(
                     if (song.id in aliases) {
                         TextButton(
                             onClick = {
-                                aliases = aliases - song.id
-                                saveLibraryAliases(context, aliases)
-                                renameTarget = null
+                                aliases = updateLibraryAlias(
+                                    context, song.id, null,
+                                )
+                                renameTargetId = null
                             },
                         ) {
                             Text("恢复默认名", color = Win.TextDim)
@@ -818,14 +886,10 @@ internal fun LibraryCoverWallPanel(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val value = renameText.trim()
-                        aliases = if (value.isEmpty()) {
-                            aliases - song.id
-                        } else {
-                            aliases + (song.id to value)
-                        }
-                        saveLibraryAliases(context, aliases)
-                        renameTarget = null
+                        aliases = updateLibraryAlias(
+                            context, song.id, renameText,
+                        )
+                        renameTargetId = null
                     },
                 ) {
                     Text(
@@ -836,7 +900,7 @@ internal fun LibraryCoverWallPanel(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
+                TextButton(onClick = { renameTargetId = null }) {
                     Text("取消", color = Win.TextDim)
                 }
             },
@@ -954,10 +1018,10 @@ private fun LibraryCoverCell(
     isPlaying: Boolean,
     isFavorite: Boolean,
     resumeAt: Double,
-    onPlay: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
+    onPlay: (Song) -> Unit,
+    onToggleFavorite: (Song) -> Unit,
+    onRename: (Song) -> Unit,
+    onDelete: (Song) -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
@@ -1019,7 +1083,7 @@ private fun LibraryCoverCell(
                             val shouldToggle = dragX <= -thresholdPx
                             dragging = false
                             dragX = 0f
-                            if (shouldToggle) onToggleFavorite()
+                            if (shouldToggle) onToggleFavorite(song)
                         },
                         onDragCancel = {
                             dragging = false
@@ -1036,7 +1100,7 @@ private fun LibraryCoverCell(
                     )
                 }
                 .combinedClickable(
-                    onClick = onPlay,
+                    onClick = { onPlay(song) },
                     onLongClick = { menuExpanded = true },
                 ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1145,7 +1209,7 @@ private fun LibraryCoverCell(
                 },
                 onClick = {
                     menuExpanded = false
-                    onPlay()
+                    onPlay(song)
                 },
             )
             DropdownMenuItem(
@@ -1168,7 +1232,7 @@ private fun LibraryCoverCell(
                 },
                 onClick = {
                     menuExpanded = false
-                    onToggleFavorite()
+                    onToggleFavorite(song)
                 },
             )
             DropdownMenuItem(
@@ -1178,7 +1242,7 @@ private fun LibraryCoverCell(
                 },
                 onClick = {
                     menuExpanded = false
-                    onRename()
+                    onRename(song)
                 },
             )
             DropdownMenuItem(
@@ -1188,7 +1252,7 @@ private fun LibraryCoverCell(
                 },
                 onClick = {
                     menuExpanded = false
-                    onDelete()
+                    onDelete(song)
                 },
             )
         }

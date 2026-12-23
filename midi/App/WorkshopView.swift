@@ -18,6 +18,11 @@ struct WorkshopView: View {
     @StateObject private var store = WorkshopStore()
     /// nil = 跟随当前播放曲；非 nil = 在工坊里手动选的曲库曲目
     @State private var selectedSongID: String?
+    /// 别名/未命名编号缓存：displayTitle 每行都调，不再每次
+    /// 全量 loadAliases+重算编号（大曲库 O(n²)）；曲库变化
+    /// 或进工坊时刷新。
+    @State private var cachedAliases: [String: String] = [:]
+    @State private var cachedUnnamed: [String: Int] = [:]
 
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
@@ -34,9 +39,8 @@ struct WorkshopView: View {
     /// 工坊里永不直出哈希长名（导出默认歌名同走此名）。
     private func displayTitle(_ song: Song) -> String {
         let shown = LibraryNaming.displayTitle(
-            song: song, aliases: LibraryNaming.loadAliases(),
-            unnamed: LibraryNaming.unnamedNumbers(
-                songs: library.songs))
+            song: song, aliases: cachedAliases,
+            unnamed: cachedUnnamed)
         if shown == song.title, LibraryNaming.isHashName(song.title) {
             return "未命名曲目"
         }
@@ -104,6 +108,14 @@ struct WorkshopView: View {
             ? engine.channelVolumes.mapValues { Double($0) } : [:]
     }
 
+    private func refreshNamingCache() {
+        cachedAliases = LibraryNaming.loadAliases()
+        cachedUnnamed = LibraryNaming.unnamedNumbers(songs: library.songs)
+    }
+
+    /// 估算指纹只含估算真依赖的字段：title/structureName/
+    /// preset 不进（打字不再全量重估算+重置模拟器），它们
+    /// 只影响导出指纹（store.settingsKey + didSet 失效）。
     private var estimateKey: String {
         let muted = effectiveMuted.sorted().map(String.init)
             .joined(separator: ",")
@@ -117,11 +129,8 @@ struct WorkshopView: View {
             + "\(store.commandStyle.rawValue)|"
             + "\(store.layoutKind)|\(store.sideManual ? store.side : 0)|"
             + "\(muted)|\(effectiveTranspose)|\(volumes)|\(overrides)|"
-            + "\(store.presetEnabled)|\(store.presetBlockId)|"
-            + "\(store.presetSlot)|\(store.presetCount)|"
-            + "\(store.title)|\(store.structureName)|"
             + "\(store.layerEnabled)|"
-            + "\(store.layerSound.rawValue)|\(store.applyMixer)"
+            + "\(store.layerEnabled ? store.layerSound.rawValue : "-")"
     }
 
     var body: some View {
@@ -173,18 +182,21 @@ struct WorkshopView: View {
                         .id("exportRecords")
                 }
                 if let status = store.status {
+                    // 颜色按状态语义枚举：警告橙、失败红、
+                    // 成功绿、取消/提示灰，不靠文案前缀猜
+                    let statusColor: Color = switch store.statusKind {
+                    case .success: pal.green
+                    case .warning: Color.orange
+                    case .error: pal.danger
+                    case .cancelled, .info: pal.secondary
+                    }
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(status.hasPrefix("导出失败") ? pal.danger
-                                  : status.hasPrefix("导出已取消")
-                                      ? pal.faint : pal.green)
+                            .fill(statusColor)
                             .frame(width: 6, height: 6)
                         Text(status)
                             .font(.system(size: 12))
-                            .foregroundStyle(
-                                status.hasPrefix("导出失败") ? pal.danger
-                                    : status.hasPrefix("导出已取消")
-                                        ? pal.secondary : pal.green)
+                            .foregroundStyle(statusColor)
                     }
                     .transition(.opacity)
                 }
@@ -202,9 +214,21 @@ struct WorkshopView: View {
         }
         }
         .keyboardDoneBar()
-        .onAppear { store.load(song: effectiveSong) }
+        .onAppear {
+            refreshNamingCache()
+            store.load(song: effectiveSong)
+        }
         .onChange(of: effectiveSong?.id) { _, _ in
             store.load(song: effectiveSong)
+        }
+        .onChange(of: library.songs.map(\.id)) { _, ids in
+            refreshNamingCache()
+            // 手选曲已被删：清选中并明说，不静默回退播放曲
+            if let selectedSongID, !ids.contains(selectedSongID) {
+                self.selectedSongID = nil
+                store.setStatus("手选曲目已被删除，已切回跟随当前播放。",
+                                .warning)
+            }
         }
         .task(id: estimateKey) {
             store.refreshEstimate(
@@ -215,8 +239,9 @@ struct WorkshopView: View {
         }
         .sheet(item: $store.shareFile) { file in
             WorkshopShareSheet(url: file.url) {
-                store.shareCompleted()
+                store.shareCompleted(file)
             }
+            .id(file.id)
         }
     }
 
@@ -265,6 +290,12 @@ struct WorkshopView: View {
                         Text(parseError)
                             .font(.system(size: 11))
                             .foregroundStyle(pal.danger)
+                        // 解析失败不自动重试，手动点才重跑
+                        Button("重新解析") {
+                            store.load(song: song, force: true)
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.accent)
                     }
                 }
                 Spacer()
@@ -282,7 +313,7 @@ struct WorkshopView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(pal.faint)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(library.songs) { song in
                         Button {
                             selectedSongID = song.id
@@ -568,9 +599,10 @@ struct WorkshopView: View {
                 Text("自动")
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
+                // 真开关：拨关进手动（锁定当前边长），拨开回自动
                 Toggle("自动", isOn: Binding(
                     get: { !store.sideManual },
-                    set: { if $0 { store.sideManual = false } }))
+                    set: { store.sideManual = !$0 }))
                     .labelsHidden()
                     .tint(pal.controlTint)
             }
@@ -578,12 +610,14 @@ struct WorkshopView: View {
                 value: Binding(
                     get: { Double(store.side) },
                     set: { newValue in
-                        store.side = min(max(32, store.side), max(8,
-                            Int((newValue / 2).rounded()) * 2))
                         store.sideManual = true
+                        store.side = min(2048, max(8,
+                            Int((newValue / 2).rounded()) * 2))
                     }),
-                // 长曲自动边长可超过 32，滑杆范围跟随实际边长
-                in: 8...Double(max(32, store.side)), step: 2)
+                // 上限固定下限 64：自动边长 48 拖小后范围
+                // 不收缩、还能拖回去；长曲自动边长超 64 时
+                // 范围跟随实际边长
+                in: 8...Double(max(64, store.side)), step: 2)
                 .tint(pal.controlTint)
         }
         }
@@ -921,9 +955,12 @@ struct WorkshopView: View {
                     Button(role: .destructive) {
                         store.cancelExport()
                     } label: {
-                        Label("取消导出", systemImage: "xmark.circle")
+                        Label(store.exportCancelling
+                                  ? "取消中…" : "取消导出",
+                              systemImage: "xmark.circle")
                     }
                     .buttonStyle(ChipButtonStyle(pal: pal, danger: true))
+                    .disabled(store.exportCancelling)
                 }
                 .padding(12)
                 .background(pal.panelAlt,
@@ -957,23 +994,20 @@ struct WorkshopView: View {
                 }
                 ForEach(visibleExportKinds) { kind in
                     Button {
-                        if (kind == .structure || kind == .injectSave),
-                           store.commandStyle == .international,
-                           !store.intlSyntaxConfirmed {
-                            // 先警告再选文件，避免选完存档才被拦
-                            store.intlSyntaxConfirmed = true
-                            store.status = "警告：当前是国际新语法，"
-                                + "导出的"
-                                + (kind == .structure
-                                   ? "结构文件" : "注入副本")
-                                + "在网易版里会无声。只在新版国际基岩"
-                                + "用才继续，再点一次该按钮确认；"
-                                + "网易版请回 02 模块改网易旧语法。"
+                        if store.interceptIntlSyntax(
+                            kind: kind, muted: effectiveMuted,
+                            transpose: effectiveTranspose,
+                            volumes: effectiveVolumes) {
+                            // 先警告再选文件，避免选完存档才被拦；
+                            // 确认按 kind+设置指纹，换格式重新警告
                         } else if store.interceptMixerExport(
                             applies: mixerApplies,
                             mutedCount: engine.mutedChannels.count,
                             soloCount: engine.soloChannels.count,
-                            zeroVolumeCount: mixerZeroVolumeCount) {
+                            zeroVolumeCount: mixerZeroVolumeCount,
+                            kind: kind, muted: effectiveMuted,
+                            transpose: effectiveTranspose,
+                            volumes: effectiveVolumes) {
                             // 混音台异常首次拦截：只警告不导出，
                             // 注入也在选文件前拦，免得选完重选
                         } else if kind == .injectSave {
@@ -981,12 +1015,17 @@ struct WorkshopView: View {
                             // 生成注入副本另存），选完自动开导，
                             // 与安卓流程一致。
                             if store.parsed == nil {
-                                store.status =
-                                    "导出失败：先选一首曲目并等解析完成，再注入存档"
+                                store.setStatus(
+                                    "导出失败：先选一首曲目并等解析完成，再注入存档",
+                                    .error)
                             } else if store.exportingLabel != nil {
-                                store.status =
-                                    "正在导出，等当前导出完成后再注入存档"
+                                store.setStatus(
+                                    "正在导出，等当前导出完成后再注入存档",
+                                    .warning)
                             } else {
+                                // 选文件期间快照守卫：回调时曲目
+                                // 已变则不按旧快照导出，请重选
+                                let pickedSongID = effectiveSong?.id
                                 let types = [UTType.zip]
                                     + [UTType(filenameExtension: "mcworld")]
                                         .compactMap { $0 }
@@ -996,7 +1035,22 @@ struct WorkshopView: View {
                                     switch result {
                                     case .success(let urls):
                                         guard let url = urls.first
-                                        else { return }
+                                        else {
+                                            store.setStatus(
+                                                "没有选到存档文件，请重新点注入存档选择。",
+                                                .warning)
+                                            return
+                                        }
+                                        guard effectiveSong?.id
+                                                == pickedSongID,
+                                              store.parsedSongID
+                                                == pickedSongID
+                                        else {
+                                            store.setStatus(
+                                                "选文件期间曲目已变化，注入已取消，请重新点注入存档。",
+                                                .warning)
+                                            return
+                                        }
                                         store.export(
                                             kind: kind,
                                             songTitle:
@@ -1015,8 +1069,9 @@ struct WorkshopView: View {
                                     case .failure(let error):
                                         if (error as NSError).code
                                             != NSUserCancelledError {
-                                            store.status =
-                                                "导出失败：\(error.localizedDescription)"
+                                            store.setStatus(
+                                                "导出失败：\(error.localizedDescription)",
+                                                .error)
                                         }
                                     }
                                 }

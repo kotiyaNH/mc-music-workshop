@@ -61,9 +61,11 @@ enum CommandStyle: String, CaseIterable, Identifiable {
     }
 
     func resolve(isMcWorld: Bool) -> CommandSyntax {
+        // .mcworld 固定国际新语法（与 detail 文案一致，模型层保证）；
+        // 其余格式跟随用户选择，follow 默认网易旧语法
+        if isMcWorld { return .international }
         switch self {
-        case .follow: return isMcWorld ? .international : .netease
-        case .netease: return .netease
+        case .follow, .netease: return .netease
         case .international: return .international
         }
     }
@@ -79,6 +81,30 @@ struct InventoryPreset {
     var count = 1
     /// 结构方块预填的结构名，空则用 ExportOptions.structureName。
     var structureName = ""
+
+    /// 构造即钳制不变量（签名与成员式 初始化一致，调用方无感）：
+    /// slot 0..35、count 1..64、blockId 非空、结构名限长。
+    init(
+        enabled: Bool = false,
+        blockId: String = "minecraft:structure_block",
+        slot: Int = 0,
+        count: Int = 1,
+        structureName: String = ""
+    ) {
+        self.enabled = enabled
+        let trimmedId = blockId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.blockId = trimmedId.isEmpty ? "minecraft:structure_block" : trimmedId
+        self.slot = min(max(slot, 0), 35)
+        self.count = min(max(count, 1), 64)
+        self.structureName = String(structureName.prefix(128))
+    }
+
+    /// 字段被直接改写后重新钳制。
+    func validated() -> InventoryPreset {
+        InventoryPreset(
+            enabled: enabled, blockId: blockId, slot: slot,
+            count: count, structureName: structureName)
+    }
 
     struct HiddenBlock: Identifiable {
         var id: String
@@ -123,6 +149,53 @@ struct ExportOptions {
     /// 鼓不叠加），两条音量各除以 sqrt(2) 分摊，默认关。
     var layerEnabled: Bool = false
     var layerSound: Sound = .bell
+
+    /// 构造即钳制不变量（签名与成员式 初始化一致，调用方无感，审计7-C P1-14）：
+    /// side 2..2048、speed 有限正（0.1..10，非法回 1.0 防下游除法爆炸）、
+    /// transpose -48..48、通道键只留 0..15、音量有限且 0..1、标题/结构名限长。
+    init(
+        title: String,
+        structureName: String,
+        layout: LayoutKind,
+        side: Int,
+        mutedChannels: Set<Int>,
+        soundOverrides: [Int: Sound],
+        transpose: Int = 0,
+        speed: Double = 1.0,
+        channelVolumes: [Int: Double] = [:],
+        syntax: CommandSyntax = .netease,
+        inventoryPreset: InventoryPreset = InventoryPreset(),
+        layerEnabled: Bool = false,
+        layerSound: Sound = .bell
+    ) {
+        self.title = String(title.prefix(256))
+        self.structureName = String(structureName.prefix(128))
+        self.layout = layout
+        self.side = min(max(side, 2), 2048)
+        self.mutedChannels = mutedChannels.filter { (0...15).contains($0) }
+        self.soundOverrides = soundOverrides.filter { (0...15).contains($0.key) }
+        self.transpose = min(max(transpose, -48), 48)
+        self.speed = speed.isFinite && speed > 0
+            ? min(max(speed, 0.1), 10.0) : 1.0
+        self.channelVolumes = channelVolumes
+            .filter { (0...15).contains($0.key) && $0.value.isFinite }
+            .mapValues { min(max($0, 0.0), 1.0) }
+        self.syntax = syntax
+        self.inventoryPreset = inventoryPreset.validated()
+        self.layerEnabled = layerEnabled
+        self.layerSound = layerSound
+    }
+
+    /// 字段被直接改写后重新钳制（var 字段无法靠构造器独占保证）。
+    func validated() -> ExportOptions {
+        ExportOptions(
+            title: title, structureName: structureName, layout: layout,
+            side: side, mutedChannels: mutedChannels,
+            soundOverrides: soundOverrides, transpose: transpose,
+            speed: speed, channelVolumes: channelVolumes, syntax: syntax,
+            inventoryPreset: inventoryPreset, layerEnabled: layerEnabled,
+            layerSound: layerSound)
+    }
 }
 
 struct Estimate {
@@ -134,6 +207,18 @@ struct Estimate {
     /// 未叠加时的命令数（layerEnabled 关时与 events 相同），
     /// 界面据此显示叠加涨幅。
     var baseEvents: Int = 0
+
+    /// 非负钳制；baseEvents 未传（0）且 events>0 时按注释语义回填 events。
+    func validated() -> Estimate {
+        var copy = self
+        copy.blocks = max(blocks, 0)
+        copy.sizeX = max(sizeX, 0)
+        copy.sizeY = max(sizeY, 0)
+        copy.sizeZ = max(sizeZ, 0)
+        copy.events = max(events, 0)
+        copy.baseEvents = baseEvents > 0 ? baseEvents : copy.events
+        return copy
+    }
 }
 
 

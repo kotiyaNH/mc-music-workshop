@@ -147,6 +147,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalConfiguration
@@ -167,6 +168,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -379,8 +381,22 @@ internal object Win {
                 else Color.White.copy(alpha = 0.78f)
     /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
     val DialogGlass: Color
-        get() = if (isDark) Color(0xFF16161A).copy(alpha = 0.92f)
-                else Color.White.copy(alpha = 0.92f)
+        get() {
+            // 对话框是独立窗口，采不到主窗口桌面采样层（真
+            // 模糊只给窗内表面，见 winGlassBackdrop），这里
+            // 只让底色随模糊强度变透 0.90→0.82 保持语义
+            // 一致；API <31 / 模糊关时 92% 半透明降级保可读。
+            val blur = DesktopStore.config.blurPercent
+            val a = if (blur > 0f &&
+                android.os.Build.VERSION.SDK_INT >= 31
+            ) {
+                0.90f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
+            } else {
+                0.92f
+            }
+            return if (isDark) Color(0xFF16161A).copy(alpha = a)
+            else Color.White.copy(alpha = a)
+        }
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
     val OnAccent: Color get() = if (isDark) Color(0xFF0A0A0A) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
@@ -465,9 +481,8 @@ internal fun Modifier.winBackdropBlur(
     focused: Boolean = true,
     dragging: () -> Boolean = { false },
 ): Modifier {
-    if (android.os.Build.VERSION.SDK_INT < 31) return this
-    // 模糊 0% 真关：连 GraphicsLayer 都不建、不录制
-    if (DesktopStore.config.blurPercent <= 0f) return this
+    // remember 槽位必须无条件建：旧版 API/模糊开关早退在
+    // remember 之前，开关模糊时槽位结构变化会串位后续状态。
     val blurLayer = rememberGraphicsLayer()
     // blurLayer 缓存：几何/半径/采样没变且桌面没变就不重录，
     // 只重绘已录图层。cache: ox/oy/w/h/radius/version/scale
@@ -475,20 +490,26 @@ internal fun Modifier.winBackdropBlur(
     // 裁剪 Path 预分配复用：尺寸/圆角没变不重建、不分配
     val clip = remember { Path() }
     val clipGeom = remember { FloatArray(3) { Float.NaN } }
+    // API <31 无 RenderEffect：降级半透明（WindowGlass/
+    // DialogGlass 底色自动加深到 92%），不画模糊层。
+    if (android.os.Build.VERSION.SDK_INT < 31) return this
+    // 模糊 0% 真关：不录制、不绘制
+    val blurPercent = DesktopStore.config.blurPercent
+        .takeIf { it.isFinite() }?.coerceIn(0f, 30f) ?: 0f
+    if (blurPercent <= 0f) return this
     return this.drawBehind {
         val source = WinBackdrop.layer ?: return@drawBehind
         val isDragging = dragging()
-        // 半径封顶 40px：再大只糊不增质感且费 GPU
-        // 半径随百分比线性（旧版有 18px 下限，滑到低档也
-        // 降不下去）；12% 默认 ≈26px，封顶 40px。
-        // 拖动中半径降到 40%（下限 8px）：移动中糊一点无感，
-        // BlurEffect 采样面积随半径平方降；松手自动恢复重录。
-        val fullRadius = minOf(
-            40f,
-            DesktopStore.config.blurPercent * 2.2f * density,
-        )
+        // 半径语义（26.4.6 与设置滑杆统一）：percent 0-30
+        // 线性映射半径 dp = percent * 1.2（12%→14.4dp 与旧
+        // 默认观感一致，30%→36dp），全程连续可感。旧版
+        // min(40px, percent*2.2*density) 在 density≥2 时
+        // percent≥7 就封顶，滑杆大半程只变透不变糊。
+        // 拖动中半径降到 40%（下限 8px、不超全半径）：
+        // 移动中糊一点无感，采样面积随半径平方降。
+        val fullRadius = blurPercent * 1.2f * density
         val radius = if (isDragging) {
-            maxOf(8f, fullRadius * 0.4f)
+            minOf(fullRadius, maxOf(8f, fullRadius * 0.4f))
         } else {
             fullRadius
         }
@@ -585,6 +606,44 @@ internal fun Modifier.winBackdropBlur(
 }
 
 /**
+ * 统一毛玻璃 backdrop（26.4.6）：窗内表面（模块卡等）用它
+ * 接桌面采样层真模糊，不再只靠半透明 CardFill。自动量自己
+ * 在根坐标系的位置换算采样偏移；偏移量化到 8dp 网格，
+ * 拖窗时不逐帧重录每张卡（模糊背景错位 ≤4dp 无感）。
+ * API <31 / 模糊 0% 时原样返回，靠调用方底色半透明降级。
+ * 对话框是独立窗口采不到采样层，不用此组件（见 DialogGlass）。
+ */
+@Composable
+internal fun Modifier.winGlassBackdrop(
+    cornerDp: Float,
+    focused: Boolean = true,
+): Modifier {
+    // remember 无条件建，开关模糊不串位后续状态
+    var posPx by remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current.density
+    if (android.os.Build.VERSION.SDK_INT < 31) return this
+    val blurPercent = DesktopStore.config.blurPercent
+        .takeIf { it.isFinite() }?.coerceIn(0f, 30f) ?: 0f
+    if (blurPercent <= 0f) return this
+    fun quantize(dp: Float): Float =
+        kotlin.math.round(dp / 8f) * 8f
+    return this
+        .onGloballyPositioned { posPx = it.positionInRoot() }
+        .winBackdropBlur(
+            offsetXDp = {
+                quantize(posPx.x / density -
+                    WinBackdrop.desktopLeftDp)
+            },
+            offsetYDp = {
+                quantize(posPx.y / density -
+                    WinBackdrop.desktopTopDp)
+            },
+            cornerDp = cornerDp,
+            focused = focused,
+        )
+}
+
+/**
  * 模块化设计语言（v2.0.12）：每页/窗口由编号模块卡组成——
  * 编号小标签（字距 + 绿点）+ 标题 + 内容，统一间距 12 / 圆角 14 /
  * 边框层级（卡 PanelHigh + Border，内层控件 ButtonBg + ButtonBorder）。
@@ -677,6 +736,7 @@ internal fun ModuleCard(
                 if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             )
                 .clip(WinRadius.Card)
+                .winGlassBackdrop(WinRadius.CardDp)
                 .background(Win.CardFill)
                 .border(
                     1.dp,
@@ -937,7 +997,8 @@ private val TrackColorsLight = listOf(
 
 private fun trackColor(channel: Int): Color {
     val colors = if (Win.isDark) TrackColorsDark else TrackColorsLight
-    return colors[channel % colors.size]
+    val n = colors.size
+    return colors[((channel % n) + n) % n]
 }
 
 /** 浮动窗口种类（v0.1.9 专业 DAW：走带/音轨/卷帘/混音台/五线谱/曲库
@@ -1349,6 +1410,107 @@ private class TimelineView(
             .coerceIn(0.0, max(0.0, duration))
 }
 
+/**
+ * 保存选择器判别式（26.4.6）：工坊/同步/乐谱共用一个
+ * SAVE 选择器，落盘只认这份显式请求，不再靠 pending
+ * 残留猜类型（旧版乐谱入口不清 pending 会串写内容）。
+ * source 为已生成的缓存源文件（乐谱为 null，落盘时生成）；
+ * suggestedName 已净化。
+ */
+private enum class SaveKind { WORKSHOP, SYNC, SCORE }
+
+private data class SaveRequest(
+    val kind: SaveKind,
+    val source: java.io.File?,
+    val suggestedName: String,
+)
+
+/**
+ * 导出文件名净化：只取 basename，路径分隔符/控制字符/
+ * Windows 非法字符全换下划线，防曲目标题含 ../ 写出
+ * cacheDir 或截断已有文件；空名/纯点回退 fallback，
+ * 超长截断保扩展名。
+ */
+private fun sanitizeExportFileName(
+    raw: String,
+    fallback: String,
+): String {
+    val base = raw.substringAfterLast('/')
+        .substringAfterLast('\\')
+    val cleaned = base.map { c ->
+        if (c.code < 0x20 || c in "\\/:*?\"<>|") '_' else c
+    }.joinToString("").trim().trim('.').trim()
+    if (cleaned.isBlank()) return fallback
+    if (cleaned.length <= 120) return cleaned
+    val ext = cleaned.substringAfterLast('.', "")
+    return if (ext.isNotEmpty() && ext.length <= 10) {
+        cleaned.dropLast(ext.length + 1).take(110) + "." + ext
+    } else {
+        cleaned.take(120)
+    }
+}
+
+/**
+ * 原子落盘：先写目标同目录临时文件，成功才 rename 覆盖
+ * 目标；失败删临时文件、目标原内容原样保留（旧版直接
+ * outputStream 截断目标，拷贝失败毁原文件）。
+ */
+private fun moveFileAtomically(
+    temp: java.io.File,
+    target: java.io.File,
+) {
+    if (target.isDirectory) {
+        throw java.io.IOException("目标是文件夹：${target.name}")
+    }
+    try {
+        java.nio.file.Files.move(
+            temp.toPath(), target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+        java.nio.file.Files.move(
+            temp.toPath(), target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+}
+
+/**
+ * 流式原子拷贝（64KB 缓冲）：源缺失/目标是目录/源与目标
+ * 同文件都抛错，绝不静默假成功；失败不删源、不动目标。
+ */
+private fun copyFileAtomically(
+    source: java.io.File,
+    target: java.io.File,
+) {
+    if (!source.isFile) {
+        throw java.io.IOException("导出源文件已失效，请重新导出")
+    }
+    if (target.isDirectory) {
+        throw java.io.IOException("目标是文件夹：${target.name}")
+    }
+    val parent = target.absoluteFile.parentFile
+        ?: throw java.io.IOException("目标路径无效")
+    if (source.canonicalFile == target.canonicalFile) {
+        throw java.io.IOException("目标与源文件相同，已取消")
+    }
+    val temp = java.io.File.createTempFile(
+        ".mc-export-", ".tmp", parent,
+    )
+    try {
+        source.inputStream().use { input ->
+            java.io.FileOutputStream(temp).use { output ->
+                input.copyTo(output, 64 * 1024)
+                output.fd.sync()
+            }
+        }
+        moveFileAtomically(temp, target)
+    } finally {
+        if (temp.exists()) temp.delete()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MidiPlayerApp(
@@ -1654,37 +1816,86 @@ private fun MidiPlayerApp(
 
     // 自研 Windows 文件选择器（强制不用官方选择器）
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
-    fun importMidiPicker() { pickerMode = PickerMode.MIDI }
-    fun importFontPicker() { pickerMode = PickerMode.SOUNDFONT }
-    fun exportScorePicker() { pickerMode = PickerMode.SAVE }
+    // 保存请求判别式：同一时刻至多一份，落盘按 kind 分发，
+    // 打开其它选择器/取消保存都清掉，绝不留残留串写。
+    var saveRequest by remember {
+        mutableStateOf<SaveRequest?>(null)
+    }
+    fun discardSaveRequest() {
+        saveRequest?.source?.delete()
+        saveRequest = null
+    }
+    fun importMidiPicker() {
+        discardSaveRequest()
+        pickerMode = PickerMode.MIDI
+    }
+    fun importFontPicker() {
+        discardSaveRequest()
+        pickerMode = PickerMode.SOUNDFONT
+    }
+    fun exportScorePicker() {
+        discardSaveRequest()
+        saveRequest = SaveRequest(
+            SaveKind.SCORE, null,
+            sanitizeExportFileName(
+                (state.currentSong?.title ?: "乐谱") + "-乐谱.png",
+                "乐谱.png",
+            ),
+        )
+        pickerMode = PickerMode.SAVE
+    }
 
     // 曲库同步（26.4.2）：导出生成 JSON 缓存文件后走保存
     // 选择器落盘（可再分享给另一台设备）；导入走文件选择器
     // 合并，报告（含未匹配）回显设置页同步卡
     var syncStatus by remember { mutableStateOf("") }
-    var syncExport by remember {
-        mutableStateOf<Pair<java.io.File, String>?>(null)
-    }
-    fun discardSyncExport() {
-        syncExport?.first?.delete()
-        syncExport = null
-    }
+    var syncExportJob by remember { mutableStateOf<Job?>(null) }
     fun exportSync() {
-        scope.launch {
+        if (syncExportJob?.isActive == true) {
+            syncStatus = "同步包正在生成，请稍候"
+            return
+        }
+        syncExportJob = scope.launch {
+            var tmp: java.io.File? = null
             try {
-                val name = librarySyncFileName()
+                val name = sanitizeExportFileName(
+                    librarySyncFileName(), "library-sync.json",
+                )
                 val file = withContext(Dispatchers.IO) {
                     val json = LibrarySyncStore.exportJson(
                         context.applicationContext, songs,
                     )
-                    val f = java.io.File(context.cacheDir, name)
-                    f.writeText(json, Charsets.UTF_8)
+                    // 唯一临时名：秒级文件名同秒重名不再互删
+                    val f = java.io.File.createTempFile(
+                        "library-sync-", ".json", context.cacheDir,
+                    )
+                    try {
+                        f.writeText(json, Charsets.UTF_8)
+                    } catch (e: Exception) {
+                        f.delete()
+                        throw e
+                    }
                     f
                 }
-                discardSyncExport()
-                syncExport = file to name
+                tmp = file
+                if (pickerMode != null) {
+                    // 生成期间用户已打开别的选择器：不劫持，
+                    // 本次导出作废（可重新点导出再生）
+                    tmp.delete()
+                    tmp = null
+                    syncStatus = "同步包导出已取消：" +
+                        "文件选择器正在使用，请重试"
+                    return@launch
+                }
+                discardSaveRequest()
+                saveRequest = SaveRequest(SaveKind.SYNC, file, name)
+                tmp = null
                 pickerMode = PickerMode.SAVE
+            } catch (e: CancellationException) {
+                tmp?.delete()
+                throw e
             } catch (e: Exception) {
+                tmp?.delete()
                 syncStatus = "同步包导出失败：" +
                     (e.message ?: "未知错误")
             }
@@ -1729,15 +1940,12 @@ private fun MidiPlayerApp(
     // 卷帘窗三模式（26.4.2）：0 卷帘 / 1 MIDI 编辑 / 2 歌词和弦
     var rollMode by remember { mutableIntStateOf(0) }
 
-    // MC 工坊导出（G 性能流式不常驻）：面板生成的 ByteArray
-    // 不进组合状态常驻，收到即分块落缓存临时文件，状态里只
-    // 留 File+文件名；选择器落盘时流式拷贝，取消/完成即删。
-    var workshopExport by remember {
-        mutableStateOf<Pair<java.io.File, String>?>(null)
-    }
-    fun discardWorkshopExport() {
-        workshopExport?.first?.delete()
-        workshopExport = null
+    // MC 工坊导出（G 性能流式不常驻）：面板生成的导出文件
+    // 拷贝一份唯一名缓存临时文件进 saveRequest（判别式
+    // WORKSHOP），选择器落盘时原子拷贝，取消/成功即删源，
+    // 失败保留源。生成 Job 防重入，见 WindowContent 工坊窗。
+    var workshopExportJob by remember {
+        mutableStateOf<Job?>(null)
     }
     // 注入存档副本：选择器选中的解密存档 zip + 时间戳（防重复触发）
     var workshopSavePick by remember {
@@ -1754,41 +1962,74 @@ private fun MidiPlayerApp(
         exportHistory = ExportHistoryStore.record(context, kind, fileName)
             .map { ExportRecord(it.kind, it.fileName, it.timeMs) }
     }
-    fun exportWorkshopTo(file: java.io.File) {
-        val pending = workshopExport ?: return
-        workshopExport = null
+    fun exportWorkshopTo(
+        file: java.io.File,
+        request: SaveRequest,
+    ) {
+        val source = request.source
+        if (source == null || !source.isFile) {
+            errorMessage = "工坊导出失败：导出源文件已失效，" +
+                "请重新导出"
+            return
+        }
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    // 流式拷贝（64KB 缓冲），大导出不整包进内存
-                    pending.first.inputStream().use { input ->
-                        file.outputStream().use { output ->
-                            input.copyTo(output, 64 * 1024)
-                        }
-                    }
+                    // 原子拷贝：失败不动目标、不删源，可重试
+                    copyFileAtomically(source, file)
                 }
+                source.delete()
                 recordExport("MC 工坊", file.name)
                 snackbar.showSnackbar("已导出：${file.name}")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                errorMessage = "工坊导出失败：${e.message ?: "未知错误"}"
-            } finally {
-                pending.first.delete()
+                // 源保留并恢复请求，下次导出前统一清理
+                saveRequest = request
+                errorMessage = "工坊导出失败：" +
+                    (e.message ?: "未知错误")
             }
         }
     }
     fun exportScoreTo(file: java.io.File) {
-        val parsed = state.parsed ?: return
+        val parsed = state.parsed
+        if (parsed == null) {
+            errorMessage = "乐谱导出失败：没有打开的曲目"
+            return
+        }
         val channel = selectedChannel
         val title = state.currentSong?.title ?: "乐谱"
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    ScoreRenderer.exportPng(parsed, channel, title, file)
+                    if (file.isDirectory) {
+                        throw java.io.IOException(
+                            "目标是文件夹：${file.name}",
+                        )
+                    }
+                    val parent = file.absoluteFile.parentFile
+                        ?: throw java.io.IOException("目标路径无效")
+                    // 先写同目录临时文件，成功才原子覆盖：
+                    // 生成失败不毁已有旧导出
+                    val temp = java.io.File.createTempFile(
+                        ".mc-score-", ".tmp", parent,
+                    )
+                    try {
+                        ScoreRenderer.exportPng(
+                            parsed, channel, title, temp,
+                        )
+                        moveFileAtomically(temp, file)
+                    } finally {
+                        if (temp.exists()) temp.delete()
+                    }
                 }
                 recordExport("乐谱 PNG", file.name)
                 snackbar.showSnackbar("乐谱已导出：${file.name}")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                errorMessage = "乐谱导出失败：${e.message ?: "未知错误"}"
+                errorMessage = "乐谱导出失败：" +
+                    (e.message ?: "未知错误")
             }
         }
     }
@@ -2050,49 +2291,95 @@ private fun MidiPlayerApp(
                             Modifier.weight(1f).fillMaxWidth(),
                         ) {
                             when (rollMode) {
-                                1 -> MidiEditorScreen(
-                                    parsed = parsed,
-                                    title = state.currentSong
-                                        ?.title ?: "未命名",
-                                    onExport = { bytes, name ->
-                                        scope.launch {
-                                            try {
-                                                val song =
-                                                    withContext(
-                                                        Dispatchers.IO,
-                                                    ) {
-                                                        val tmp =
-                                                            java.io.File(
-                                                                context
-                                                                    .cacheDir,
-                                                                name,
-                                                            )
-                                                        tmp.writeBytes(
-                                                            bytes,
-                                                        )
-                                                        try {
-                                                            library
-                                                                .importFromFile(
-                                                                    tmp,
-                                                                )
-                                                        } finally {
-                                                            tmp.delete()
-                                                        }
+                                1 -> {
+                                    // 导出回执契约（26.4.6）：落盘/入库
+                                    // 成功才回报 true，编辑器据此清
+                                    // dirty 删草稿；失败/取消回报
+                                    // false 保留 dirty 可重试。旧
+                                    // onExport 与新契约共用同一落盘
+                                    // 逻辑，避免两份实现漂移。
+                                    val exportEdited:
+                                        (ByteArray, String, (Boolean) -> Unit) -> Unit =
+                                        { bytes, name, onResult ->
+                                            scope.launch {
+                                                var reported = false
+                                                fun report(ok: Boolean) {
+                                                    if (!reported) {
+                                                        reported = true
+                                                        onResult(ok)
                                                     }
-                                                snackbar.showSnackbar(
-                                                    "已保存到曲库：" +
-                                                        song.title,
-                                                )
-                                            } catch (e: Exception) {
-                                                errorMessage =
-                                                    "编辑导出失败：" +
-                                                        (e.message
-                                                            ?: "未知错误")
+                                                }
+                                                try {
+                                                    val song =
+                                                        withContext(
+                                                            Dispatchers.IO,
+                                                        ) {
+                                                            // 净化文件名 +
+                                                            // 唯一临时目录：
+                                                            // 标题含 ../ 不
+                                                            // 写出 cacheDir，
+                                                            // 同名并发不互删，
+                                                            // 导入曲名保原名
+                                                            val safeName =
+                                                                sanitizeExportFileName(
+                                                                    name,
+                                                                    "未命名-编辑.mid",
+                                                                )
+                                                            val dir =
+                                                                java.nio.file.Files
+                                                                    .createTempDirectory(
+                                                                        context
+                                                                            .cacheDir
+                                                                            .toPath(),
+                                                                        "midi-edit-",
+                                                                    ).toFile()
+                                                            val tmp =
+                                                                java.io.File(
+                                                                    dir, safeName,
+                                                                )
+                                                            try {
+                                                                tmp.writeBytes(
+                                                                    bytes,
+                                                                )
+                                                                library
+                                                                    .importFromFile(
+                                                                        tmp,
+                                                                    )
+                                                            } finally {
+                                                                tmp.delete()
+                                                                dir.delete()
+                                                            }
+                                                        }
+                                                    report(true)
+                                                    snackbar.showSnackbar(
+                                                        "已保存到曲库：" +
+                                                            song.title,
+                                                    )
+                                                } catch (
+                                                    e: CancellationException
+                                                ) {
+                                                    report(false)
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    report(false)
+                                                    errorMessage =
+                                                        "编辑导出失败：" +
+                                                            (e.message
+                                                                ?: "未知错误")
+                                                }
                                             }
                                         }
-                                    },
-                                    onClose = { rollMode = 0 },
-                                )
+                                    MidiEditorScreen(
+                                        parsed = parsed,
+                                        title = state.currentSong
+                                            ?.title ?: "未命名",
+                                        onExport = { bytes, name ->
+                                            exportEdited(bytes, name) {}
+                                        },
+                                        onExportWithResult = exportEdited,
+                                        onClose = { rollMode = 0 },
+                                    )
+                                }
                                 2 -> {
                                     val position by PlayerEngine
                                         .positionFlow
@@ -2213,6 +2500,7 @@ private fun MidiPlayerApp(
                 syncStatus = syncStatus,
                 onExportSync = { exportSync() },
                 onImportSync = {
+                    discardSaveRequest()
                     pickerMode = PickerMode.SYNC_IMPORT
                 },
             )
@@ -2229,32 +2517,80 @@ private fun MidiPlayerApp(
                 transpose = state.transpose,
                 savePick = workshopSavePick,
                 onPickSave = {
+                    discardSaveRequest()
                     pickerMode =
                         PickerMode.WORKSHOP_SAVE
                 },
                 onExport = { exportFile, fileName ->
-                    // 导出已是缓存文件（注入流式生成，不整读内存）；
-                    // 流式拷贝一份给保存选择器，分享缓存原件保留
-                    scope.launch {
-                        try {
-                            val tmp = withContext(Dispatchers.IO) {
-                                val f = java.io.File.createTempFile(
-                                    "workshop-export-", ".tmp",
-                                    context.cacheDir,
-                                )
-                                exportFile.inputStream().use { input ->
-                                    f.outputStream().use { out ->
-                                        input.copyTo(out, 64 * 1024)
+                    // 防重入：上一次拷贝未完成时拒绝新导出，
+                    // 后完成者不再删先完成者已交选择器的源文件
+                    if (workshopExportJob?.isActive == true) {
+                        errorMessage = "工坊导出正在准备，请稍候"
+                    } else {
+                        // 导出已是缓存文件（注入流式生成，不整
+                        // 读内存）；流式拷贝一份唯一名临时文件
+                        // 给保存选择器，分享缓存原件保留
+                        workshopExportJob = scope.launch {
+                            var tmp: java.io.File? = null
+                            try {
+                                val copied =
+                                    withContext(Dispatchers.IO) {
+                                        if (!exportFile.isFile) {
+                                            throw java.io.IOException(
+                                                "导出源文件已失效，" +
+                                                    "请重新导出",
+                                            )
+                                        }
+                                        val f = java.io.File
+                                            .createTempFile(
+                                                "workshop-export-",
+                                                ".tmp",
+                                                context.cacheDir,
+                                            )
+                                        try {
+                                            exportFile.inputStream()
+                                                .use { input ->
+                                                    f.outputStream()
+                                                        .use { out ->
+                                                            input.copyTo(
+                                                                out,
+                                                                64 * 1024,
+                                                            )
+                                                        }
+                                                }
+                                        } catch (e: Exception) {
+                                            f.delete()
+                                            throw e
+                                        }
+                                        f
                                     }
+                                tmp = copied
+                                if (pickerMode != null) {
+                                    // 拷贝期间别的选择器已打开：
+                                    // 不劫持，本次导出作废
+                                    tmp.delete()
+                                    tmp = null
+                                    errorMessage = "工坊导出已取消：" +
+                                        "文件选择器正在使用，请重试"
+                                    return@launch
                                 }
-                                f
+                                discardSaveRequest()
+                                saveRequest = SaveRequest(
+                                    SaveKind.WORKSHOP, copied,
+                                    sanitizeExportFileName(
+                                        fileName, "mc-workshop-export",
+                                    ),
+                                )
+                                tmp = null
+                                pickerMode = PickerMode.SAVE
+                            } catch (e: CancellationException) {
+                                tmp?.delete()
+                                throw e
+                            } catch (e: Exception) {
+                                tmp?.delete()
+                                errorMessage = "工坊导出失败：" +
+                                    (e.message ?: "未知错误")
                             }
-                            discardWorkshopExport()
-                            workshopExport = tmp to fileName
-                            pickerMode = PickerMode.SAVE
-                        } catch (e: Exception) {
-                            errorMessage = "工坊导出失败：" +
-                                (e.message ?: "未知错误")
                         }
                     }
                 },
@@ -2670,6 +3006,9 @@ private fun MidiPlayerApp(
                             ) {
                                 WinBackdrop.dirty.value = true
                             }
+                            val desktopCovered = wins.values.any {
+                                it.open && !it.minimized && it.maximized
+                            }
                             val backdropDensity = LocalDensity.current
                             Box(
                                 Modifier.fillMaxSize()
@@ -2745,15 +3084,14 @@ private fun MidiPlayerApp(
                                         ),
                                     ),
                                 )
-                                GridBackground()
+                                GridBackground(
+                                    active = !desktopCovered,
+                                )
                                 DesktopLayer(
                                     onOpenWindow = { openWindow(it) },
                                     // 有最大化窗口盖住桌面时小部件
                                     // 停进度订阅（G 性能）
-                                    covered = wins.values.any {
-                                        it.open && !it.minimized &&
-                                            it.maximized
-                                    },
+                                    covered = desktopCovered,
                                 )
                             }
                             // 桌面壁纸式提示（无窗口且图标关时）
@@ -2982,15 +3320,18 @@ private fun MidiPlayerApp(
             mode = mode,
             onDismiss = {
                 pickerMode = null
-                discardWorkshopExport()
-                discardSyncExport()
+                discardSaveRequest()
             },
-            suggestedName = workshopExport?.second
-                ?: syncExport?.second
-                ?: ((state.currentSong?.title ?: "乐谱") + "-乐谱.png"),
-            saveExtension = (workshopExport?.second
-                ?: syncExport?.second)
-                ?.substringAfterLast('.', "png") ?: "png",
+            suggestedName = saveRequest?.suggestedName
+                ?: sanitizeExportFileName(
+                    (state.currentSong?.title ?: "乐谱") + "-乐谱.png",
+                    "乐谱.png",
+                ),
+            saveExtension = saveRequest?.suggestedName
+                ?.substringAfterLast('.', "")
+                ?.takeIf { ext ->
+                    ext.isNotEmpty() && ext.all { it.isLetterOrDigit() }
+                } ?: "png",
             onPick = { files ->
                 pickerMode = null
                 when (mode) {
@@ -3006,47 +3347,60 @@ private fun MidiPlayerApp(
                     PickerMode.SYNC_IMPORT ->
                         files.firstOrNull()?.let { importSyncFile(it) }
                     PickerMode.SAVE -> files.firstOrNull()?.let { file ->
-                        when {
-                            workshopExport != null ->
-                                exportWorkshopTo(file)
-                            syncExport != null -> {
-                                val pending = syncExport
-                                syncExport = null
-                                scope.launch {
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            pending?.first
-                                                ?.inputStream()
-                                                ?.use { input ->
-                                                    file.outputStream()
-                                                        .use { out ->
-                                                            input.copyTo(
-                                                                out,
-                                                                64 * 1024,
-                                                            )
-                                                        }
-                                                }
+                        // 只认显式判别式请求，无请求绝不猜类型
+                        val request = saveRequest
+                        saveRequest = null
+                        when (request?.kind) {
+                            null -> errorMessage =
+                                "导出失败：导出内容已失效，请重新导出"
+                            SaveKind.WORKSHOP ->
+                                exportWorkshopTo(file, request)
+                            SaveKind.SCORE -> exportScoreTo(file)
+                            SaveKind.SYNC -> {
+                                val source = request.source
+                                if (source == null || !source.isFile) {
+                                    // 源缺失明确报错，不记记录、
+                                    // 不弹成功（旧版静默假成功）
+                                    syncStatus = "同步包导出失败：" +
+                                        "导出源文件已失效，请重新导出"
+                                    errorMessage = syncStatus
+                                } else {
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                copyFileAtomically(
+                                                    source, file,
+                                                )
+                                            }
+                                            source.delete()
+                                            recordExport(
+                                                "曲库同步", file.name,
+                                            )
+                                            syncStatus =
+                                                "同步包已导出：" +
+                                                    file.name +
+                                                    "，传到另一台设备在" +
+                                                    "设置「文件与存储」导入"
+                                            snackbar.showSnackbar(
+                                                "同步包已导出：" +
+                                                    file.name,
+                                            )
+                                        } catch (
+                                            e: CancellationException
+                                        ) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            // 失败保留源并恢复请求
+                                            saveRequest = request
+                                            syncStatus =
+                                                "同步包导出失败：" +
+                                                    (e.message
+                                                        ?: "未知错误")
+                                            errorMessage = syncStatus
                                         }
-                                        recordExport(
-                                            "曲库同步", file.name,
-                                        )
-                                        syncStatus =
-                                            "同步包已导出：" + file.name +
-                                                "，传到另一台设备在" +
-                                                "设置「文件与存储」导入"
-                                        snackbar.showSnackbar(
-                                            "同步包已导出：" + file.name,
-                                        )
-                                    } catch (e: Exception) {
-                                        syncStatus =
-                                            "同步包导出失败：" +
-                                                (e.message ?: "未知错误")
-                                    } finally {
-                                        pending?.first?.delete()
                                     }
                                 }
                             }
-                            else -> exportScoreTo(file)
                         }
                     }
                 }
@@ -7285,6 +7639,7 @@ private fun FloatingWindow(
 ) {
     val density = LocalDensity.current
     val focusedState = rememberUpdatedState(focused)
+    val minimizedState = rememberUpdatedState(minimized)
     val onEnterFinishedRef = rememberUpdatedState(onEnterFinished)
     val onToggleMaximizeRef = rememberUpdatedState(onToggleMaximize)
     val onExitFinishedRef = rememberUpdatedState(onExitFinished)
@@ -7676,6 +8031,10 @@ private fun FloatingWindow(
                 } else {
                     winAlpha.value * (if (focused) 1f else 0.93f)
                 }
+                // 最小化整窗移出屏外：保组合状态（滚动/输入
+                // 不丢），但命中测试随图层变换走，下层窗口
+                // 不再被 alpha=0 的死区吞触摸（旧版整块吞）
+                translationX = if (minimized) -100000f else 0f
                 translationY = winOffsetY.value * densityPx
                 transformOrigin = TransformOrigin(0.5f, originY)
             }
@@ -7727,13 +8086,22 @@ private fun FloatingWindow(
                     )
                 }
             }
+            .then(
+                // 最小化窗口退出无障碍语义树，读屏不再读到
+                if (minimized) {
+                    Modifier.clearAndSetSemantics { }
+                } else {
+                    Modifier
+                },
+            )
             .pointerInput(Unit) {
                 // 观察按下置顶，不消费事件，内部滚动/seek 不受影响
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.any { it.pressed } &&
-                            !focusedState.value
+                            !focusedState.value &&
+                            !minimizedState.value
                         ) {
                             onFocus()
                         }
@@ -8009,11 +8377,12 @@ private fun FloatingWindow(
             WindowSizeBadge(drag)
         }
         // 退出动画期间吞掉全部触摸（Win11 关闭/最小化中窗口不响应），
-        // 防止动画中点到内容或重复点标题栏按钮
-        if (exitKind != null || minimized) {
+        // 防止动画中点到内容或重复点标题栏按钮。最小化完成
+        // 后整窗已移出屏外，不再需要吞触摸层挡下层窗口。
+        if (exitKind != null) {
             Box(
                 Modifier.fillMaxSize()
-                    .pointerInput(exitKind, minimized) {
+                    .pointerInput(exitKind) {
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(
@@ -8143,8 +8512,11 @@ private fun WinStartMenu(
     }
     val density = LocalDensity.current
     val config = LocalConfiguration.current
-    val menuWidth = min(580, config.screenWidthDp - 12).dp
-    val menuHeight = min(540, config.screenHeightDp - 96).dp
+    // 自由窗/分屏极小尺寸下钳下限 0，负宽高测量期会崩
+    val menuWidth = (config.screenWidthDp - 12)
+        .coerceIn(0, 580).dp
+    val menuHeight = (config.screenHeightDp - 96)
+        .coerceIn(0, 540).dp
     fun act(action: () -> Unit) {
         onDismiss()
         action()

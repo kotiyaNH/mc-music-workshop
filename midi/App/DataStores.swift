@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 // 模块化拆分：自 Stores.swift 纯搬移，入口与逻辑不变。
 
 // MARK: - 数据层单一数据源（损坏备份 / 每轨音色 / 导出记录）
@@ -31,6 +30,7 @@ enum CorruptDataBackup {
 /// 每轨音色落盘：songID -> {通道: 音色 id}，一首一份。
 /// 切歌恢复（引擎校验后生效）；删库全曲剥除；重命名/恢复
 /// 改名随曲迁移；真删后 prune。损坏备份 .bak 后写空对象。
+@MainActor
 enum ChannelTimbreStore {
     private static let key = "channelTimbresV1"
 
@@ -92,6 +92,22 @@ enum ChannelTimbreStore {
         saveRoot(root)
     }
 
+    /// 音色 id 迁移（旧绝对路径 -> 文件名），全曲引用一并改。
+    static func migrateFontID(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        var root = loadRoot()
+        var changed = false
+        for songID in Array(root.keys) {
+            var perSong = root[songID] ?? [:]
+            for (channel, timbre) in perSong where timbre == oldID {
+                perSong[channel] = newID
+                changed = true
+            }
+            root[songID] = perSong
+        }
+        if changed { saveRoot(root) }
+    }
+
     static func removeFont(_ fontID: String) {
         var root = loadRoot()
         var changed = false
@@ -110,11 +126,50 @@ enum ChannelTimbreStore {
         if changed { saveRoot(root) }
     }
 
-    static func pruneUnknown(validIDs: Set<String>) {
+    /// 旧版 songID 为绝对路径：容器路径变化后按文件名迁移到新 id，
+    /// 不让每轨音色因换容器被 prune 永久删除。
+    static func migrateLegacyIDs(validIDs: Set<String>) {
         var root = loadRoot()
-        let before = root.count
-        root = root.filter { validIDs.contains($0.key) }
-        if root.count != before { saveRoot(root) }
+        var changed = false
+        for key in Array(root.keys) where key.contains("/") {
+            let name = (key as NSString).lastPathComponent
+            guard validIDs.contains(name), let value = root[key]
+            else { continue }
+            root.removeValue(forKey: key)
+            if root[name] == nil { root[name] = value }
+            changed = true
+        }
+        if changed { saveRoot(root) }
+    }
+
+    /// 未知 id 不立即删：首次缺失记时间戳，宽限 7 天后才删，
+    /// 删除前整表备份。防扫描异常/容器迁移误清全部记忆。
+    static func pruneUnknown(validIDs: Set<String>) {
+        migrateLegacyIDs(validIDs: validIDs)
+        var root = loadRoot()
+        let graceKey = "channelTimbresPruneGrace"
+        var grace = UserDefaults.standard.dictionary(forKey: graceKey)
+            as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        var changed = false
+        for key in Array(root.keys) where !validIDs.contains(key) {
+            if let first = grace[key] {
+                if now - first > 7 * 24 * 3600 {
+                    if let data = try? JSONEncoder().encode(root) {
+                        CorruptDataBackup.backup(key: key, data: data)
+                    }
+                    root.removeValue(forKey: key)
+                    grace.removeValue(forKey: key)
+                    changed = true
+                }
+            } else {
+                grace[key] = now
+            }
+        }
+        grace = grace.filter { root[$0.key] != nil
+            && !validIDs.contains($0.key) }
+        UserDefaults.standard.set(grace, forKey: graceKey)
+        if changed { saveRoot(root) }
     }
 }
 

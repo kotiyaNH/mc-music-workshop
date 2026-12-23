@@ -77,6 +77,8 @@ struct Voice {
     float auxB = 1.0f;
     float auxBDecay = 1.0f;
     float attack = 1.0f;
+    float attackGain = 1.0f;  // 全乐器起音斜坡 0->1（约 1.5ms）
+    float baseAmp = 0.0f;     // 不含通道增益的力度幅值（增益恢复用）
     float noiseState = 0.0f;
     float lpState = 0.0f;
     uint32_t rng = 22222u;
@@ -95,7 +97,16 @@ class Synth {
     }
 
     void reset() {
-        for (auto& v : voices_) v.active = false;
+        // 3ms 淡出而非硬切（seek/切歌咔哒）；包络衰减到阈值
+        // 后 renderVoice 自动释放
+        for (auto& v : voices_) {
+            if (!v.active) continue;
+            v.held = false;
+            v.pedalHeld = false;
+            v.sustain = 0.0f;
+            if (v.env > 0.32f) v.env = 0.32f;
+            v.envDecay = std::exp(-300.0f * dt_);
+        }
         for (int i = 0; i < 16; i++) {
             pedal_[i] = false;
             channelGain_[i] = 1.0f;
@@ -108,11 +119,14 @@ class Synth {
     void setChannelGain(int channel, float gain) {
         if (channel < 0 || channel >= 16) return;
         float clamped = std::clamp(gain, 0.0f, 1.5f);
-        float old = channelGain_[channel];
-        if (old > 0.0001f && clamped != old) {
-            float ratio = clamped / old;
+        if (clamped != channelGain_[channel]) {
+            // 按 baseAmp 精确重算：旧版比例缩放时 old≈0 直接跳过，
+            // 静音后恢复长音 amp 停在近 0 永无声；old 略超阈值
+            // ratio 又可上万倍瞬时饱和
             for (auto& v : voices_) {
-                if (v.active && v.channel == channel) v.amp *= ratio;
+                if (v.active && v.channel == channel) {
+                    v.amp = v.baseAmp * clamped;
+                }
             }
         }
         channelGain_[channel] = clamped;
@@ -184,8 +198,14 @@ class Synth {
     }
 
     void soundsOffChannel(int channel) {
+        // 3ms 淡出而非硬切声部（静音/试听清理咔哒）
         for (auto& v : voices_) {
-            if (v.channel == channel) v.active = false;
+            if (!v.active || v.channel != channel) continue;
+            v.held = false;
+            v.pedalHeld = false;
+            v.sustain = 0.0f;
+            if (v.env > 0.32f) v.env = 0.32f;
+            v.envDecay = std::exp(-300.0f * dt_);
         }
     }
 
@@ -219,9 +239,10 @@ class Synth {
         freq = std::clamp(freq, 30.0f, 16000.0f);
         float vel = static_cast<float>(std::clamp(velocity, 1, 127)) / 127.0f;
         // 力度曲线：轻触也听得见，重击不过载
-        float amp = (0.25f + 0.75f * vel * vel) * std::clamp(channelGain, 0.0f, 1.5f);
+        float baseAmp = 0.25f + 0.75f * vel * vel;
         // 极高音刺耳衰减
-        if (freq > 6000.0f) amp *= 6000.0f / freq;
+        if (freq > 6000.0f) baseAmp *= 6000.0f / freq;
+        float amp = baseAmp * std::clamp(channelGain, 0.0f, 1.5f);
 
         voice->active = true;
         voice->instrument = instrument;
@@ -232,6 +253,8 @@ class Synth {
         voice->modInc = 0.0f;
         voice->age = 0.0f;
         voice->amp = amp;
+        voice->baseAmp = baseAmp;
+        voice->attackGain = 0.0f;
         float p = std::clamp(pan, -1.0f, 1.0f);
         voice->panL = std::sqrt(0.5f * (1.0f - p));
         voice->panR = std::sqrt(0.5f * (1.0f + p));
@@ -378,9 +401,10 @@ class Synth {
     }
 
     static float softClip(float x) {
-        if (x > 1.5f) return 1.0f;
-        if (x < -1.5f) return -1.0f;
-        return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
+        if (!std::isfinite(x)) return 0.0f;
+        // 与 native_synth.cpp 同一 tanh 连续软削波（旧分段在
+        // |x|=1.5 阶跃 0.07 爆音）
+        return std::tanh(x);
     }
 
     static int16_t toPcm(float x) {
@@ -493,7 +517,13 @@ class Synth {
         if ((v.held || v.pedalHeld) && envLevel < v.sustain) {
             envLevel = v.sustain;
         }
-        float out = sample * envLevel * v.amp;
+        // 全乐器 1.5ms 起音斜坡：旧版除长笛外 phase=0 首采样
+        // 即阶跃（如 triangle(0)=-1），每音起音咔哒；偷声部/
+        // 重触发同样从 0 爬升，不硬切旧波形
+        if (v.attackGain < 1.0f) {
+            v.attackGain = std::min(1.0f, v.attackGain + dt_ / 0.0015f);
+        }
+        float out = sample * envLevel * v.amp * v.attackGain;
         v.phase += v.phaseInc;
         if (v.phase > 1e6f) v.phase -= std::floor(v.phase);
         v.modPhase += v.modInc;

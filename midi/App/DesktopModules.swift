@@ -99,6 +99,13 @@ final class DesktopStore: ObservableObject {
         didSet { save() }
     }
     private let key = "desktopConfigV1"
+    /// 快捷方式数量上限：图标层全量渲染，防无上限堆叠/耗帧
+    static let maxShortcuts = 24
+    /// 模块被隐藏时的回调（ContentView 接线到 WindowManager.close）：
+    /// DesktopStore 不持有 WindowManager，靠回调解耦；
+    /// 隐藏即关本体，不只藏入口。未接线时任务栏/DesktopView
+    /// 的可见性过滤仍保证藏得住。
+    var onHideKind: (@MainActor (WindowKind) -> Void)?
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key) {
@@ -120,19 +127,24 @@ final class DesktopStore: ObservableObject {
     /// 设置永不隐藏、模糊强度钳制。
     private static func sanitized(_ c: DesktopConfig) -> DesktopConfig {
         var c = c
-        c.shortcuts = c.shortcuts.compactMap { s in
-            guard s.kind != nil else { return nil }
+        // id 去重（重复 UUID 使 ForEach 身份冲突、拖动/选中串扰，
+        // 首个保留）+ 数量上限
+        var seenIDs = Set<UUID>()
+        c.shortcuts = Array(c.shortcuts.compactMap { s -> DesktopShortcut? in
+            guard s.kind != nil, seenIDs.insert(s.id).inserted
+            else { return nil }
             var s = s
             s.relX = min(0.97, max(0.03, s.relX.isFinite ? s.relX : 0.055))
             s.relY = min(0.95, max(0.05, s.relY.isFinite ? s.relY : 0.10))
             s.title = String(s.title.prefix(24))
             s.note = String(s.note.prefix(80))
             return s
-        }
+        }.prefix(maxShortcuts))
+        // 排序落盘：Set 转 Array 顺序随机使 onChange 误触发
         c.hiddenKinds = Array(Set(c.hiddenKinds.filter {
             $0 != WindowKind.settings.rawValue
                 && WindowKind(rawValue: $0) != nil
-        }))
+        })).sorted()
         c.blurPercent = min(30, max(0,
             c.blurPercent.isFinite ? c.blurPercent : 12))
         return c
@@ -149,22 +161,45 @@ final class DesktopStore: ObservableObject {
     }
 
     /// 删除内置模块 = 隐藏（可恢复）；设置拒绝隐藏防锁死。
+    /// 隐藏同时经 onHideKind 关闭该窗口本体（任务栏/
+    /// DesktopView/菜单可见性口径一致，见 ContentView）。
     func setHidden(_ kind: WindowKind, hidden: Bool) {
         guard kind != .settings else { return }
         var kinds = Set(config.hiddenKinds)
         if hidden { kinds.insert(kind.rawValue) }
         else { kinds.remove(kind.rawValue) }
-        config.hiddenKinds = Array(kinds)
+        let sorted = Array(kinds).sorted()
+        // 集合未变不赋值：防 didSet 整份写盘 + 无意义广播
+        if sorted != config.hiddenKinds {
+            config.hiddenKinds = sorted
+        }
+        if hidden { onHideKind?(kind) }
     }
 
     func addShortcut(kind: WindowKind, title: String,
                      userModule: Bool, note: String = "") {
+        guard config.shortcuts.count < Self.maxShortcuts else { return }
+        // 3×4 网格找首个空位（旧版按 count 循环，第 13 个起
+        // 与已有图标精确重叠，删除后再加也重叠）；全满则
+        // 阶梯偏移叠放，不精确重合
+        var slot: (x: Double, y: Double)?
+        for row in 0..<4 where slot == nil {
+            for col in 0..<3 {
+                let x = 0.055 + Double(col) * 0.09
+                let y = 0.10 + Double(row) * 0.20
+                let occupied = config.shortcuts.contains {
+                    abs($0.relX - x) < 0.01 && abs($0.relY - y) < 0.01
+                }
+                if !occupied { slot = (x, y); break }
+            }
+        }
         let n = config.shortcuts.count
+        let pos = slot ?? (x: 0.055 + Double(n % 5) * 0.018,
+                           y: 0.10 + Double(n % 5) * 0.03)
         config.shortcuts.append(DesktopShortcut(
             kindRaw: kind.rawValue,
             title: title.isEmpty ? kind.title : String(title.prefix(24)),
-            relX: 0.055 + Double(n % 3) * 0.09,
-            relY: 0.10 + Double((n / 3) % 4) * 0.20,
+            relX: pos.x, relY: pos.y,
             isUserModule: userModule,
             note: String(note.prefix(80))))
     }
@@ -172,9 +207,14 @@ final class DesktopStore: ObservableObject {
     func updateShortcut(_ shortcut: DesktopShortcut) {
         guard let i = config.shortcuts.firstIndex(
             where: { $0.id == shortcut.id }) else { return }
-        config.shortcuts[i] = Self.sanitized(
-            DesktopConfig(shortcuts: [shortcut])).shortcuts.first
-            ?? shortcut
+        // 清洗后为空（kind 无效）直接移除，不把未清洗原值
+        // 塞回留隐形快捷方式
+        if let cleaned = Self.sanitized(
+            DesktopConfig(shortcuts: [shortcut])).shortcuts.first {
+            config.shortcuts[i] = cleaned
+        } else {
+            config.shortcuts.remove(at: i)
+        }
     }
 
     func removeShortcut(id: UUID) {
@@ -184,8 +224,14 @@ final class DesktopStore: ObservableObject {
     func moveShortcut(id: UUID, relX: Double, relY: Double) {
         guard let i = config.shortcuts.firstIndex(
             where: { $0.id == id }) else { return }
-        config.shortcuts[i].relX = min(0.97, max(0.03, relX))
-        config.shortcuts[i].relY = min(0.95, max(0.05, relY))
+        // NaN 经 min/max 仍为 NaN：写进 config 后 JSONEncoder
+        // 抛错、整个桌面配置从此永不持久化。非有限值保留原位
+        if relX.isFinite {
+            config.shortcuts[i].relX = min(0.97, max(0.03, relX))
+        }
+        if relY.isFinite {
+            config.shortcuts[i].relY = min(0.95, max(0.05, relY))
+        }
     }
 
     /// 恢复默认桌面只重置图标/小部件/隐藏，保留模糊与动画偏好
@@ -198,6 +244,8 @@ final class DesktopStore: ObservableObject {
     func setShowIcons(_ v: Bool) { config.showIcons = v }
     func setShowWidget(_ v: Bool) { config.showWidget = v }
     func setBlurPercent(_ v: Double) {
+        // 同 moveShortcut：NaN 入 config 会毒化整份持久化
+        guard v.isFinite else { return }
         config.blurPercent = min(30, max(0, v))
     }
     func setElegantMotion(_ v: Bool) { config.elegantMotion = v }

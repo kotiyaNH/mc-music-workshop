@@ -73,7 +73,10 @@ object MusicExporter {
         // 音量归零（原曲力度 0 / 通道音量拉到 0）不生成命令：
         // volume<=0 的 playsound 本就无声，只白占命令方块。
         val base = song.notes.filter {
-            it.channel !in opt.mutedChannels && it.volume > 0.0
+            it.channel !in opt.mutedChannels &&
+                it.volume.isFinite() && it.volume > 0.0 &&
+                it.channel in 0..15 && it.midi in 0..127 &&
+                it.gameTick >= 0
         }.map { ev ->
             val override = opt.soundOverrides[ev.channel]
             val sound = override ?: ev.sound
@@ -82,8 +85,15 @@ object MusicExporter {
             val pitch = if (isDrums) MidiEngine.drumPitch(ev.midi)
             else MidiEngine.pitchFor(sound, shiftedMidi)
             val tick = if (speedFactor == 1.0) ev.gameTick
-            else 5 + kotlin.math.round((ev.gameTick - 5) / speedFactor).toInt()
-            val volMul = (opt.channelVolumes[ev.channel] ?: 1.0).coerceIn(0.0, 1.0)
+            else {
+                val scaled = 5.0 + (ev.gameTick - 5) / speedFactor
+                require(scaled.isFinite() && scaled in 0.0..2.0e9) {
+                    "变速后游戏刻异常"
+                }
+                kotlin.math.round(scaled).toInt()
+            }
+            val volMul = (opt.channelVolumes[ev.channel] ?: 1.0)
+                .let { if (it.isFinite()) it else 1.0 }.coerceIn(0.0, 1.0)
             val volume = if (volMul == 1.0) ev.volume
             else round(ev.volume * volMul * 100.0) / 100.0
             if (sound == ev.sound && shiftedMidi == ev.midi && tick == ev.gameTick &&
@@ -150,7 +160,11 @@ object MusicExporter {
         // 基底最多 120 字节，给后缀与扩展名留余量（文件名上限 255）；
         // 一次按字节截取（旧版逐字 dropLast+整串编码，超长名是 O(n^2)）
         out = truncateUtf8(out, 120).trim('.', ' ')
-        return out.ifBlank { fallback }
+        if (out.isNotBlank()) return out
+        val safeFallback = fallback.filter {
+            it !in "\\/:*?\"<>|" && it.code >= 0x20 && it.code != 0x7F
+        }.trim().trim('.', ' ')
+        return safeFallback.ifBlank { "音乐" }
     }
 
     /** 按 UTF-8 字节上限截断，不拆代理对（不产生半个字符）。 */
@@ -187,20 +201,23 @@ object MusicExporter {
         if (ev.sound == Sound.DRUMS) MidiEngine.drumSoundId(ev.midi) else ev.sound.id
 
     private fun fmtVol(v: Double): String {
+        val safe = if (v.isFinite()) v.coerceIn(0.0, 1.0) else 0.0
         // 2 位小数去尾零缩短命令：0.85 / 0.5 / 1
-        val s = String.format(Locale.US, "%.2f", round(v * 100.0) / 100.0)
+        val s = String.format(Locale.US, "%.2f", round(safe * 100.0) / 100.0)
         return s.trimEnd('0').trimEnd('.')
     }
 
     private fun fmtPitch(ev: NoteEvent): String {
+        require(ev.pitch.isFinite() && ev.pitch > 0.0) { "音高异常" }
         if (ev.sound == Sound.DRUMS) {
             return if (ev.pitch == ev.pitch.toLong().toDouble()) {
                 ev.pitch.toLong().toString()
             } else ev.pitch.toString()
         }
         // 3 位小数足够（误差 <2 音分，听不出），去尾零：0.472 / 2.37 / 1
-        return pitchFormatCache.getOrPut(ev.pitch) {
-            String.format(Locale.US, "%.3f", ev.pitch).trimEnd('0').trimEnd('.')
+        val clamped = ev.pitch.coerceIn(0.5, 2.0)
+        return pitchFormatCache.getOrPut(clamped) {
+            String.format(Locale.US, "%.3f", clamped).trimEnd('0').trimEnd('.')
         }
     }
 
@@ -265,6 +282,9 @@ object MusicExporter {
         )
         var prev = 0
         for ((tick, cmd) in commands) {
+            require(tick >= prev && tick <= Int.MAX_VALUE - 60) {
+                "游戏刻异常（$tick），无法导出"
+            }
             blocks.add(CmdBlock("minecraft:chain_command_block", cmd, 1, 2, tick - prev))
             prev = tick
         }
@@ -1204,8 +1224,12 @@ object MusicExporter {
         val at = indexOf(data, marker)
         require(at >= 0) { "level.dat 模板缺少 LevelName" }
         val lenAt = at + marker.size
+        require(lenAt + 2 <= data.size) { "level.dat 模板损坏" }
         val oldLen = (data[lenAt].toInt() and 0xFF) or ((data[lenAt + 1].toInt() and 0xFF) shl 8)
-        val newName = worldName.toByteArray(Charsets.UTF_8)
+        require(oldLen <= data.size - (lenAt + 2)) { "level.dat 模板损坏" }
+        val newName = truncateUtf8(
+            sanitizeCommandTitle(worldName), 96,
+        ).toByteArray(Charsets.UTF_8)
         val out = ByteArrayOutputStream()
         out.write(data, 0, lenAt)
         out.write(newName.size and 0xFF); out.write((newName.size shr 8) and 0xFF)
@@ -1388,7 +1412,9 @@ object MusicExporter {
             records.add(LOCAL_PLAYER_KEY to buildDefaultPlayer(song, effectiveOpt))
         }
         checkCancelled()
-        val worldName = "音乐演示-${effectiveOpt.title}".take(32)
+        val worldName = truncateUtf8(
+            "音乐演示-${sanitizeCommandTitle(effectiveOpt.title)}", 96,
+        )
         val levelDat = if (international) {
             patchLevelDatIntl(levelDatTemplate, worldName)
         } else {
@@ -1573,17 +1599,47 @@ object MusicExporter {
         opt: ExportOptions,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
-    ) {
+    ): InjectResult {
+        require(saveFile.isFile) { "存档文件不存在" }
+        val parent = outFile.absoluteFile.parentFile
+            ?: throw IllegalArgumentException("注入输出路径不合法")
+        parent.mkdirs()
         require(saveFile.canonicalPath != outFile.canonicalPath) {
             "注入输出不能覆盖原存档"
         }
-        outFile.parentFile?.mkdirs()
+        // 硬链接/符号链接别名：canonical 不同但同一 inode 也拒绝
+        if (outFile.exists()) {
+            require(
+                !java.nio.file.Files.isSameFile(
+                    saveFile.toPath(), outFile.toPath(),
+                ),
+            ) { "注入输出与原存档是同一文件，已拒绝" }
+        }
+        // 先写同目录唯一临时文件，校验通过才原子改名到输出；
+        // 失败只删自有临时文件，绝不删/截断预存输出或原存档
+        val temp = File.createTempFile(".ws-inject-", ".tmp", parent)
         try {
-            injectStreaming(
-                saveFile, outFile, song, opt, onProgress, checkCancelled,
+            val result = injectStreaming(
+                saveFile, temp, song, opt, onProgress, checkCancelled,
             )
-        } catch (e: Exception) {
-            outFile.delete()
+            java.io.RandomAccessFile(temp, "rw").use {
+                it.channel.force(true)
+            }
+            try {
+                java.nio.file.Files.move(
+                    temp.toPath(), outFile.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    temp.toPath(), outFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+            return result
+        } catch (e: Throwable) {
+            temp.delete()
             throw e
         }
     }
@@ -1595,12 +1651,8 @@ object MusicExporter {
         opt: ExportOptions,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit,
-    ) {
+    ): InjectResult {
         val buffer = ByteArray(64 * 1024)
-        // 单条目整读上限：CURRENT/MANIFEST 本应很小，单张
-        // .ldb 也远小于整存档；超限直接报错防 zip 虚报大小
-        // /单表接近 1GB 把内存爆掉（实际读字节数同样校验，
-        // 不只信 entry.size 元数据）
         fun readEntryBytes(
             zip: java.util.zip.ZipFile,
             entry: ZipEntry,
@@ -1627,20 +1679,25 @@ object MusicExporter {
             }
             return out.toByteArray()
         }
+        var result: InjectResult? = null
         java.util.zip.ZipFile(saveFile).use { zip ->
-            // 条目索引：同名只留最后一条（与旧版 Map 口径一致），
-            // 只存条目元数据，不读内容
-            val lastIndex = HashMap<String, Int>()
-            val all = ArrayList<ZipEntry>()
+            val entries = ArrayList<ZipEntry>()
+            val seenNames = HashSet<String>()
             val enumeration = zip.entries()
             while (enumeration.hasMoreElements()) {
                 val entry = enumeration.nextElement()
                 if (entry.isDirectory) continue
-                lastIndex[entry.name] = all.size
-                all.add(entry)
-            }
-            val entries = all.filterIndexed { index, entry ->
-                lastIndex[entry.name] == index
+                require(entries.size < 200_000) { "存档条目过多，无法注入" }
+                // 条目名穿越/绝对路径不传播到输出（Zip Slip）
+                val name = entry.name.replace('\\', '/')
+                require(
+                    !name.startsWith("/") &&
+                        name.split('/').none { it == ".." },
+                ) { "存档含不合法条目名 ${entry.name}，已拒绝注入" }
+                require(seenNames.add(entry.name)) {
+                    "存档含重复条目 ${entry.name}，已拒绝注入"
+                }
+                entries.add(entry)
             }
             val byName = entries.associateBy { it.name }
             val dbPrefix = when {
@@ -1652,21 +1709,104 @@ object MusicExporter {
                         "存档里找不到 db/CURRENT，不是解密存档",
                     )
             }
-            // WAL 检查：db/*.log 非空说明还有未落盘到 SSTable 的记录，
-            // 本注入只扫 .ldb/.sst、不回放 WAL，直接注入会丢这部分
-            // 数据甚至损坏存档。拒绝注入，让用户先正常退出游戏。
-            val walName = entries.firstOrNull { entry ->
-                entry.size > 0 && entry.name.startsWith(dbPrefix) &&
-                    !entry.name.removePrefix(dbPrefix).contains('/') &&
-                    entry.name.lowercase(Locale.US).endsWith(".log")
-            }?.name?.removePrefix(dbPrefix)
-            require(walName == null) {
-                "存档数据库还有未落盘的日志（db/$walName 非空），" +
-                    "直接注入可能丢数据或损坏存档，已拒绝注入。" +
-                    "请先在游戏里打开这个存档，正常保存退出后，" +
-                    "再重新导出/解密存档，然后重试注入。"
+            // WAL 检查：实际读 1 字节判空（entry.size=-1 的数据
+            // 描述符条目旧版被 size>0 条件绕过）
+            for (entry in entries) {
+                if (!entry.name.startsWith(dbPrefix)) continue
+                val rest = entry.name.removePrefix(dbPrefix)
+                if (rest.contains('/') ||
+                    !rest.lowercase(Locale.US).endsWith(".log")
+                ) {
+                    continue
+                }
+                val nonEmpty = zip.getInputStream(entry).use {
+                    it.read() >= 0
+                }
+                require(!nonEmpty) {
+                    "存档数据库还有未落盘的日志（db/$rest 非空），" +
+                        "直接注入可能丢数据或损坏存档，已拒绝注入。" +
+                        "请先在游戏里打开这个存档，正常保存退出后，" +
+                        "再重新导出/解密存档，然后重试注入。"
+                }
             }
-            val template = buildStructure(song, opt, { p, stage ->
+            // ---- 探测目标存档平台语法 + 命令开关（防成功但无声）----
+            var detectedSyntax: CommandSyntax? = null
+            var commandsPatched = false
+            var patchedLevelDat: ByteArray? = null
+            var levelDatEntryName: String? = null
+            var warning: String? = null
+            val levelDatEntry = byName["level.dat"] ?: entries
+                .filter { it.name.endsWith("/level.dat") }
+                .minByOrNull { it.name.length }
+            if (levelDatEntry != null) {
+                try {
+                    val raw = readEntryBytes(
+                        zip, levelDatEntry, 4L * 1024 * 1024,
+                    )
+                    require(raw.size > 8) { "level.dat 太小" }
+                    val fields = NbtReader(
+                        raw.copyOfRange(8, raw.size),
+                    ).readRootTyped()
+                    detectedSyntax = if (
+                        fields.keys.any {
+                            it.startsWith("netease") || it == "prid"
+                        }
+                    ) {
+                        CommandSyntax.NETEASE
+                    } else {
+                        CommandSyntax.INTERNATIONAL
+                    }
+                    fun flag(name: String): Int? = when (
+                        val v = fields[name]
+                    ) {
+                        is NbtValue.ByteVal -> v.value
+                        is NbtValue.IntVal -> v.value
+                        else -> null
+                    }
+                    val flagNames = listOf(
+                        "cheatsEnabled", "commandsEnabled",
+                        "commandblocksenabled",
+                    )
+                    if (flagNames.any { flag(it) == 0 }) {
+                        // 副本里打开命令开关（原存档不动），否则
+                        // 注入成功进游戏全塔无声
+                        val patched = LinkedHashMap(fields)
+                        for (name in flagNames) {
+                            patched[name] = NbtValue.ByteVal(1)
+                        }
+                        val nbt = writeTypedCompound("", patched)
+                        val out = ByteArrayOutputStream()
+                        for (i in 0..3) {
+                            out.write((raw[i].toInt()) and 0xFF)
+                        }
+                        for (i in 0..3) {
+                            out.write((nbt.size shr (8 * i)) and 0xFF)
+                        }
+                        out.write(nbt)
+                        patchedLevelDat = out.toByteArray()
+                        levelDatEntryName = levelDatEntry.name
+                        commandsPatched = true
+                    } else if (flagNames.all { flag(it) == null }) {
+                        warning = "存档 level.dat 未声明命令开关，" +
+                            "若进游戏无声请在世界设置里开启作弊/命令方块"
+                    }
+                } catch (e: Exception) {
+                    warning = "未能探测存档平台（${e.message}），" +
+                        "已按所选语法注入；若无声请换语法重试"
+                }
+            } else {
+                warning = "存档里找不到 level.dat，未能探测平台语法，" +
+                    "已按所选语法注入；若无声请换语法重试"
+            }
+            val effectiveSyntax = detectedSyntax ?: opt.syntax
+            // 预置结构名强制跟随模板名，防背包结构方块指向不存在模板
+            val effectiveOpt = opt.copy(
+                syntax = effectiveSyntax,
+                inventoryPreset = opt.inventoryPreset.copy(
+                    structureName = "",
+                ),
+            )
+            val template = buildStructure(song, effectiveOpt, { p, stage ->
                 onProgress(p * 0.45f, stage)
             }, checkCancelled)
             val manifestName = String(
@@ -1695,15 +1835,14 @@ object MusicExporter {
                 }
                 .maxOrNull() ?: 0L
             val newFileNum = maxOf(info.nextFile, maxExisting + 1)
-            // 扫描存活表最大 sequence（逐表读、读完即弃），避免与
-            // 已有记录冲突；开预置时顺带找最新 seq 的本地玩家记录。
+            require(newFileNum in 1..1_000_000_000L) {
+                "存档文件号异常，已拒绝注入"
+            }
             var maxSeq = info.lastSequence
             var latestPlayer: ByteArray? = null
             var latestPlayerSeq = -1L
             for (num in info.liveTables) {
                 checkCancelled()
-                // MANIFEST 引用的表缺失 = 残缺存档：旧版 continue 跳过会
-                // 在残缺库上继续注入（seq/玩家扫描不全），改为拒绝注入
                 val tableEntry = byName[
                     dbPrefix + String.format(Locale.US, "%06d.ldb", num)
                 ] ?: byName[
@@ -1716,7 +1855,7 @@ object MusicExporter {
                 val tableBytes = readEntryBytes(
                     zip, tableEntry, 256L * 1024 * 1024,
                 )
-                if (opt.inventoryPreset.enabled) {
+                if (effectiveOpt.inventoryPreset.enabled) {
                     for ((ikey, value) in LevelDb.readTable(tableBytes)) {
                         if (ikey.size < 8) continue
                         var tag = 0L
@@ -1732,8 +1871,6 @@ object MusicExporter {
                                 LOCAL_PLAYER_KEY.indices.all {
                                     ikey[it] == LOCAL_PLAYER_KEY[it]
                                 }
-                        // 删除墓碑（type=0）同样参与 seq 竞争：墓碑最新时
-                        // 玩家已删除，不能让更旧的值记录复活被预置
                         if (isPlayer && recordSeq > latestPlayerSeq &&
                             (tag and 0xFF) in 0L..1L
                         ) {
@@ -1753,24 +1890,40 @@ object MusicExporter {
             }
             onProgress(0.62f, "扫描原存档数据库…")
             checkCancelled()
-            val key = "structuretemplate_${opt.structureName}"
+            val key = "structuretemplate_${effectiveOpt.structureName}"
                 .toByteArray(Charsets.UTF_8)
             val records = ArrayList<Pair<ByteArray, ByteArray>>()
             records.add(key to template)
-            if (opt.inventoryPreset.enabled) {
-                // 只在已有本地玩家记录上字节级换背包格；无记录（或最新
-                // 是删除墓碑）不合成默认玩家——合成会覆盖游戏本应生成/
-                // 恢复的玩家状态。无玩家/解析失败都放弃预置，继续原注入。
+            var presetApplied = false
+            var presetNote = if (effectiveOpt.inventoryPreset.enabled) {
+                "未生效"
+            } else {
+                "未开启"
+            }
+            if (effectiveOpt.inventoryPreset.enabled) {
                 val playerRecord = try {
-                    latestPlayer?.let { patchPlayerInventory(it, song, opt) }
-                } catch (_: Exception) {
+                    latestPlayer?.let {
+                        patchPlayerInventory(it, song, effectiveOpt)
+                    }
+                } catch (e: Exception) {
+                    presetNote = "玩家记录解析失败（${e.message}），已跳过预置"
                     null
                 }
                 if (playerRecord != null) {
                     records.add(LOCAL_PLAYER_KEY to playerRecord)
+                    presetApplied = true
+                    presetNote = "已预置到背包第 " +
+                        "${effectiveOpt.inventoryPreset.slot + 1} 格"
+                } else if (latestPlayer == null) {
+                    presetNote = "存档无本地玩家记录，已跳过预置"
+                } else if (presetNote == "未生效") {
+                    presetNote = "玩家背包补丁失败，已跳过预置"
                 }
             }
             val seq = maxSeq + 1
+            require(seq in 1 until (1L shl 56) - records.size) {
+                "存档 sequence 异常，已拒绝注入"
+            }
             onProgress(0.66f, "打包数据库…")
             val table = LevelDb.buildTable(records, seqStart = seq) { f ->
                 onProgress(0.66f + 0.16f * f, "打包数据库…")
@@ -1791,27 +1944,42 @@ object MusicExporter {
             val totalBytes = entries.sumOf { maxOf(0L, it.size) }
                 .coerceAtLeast(1L)
             var copiedBytes = 0L
+            var lastProgressBytes = 0L
             ZipOutputStream(
                 BufferedOutputStream(FileOutputStream(outFile)),
             ).apply { setLevel(1) }.use { outZip ->
                 for (entry in entries) {
                     checkCancelled()
                     outZip.putNextEntry(ZipEntry(entry.name))
-                    if (entry.name == dbPrefix + manifestName) {
-                        outZip.write(newManifest)
-                    } else {
-                        zip.getInputStream(entry).use { input ->
-                            while (true) {
-                                checkCancelled()
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                outZip.write(buffer, 0, n)
-                                copiedBytes += n
-                                onProgress(
-                                    0.85f + 0.14f *
-                                        (copiedBytes.toFloat() / totalBytes),
-                                    "压缩存档 zip…",
-                                )
+                    when {
+                        entry.name == dbPrefix + manifestName ->
+                            outZip.write(newManifest)
+                        entry.name == levelDatEntryName &&
+                            patchedLevelDat != null ->
+                            outZip.write(patchedLevelDat!!)
+                        else -> {
+                            zip.getInputStream(entry).use { input ->
+                                while (true) {
+                                    checkCancelled()
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    outZip.write(buffer, 0, n)
+                                    copiedBytes += n
+                                    require(
+                                        copiedBytes <= 8L * 1024 * 1024 * 1024,
+                                    ) { "存档解压后过大，无法注入" }
+                                    if (copiedBytes - lastProgressBytes >=
+                                        262_144L
+                                    ) {
+                                        lastProgressBytes = copiedBytes
+                                        onProgress(
+                                            0.85f + 0.14f *
+                                                (copiedBytes.toFloat() /
+                                                    totalBytes),
+                                            "压缩存档 zip…",
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1821,8 +1989,43 @@ object MusicExporter {
                 outZip.write(table.bytes)
                 outZip.closeEntry()
             }
+            // 写后只读回校验：MANIFEST 引用新表、新表含模板键
+            java.util.zip.ZipFile(outFile).use { verify ->
+                val verifyManifest = verify.getEntry(
+                    dbPrefix + manifestName,
+                ) ?: throw IllegalStateException("注入回校验失败：无 MANIFEST")
+                val verifyInfo = LevelDb.parseManifest(
+                    readEntryBytes(verify, verifyManifest, 16L * 1024 * 1024),
+                )
+                require(newFileNum in verifyInfo.liveTables) {
+                    "注入回校验失败：MANIFEST 未引用新表"
+                }
+                val verifyTable = verify.getEntry(newTableName)
+                    ?: throw IllegalStateException("注入回校验失败：无新表")
+                val verifyRecords = LevelDb.readTable(
+                    readEntryBytes(verify, verifyTable, 256L * 1024 * 1024),
+                )
+                require(
+                    verifyRecords.any {
+                        it.first.size == key.size + 8 &&
+                            key.indices.all { i -> it.first[i] == key[i] }
+                    },
+                ) { "注入回校验失败：模板记录缺失" }
+            }
+            result = InjectResult(
+                syntax = effectiveSyntax,
+                syntaxDetected = detectedSyntax != null,
+                templateName = effectiveOpt.structureName,
+                presetApplied = presetApplied,
+                presetNote = presetNote,
+                commandsPatched = commandsPatched,
+                tableFileNum = newFileNum,
+                sequence = seq,
+                warning = warning,
+            )
         }
         onProgress(1f, "导出完成")
+        return result ?: throw IllegalStateException("注入未完成")
     }
 
     /** 旧 ByteArray 入口（兼容保留）：经临时文件走流式实现。 */

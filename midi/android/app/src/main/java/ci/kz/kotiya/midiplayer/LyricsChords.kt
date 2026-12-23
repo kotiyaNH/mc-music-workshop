@@ -3,6 +3,7 @@ package ci.kz.kotiya.midiplayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +24,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,8 +44,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ============================================================
 // 歌词 + 和弦显示（与 iOS LyricsChordsView.swift 同规格移植）
@@ -62,7 +69,9 @@ import kotlin.math.min
 // 直方图，再与大三/小三/属七/大七/小七/六/减/增/挂留/九等
 // 模板逐根音匹配打分（覆盖率 + 完整度 + 低音根音加成 -
 // 缺根/缺三音惩罚）。小节和弦为整小节直方图再识别一次。
-// 结果在 remember(parsed) 里预计算，position 变化只做二分查找。
+// 结果在后台线程（Dispatchers.Default）预计算并按 parsed 实例
+// 缓存，组合期不跑分析；position 变化只做二分查找与 O(1) 派生
+// 查表（上一/下一和弦、过滤下标均预计算缓存，不每帧全表复制）。
 // ============================================================
 
 /** 识别出的和弦。symbol 如 "Cmaj7"、"Am7"、"G7/B"；单音时 qualityLabel="单音"。 */
@@ -113,10 +122,27 @@ class LyricsChordsAnalysis(
     val beatSegments: List<LyricsChordSegment>,
     /** 相邻同根音+同后缀合并（转位差异不拆段），和弦进行条用。 */
     val mergedSegments: List<LyricsChordSegment>,
-    /** 下标 = 小节号-1；无信息为 null。 */
+    /**
+     * 小节和弦表。正常下标 = 小节号-1；超长曲（小节数 > 上限）
+     * 时按桶聚合（[barChordTotalBars] > barChords.size），
+     * 取值统一走 [barChordFor]，不要直接下标。
+     */
     val barChords: List<LyricsChordInfo?>,
     val beatsPerBar: Int,
+    /** 全曲小节总数（聚合判定用；<= barChords.size 时未聚合）。 */
+    val barChordTotalBars: Int = barChords.size,
 ) {
+    /** 第 [bar] 小节（1 起）的和弦；超长曲返回所在桶的聚合和弦。 */
+    fun barChordFor(bar: Int): LyricsChordInfo? {
+        if (barChords.isEmpty() || bar < 1) return null
+        val index = if (barChordTotalBars <= barChords.size) {
+            bar - 1
+        } else {
+            ((bar - 1).toLong() * barChords.size / barChordTotalBars)
+                .toInt()
+        }
+        return barChords.getOrNull(index)
+    }
     /** 当前歌词行下标；未到首行返回 -1。 */
     fun lineIndexAt(position: Double): Int = lastIndexAtOrBefore(lines.size, position) { lines[it].start }
 
@@ -152,15 +178,45 @@ class LyricsChordsAnalysis(
         val EMPTY = LyricsChordsAnalysis(emptyList(), emptyList(), emptyList(), emptyList(), 4)
 
         /**
-         * 全曲分析（O(音符 + 拍数×模板数)）。应在后台或 remember 里调用，
-         * 不要在每帧 position 更新时重算。
+         * 按 parsed 实例缓存分析结果（弱引用键，曲目释放后自动
+         * 失效；上限 4 首，超了整表清）。切模式/重组不重算。
+         */
+        private val cache: MutableMap<ParsedMidi, LyricsChordsAnalysis> =
+            Collections.synchronizedMap(WeakHashMap())
+
+        /** 缓存命中直接返回，未命中 null（组合期只查不算）。 */
+        fun cachedOrNull(parsed: ParsedMidi?): LyricsChordsAnalysis? =
+            if (parsed == null) EMPTY else cache[parsed]
+
+        /**
+         * 全曲分析（O(音符 + 段数×活跃音 + 小节桶×模板数)，段数
+         * 与小节桶均封顶 20000）。耗时，须在后台线程调用，
+         * 不要在组合期/每帧 position 更新时重算。默认排除鼓组
+         * 通道的结果会进缓存。
          */
         fun analyze(
             parsed: ParsedMidi?,
             excludedChannels: Set<Int> = setOf(9),
         ): LyricsChordsAnalysis {
             if (parsed == null) return EMPTY
-            val beatsPerBar = max(1, parsed.beatsPerBar)
+            if (excludedChannels == setOf(9)) {
+                cache[parsed]?.let { return it }
+            }
+            val result = analyzeUncached(parsed, excludedChannels)
+            if (excludedChannels == setOf(9)) {
+                synchronized(cache) {
+                    if (cache.size >= 4) cache.clear()
+                    cache[parsed] = result
+                }
+            }
+            return result
+        }
+
+        private fun analyzeUncached(
+            parsed: ParsedMidi,
+            excludedChannels: Set<Int>,
+        ): LyricsChordsAnalysis {
+            val beatsPerBar = parsed.beatsPerBar.coerceIn(1, 64)
             val lines = groupLyrics(parsed.lyrics, parsed.duration)
             val boundaries = beatBoundaries(parsed)
             if (boundaries.isEmpty() || parsed.notes.isEmpty()) {
@@ -170,8 +226,17 @@ class LyricsChordsAnalysis(
             val maxSegments = 20_000
             val step = max(1, (boundaries.size + maxSegments - 1) / maxSegments)
             val notes = parsed.notes
-                .filter { it.channel !in excludedChannels && it.end > it.start }
+                .filter {
+                    it.channel !in excludedChannels &&
+                        it.start.isFinite() && it.end.isFinite() &&
+                        it.end > it.start
+                }
                 .sortedBy { it.start }
+            // 小节桶封顶：超长曲按桶聚合小节和弦，内存/识别次数有界
+            val totalBars = boundaries.size / beatsPerBar + 1
+            val barBucketCount = min(totalBars, 20_000)
+            fun barBucket(bar: Int): Int =
+                ((bar - 1).toLong() * barBucketCount / totalBars).toInt()
 
             val segments = ArrayList<LyricsChordSegment>()
             val barWeights = ArrayList<DoubleArray>()
@@ -197,12 +262,18 @@ class LyricsChordsAnalysis(
                     active.add(notes[pointer])
                     pointer++
                 }
-                active.removeAll { it.end <= t0 }
                 val weights = DoubleArray(12)
                 var bassPc: Int? = null
                 var bassScore = 0.0
                 val span = t1 - t0
-                for (note in active) {
+                // 淘汰过期音与累积权重同一次遍历，不再 removeAll 全表扫
+                val iterator = active.iterator()
+                while (iterator.hasNext()) {
+                    val note = iterator.next()
+                    if (note.end <= t0) {
+                        iterator.remove()
+                        continue
+                    }
                     val overlap = min(note.end, t1) - max(note.start, t0)
                     if (overlap <= 0) continue
                     val velFactor = 0.5 + note.velocity.coerceIn(0, 127) / 127.0
@@ -220,12 +291,13 @@ class LyricsChordsAnalysis(
                 }
                 val bar = i / beatsPerBar + 1
                 val beat = i % beatsPerBar + 1
-                while (barWeights.size < bar) {
+                val bucket = barBucket(bar)
+                while (barWeights.size <= bucket) {
                     barWeights.add(DoubleArray(12))
                     barBass.add(null)
                 }
-                for (pc in 0 until 12) barWeights[bar - 1][pc] += weights[pc]
-                if (barBass[bar - 1] == null) barBass[bar - 1] = bassPc
+                for (pc in 0 until 12) barWeights[bucket][pc] += weights[pc]
+                if (barBass[bucket] == null) barBass[bucket] = bassPc
                 segments.add(
                     LyricsChordSegment(
                         id = segId++,
@@ -247,22 +319,35 @@ class LyricsChordsAnalysis(
                 mergedSegments = mergeSegments(segments),
                 barChords = barChords,
                 beatsPerBar = beatsPerBar,
+                // 未聚合时以实际表长为准（段提前结束不误映射）
+                barChordTotalBars = if (barBucketCount < totalBars) {
+                    totalBars
+                } else {
+                    barChords.size
+                },
             )
         }
 
         private fun beatBoundaries(parsed: ParsedMidi): List<Double> {
-            val beats = parsed.beatTimes.filter { it.isFinite() && it >= 0 }.sorted()
+            val beats = parsed.beatTimes
+                .filter { it.isFinite() && it >= 0 }
+                .sorted()
+                .distinct()
             if (beats.size >= 2) {
                 return if (beats.first() > 0.01) listOf(0.0) + beats else beats
             }
             // SMPTE / 拍表超限为空：按速度图推算四分音符拍点
             val result = ArrayList<Double>()
             var t = 0.0
-            val limit = max(parsed.duration, 0.0)
+            val limit = if (parsed.duration.isFinite()) {
+                max(parsed.duration, 0.0)
+            } else {
+                0.0
+            }
             while (t <= limit && result.size < 400_000) {
                 result.add(t)
                 val bpm = parsed.bpmAt(t)
-                t += if (bpm > 1.0) 60.0 / bpm else 0.5
+                t += if (bpm.isFinite() && bpm > 1.0) 60.0 / bpm else 0.5
             }
             return result
         }
@@ -271,7 +356,7 @@ class LyricsChordsAnalysis(
             if (i + 1 < boundaries.size) return max(0.05, boundaries[i + 1] - boundaries[i])
             if (i > 0) return max(0.05, boundaries[i] - boundaries[i - 1])
             val bpm = parsed.bpmAt(0.0)
-            return if (bpm > 1.0) 60.0 / bpm else 0.5
+            return if (bpm.isFinite() && bpm > 1.0) 60.0 / bpm else 0.5
         }
 
         private fun mergeSegments(segments: List<LyricsChordSegment>): List<LyricsChordSegment> {
@@ -303,8 +388,12 @@ class LyricsChordsAnalysis(
         private fun groupLyrics(lyrics: List<LyricLine>, duration: Double): List<LyricsDisplayLine> {
             data class Piece(val time: Double, val text: String, val breakAfter: Boolean)
 
+            val safeDuration = if (duration.isFinite()) max(0.0, duration) else 0.0
             val pieces = ArrayList<Piece>()
-            for (event in lyrics.sortedBy { it.time }) {
+            for (event in lyrics
+                .filter { it.time.isFinite() }
+                .sortedBy { it.time }
+            ) {
                 var text = event.text.trim()
                 if (text.isEmpty() || text.startsWith("@")) continue
                 var breakAfter = false
@@ -318,7 +407,13 @@ class LyricsChordsAnalysis(
                 // 事件内换行拆成多段，同刻先后成行
                 val parts = text.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }
                 parts.forEachIndexed { idx, part ->
-                    pieces.add(Piece(event.time, part, breakAfter && idx == parts.lastIndex))
+                    pieces.add(
+                        Piece(
+                            max(0.0, event.time),
+                            part,
+                            breakAfter && idx == parts.lastIndex,
+                        ),
+                    )
                 }
             }
             // 去重：与保留下来的上一片段比（同 iOS）。与原始
@@ -394,7 +489,7 @@ class LyricsChordsAnalysis(
                 val nextStart = rawLines.getOrNull(idx + 1)?.first()?.time
                 val end = nextStart ?: run {
                     val guess = linePieces.last().time + 3.0
-                    if (duration > start) min(max(guess, start + 0.5), max(duration, start + 0.5)) else guess
+                    if (safeDuration > start) min(max(guess, start + 0.5), max(safeDuration, start + 0.5)) else guess
                 }
                 LyricsDisplayLine(
                     id = idx,
@@ -551,7 +646,10 @@ object LyricsChordRecognizer {
 
 /**
  * 歌词 + 和弦面板。调用方只需传 [parsed] 与播放 [position]（秒）；
- * 分析结果按 parsed 实例缓存。传 [onSeek] 后点歌词行/和弦段可跳转。
+ * 分析在后台线程跑并按 parsed 实例缓存，组合期只查缓存，
+ * 未就绪时显示分析中占位。传 [onSeek] 后点歌词行/和弦段可跳转。
+ * 跟随开关与滚动位置以曲目为 key 隔离，换曲不串上一首状态；
+ * 用户手动拖动列表会关跟随，不再被播放拽回。
  */
 @Composable
 fun LyricsChordsPanel(
@@ -562,29 +660,78 @@ fun LyricsChordsPanel(
     isPlaying: Boolean = true,
     onSeek: ((Double) -> Unit)? = null,
 ) {
-    val analysis = remember(parsed) { LyricsChordsAnalysis.analyze(parsed) }
-    var follow by remember { mutableStateOf(true) }
-    val currentLine = analysis.lineIndexAt(position)
-    val currentSegment = analysis.segmentIndexAt(position)
-    val currentMerged = analysis.mergedIndexAt(position)
-
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ModuleCard("$moduleNumber.1", "当前和弦", enterIndex = 0) {
-            CurrentChordBlock(analysis, currentSegment, currentMerged, parsed?.keyFifths ?: 0)
+    // 曲目 key：内容指纹（标题/时长/音符与歌词规模/首尾音），
+    // 换曲重置跟随与滚动，同一曲目重组/旋转保持
+    val trackKey = remember(parsed) {
+        if (parsed == null) {
+            "none"
+        } else {
+            val first = parsed.notes.firstOrNull()
+            val last = parsed.notes.lastOrNull()
+            listOf(
+                parsed.title ?: "",
+                parsed.duration.toBits().toString(),
+                parsed.notes.size.toString(),
+                parsed.lyrics.size.toString(),
+                "${first?.start}/${first?.pitch}",
+                "${last?.start}/${last?.pitch}",
+            ).joinToString("|")
         }
-        ModuleCard("$moduleNumber.2", "同步歌词", enterIndex = 1) {
-            LyricsBlock(
-                analysis = analysis,
-                position = position,
-                currentLine = currentLine,
-                follow = follow,
-                isPlaying = isPlaying,
-                onToggleFollow = { follow = !follow },
-                onSeek = onSeek,
+    }
+    var analysis by remember(parsed) {
+        mutableStateOf(LyricsChordsAnalysis.cachedOrNull(parsed))
+    }
+    LaunchedEffect(parsed) {
+        if (analysis == null) {
+            analysis = withContext(Dispatchers.Default) {
+                LyricsChordsAnalysis.analyze(parsed)
+            }
+        }
+    }
+    var follow by rememberSaveable(trackKey) { mutableStateOf(true) }
+    val ready = analysis
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (ready == null) {
+            ModuleCard("$moduleNumber.1", "当前和弦", enterIndex = 0) {
+                Text(
+                    "正在分析歌词与和弦…",
+                    color = Win.TextDim,
+                    fontSize = 12.sp,
+                )
+            }
+            return@Column
+        }
+        val currentLine = ready.lineIndexAt(position)
+        val currentSegment = ready.segmentIndexAt(position)
+        val currentMerged = ready.mergedIndexAt(position)
+        ModuleCard("$moduleNumber.1", "当前和弦", enterIndex = 0) {
+            CurrentChordBlock(
+                ready, currentSegment, currentMerged,
+                parsed?.keyFifths ?: 0,
             )
         }
+        ModuleCard("$moduleNumber.2", "同步歌词", enterIndex = 1) {
+            key(trackKey) {
+                LyricsBlock(
+                    analysis = ready,
+                    position = position,
+                    currentLine = currentLine,
+                    follow = follow,
+                    isPlaying = isPlaying,
+                    onToggleFollow = { follow = !follow },
+                    onUserScroll = { follow = false },
+                    onSeek = onSeek,
+                )
+            }
+        }
         ModuleCard("$moduleNumber.3", "和弦进行", enterIndex = 2) {
-            ChordProgressionBlock(analysis, currentMerged, follow, onSeek)
+            key(trackKey) {
+                ChordProgressionBlock(
+                    ready, currentMerged, follow,
+                    onUserScroll = { follow = false },
+                    onSeek = onSeek,
+                )
+            }
         }
     }
 }
@@ -598,17 +745,45 @@ private fun CurrentChordBlock(
 ) {
     val segment = analysis.beatSegments.getOrNull(currentSegment)
     val chord = segment?.chord
-    val previous = if (chord == null && currentSegment > 0) {
-        (currentSegment - 1 downTo 0)
-            .firstNotNullOfOrNull { analysis.beatSegments[it].chord }
+    // 上一/下一和弦预计算查表：position 每帧只 O(1) 取，
+    // 不再 drop/filter 全表复制扫描
+    val previousBySegment = remember(analysis) {
+        val result = ArrayList<LyricsChordInfo?>(analysis.beatSegments.size)
+        var last: LyricsChordInfo? = null
+        for (seg in analysis.beatSegments) {
+            result.add(last)
+            if (seg.chord != null) last = seg.chord
+        }
+        result
+    }
+    // 每段存「其后第一个和弦 + 再下一个不同符号和弦」，
+    // 当前拍和弦与下一和弦同符号时取第二个，与原全表扫描等价
+    val nextByMerged = remember(analysis) {
+        val first = arrayOfNulls<LyricsChordInfo>(analysis.mergedSegments.size)
+        val second = arrayOfNulls<LyricsChordInfo>(analysis.mergedSegments.size)
+        var nextChord: LyricsChordInfo? = null
+        var afterNext: LyricsChordInfo? = null
+        for (i in analysis.mergedSegments.indices.reversed()) {
+            first[i] = nextChord
+            second[i] = afterNext
+            val segChord = analysis.mergedSegments[i].chord
+            if (segChord != null && segChord.symbol != nextChord?.symbol) {
+                afterNext = nextChord
+                nextChord = segChord
+            }
+        }
+        first to second
+    }
+    val previous = if (chord == null) {
+        previousBySegment.getOrNull(currentSegment)
     } else {
         null
     }
-    val next = analysis.mergedSegments
-        .drop(max(0, currentMerged + 1))
-        .firstOrNull { it.chord != null && it.chord.symbol != chord?.symbol }
-        ?.chord
-    val barChord = segment?.let { analysis.barChords.getOrNull(it.bar - 1) }
+    val next = listOf(
+        nextByMerged.first.getOrNull(currentMerged),
+        nextByMerged.second.getOrNull(currentMerged),
+    ).firstOrNull { it != null && it.symbol != chord?.symbol }
+    val barChord = segment?.let { analysis.barChordFor(it.bar) }
 
     Row(
         Modifier.fillMaxWidth()
@@ -677,7 +852,8 @@ private fun CurrentChordBlock(
             Text("小节.拍", color = Win.TextDisabled, fontSize = 10.sp, letterSpacing = 1.5.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (beat in 1..analysis.beatsPerBar) {
+                // 拍数异常大时封顶圆点数，防行溢出
+                for (beat in 1..min(analysis.beatsPerBar, 16)) {
                     Box(
                         Modifier.size(if (beat == segment?.beat) 8.dp else 6.dp)
                             .background(
@@ -722,6 +898,7 @@ private fun LyricsBlock(
     follow: Boolean,
     isPlaying: Boolean,
     onToggleFollow: () -> Unit,
+    onUserScroll: () -> Unit,
     onSeek: ((Double) -> Unit)?,
 ) {
     Row(
@@ -767,6 +944,11 @@ private fun LyricsBlock(
         return
     }
     val listState = rememberLazyListState()
+    // 用户手动拖动即关跟随（animateScroll 不算拖动，不误关）
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(isDragged) {
+        if (isDragged) onUserScroll()
+    }
     LaunchedEffect(currentLine, follow) {
         if (follow && currentLine >= 0) {
             val viewport = listState.layoutInfo.viewportSize.height
@@ -812,8 +994,28 @@ private fun LyricsBlock(
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
+                    // 非当前行 AnnotatedString 缓存，position 每帧不重建
+                    val plainText = remember(analysis, line.id, isPast, Win.isDark) {
+                        buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    color = if (isPast) {
+                                        Win.TextDisabled
+                                    } else {
+                                        Win.TextDim
+                                    },
+                                ),
+                            ) {
+                                append(line.text)
+                            }
+                        }
+                    }
                     Text(
-                        text = lyricAnnotated(line, position, isCurrent, isPast),
+                        text = if (isCurrent) {
+                            lyricAnnotated(line, position)
+                        } else {
+                            plainText
+                        },
                         fontSize = if (isCurrent) 18.sp else 14.sp,
                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                         lineHeight = if (isCurrent) 24.sp else 19.sp,
@@ -848,29 +1050,30 @@ private fun LyricsBlock(
     }
 }
 
-/** 当前行内已唱音节亮、未唱暗；非当前行整行统一灰阶。 */
+/** 当前行内已唱音节亮、未唱暗；按已唱音节数缓存，帧内不重建。 */
 @Composable
 private fun lyricAnnotated(
     line: LyricsDisplayLine,
     position: Double,
-    isCurrent: Boolean,
-    isPast: Boolean,
-) = buildAnnotatedString {
-    if (!isCurrent) {
-        withStyle(SpanStyle(color = if (isPast) Win.TextDisabled else Win.TextDim)) {
-            append(line.text)
-        }
-        return@buildAnnotatedString
-    }
-    for (syllable in line.syllables) {
-        val sung = position >= syllable.time
-        withStyle(
-            SpanStyle(
-                color = if (sung) Win.TextMain else Win.TextDisabled,
-                fontWeight = if (sung) FontWeight.ExtraBold else FontWeight.Bold,
-            )
-        ) {
-            append(syllable.text)
+): androidx.compose.ui.text.AnnotatedString {
+    val sungCount = line.syllables.count { position >= it.time }
+    return remember(line, sungCount, Win.isDark) {
+        buildAnnotatedString {
+            line.syllables.forEachIndexed { index, syllable ->
+                val sung = index < sungCount
+                withStyle(
+                    SpanStyle(
+                        color = if (sung) Win.TextMain else Win.TextDisabled,
+                        fontWeight = if (sung) {
+                            FontWeight.ExtraBold
+                        } else {
+                            FontWeight.Bold
+                        },
+                    ),
+                ) {
+                    append(syllable.text)
+                }
+            }
         }
     }
 }
@@ -880,9 +1083,26 @@ private fun ChordProgressionBlock(
     analysis: LyricsChordsAnalysis,
     currentMerged: Int,
     follow: Boolean,
+    onUserScroll: () -> Unit,
     onSeek: ((Double) -> Unit)?,
 ) {
-    val segments = analysis.mergedSegments.filter { it.chord != null }
+    // 过滤表与下标映射按 analysis 缓存，position 每帧 O(1) 查
+    val derived = remember(analysis) {
+        val filtered = analysis.mergedSegments.filter { it.chord != null }
+        val indexById = HashMap<Int, Int>(filtered.size)
+        filtered.forEachIndexed { index, seg -> indexById[seg.id] = index }
+        // 每段合并下标 -> 过滤下标；当前段无和弦（休止）时指向
+        // 上一个有和弦段，高亮不消失
+        val filteredForMerged = IntArray(analysis.mergedSegments.size) { -1 }
+        var lastFiltered = -1
+        analysis.mergedSegments.forEachIndexed { index, seg ->
+            val own = indexById[seg.id]
+            if (own != null) lastFiltered = own
+            filteredForMerged[index] = lastFiltered
+        }
+        filtered to filteredForMerged
+    }
+    val segments = derived.first
     if (segments.isEmpty()) {
         Text(
             "无可识别和弦（纯打击乐或音符过少）",
@@ -891,11 +1111,12 @@ private fun ChordProgressionBlock(
         )
         return
     }
-    // currentMerged 是未过滤下标，换算到过滤后列表
-    val currentFiltered = segments.indexOfFirst {
-        analysis.mergedSegments.getOrNull(currentMerged)?.id == it.id
-    }
+    val currentFiltered = derived.second.getOrElse(currentMerged) { -1 }
     val rowState = rememberLazyListState()
+    val isDragged by rowState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(isDragged) {
+        if (isDragged) onUserScroll()
+    }
     LaunchedEffect(currentFiltered, follow) {
         if (follow && currentFiltered >= 0) {
             rowState.animateScrollToItem(currentFiltered, -96)
@@ -947,6 +1168,10 @@ private fun ChordProgressionBlock(
 }
 
 private fun formatLyricsTime(seconds: Double): String {
-    val total = max(0, seconds.toInt())
-    return "%d:%02d".format(total / 60, total % 60)
+    val total = if (seconds.isFinite()) {
+        max(0.0, seconds).toInt()
+    } else {
+        0
+    }
+    return "%d:%02d".format(java.util.Locale.US, total / 60, total % 60)
 }

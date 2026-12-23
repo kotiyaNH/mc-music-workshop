@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -213,7 +214,10 @@ internal object DesktopStore {
             }
             appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 ?.edit()?.putString(KEY, root.toString())?.apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 落盘失败不静默吞：内存已更新，重启会回旧配置，
+            // 至少留日志可查（apply 本身异步，失败无回调）
+            android.util.Log.w("DesktopStore", "桌面配置落盘失败", e)
         }
     }
 
@@ -278,8 +282,15 @@ internal object DesktopStore {
     ))
     fun setShowIcons(v: Boolean) = update(config.copy(showIcons = v))
     fun setShowWidget(v: Boolean) = update(config.copy(showWidget = v))
-    fun setBlurPercent(v: Float) =
-        update(config.copy(blurPercent = v.coerceIn(0f, 30f)))
+    /** 模糊强度语义：percent 0-30，半径 dp = percent*1.2
+     *  线性（见 MainActivity winBackdropBlur），与设置
+     *  滑杆同一口径；NaN/Infinity 回退默认 12。 */
+    fun setBlurPercent(v: Float) = update(
+        config.copy(
+            blurPercent = v.takeIf { it.isFinite() }
+                ?.coerceIn(0f, 30f) ?: 12f,
+        ),
+    )
     fun setElegantMotion(v: Boolean) =
         update(config.copy(elegantMotion = v))
 }
@@ -357,16 +368,24 @@ internal fun DesktopLayer(
             for (shortcut in config.shortcuts) {
                 val kind = shortcut.kind ?: continue
                 if (DesktopStore.isHidden(kind)) continue
-                DesktopIcon(
-                    shortcut = shortcut,
-                    deskWidthDp = deskW.value,
-                    deskHeightDp = deskH.value,
-                    onOpen = { onOpenWindow(kind) },
-                    modifier = Modifier.offset(
-                        x = maxOf(0.dp, deskW * shortcut.relX - 38.dp),
-                        y = maxOf(0.dp, deskH * shortcut.relY - 38.dp),
-                    ),
-                )
+                // key(id)：增删/重排图标时选中/拖动态不按
+                // 位置串到别的图标
+                key(shortcut.id) {
+                    DesktopIcon(
+                        shortcut = shortcut,
+                        deskWidthDp = deskW.value,
+                        deskHeightDp = deskH.value,
+                        onOpen = { onOpenWindow(kind) },
+                        modifier = Modifier.offset(
+                            x = maxOf(
+                                0.dp, deskW * shortcut.relX - 38.dp,
+                            ),
+                            y = maxOf(
+                                0.dp, deskH * shortcut.relY - 38.dp,
+                            ),
+                        ),
+                    )
+                }
             }
         }
         // 最大化窗口盖住桌面时不画小部件（旧版透过毛玻璃
@@ -399,6 +418,8 @@ private fun DesktopIcon(
     // pointerInput 以 id 为键不重启，闭包里的 shortcut 会过期：
     // 第二次拖动若用旧 relX 落位会跳回第一次拖动前的位置
     val currentShortcut by rememberUpdatedState(shortcut)
+    // onOpen 同理：手势闭包不重启，改模块后双击不打开旧窗口
+    val currentOnOpen by rememberUpdatedState(onOpen)
     var dragX by remember(shortcut.id) { mutableStateOf(0f) }
     var dragY by remember(shortcut.id) { mutableStateOf(0f) }
     val density = LocalDensity.current
@@ -424,7 +445,7 @@ private fun DesktopIcon(
                 .pointerInput(shortcut.id) {
                     detectTapGestures(
                         onTap = { selected = !selected },
-                        onDoubleTap = { onOpen() },
+                        onDoubleTap = { currentOnOpen() },
                         onLongPress = { menuOpen = true },
                     )
                 }
@@ -491,7 +512,7 @@ private fun DesktopIcon(
         }) {
             DropdownMenuItem(
                 text = { Text("打开") },
-                onClick = { menuOpen = false; onOpen() },
+                onClick = { menuOpen = false; currentOnOpen() },
             )
             DropdownMenuItem(
                 text = { Text("删除快捷方式") },

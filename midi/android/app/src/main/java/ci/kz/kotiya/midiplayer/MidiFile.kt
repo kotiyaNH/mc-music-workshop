@@ -100,11 +100,14 @@ class ParsedMidi private constructor(
 
     /** time 处的 BPM（无速度事件时 120）。 */
     fun bpmAt(time: Double): Double {
-        var bpm = 120.0
-        for (segment in tempoSegments) {
-            if (segment.time <= time) bpm = segment.bpm else break
+        // 二分找最后一个 time<=目标 的段，避免长曲每帧线性扫
+        var lo = 0
+        var hi = tempoSegments.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (tempoSegments[mid].time <= time) lo = mid + 1 else hi = mid
         }
-        return bpm
+        return if (lo == 0) 120.0 else tempoSegments[lo - 1].bpm
     }
 
     /** [from,to] 窗口内某通道可见音符下标区间（二分，不全表扫描）。 */
@@ -175,25 +178,46 @@ class ParsedMidi private constructor(
     }
 
     companion object {
+        // 解析资源预算：恶意/损坏 MIDI 不许把内存/CPU 吃爆。
+        // 上限远超正常曲目（64MB 文件上限下 3 字节一事件理论
+        // 2000 万事件，对象放大后必 OOM），超限明确抛错。
+        private const val MAX_INPUT_BYTES = 64 * 1024 * 1024
+        private const val MAX_TRACKS = 1024
+        private const val MAX_EVENTS = 2_000_000
+        private const val MAX_NOTES = 1_000_000
+        private const val MAX_TEMPO_EVENTS = 100_000
+        private const val MAX_META_BYTES = 1 * 1024 * 1024
+        private const val MAX_TICK = 1_000_000_000
+
         fun parse(data: ByteArray): ParsedMidi {
+            if (data.size > MAX_INPUT_BYTES) {
+                throw MidiParseException("文件太大了（超过 64MB），不是正常的 MIDI")
+            }
             val b = data
             fun byteAt(i: Int): Int = b[i].toInt() and 0xFF
             if (b.size < 14 || String(b, 0, 4, Charsets.US_ASCII) != "MThd") {
                 throw MidiParseException("这不是有效的 MIDI 文件")
             }
             fun u16(i: Int): Int = (byteAt(i) shl 8) or byteAt(i + 1)
-            fun u32(i: Int): Int =
-                (byteAt(i) shl 24) or (byteAt(i + 1) shl 16) or
-                    (byteAt(i + 2) shl 8) or byteAt(i + 3)
+            // u32 按无符号 Long 读：headerLen/chunkLen >=0x80000000
+            // 时旧版 Int 变负，8+headerLen 溢出为负绕过校验后
+            // 负下标越界崩溃（非 MidiParseException）
+            fun u32(i: Int): Long =
+                (byteAt(i).toLong() shl 24) or
+                    (byteAt(i + 1).toLong() shl 16) or
+                    (byteAt(i + 2).toLong() shl 8) or byteAt(i + 3).toLong()
             val headerLen = u32(4)
-            if (headerLen < 6 || b.size < 8 + headerLen) {
+            if (headerLen < 6 || headerLen > b.size - 8L) {
                 throw MidiParseException("MIDI 文件不完整或已损坏")
             }
             val format = u16(8)
             val trackCount = u16(10)
             val division = u16(12)
+            if (format > 2 || division == 0 || trackCount > MAX_TRACKS) {
+                throw MidiParseException("这不是有效的 MIDI 文件")
+            }
 
-            var pos = 8 + headerLen
+            var pos = 8 + headerLen.toInt()
             val tracks = mutableListOf<List<RawEvent>>()
             val tempoEvents = mutableListOf<Pair<Int, Int>>()
             var title: String? = null
@@ -219,19 +243,25 @@ class ParsedMidi private constructor(
             val rawPlayEvents = mutableListOf<RawPlayEvent>()
             var maxTick = 0
 
-            for (trackIndex in 0 until trackCount) {
+            var eventBudget = MAX_EVENTS
+            var notesSeen = 0
+            var tracksRead = 0
+            // 未知 chunk 不消耗 trackCount 名额（alien chunk 在前
+            // 会让真实轨道少读缺轨无声）；只数真正读到的 MTrk
+            while (tracksRead < trackCount) {
                 if (pos + 8 > b.size) break
                 val chunkId = String(b, pos, 4, Charsets.US_ASCII)
                 val chunkLen = u32(pos + 4)
                 pos += 8
-                if (pos + chunkLen > b.size) {
+                if (chunkLen > b.size - pos) {
                     throw MidiParseException("MIDI 文件不完整或已损坏")
                 }
-                val trackEnd = pos + chunkLen
+                val trackEnd = pos + chunkLen.toInt()
                 if (chunkId != "MTrk") {
                     pos = trackEnd
                     continue
                 }
+                tracksRead += 1
                 val events = mutableListOf<RawEvent>()
                 var tick = 0
                 var runningStatus = 0
@@ -245,11 +275,19 @@ class ParsedMidi private constructor(
                         value = (value shl 7) or (byte and 0x7F)
                         if (byte and 0x80 == 0) return value
                     }
-                    return value
+                    // 第 4 字节仍有 continuation：超长 VLQ 是损坏
+                    // 数据，旧版直接返回让剩余字节被当 status 失步
+                    return null
                 }
                 var trackBroken = false
                 while (p < trackEnd && !trackBroken) {
+                    if (--eventBudget < 0) {
+                        throw MidiParseException("MIDI 事件太多，文件可能已损坏")
+                    }
                     val delta = readVlq() ?: break
+                    if (delta > MAX_TICK - tick) {
+                        throw MidiParseException("MIDI 时间轴异常，文件可能已损坏")
+                    }
                     tick += delta
                     if (p >= trackEnd) break
                     var status = byteAt(p)
@@ -266,7 +304,9 @@ class ParsedMidi private constructor(
                             val type = byteAt(p)
                             p += 1
                             val len = readVlq()
-                            if (len == null || p + len > trackEnd) {
+                            if (len == null || len > MAX_META_BYTES ||
+                                len > trackEnd - p
+                            ) {
                                 trackBroken = true
                             } else {
                                 val payload = b.copyOfRange(p, p + len)
@@ -282,7 +322,11 @@ class ParsedMidi private constructor(
                                     val mpq = ((payload[0].toInt() and 0xFF) shl 16) or
                                         ((payload[1].toInt() and 0xFF) shl 8) or
                                         (payload[2].toInt() and 0xFF)
-                                    if (mpq > 0) tempoEvents.add(Pair(tick, mpq))
+                                    if (mpq > 0 &&
+                                        tempoEvents.size < MAX_TEMPO_EVENTS
+                                    ) {
+                                        tempoEvents.add(Pair(tick, mpq))
+                                    }
                                 }
                                 if (type == 0x59 && len >= 2 && !keySeen) {
                                     // 调号：sf 有符号升降数，mi 0=大调 1=小调
@@ -313,7 +357,9 @@ class ParsedMidi private constructor(
                         }
                         status == 0xF0 || status == 0xF7 -> {
                             val len = readVlq()
-                            if (len == null || p + len > trackEnd) {
+                            if (len == null || len > MAX_META_BYTES ||
+                                len > trackEnd - p
+                            ) {
                                 trackBroken = true
                             } else {
                                 val payload = b.copyOfRange(p, p + len)
@@ -337,6 +383,12 @@ class ParsedMidi private constructor(
                             } else {
                                 val d1 = byteAt(p)
                                 val d2 = if (dataLen == 2) byteAt(p + 1) else 0
+                                if (d1 >= 0x80 || d2 >= 0x80) {
+                                    // 数据字节最高位必须为 0，否则是
+                                    // 损坏/失步，原样入下游会拒事件/无声
+                                    trackBroken = true
+                                    break
+                                }
                                 events.add(
                                     RawEvent(
                                         tick = tick,
@@ -359,6 +411,11 @@ class ParsedMidi private constructor(
                                 )
                                 when {
                                     kind == 0x90 && d2 > 0 -> {
+                                        if (++notesSeen > MAX_NOTES) {
+                                            throw MidiParseException(
+                                                "MIDI 音符太多，文件可能已损坏"
+                                            )
+                                        }
                                         val key = (channel shl 8) or d1
                                         active.getOrPut(key) { ArrayDeque() }
                                             .addLast(Pair(tick, d2))
@@ -554,10 +611,15 @@ class ParsedMidi private constructor(
                 )
             }
             return { tick ->
-                var segment = segments[0]
-                for (candidate in segments) {
-                    if (candidate.tick <= tick) segment = candidate
+                // 二分定位 tempo 段：旧版每 note/event/beat/lyric
+                // 线性扫全部段，O(N×T) 可被多 tempo 曲拖死
+                var lo = 0
+                var hi = segments.size
+                while (lo < hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (segments[mid].tick <= tick) lo = mid + 1 else hi = mid
                 }
+                val segment = segments[maxOf(0, lo - 1)]
                 segment.secondsAtStart +
                     (tick - segment.tick).toDouble() * segment.secondsPerTick
             }

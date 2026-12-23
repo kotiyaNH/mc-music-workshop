@@ -99,7 +99,12 @@ class SoundFontStore(private val appContext: Context) {
 
     fun reload() {
         val custom = directory.listFiles()
-            ?.filter { it.isFile && it.extension.lowercase() == "sf2" }
+            ?.filter {
+                it.isFile && it.extension.lowercase() == "sf2" &&
+                    // 半成品/损坏文件不入列可选（选了无声最难查）；
+                    // 校验结果有缓存，reload 不反复读盘
+                    SoundFontValidator.validate(it) == null
+            }
             ?.sortedByDescending { it.lastModified() }
             ?.map { file ->
                 SoundFontEntry(
@@ -167,7 +172,10 @@ class SoundFontStore(private val appContext: Context) {
         sha256: String,
     ): SoundFontEntry {
         val file = downloadedFile(fileName)
-        val downloaded = file.isFile && file.length() == expectedBytes
+        // 同大小损坏/被替换文件不能只凭大小认定可用：结构校验
+        // 过了才算已下载（结果缓存，不反复读盘）
+        val downloaded = file.isFile && file.length() == expectedBytes &&
+            SoundFontValidator.validate(file) == null
         return SoundFontEntry(
             id = id,
             name = name,
@@ -202,6 +210,27 @@ class SoundFontStore(private val appContext: Context) {
                 fallbackEntry()
             }
 
+    /**
+     * custom id 里的文件名必须就是导入目录直属的 .sf2：
+     * `custom:../xxx` 旧版直接拼路径，entryForSavedId 能读到、
+     * delete 能删掉沙盒任意文件（路径穿越）。
+     */
+    private fun safeCustomFile(name: String): File? {
+        if (name.isBlank() || name.contains('/') ||
+            name.contains('\\') || name == "." || name == ".." ||
+            !name.lowercase().endsWith(".sf2")
+        ) {
+            return null
+        }
+        return try {
+            val dir = directory.canonicalFile
+            val file = File(dir, name).canonicalFile
+            if (file.parentFile == dir) file else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** 按持久化 id 恢复条目（列表扫描是异步的，不能等它）。 */
     fun entryForSavedId(id: String?): SoundFontEntry {
         // 旧持久化 id "builtin" = GeneralUser GS，兼容不变（可能
@@ -210,7 +239,8 @@ class SoundFontStore(private val appContext: Context) {
         if (isBuiltinId(id) || !id.startsWith("custom:")) {
             return builtinEntry(id)
         }
-        val file = File(directory, id.removePrefix("custom:"))
+        val file = safeCustomFile(id.removePrefix("custom:"))
+            ?: return fallbackEntry()
         if (!file.exists()) return fallbackEntry()
         return SoundFontEntry(
             id = id,
@@ -251,7 +281,8 @@ class SoundFontStore(private val appContext: Context) {
         totalSize: Long,
         openStream: () -> java.io.InputStream?,
     ): SoundFontEntry {
-        var name = rawName.substringAfterLast('/').ifBlank { "音色库.sf2" }
+        var name = rawName.substringAfterLast('/')
+            .substringAfterLast('\\').ifBlank { "音色库.sf2" }
         if (!name.lowercase().endsWith(".sf2")) name += ".sf2"
         val dir = directory
         if (totalSize > 0 && dir.usableSpace in 1 until totalSize + 16L * 1024 * 1024) {
@@ -284,6 +315,15 @@ class SoundFontStore(private val appContext: Context) {
                         if (read < 0) break
                         output.write(buffer, 0, read)
                         copied += read
+                        // 写入硬上限：provider 谎报/未知大小时无限流
+                        // 能填满存储；超申报大小或超 4GB 立即中止
+                        if (copied > 4_294_967_295L ||
+                            (totalSize > 0 && copied > totalSize)
+                        ) {
+                            throw SoundFontException(
+                                "音色库文件大小异常，导入已取消"
+                            )
+                        }
                         if (totalSize > 0) {
                             val fraction = (copied.toFloat() / totalSize)
                                 .coerceIn(0f, 1f)
@@ -334,7 +374,10 @@ class SoundFontStore(private val appContext: Context) {
             return
         }
         if (entry.isBuiltin) return
-        val file = entry.file ?: return
+        val rawFile = entry.file ?: return
+        // 只删导入目录直属文件：entry 被构造/污染时不许删沙盒
+        // 任意文件（与 safeCustomFile 同口径）
+        val file = safeCustomFile(rawFile.name) ?: return
         ioScope.launch {
             synchronized(importLock) {
                 file.delete()

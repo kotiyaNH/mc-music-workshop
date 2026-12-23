@@ -15,7 +15,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,19 +39,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,10 +85,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
@@ -135,8 +130,10 @@ private fun filtersFor(
     )
     PickerMode.SAVE -> listOf(
         TypeFilter(
-            saveExtension.uppercase() + " 文件 (*." + saveExtension + ")",
-            setOf(saveExtension),
+            saveExtension.trim().trimStart('.').uppercase(Locale.ROOT) +
+                " 文件 (*." +
+                saveExtension.trim().trimStart('.').lowercase(Locale.ROOT) + ")",
+            setOf(saveExtension.trim().trimStart('.').lowercase(Locale.ROOT)),
         ),
         TypeFilter("所有文件 (*.*)", null),
     )
@@ -147,6 +144,91 @@ internal enum class SortKey { NAME, DATE, TYPE, SIZE }
 private const val PREFS_NAME = "midi_player"
 private const val PREF_PICKER_DIR = "picker_last_dir"
 private const val PREF_PICKER_HIDDEN = "picker_show_hidden"
+private const val PREF_PICKER_ACCESS_PROMPTED = "picker_access_prompted"
+
+/** 手输文件名净化：只取最后一段，拒绝空名/./.. 与 NUL（与 SAVE 分支一致）。 */
+private fun sanitizeTypedName(raw: String): String? {
+    val name = raw.trim().trim('"')
+        .substringAfterLast('/').substringAfterLast('\\')
+        .trim()
+    if (name.isBlank() || name == "." || name == ".." ||
+        name.contains('\u0000')
+    ) {
+        return null
+    }
+    return name
+}
+
+private fun matchesExtensions(file: File, extensions: Set<String>?): Boolean =
+    extensions == null ||
+        file.extension.lowercase(Locale.ROOT) in extensions
+
+/**
+ * 手输打开目标复验：净化后必须是当前目录直属子文件（canonical 父目录
+ * 严格等于当前目录 canonical，符号链接跳出目录一律拒绝）、存在、
+ * 类型合当前过滤、隐藏文件需已开启显示。任一不合返回 null。
+ */
+private fun resolveTypedFile(
+    dir: File,
+    raw: String,
+    extensions: Set<String>?,
+    showHidden: Boolean,
+): File? {
+    val name = sanitizeTypedName(raw) ?: return null
+    if (!showHidden && name.startsWith(".")) return null
+    val dirCanonical = try {
+        dir.canonicalFile
+    } catch (_: Exception) {
+        return null
+    }
+    val candidate = try {
+        File(dirCanonical, name).canonicalFile
+    } catch (_: Exception) {
+        return null
+    }
+    if (candidate.parentFile?.path != dirCanonical.path) return null
+    if (!candidate.isFile) return null
+    if (!matchesExtensions(candidate, extensions)) return null
+    return candidate
+}
+
+/**
+ * SAVE 目标解析：净化 + canonical 直属校验；扩展名只追加不截断
+ * （a.tar.gz -> a.tar.gz.png，不再截成 a.tar.png）；前导点剥掉
+ * （.hidden -> hidden.png，不再变裸 .png）；同名目录/目录不可写拒绝。
+ */
+private fun resolveSaveDest(dir: File, raw: String, saveExtension: String): File? {
+    val ext = saveExtension.trim().trimStart('.').lowercase(Locale.ROOT)
+    if (ext.isBlank()) return null
+    var name = sanitizeTypedName(raw) ?: return null
+    name = name.trimStart('.').trimEnd('.').trim()
+    if (name.isBlank()) return null
+    if (!name.lowercase(Locale.ROOT).endsWith("." + ext)) {
+        name += "." + ext
+    }
+    val dirCanonical = try {
+        dir.canonicalFile
+    } catch (_: Exception) {
+        return null
+    }
+    if (!dirCanonical.isDirectory || !dirCanonical.canWrite()) return null
+    val dest = File(dirCanonical, name)
+    val destCanonical = try {
+        dest.canonicalFile
+    } catch (_: Exception) {
+        return null
+    }
+    if (destCanonical.parentFile?.path != dirCanonical.path) return null
+    if (destCanonical.isDirectory) return null
+    return dest
+}
+
+/** path 是否位于 root 之内（含 root 本身），按路径段边界判断。 */
+private fun isWithinDir(path: File, root: File): Boolean {
+    val p = path.absolutePath.trimEnd('/')
+    val r = root.absolutePath.trimEnd('/')
+    return p == r || p.startsWith(r + "/")
+}
 
 /** 是否已有浏览全部文件所需的权限（API 30+ 所有文件访问；更低版本读存储）。 */
 internal fun hasAllFilesAccess(context: Context): Boolean =
@@ -211,7 +293,7 @@ internal fun WinFilePickerDialog(
         File(context.filesDir, "soundfonts").apply { mkdirs() }
     }
     val filters = remember(mode, saveExtension) { filtersFor(mode, saveExtension) }
-    var filterIndex by remember(mode) { mutableIntStateOf(0) }
+    var filterIndex by rememberSaveable(mode) { mutableIntStateOf(0) }
     val filter = filters[filterIndex]
 
     // 当前目录；null = 「此电脑」虚拟根
@@ -231,15 +313,15 @@ internal fun WinFilePickerDialog(
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortKey by remember { mutableStateOf(SortKey.NAME) }
-    var sortAsc by remember { mutableStateOf(true) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortKey by rememberSaveable { mutableStateOf(SortKey.NAME) }
+    var sortAsc by rememberSaveable { mutableStateOf(true) }
     var showHidden by remember {
         mutableStateOf(prefs.getBoolean(PREF_PICKER_HIDDEN, false))
     }
     var selected by remember { mutableStateOf<Set<File>>(emptySet()) }
-    var fileNameText by remember { mutableStateOf(suggestedName) }
-    var maximized by remember { mutableStateOf(true) }
+    var fileNameText by rememberSaveable { mutableStateOf(suggestedName) }
+    var maximized by rememberSaveable { mutableStateOf(true) }
     var typeMenuExpanded by remember { mutableStateOf(false) }
     var overwriteConfirm by remember { mutableStateOf<File?>(null) }
 
@@ -268,8 +350,16 @@ internal fun WinFilePickerDialog(
     // 返回后靠 ON_RESUME 检测刷新，不会循环跳转。
     LaunchedEffect(Unit) {
         hasAccess = hasAllFilesAccess(context)
-        if (!hasAccess && !autoJumped) {
+        // 只在历史上第一次自动跳设置页；用户拒绝后重开选择器只显示
+        // 横幅+按钮，不再强跳。SAVE 与当前目录在应用目录内时不需要
+        // 全文件权限，同样不自动跳。
+        val needsExternal = mode != PickerMode.SAVE &&
+            (currentDir == null || !isWithinDir(currentDir!!, context.filesDir))
+        if (!hasAccess && !autoJumped && needsExternal &&
+            !prefs.getBoolean(PREF_PICKER_ACCESS_PROMPTED, false)
+        ) {
             autoJumped = true
+            prefs.edit().putBoolean(PREF_PICKER_ACCESS_PROMPTED, true).apply()
             requestAccess()
         }
     }
@@ -281,8 +371,11 @@ internal fun WinFilePickerDialog(
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    hasAccess = hasAllFilesAccess(context)
-                    accessTick += 1
+                    val now = hasAllFilesAccess(context)
+                    if (now != hasAccess) {
+                        hasAccess = now
+                        accessTick += 1
+                    }
                 }
             }
             lifecycle.addObserver(observer)
@@ -296,6 +389,8 @@ internal fun WinFilePickerDialog(
         forwardStack = emptyList()
         currentDir = dir
         searchQuery = ""
+        selected = emptySet()
+        overwriteConfirm = null
         if (dir != null) {
             prefs.edit().putString(PREF_PICKER_DIR, dir.absolutePath).apply()
         }
@@ -306,6 +401,8 @@ internal fun WinFilePickerDialog(
         forwardStack = forwardStack + currentDir
         currentDir = target
         searchQuery = ""
+        selected = emptySet()
+        overwriteConfirm = null
     }
     fun goForward() {
         val target = forwardStack.lastOrNull() ?: return
@@ -313,6 +410,8 @@ internal fun WinFilePickerDialog(
         backStack = backStack + currentDir
         currentDir = target
         searchQuery = ""
+        selected = emptySet()
+        overwriteConfirm = null
     }
     fun goUp() {
         val dir = currentDir ?: return
@@ -325,6 +424,9 @@ internal fun WinFilePickerDialog(
         if (mode != PickerMode.SAVE) fileNameText = ""
     }
     LaunchedEffect(selected) {
+        // 只在有已选时同步文件名：手改文件名会清已选，若空选也同步
+        // 会把用户刚输入的内容抹掉。清选场景在各清选处显式清文件名。
+        if (selected.isEmpty()) return@LaunchedEffect
         if (mode == PickerMode.SAVE) {
             // 保存模式点已有文件 = 填入其名（覆盖保存）
             selected.firstOrNull()?.let { fileNameText = it.name }
@@ -333,9 +435,9 @@ internal fun WinFilePickerDialog(
                 .joinToString("; ") { it.name }
         }
     }
+    // 排序不在加载键内：改排序只在内存重排（sortedEntries），不重读目录。
     LaunchedEffect(
-        currentDir, showHidden, filterIndex, searchQuery,
-        sortKey, sortAsc, accessTick,
+        currentDir, showHidden, filterIndex, searchQuery, accessTick,
     ) {
         loading = true
         if (searchQuery.isNotBlank()) delay(250)
@@ -345,18 +447,24 @@ internal fun WinFilePickerDialog(
                 query = searchQuery.trim(),
                 extensions = filter.extensions,
                 showHidden = showHidden,
-                sortKey = sortKey,
-                sortAsc = sortAsc,
+                sortKey = SortKey.NAME,
+                sortAsc = true,
                 libraryDir = libraryDir,
                 soundFontDir = soundFontDir,
+                isCancelled = { !isActive },
             )
         }
+        // 已被更新的搜索/导航取消时丢弃旧结果，防旧遍历覆盖新列表
+        ensureActive()
         entries = result.first
         loadError = result.second
         loading = false
     }
+    val sortedEntries = remember(entries, sortKey, sortAsc) {
+        sortEntries(entries, sortKey, sortAsc)
+    }
 
-    val navPlaces = remember {
+    val navPlaces = remember(hasAccess) {
         listOf(
             NavPlace(
                 "快速访问", Icons.Filled.Download,
@@ -384,44 +492,69 @@ internal fun WinFilePickerDialog(
     fun confirmPick() {
         if (mode == PickerMode.SAVE) {
             val dir = currentDir ?: return
-            var name = fileNameText.trim().trim('"')
-                .substringAfterLast('/').substringAfterLast('\\')
-            if (name.isBlank()) return
-            if (!name.lowercase().endsWith("." + saveExtension.lowercase())) {
-                name = name.substringBeforeLast('.', name) + "." + saveExtension
-            }
-            val dest = File(dir, name)
-            if (dest.exists() && overwriteConfirm != dest) {
-                overwriteConfirm = dest
-                return
+            val dest = resolveSaveDest(dir, fileNameText, saveExtension)
+                ?: return
+            if (dest.exists()) {
+                val confirmed = overwriteConfirm
+                val sameTarget = confirmed != null && try {
+                    confirmed.canonicalPath == dest.canonicalPath
+                } catch (_: Exception) {
+                    false
+                }
+                if (!sameTarget) {
+                    overwriteConfirm = dest
+                    return
+                }
             }
             overwriteConfirm = null
             onPick(listOf(dest))
             return
         }
-        val picked = selected.filter { it.isFile }
-            .sortedBy { it.name.lowercase() }
-        if (picked.isNotEmpty()) {
-            onPick(picked)
-            return
-        }
-        // 文件名框手输：当前目录下同名文件
-        val typed = fileNameText.trim().trim('"')
-        val dir = currentDir
-        if (typed.isNotEmpty() && dir != null) {
-            val candidate = File(dir, typed)
-            if (candidate.isFile) {
-                onPick(listOf(candidate))
+        if (selected.isNotEmpty()) {
+            // 复验：选中必须仍在当前过滤结果内、存在、类型合过滤、
+            // 隐藏规则合规；任一失效先剔除并停下，绝不导入看不见的旧选
+            val visiblePaths = entries.mapTo(HashSet()) { it.absolutePath }
+            val valid = selected.filter { file ->
+                file.absolutePath in visiblePaths && file.isFile &&
+                    matchesExtensions(file, filter.extensions) &&
+                    (showHidden || !file.name.startsWith("."))
+            }
+            if (valid.size != selected.size) {
+                selected = valid.toSet()
+                if (valid.isEmpty()) fileNameText = ""
                 return
             }
+            onPick(valid.sortedBy { it.name.lowercase(Locale.ROOT) })
+            return
         }
+        // 文件名框手输：净化 + canonical 直属 + 类型校验后才打开
+        val dir = currentDir ?: return
+        val candidate = resolveTypedFile(
+            dir, fileNameText, filter.extensions, showHidden,
+        ) ?: return
+        onPick(listOf(candidate))
     }
-    val canOpen = if (mode == PickerMode.SAVE) {
-        currentDir != null && fileNameText.isNotBlank()
-    } else {
-        selected.any { it.isFile } ||
-            (currentDir != null && fileNameText.isNotBlank() &&
-                File(currentDir, fileNameText.trim().trim('"')).isFile)
+    val canOpen = remember(
+        mode, currentDir, fileNameText, selected, entries,
+        filterIndex, showHidden, saveExtension,
+    ) {
+        if (mode == PickerMode.SAVE) {
+            val dir = currentDir
+            dir != null &&
+                resolveSaveDest(dir, fileNameText, saveExtension) != null
+        } else if (selected.isNotEmpty()) {
+            val visiblePaths = entries.mapTo(HashSet()) { it.absolutePath }
+            selected.all { file ->
+                file.absolutePath in visiblePaths && file.isFile &&
+                    matchesExtensions(file, filter.extensions) &&
+                    (showHidden || !file.name.startsWith("."))
+            }
+        } else {
+            val dir = currentDir
+            dir != null && resolveTypedFile(
+                dir, fileNameText, filter.extensions, showHidden,
+            ) != null
+        }
     }
 
     Dialog(
@@ -561,7 +694,9 @@ internal fun WinFilePickerDialog(
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val crumbs = breadcrumbs(currentDir, context.filesDir)
+                            val crumbs = remember(currentDir) {
+                                breadcrumbs(currentDir, context.filesDir)
+                            }
                             crumbs.forEachIndexed { index, crumb ->
                                 if (index > 0) {
                                     Icon(
@@ -587,7 +722,17 @@ internal fun WinFilePickerDialog(
                         Spacer(Modifier.width(8.dp))
                         OutlinedTextField(
                             value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            onValueChange = { value ->
+                                if (value != searchQuery) {
+                                    searchQuery = value
+                                    // 改搜索词即清已选，防导入看不见的旧选
+                                    selected = emptySet()
+                                    overwriteConfirm = null
+                                    if (mode != PickerMode.SAVE) {
+                                        fileNameText = ""
+                                    }
+                                }
+                            },
                             placeholder = { Text("搜索") },
                             leadingIcon = { Icon(Icons.Filled.Search, null) },
                             singleLine = true,
@@ -818,7 +963,7 @@ internal fun WinFilePickerDialog(
                                             .padding(horizontal = 6.dp, vertical = 4.dp),
                                     ) {
                                         items(
-                                            entries,
+                                            sortedEntries,
                                             key = { it.absolutePath },
                                         ) { file ->
                                             FileRow(
@@ -831,10 +976,6 @@ internal fun WinFilePickerDialog(
                                                 onClick = {
                                                     if (file.isDirectory) {
                                                         navigateTo(file)
-                                                    } else if (
-                                                        mode == PickerMode.MIDI
-                                                    ) {
-                                                        selected = setOf(file)
                                                     } else {
                                                         selected = setOf(file)
                                                     }
@@ -860,7 +1001,12 @@ internal fun WinFilePickerDialog(
                                                     if (file.isDirectory) {
                                                         navigateTo(file)
                                                     } else if (
-                                                        mode != PickerMode.SAVE
+                                                        mode != PickerMode.SAVE &&
+                                                        file.isFile &&
+                                                        matchesExtensions(
+                                                            file,
+                                                            filter.extensions,
+                                                        )
                                                     ) {
                                                         onPick(listOf(file))
                                                     } else {
@@ -890,7 +1036,16 @@ internal fun WinFilePickerDialog(
                         { mod ->
                             OutlinedTextField(
                                 value = fileNameText,
-                                onValueChange = { fileNameText = it },
+                                onValueChange = { value ->
+                                    fileNameText = value
+                                    // 手改文件名后旧已选/覆盖确认一律失效：
+                                    // 打开走手输校验，保存需重新确认覆盖
+                                    if (mode == PickerMode.SAVE) {
+                                        overwriteConfirm = null
+                                    } else if (selected.isNotEmpty()) {
+                                        selected = emptySet()
+                                    }
+                                },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -927,6 +1082,10 @@ internal fun WinFilePickerDialog(
                                         ) {
                                             filterIndex = index
                                             selected = emptySet()
+                                            overwriteConfirm = null
+                                            if (mode != PickerMode.SAVE) {
+                                                fileNameText = ""
+                                            }
                                         }
                                     },
                                 )
@@ -1049,6 +1208,11 @@ internal fun WinFilePickerDialog(
                             checked = showHidden,
                             onCheckedChange = { value ->
                                 showHidden = value
+                                selected = emptySet()
+                                overwriteConfirm = null
+                                if (mode != PickerMode.SAVE) {
+                                    fileNameText = ""
+                                }
                                 prefs.edit()
                                     .putBoolean(PREF_PICKER_HIDDEN, value)
                                     .apply()

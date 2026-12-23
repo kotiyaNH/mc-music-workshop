@@ -120,6 +120,10 @@ final class WindowManager: ObservableObject {
     @Published private(set) var phases: [WindowKind: WindowPhase] = [:]
     var lastDesktopSize: CGSize = CGSize(width: 1024, height: 700)
     private var zCounter = 10
+    /// 是否有完整保存布局（9 kind 齐全才算，残缺布局回默认平铺）。
+    /// 载入时判定、resetLayout 后置真；不能用 states 非空判定——
+    /// 清洗会补齐缺失 kind，补齐后恒非空。
+    private(set) var hasSavedLayout = false
     /// 阶段令牌：动画被打断/取代时旧 completion 不得再落状态
     private var phaseTokens: [WindowKind: Int] = [:]
     private var launchEntranceDone = false
@@ -127,13 +131,13 @@ final class WindowManager: ObservableObject {
     private let defaultsKey = "windowLayoutV3"
 
     init() {
+        var raw: [WindowKind: WindowState] = [:]
         if let data = UserDefaults.standard.data(forKey: defaultsKey) {
             if let decoded = try? JSONDecoder().decode(
                 [String: WindowState].self, from: data) {
                 for (key, value) in decoded {
                     if let kind = WindowKind(rawValue: key) {
-                        states[kind] = value
-                        zCounter = max(zCounter, value.z)
+                        raw[kind] = value
                     }
                 }
             } else {
@@ -142,11 +146,84 @@ final class WindowManager: ObservableObject {
                 CorruptDataBackup.backup(key: defaultsKey, data: data)
             }
         }
+        // 残缺布局（缺 kind）不算已保存：DesktopView 首现时
+        // resetLayout 平铺，而不是缺失窗逐个以 0.8 巨窗打开。
+        hasSavedLayout = raw.count == WindowKind.allCases.count
+        states = Self.sanitized(raw)
+        zCounter = max(10, states.values.map(\.z).max() ?? 10)
+        // 焦点不变量：启动即落在 z 最高可见窗（无可见窗才回退
+        // .project，此时菜单三键禁用，见 hasVisibleFocusedWindow）
+        focused = topmostVisibleKind() ?? .project
         // 启动入场：已保存布局的可见窗口首帧即 opening 变换，
         // DesktopView onAppear 时再启动阶段计时（finishLaunchEntrance）
         for kind in WindowKind.allCases where isVisible(kind) {
             phases[kind] = .opening
         }
+    }
+
+    /// 载入清洗（同 DesktopStore.sanitized 口径）：NaN/Inf 坐标
+    /// 尺寸回退默认、占比钳制、z 钳制后按序重排防溢出/平局、
+    /// 缺失 kind 补关闭态默认、关窗的 minimized/maximized 清零。
+    /// 不清洗时 NaN 经 clampRect 传播使窗口消失且毒数据回写，
+    /// z=Int.max 时 focus 的 +1 直接整数溢出崩溃。
+    private static func sanitized(
+        _ raw: [WindowKind: WindowState]) -> [WindowKind: WindowState] {
+        func clamp(_ v: Double, _ range: ClosedRange<Double>,
+                   fallback: Double) -> Double {
+            v.isFinite ? min(range.upperBound, max(range.lowerBound, v))
+                       : fallback
+        }
+        var out: [WindowKind: WindowState] = [:]
+        for kind in WindowKind.allCases {
+            var s = raw[kind] ?? WindowState(
+                relX: 0.1, relY: 0.1, relW: 0.8, relH: 0.8,
+                open: false, minimized: false, maximized: false, z: 0)
+            s.relX = clamp(s.relX, 0...1, fallback: 0.1)
+            s.relY = clamp(s.relY, 0...1, fallback: 0.1)
+            s.relW = clamp(s.relW, 0.05...1, fallback: 0.5)
+            s.relH = clamp(s.relH, 0.05...1, fallback: 0.5)
+            if !s.open { s.minimized = false; s.maximized = false }
+            s.z = min(10_000, max(0, s.z))
+            out[kind] = s
+        }
+        // z 按原序重排为 0..<9：保层级、去平局、远离溢出
+        let order = Dictionary(uniqueKeysWithValues:
+            WindowKind.allCases.enumerated().map { ($0.element, $0.offset) })
+        let ranked = WindowKind.allCases.sorted {
+            (out[$0]?.z ?? 0, order[$0] ?? 0)
+                < (out[$1]?.z ?? 0, order[$1] ?? 0)
+        }
+        for (rank, kind) in ranked.enumerated() { out[kind]?.z = rank }
+        return out
+    }
+
+    /// z 最高可见窗（退出动画中、被隐藏模块不算）。
+    /// 隐藏判定读 DesktopStore.shared：与 WindowChrome 读
+    /// elegantMotion 同一先例；焦点选择必须与桌面渲染的
+    /// 可见性一致，否则 reset 后焦点落在被藏起来的窗上。
+    private func topmostVisibleKind() -> WindowKind? {
+        WindowKind.allCases
+            .filter { isVisible($0)
+                && phase($0) != .closing && phase($0) != .minimizing
+                && !DesktopStore.shared.isHidden($0) }
+            .max { state($0).z < state($1).z }
+    }
+
+    /// 该窗是否为当前最顶可见窗（任务栏点已聚焦窗时先判此：
+    /// 非最顶先置顶、不最小化）
+    func isTopmostVisible(_ kind: WindowKind) -> Bool {
+        isVisible(kind) && !WindowKind.allCases.contains {
+            $0 != kind && isVisible($0) && state($0).z > state(kind).z
+        }
+    }
+
+    /// 菜单「最大化/关闭当前窗口」可用性：focused 真在桌面上
+    /// 可见才启用，不凭空打开/作用到看不见的窗
+    var hasVisibleFocusedWindow: Bool {
+        isVisible(focused)
+            && phase(focused) != .closing
+            && phase(focused) != .minimizing
+            && !DesktopStore.shared.isHidden(focused)
     }
 
     func finishLaunchEntrance() {
@@ -156,8 +233,6 @@ final class WindowManager: ObservableObject {
             beginPhase(kind, .opening)
         }
     }
-
-    var hasSavedLayout: Bool { !states.isEmpty }
 
     func state(_ kind: WindowKind) -> WindowState {
         states[kind] ?? WindowState(relX: 0.1, relY: 0.1, relW: 0.8, relH: 0.8,
@@ -185,12 +260,20 @@ final class WindowManager: ObservableObject {
     /// （旧版预览允许探出桌面、提交再收回，边缘松手必跳变。）
     static func clampRect(_ rect: CGRect, kind: WindowKind,
                           in size: CGSize) -> CGRect {
+        // NaN/Inf 防线：min/max 传播 NaN 会让 frame 全 NaN
+        // 窗口消失；非有限输入回退到最小尺寸/原点
+        guard size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0 else { return .zero }
         let minW = min(kind.minSize.width, size.width)
         let minH = min(kind.minSize.height, size.height)
-        let w = min(size.width, max(minW, rect.width))
-        let h = min(size.height, max(minH, rect.height))
-        let x = min(max(0, rect.minX), max(0, size.width - w))
-        let y = min(max(0, rect.minY), max(0, size.height - h))
+        let rawW = rect.width.isFinite ? rect.width : minW
+        let rawH = rect.height.isFinite ? rect.height : minH
+        let rawX = rect.minX.isFinite ? rect.minX : 0
+        let rawY = rect.minY.isFinite ? rect.minY : 0
+        let w = min(size.width, max(minW, rawW))
+        let h = min(size.height, max(minH, rawH))
+        let x = min(max(0, rawX), max(0, size.width - w))
+        let y = min(max(0, rawY), max(0, size.height - h))
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
@@ -252,8 +335,14 @@ final class WindowManager: ObservableObject {
     /// 一并落盘。拖动起手若同步 JSON 编码+写盘，会在起手帧卡顿。
     /// 已聚焦且已在最顶时直接 no-op，不广播重绘。
     private func focus(_ kind: WindowKind) {
-        let topZ = states.values.map(\.z).max() ?? 0
+        var topZ = states.values.map(\.z).max() ?? 0
         guard focused != kind || state(kind).z < topZ else { return }
+        if zCounter >= 100_000 {
+            // z 只增不减的溢出防线：保序重排回小数值再继续
+            states = Self.sanitized(states)
+            zCounter = 10
+            topZ = states.values.map(\.z).max() ?? 0
+        }
         zCounter = max(zCounter, topZ) + 1
         focused = kind
         update(kind, save: false) { $0.z = zCounter }
@@ -264,20 +353,24 @@ final class WindowManager: ObservableObject {
         // TapGesture 在点 ✕/— 后仍会触发，曾把 focused 设回已关窗口，
         // 之后菜单三键作用到看不见的窗口上。
         guard isVisible(kind),
-              phase(kind) != .closing, phase(kind) != .minimizing
+              phase(kind) != .closing, phase(kind) != .minimizing,
+              !DesktopStore.shared.isHidden(kind)
         else { return }
         focus(kind)
     }
 
-    /// 隐藏后把焦点交给下一个可见窗口（退出动画中的不算）
+    /// 隐藏后把焦点交给 z 最高可见窗口（退出动画中/被隐藏
+    /// 模块不算）；focused 本就不可见时一并修正
     private func fixFocus(afterHiding kind: WindowKind) {
-        guard focused == kind else { return }
-        focused = WindowKind.allCases.first {
-            isVisible($0) && phase($0) != .closing && phase($0) != .minimizing
-        } ?? .project
+        guard focused == kind || !isVisible(focused)
+                || DesktopStore.shared.isHidden(focused) else { return }
+        focused = topmostVisibleKind() ?? .project
     }
 
     func openWindow(_ kind: WindowKind) {
+        // 被删除（隐藏）的模块不许被任何入口凭空打开
+        // （导入/磁贴/小部件都走这里），恢复后才可开
+        guard !DesktopStore.shared.isHidden(kind) else { return }
         let s = state(kind)
         if s.open && !s.minimized {
             switch phase(kind) {
@@ -389,7 +482,8 @@ final class WindowManager: ObservableObject {
         let s = state(kind)
         if !s.open || s.minimized {
             openWindow(kind)
-        } else if focused == kind {
+        } else if focused == kind && isTopmostVisible(kind) {
+            // 已聚焦但被别的窗压住时先置顶，不直接最小化
             minimize(kind)
         } else {
             bringToFront(kind)
@@ -510,7 +604,7 @@ final class WindowManager: ObservableObject {
             ]
         }
         zCounter = 10
-        focused = .project
+        hasSavedLayout = true
         // 取消所有未播完的退出动画（防旧 completion 在重置后关窗口）；
         // 新出现的窗口播 Direct Entrance（首次启动即走此路），
         // 原本可见的只换框不重播入场。
@@ -521,6 +615,9 @@ final class WindowManager: ObservableObject {
                 cancelPhase(kind)
             }
         }
+        // 焦点不变量：落在 z 最高可见窗（旧版写死 .project，
+        // 其 z=4 < 走带 5，聚焦窗不是最顶）
+        focused = topmostVisibleKind() ?? .project
         save()
     }
 }

@@ -46,10 +46,12 @@ struct ProgramEvent {
 enum MIDIParseError: LocalizedError {
     case notMIDI
     case truncated
+    case tooLarge
     var errorDescription: String? {
         switch self {
         case .notMIDI: return "这不是有效的 MIDI 文件"
         case .truncated: return "MIDI 文件不完整或已损坏"
+        case .tooLarge: return "MIDI 文件过大或事件过多，已拒绝解析以防内存溢出"
         }
     }
 }
@@ -62,6 +64,8 @@ struct RenderOptions {
     var channelPans: [Int: Float] = [:]    // -1(左)...1(右)，缺省不覆盖原 CC10
     var masterVolume: Float = 1
     var startTick: Int = 0                 // 从此 tick 切片并 chase 状态
+    /// 渲染取消探针（过期渲染轮次及时停，不再无界并发吃 CPU）
+    var isCancelled: (@Sendable () -> Bool)? = nil
 }
 
 /// 解析 Standard MIDI File：音符、通道、速度图、拍号、调号、歌词，
@@ -140,23 +144,43 @@ struct ParsedMIDI {
         return (bar, min(beat, timeSignatureNumerator), min(sub, 4))
     }
 
+    /// tempo 段二分查找（旧版每音符/每次查询线性扫全段）。
+    private func segment(forTick tick: Int) -> TempoSegment {
+        var lo = 0, hi = tempoSegments.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if tempoSegments[mid].tick <= tick { lo = mid + 1 } else { hi = mid }
+        }
+        return tempoSegments[max(0, lo - 1)]
+    }
+
     func seconds(atTick tick: Int) -> Double {
-        var seg = tempoSegments[0]
-        for s in tempoSegments where s.tick <= tick { seg = s }
-        return seg.secondsAtStart + Double(tick - seg.tick) * seg.secondsPerTick
+        let seg = segment(forTick: tick)
+        let value = seg.secondsAtStart
+            + Double(tick - seg.tick) * seg.secondsPerTick
+        return value.isFinite ? min(value, 86_400) : 86_400
     }
 
     func tick(atSeconds seconds: Double) -> Int {
-        var seg = tempoSegments[0]
-        for s in tempoSegments where s.secondsAtStart <= seconds { seg = s }
-        guard seg.secondsPerTick > 0 else { return seg.tick }
-        return seg.tick + Int(((seconds - seg.secondsAtStart) / seg.secondsPerTick).rounded())
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        var lo = 0, hi = tempoSegments.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if tempoSegments[mid].secondsAtStart <= seconds {
+                lo = mid + 1
+            } else { hi = mid }
+        }
+        let seg = tempoSegments[max(0, lo - 1)]
+        guard seg.secondsPerTick > 0, seg.secondsPerTick.isFinite
+        else { return seg.tick }
+        let delta = ((seconds - seg.secondsAtStart)
+            / seg.secondsPerTick).rounded()
+        guard delta.isFinite else { return seg.tick }
+        return seg.tick + Int(min(max(delta, 0), 1e9))
     }
 
     func bpm(atSeconds seconds: Double) -> Double {
-        let tick = tick(atSeconds: seconds)
-        var seg = tempoSegments[0]
-        for s in tempoSegments where s.tick <= tick { seg = s }
+        let seg = segment(forTick: tick(atSeconds: seconds))
         guard seg.microsPerQuarter > 0 else { return 120 }
         return 60_000_000.0 / Double(seg.microsPerQuarter)
     }
@@ -202,16 +226,25 @@ struct ParsedMIDI {
 
     func lyric(at time: Double) -> (current: String?, next: String?) {
         guard !lyrics.isEmpty else { return (nil, nil) }
-        var current: String?
-        var next: String?
-        for lyric in lyrics {
-            if lyric.time <= time { current = lyric.text }
-            else { next = lyric.text; break }
+        var lo = 0, hi = lyrics.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if lyrics[mid].time <= time { lo = mid + 1 } else { hi = mid }
         }
-        return (current, next)
+        return (lo > 0 ? lyrics[lo - 1].text : nil,
+                lo < lyrics.count ? lyrics[lo].text : nil)
     }
 
+    /// 解析资源预算：超限明确报错，不让畸形/超大文件 OOM 假死。
+    static let maxFileBytes = 64 * 1024 * 1024
+    static let maxEvents = 2_000_000
+    static let maxNotes = 1_000_000
+    static let maxLyrics = 100_000
+
     static func parse(_ data: Data) throws -> ParsedMIDI {
+        guard data.count <= maxFileBytes else {
+            throw MIDIParseError.tooLarge
+        }
         let b = [UInt8](data)
         guard b.count >= 14, Array(b[0..<4]) == Array("MThd".utf8) else {
             throw MIDIParseError.notMIDI
@@ -221,10 +254,15 @@ struct ParsedMIDI {
             (Int(b[i]) << 24) | (Int(b[i + 1]) << 16) | (Int(b[i + 2]) << 8) | Int(b[i + 3])
         }
         let headerLen = u32(4)
-        guard headerLen >= 6, b.count >= 8 + headerLen else { throw MIDIParseError.truncated }
+        guard headerLen >= 6, headerLen <= b.count - 8
+        else { throw MIDIParseError.truncated }
         let format = u16(8)
+        // format 2 为多首独立序列，不能当并行轨播，明确拒绝
+        guard format <= 1 else { throw MIDIParseError.notMIDI }
         let trackCount = u16(10)
+        guard trackCount <= 1024 else { throw MIDIParseError.tooLarge }
         let division = u16(12)
+        guard division != 0 else { throw MIDIParseError.truncated }
 
         var pos = 8 + headerLen
         var tracks: [[RawEvent]] = []
@@ -233,6 +271,9 @@ struct ParsedMIDI {
         var programByChannel: [Int: Int] = [:]
         var noteCountByChannel: [Int: Int] = [:]
         var active: [Int: [(tick: Int, velocity: Int)]] = [:]
+        var activeHead: [Int: Int] = [:] // 队列头下标，免 removeFirst O(n²)
+        var totalEvents = 0
+        var activeCount = 0
         var rawNotes: [(startTick: Int, endTick: Int, pitch: Int, channel: Int, velocity: Int)] = []
         var rawLyrics: [(tick: Int, text: String)] = []
         var rawControls: [(tick: Int, channel: Int, controller: Int, value: Int)] = []
@@ -247,7 +288,7 @@ struct ParsedMIDI {
             let chunkID = Array(b[pos..<(pos + 4)])
             let chunkLen = u32(pos + 4)
             pos += 8
-            guard pos + chunkLen <= b.count else { throw MIDIParseError.truncated }
+            guard chunkLen <= b.count - pos else { throw MIDIParseError.truncated }
             let trackEnd = pos + chunkLen
             if chunkID != Array("MTrk".utf8) {
                 pos = trackEnd
@@ -265,10 +306,15 @@ struct ParsedMIDI {
                     value = (value << 7) | Int(byte & 0x7F)
                     if byte & 0x80 == 0 { return value }
                 }
-                return value
+                return nil // 超 4 字节为畸形，不再失步硬解
             }
             while p < trackEnd {
+                totalEvents += 1
+                guard totalEvents <= maxEvents else {
+                    throw MIDIParseError.tooLarge
+                }
                 guard let delta = readVLQ() else { break }
+                guard tick <= Int.max - delta else { break }
                 tick += delta
                 guard p < trackEnd else { break }
                 var status = b[p]
@@ -280,9 +326,10 @@ struct ParsedMIDI {
                     if status < 0xF0 { runningStatus = status }
                 }
                 if status == 0xFF {
+                    runningStatus = 0 // meta 清除 running status（规范）
                     guard p < trackEnd else { break }
                     let type = b[p]; p += 1
-                    guard let len = readVLQ(), p + len <= trackEnd else { break }
+                    guard let len = readVLQ(), len <= trackEnd - p else { break }
                     let payload = Array(b[p..<(p + len)])
                     events.append(RawEvent(tick: tick,
                                            bytes: [0xFF, type] + Self.vlq(len) + payload,
@@ -301,7 +348,8 @@ struct ParsedMIDI {
                         if let s = decodeText(payload), !s.isEmpty { title = s }
                     case 0x05, 0x01:
                         // 歌词 meta 优先；文本事件也收集（无歌词时作歌词显示）
-                        if let s = decodeText(payload), !s.isEmpty {
+                        if rawLyrics.count < maxLyrics, len <= 65_536,
+                           let s = decodeText(payload), !s.isEmpty {
                             rawLyrics.append((tick, s))
                         }
                     default:
@@ -309,7 +357,8 @@ struct ParsedMIDI {
                     }
                     p += len
                 } else if status == 0xF0 || status == 0xF7 {
-                    guard let len = readVLQ(), p + len <= trackEnd else { break }
+                    runningStatus = 0 // SysEx 清除 running status
+                    guard let len = readVLQ(), len <= trackEnd - p else { break }
                     let payload = Array(b[p..<(p + len)])
                     events.append(RawEvent(tick: tick,
                                            bytes: [status] + Self.vlq(len) + payload,
@@ -322,21 +371,39 @@ struct ParsedMIDI {
                     guard p + dataLen <= trackEnd else { break }
                     let d1 = b[p]
                     let d2: UInt8 = dataLen == 2 ? b[p + 1] : 0
+                    // 数据字节必须 <0x80，否则 pitch 255 等畸形值
+                    // 会让双模式/双端行为分裂；整轨按损坏截断
+                    guard d1 < 0x80, dataLen == 1 || d2 < 0x80
+                    else { break }
                     events.append(RawEvent(tick: tick,
                                            bytes: dataLen == 2 ? [status, d1, d2] : [status, d1],
                                            channel: channel))
                     p += dataLen
                     switch kind {
                     case 0x90 where d2 > 0:
+                        guard rawNotes.count + activeCount < maxNotes
+                        else {
+                            throw MIDIParseError.tooLarge
+                        }
                         active[(channel << 8) | Int(d1), default: []].append((tick, Int(d2)))
+                        activeCount += 1
                         noteCountByChannel[channel, default: 0] += 1
                     case 0x80, 0x90:
                         let key = (channel << 8) | Int(d1)
-                        if var stack = active[key], !stack.isEmpty {
-                            let start = stack.removeFirst()
-                            active[key] = stack
-                            rawNotes.append((start.tick, max(tick, start.tick + 1),
-                                             Int(d1), channel, start.velocity))
+                        if let queue = active[key] {
+                            let head = activeHead[key] ?? 0
+                            if head < queue.count {
+                                let start = queue[head]
+                                activeCount -= 1
+                                if head + 1 >= queue.count {
+                                    active.removeValue(forKey: key)
+                                    activeHead.removeValue(forKey: key)
+                                } else {
+                                    activeHead[key] = head + 1
+                                }
+                                rawNotes.append((start.tick, max(tick, start.tick + 1),
+                                                 Int(d1), channel, start.velocity))
+                            }
                         }
                     case 0xC0:
                         if programByChannel[channel] == nil {
@@ -358,8 +425,8 @@ struct ParsedMIDI {
         }
         guard !tracks.isEmpty else { throw MIDIParseError.notMIDI }
 
-        for (key, stack) in active {
-            for start in stack {
+        for (key, queue) in active {
+            for start in queue.dropFirst(activeHead[key] ?? 0) {
                 rawNotes.append((start.tick, max(maxTick, start.tick + 1),
                                  key & 0xFF, key >> 8, start.velocity))
             }
@@ -367,9 +434,15 @@ struct ParsedMIDI {
 
         let segments = Self.makeTempoSegments(division: division, tempos: tempoEvents)
         func tickToSeconds(_ tick: Int) -> Double {
-            var seg = segments[0]
-            for s in segments where s.tick <= tick { seg = s }
-            return seg.secondsAtStart + Double(tick - seg.tick) * seg.secondsPerTick
+            var lo = 0, hi = segments.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if segments[mid].tick <= tick { lo = mid + 1 } else { hi = mid }
+            }
+            let seg = segments[max(0, lo - 1)]
+            let value = seg.secondsAtStart
+                + Double(tick - seg.tick) * seg.secondsPerTick
+            return value.isFinite ? min(value, 86_400) : 86_400
         }
         let notes = rawNotes
             .sorted { $0.startTick < $1.startTick }
@@ -450,10 +523,7 @@ struct ParsedMIDI {
         var program: [Int: Int] = [:]
         var controllers: [Int: [Int: Int]] = [:] // channel -> cc -> value
         var pitchBend: [Int: (Int, Int)] = [:]
-        var tempoMPQ = 500_000
-        var seg = tempoSegments[0]
-        for s in tempoSegments where s.tick <= startTick { seg = s }
-        tempoMPQ = seg.microsPerQuarter
+        let tempoMPQ = segment(forTick: startTick).microsPerQuarter
         if startTick > 0 {
             for events in tracks {
                 for event in events where event.tick < startTick {
@@ -474,14 +544,19 @@ struct ParsedMIDI {
         }
 
         func scaledVolume(channel: Int, original: Int) -> UInt8 {
-            let gain = (options.channelVolumes[channel] ?? 1) * options.masterVolume
-            return UInt8(clamping: Int((Double(original) * Double(gain)).rounded()))
+            let rawGain = (options.channelVolumes[channel] ?? 1)
+                * options.masterVolume
+            let gain = rawGain.isFinite ? min(max(rawGain, 0), 4) : 1
+            return UInt8(clamping: Int(
+                (Double(original) * Double(gain)).rounded()))
         }
         func panValue(channel: Int, original: Int) -> UInt8 {
-            guard let pan = options.channelPans[channel] else {
+            guard let pan = options.channelPans[channel],
+                  pan.isFinite else {
                 return UInt8(clamping: original)
             }
-            return UInt8(clamping: Int(((Double(pan) + 1) / 2 * 127).rounded()))
+            let clamped = min(max(Double(pan), -1), 1)
+            return UInt8(clamping: Int(((clamped + 1) / 2 * 127).rounded()))
         }
         func shiftedPitch(channel: Int, pitch: Int) -> Int? {
             if channel == 9 { return pitch }
@@ -492,6 +567,7 @@ struct ParsedMIDI {
         // ---- 组装每轨事件（tick 相对切片点）----
         var outTracks: [[(tick: Int, bytes: [UInt8])]] = []
         for (trackIndex, events) in tracks.enumerated() {
+            if options.isCancelled?() == true { return Data() }
             var body: [(tick: Int, bytes: [UInt8])] = []
             if trackIndex == 0 {
                 // 指挥信息 + 通道状态快照注入第一轨 tick 0
@@ -502,7 +578,10 @@ struct ParsedMIDI {
                 let denPow = UInt8(max(0, Int(log2(Double(max(1, timeSignatureDenominator))))))
                 body.append((0, [0xFF, 0x58, 0x04,
                                  UInt8(clamping: timeSignatureNumerator), denPow, 24, 8]))
-                for info in channels where !muted.contains(info.channel) {
+                for channel in 0...15 where !muted.contains(channel) {
+                    let info = channels.first { $0.channel == channel }
+                        ?? MIDIChannelInfo(channel: channel, program: 0,
+                                           noteCount: 0)
                     let ch = UInt8(info.channel & 0x0F)
                     let cc = controllers[info.channel] ?? [:]
                     // 先复位控制器，再逐项写回快照，避免上一段残留
@@ -539,7 +618,11 @@ struct ParsedMIDI {
                     }
                 }
             }
+            var eventCounter = 0
             for event in events where event.tick >= startTick {
+                eventCounter += 1
+                if eventCounter % 4096 == 0,
+                   options.isCancelled?() == true { return Data() }
                 if let ch = event.channel {
                     if muted.contains(ch) { continue }
                     var bytes = event.bytes
@@ -548,7 +631,9 @@ struct ParsedMIDI {
                         guard let pitch = shiftedPitch(channel: ch,
                                                        pitch: Int(bytes[1])) else { continue }
                         bytes[1] = UInt8(pitch)
-                    } else if kind == 0xB0, bytes.count >= 3, bytes[1] == 7 {
+                    } else if kind == 0xB0, bytes.count >= 3,
+                              bytes[1] == 7 || bytes[1] == 11 {
+                        // CC11 表情同样随用户音量缩放，防表情顶满绕过音量
                         bytes[2] = scaledVolume(channel: ch, original: Int(bytes[2]))
                     } else if kind == 0xB0, bytes.count >= 3, bytes[1] == 10 {
                         bytes[2] = panValue(channel: ch, original: Int(bytes[2]))
@@ -597,11 +682,6 @@ struct ParsedMIDI {
         return Data(out)
     }
 
-    /// 兼容旧接口
-    func filteredData(mutedChannels: Set<Int>) -> Data {
-        renderData(RenderOptions(mutedChannels: mutedChannels))
-    }
-
     private static func makeTempoSegments(division: Int,
                                           tempos: [(tick: Int, microsPerQuarter: Int)])
         -> [TempoSegment] {
@@ -613,7 +693,13 @@ struct ParsedMIDI {
                                  secondsPerTick: 1.0 / rate, microsPerQuarter: 500_000)]
         }
         let ppq = Double(max(1, division))
-        var sorted = tempos.sorted { $0.tick < $1.tick }
+        var byTick: [Int: Int] = [:]
+        for tempo in tempos {
+            byTick[tempo.tick] = min(max(tempo.microsPerQuarter, 10_000),
+                                     10_000_000)
+        }
+        var sorted = byTick.sorted { $0.key < $1.key }
+            .map { (tick: $0.key, microsPerQuarter: $0.value) }
         if sorted.first?.tick != 0 {
             sorted.insert((0, 500_000), at: 0)
         }
@@ -634,7 +720,7 @@ struct ParsedMIDI {
     }
 
     static func vlq(_ value: Int) -> [UInt8] {
-        var v = max(0, value)
+        var v = min(max(0, value), 0x0FFF_FFFF)
         var bytes: [UInt8] = [UInt8(v & 0x7F)]
         v >>= 7
         while v > 0 {

@@ -12,6 +12,9 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
 
     private var completion: ((Result<[URL], Error>) -> Void)?
     private var attempts = 0
+    /// 请求代次：看门狗/重试闭包只认自己那一代，新请求不会被
+    /// 旧看门狗误杀、旧重试不会串话到新请求。
+    private var requestGeneration = 0
 
     func present(types: [UTType], allowsMultiple: Bool,
                  completion: @escaping (Result<[URL], Error>) -> Void) {
@@ -22,15 +25,20 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         }
         self.completion = completion
         attempts = 0
-        tryPresent(types: types, allowsMultiple: allowsMultiple)
+        requestGeneration += 1
+        tryPresent(types: types, allowsMultiple: allowsMultiple,
+                   generation: requestGeneration)
     }
 
-    private func tryPresent(types: [UTType], allowsMultiple: Bool) {
-        guard completion != nil else { return }
+    private func tryPresent(types: [UTType], allowsMultiple: Bool,
+                            generation: Int) {
+        guard completion != nil, generation == requestGeneration
+        else { return }
         attempts += 1
         guard let top = Self.topViewController() else {
             if attempts < 20 {
-                retry(types: types, allowsMultiple: allowsMultiple)
+                retry(types: types, allowsMultiple: allowsMultiple,
+                      generation: generation)
             } else {
                 finish(.failure(NSError(
                     domain: "DocumentPicker", code: 1,
@@ -44,7 +52,8 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         if top.isBeingDismissed || top.isBeingPresented
             || top.transitionCoordinator != nil {
             if attempts < 40 {
-                retry(types: types, allowsMultiple: allowsMultiple)
+                retry(types: types, allowsMultiple: allowsMultiple,
+                      generation: generation)
                 return
             }
         }
@@ -58,7 +67,8 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         // 旧版 completion 就此卡死、后续导入全没反应。0.8 秒后
         // 选择器不在窗口层级且回调未结 -> 明确失败收尾。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak picker] in
-            guard let self, self.completion != nil,
+            guard let self, generation == self.requestGeneration,
+                  self.completion != nil,
                   picker?.view.window == nil,
                   picker?.presentingViewController == nil else { return }
             self.finish(.failure(NSError(
@@ -68,15 +78,19 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         }
     }
 
-    private func retry(types: [UTType], allowsMultiple: Bool) {
+    private func retry(types: [UTType], allowsMultiple: Bool,
+                       generation: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.tryPresent(types: types, allowsMultiple: allowsMultiple)
+            self?.tryPresent(types: types,
+                             allowsMultiple: allowsMultiple,
+                             generation: generation)
         }
     }
 
     private func finish(_ result: Result<[URL], Error>) {
         let callback = completion
         completion = nil
+        requestGeneration += 1 // 作废本代看门狗/重试
         // 回调延迟到选择器消失动画之后：delegate 回调时选择器
         // 还在 dismiss，此时立刻弹 Alert/开窗会被系统吞掉且
         // 绑定状态卡死，表现为「选了文件没导入也没提示」。

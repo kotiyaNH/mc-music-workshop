@@ -36,12 +36,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +61,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import java.io.File
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // MARK: - 设置（26.3.7 Windows 11 样式，与 iOS 同分类）
 //
@@ -92,14 +100,17 @@ internal fun Win11SettingsPanel(
     onExportSync: () -> Unit = {},
     onImportSync: () -> Unit = {},
 ) {
-    var selected by remember {
-        mutableStateOf<SettingsCategory?>(SettingsCategory.APPEARANCE)
+    // 分类存名字字符串走 rememberSaveable：旋转/进程重建不丢当前分类
+    var selectedName by rememberSaveable {
+        mutableStateOf<String?>(SettingsCategory.APPEARANCE.name)
     }
+    val selected = SettingsCategory.entries
+        .firstOrNull { it.name == selectedName }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 560.dp
         if (wide) {
             Row(Modifier.fillMaxSize()) {
-                CategoryList(selected) { selected = it }
+                CategoryList(selected) { selectedName = it.name }
                 Box(
                     Modifier.width(1.dp).fillMaxHeight()
                         .background(Win.Border),
@@ -128,7 +139,7 @@ internal fun Win11SettingsPanel(
                         color = Win.TextMain,
                         modifier = Modifier.size(34.dp)
                             .clip(CircleShape).background(Win.GlassFill)
-                            .clickable { selected = null }
+                            .clickable { selectedName = null }
                             .padding(start = 12.dp, top = 2.dp),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -150,7 +161,7 @@ internal fun Win11SettingsPanel(
                 )
             }
         } else {
-            CategoryList(selected, fillWidth = true) { selected = it }
+            CategoryList(selected, fillWidth = true) { selectedName = it.name }
         }
     }
 }
@@ -364,9 +375,15 @@ private fun AppearanceSettings(
                 .coerceAtLeast(0),
             modifier = Modifier.fillMaxWidth(),
         ) { onThemeModeChange(modes[it].first) }
-        ToggleRow("全屏", "隐藏系统栏", fullscreen) { onToggleFullscreen() }
+        // 父级回调是 toggle 语义：只在开关新值与当前不同才触发，
+        // 状态一旦失同步也不会反着走
+        ToggleRow("全屏", "隐藏系统栏", fullscreen) {
+            if (it != fullscreen) onToggleFullscreen()
+        }
         ToggleRow("跟随播放头", "工程区自动翻页跟上播放位置",
-            followPlayhead) { onToggleFollow() }
+            followPlayhead) {
+            if (it != followPlayhead) onToggleFollow()
+        }
     }
     SettingsCard("02", "桌面") {
         ToggleRow("桌面图标快捷方式", "双击打开窗口，长按删除，拖动记忆位置",
@@ -374,14 +391,22 @@ private fun AppearanceSettings(
         ToggleRow("正在播放小部件", "桌面右上显示曲名、进度与播放控制",
             config.showWidget) { DesktopStore.setShowWidget(it) }
         Column {
-            // 本地滑杆值须在 Row 显示百分比之前声明
-            var blurLocal by remember(config.blurPercent) {
-                mutableFloatStateOf(config.blurPercent)
+            // 模糊滑杆（26.4.6）：percent 0-30 与 MainActivity
+            // winBackdropBlur 同一语义——数值越大模糊半径越大
+            // （越糊），0 = 关闭真模糊。实时写配置做即时预览：
+            // steps=29 使值只有 31 档，guard 同值后每档至多写一次
+            // （DesktopStore.update 是 JSON+apply 异步落盘）；
+            // 旧版 180ms 防抖在拖完立刻切分类/关窗时被取消丢值。
+            // 松手与离开组合时再各落一次兜底，三重保证不丢。
+            var blurLocal by remember {
+                mutableFloatStateOf(config.blurPercent.coerceIn(0f, 30f))
             }
-            LaunchedEffect(blurLocal) {
-                kotlinx.coroutines.delay(180)
-                if (blurLocal != DesktopStore.config.blurPercent) {
-                    DesktopStore.setBlurPercent(blurLocal)
+            val latestBlur by rememberUpdatedState(blurLocal)
+            DisposableEffect(Unit) {
+                onDispose {
+                    if (latestBlur != DesktopStore.config.blurPercent) {
+                        DesktopStore.setBlurPercent(latestBlur)
+                    }
                 }
             }
             Row {
@@ -389,23 +414,36 @@ private fun AppearanceSettings(
                     fontWeight = FontWeight.Medium, color = Win.TextMain)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    "${blurLocal.toInt()}%",
+                    if (blurLocal <= 0f) "0% · 关"
+                    else "${blurLocal.toInt()}%",
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Win.TextDim,
                 )
             }
-            // 滑杆防抖（26.4.0）：拖动只改本地值，停 180ms
-            // 才落 config/偏好；旧版每步写盘+触发桌面重录+
-            // 全部窗口模糊重录，拖滑杆本身就卡
             Slider(
                 value = blurLocal,
-                onValueChange = { blurLocal = it },
+                onValueChange = {
+                    val v = it.coerceIn(0f, 30f)
+                    if (v != blurLocal) {
+                        blurLocal = v
+                        DesktopStore.setBlurPercent(v)
+                    }
+                },
+                onValueChangeFinished = {
+                    if (blurLocal != DesktopStore.config.blurPercent) {
+                        DesktopStore.setBlurPercent(blurLocal)
+                    }
+                },
                 valueRange = 0f..30f,
                 steps = 29,
             )
-            Text("桌面与开始菜单玻璃模糊强度，默认 12%，越大玻璃越透",
-                fontSize = 11.sp, color = Win.TextDisabled)
+            Text(
+                "桌面与开始菜单玻璃的背景模糊：0% 关闭，数值越大越糊" +
+                    "（模糊半径越大），默认 12%。安卓 12 以下系统" +
+                    "不支持真模糊，此项不生效。",
+                fontSize = 11.sp, color = Win.TextDisabled,
+            )
         }
         ToggleRow("优雅动画", "窗口开/关/最小化/最大化平滑过渡",
             config.elegantMotion) { DesktopStore.setElegantMotion(it) }
@@ -478,8 +516,10 @@ private fun PlaybackSettings(state: PlayerState) {
             labels = PlayerEngine.speeds.map {
                 String.format(java.util.Locale.US, "%.2g×", it)
             },
-            selectedIndex = PlayerEngine.speeds.indexOf(state.rate)
-                .coerceAtLeast(0),
+            // 最近档匹配：浮点精确 indexOf 匹配不上会误显第一档
+            selectedIndex = PlayerEngine.speeds.indices
+                .minByOrNull { abs(PlayerEngine.speeds[it] - state.rate) }
+                ?: 0,
             modifier = Modifier.fillMaxWidth(),
         ) { PlayerEngine.setSpeed(PlayerEngine.speeds[it]) }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -521,8 +561,13 @@ private fun PlaybackSettings(state: PlayerState) {
         val options = listOf<Int?>(null, 15, 30, 45, 60)
         WinCapsuleTabs(
             labels = options.map { if (it == null) "关闭" else "${it}分" },
-            selectedIndex = options.indexOf(state.sleepMinutes)
-                .coerceAtLeast(0),
+            // sleepMinutes 可能是剩余分钟数：非空时选最近的定时档，
+            // 不因精确匹配不上误显「关闭」
+            selectedIndex = state.sleepMinutes?.let { mins ->
+                (1 until options.size).minByOrNull {
+                    abs((options[it] ?: 0) - mins)
+                } ?: 1
+            } ?: 0,
             modifier = Modifier.fillMaxWidth(),
         ) { PlayerEngine.setSleepTimer(options[it]) }
         Text("睡眠定时（分钟）；后台播放与通知栏控制可用，切到后台不中断。",
@@ -541,7 +586,8 @@ private fun SoundSettings(
     }
     SettingsCard("01", "默认音色库") {
         if (soundFonts.isEmpty()) {
-            Text("音色库加载中…", fontSize = 12.sp, color = Win.TextDisabled)
+            Text("暂无可用音色库（未加载或加载失败）。", fontSize = 12.sp,
+                color = Win.TextDisabled)
         }
         for (entry in soundFonts) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -623,6 +669,15 @@ private fun ModuleSettings(onCloseWindow: (WinId) -> Unit) {
     var newKind by remember { mutableStateOf(WinId.LIBRARY) }
     var kindMenu by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DesktopShortcut?>(null) }
+    // 默认/已选窗口被隐藏后，新增目标自动切到第一个可见窗口，
+    // 不添加点了没反应的看不见快捷方式
+    LaunchedEffect(config.hiddenKinds) {
+        if (DesktopStore.isHidden(newKind)) {
+            newKind = WinId.entries.firstOrNull {
+                !DesktopStore.isHidden(it)
+            } ?: WinId.SETTINGS
+        }
+    }
 
     SettingsCard("01", "内置模块") {
         Text("删除 = 从桌面、开始菜单与视图菜单隐藏，可随时恢复；设置不可删除，防锁死。",
@@ -728,7 +783,16 @@ private fun ModuleSettings(onCloseWindow: (WinId) -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             Button(onClick = {
-                DesktopStore.addShortcut(newKind, newTitle, true, newNote)
+                val kindToAdd = if (DesktopStore.isHidden(newKind)) {
+                    WinId.entries.firstOrNull {
+                        !DesktopStore.isHidden(it)
+                    } ?: WinId.SETTINGS
+                } else {
+                    newKind
+                }
+                DesktopStore.addShortcut(
+                    kindToAdd, newTitle.trim(), true, newNote.trim(),
+                )
                 newTitle = ""; newNote = ""
             }) { Text("添加模块") }
         }
@@ -756,7 +820,9 @@ private fun ModuleSettings(onCloseWindow: (WinId) -> Unit) {
                         }
                         DropdownMenu(expanded = menu,
                             onDismissRequest = { menu = false }) {
-                            for (k in WinId.entries) {
+                            for (k in WinId.entries.filter {
+                                !DesktopStore.isHidden(it) || it == kind
+                            }) {
                                 DropdownMenuItem(
                                     text = { Text(k.title) },
                                     onClick = { kind = k; menu = false },
@@ -770,7 +836,10 @@ private fun ModuleSettings(onCloseWindow: (WinId) -> Unit) {
                 TextButton(onClick = {
                     DesktopStore.updateShortcut(
                         shortcut.copy(
-                            kindName = kind.name, title = title, note = note,
+                            kindName = kind.name,
+                            // 清空标题回退窗口名，不留无字图标
+                            title = title.trim().ifBlank { kind.title },
+                            note = note.trim(),
                         ),
                     )
                     editing = null
@@ -794,20 +863,43 @@ private fun FileSettings(
     onImportSync: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var renameTarget by remember { mutableStateOf<Song?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var renameError by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<Song?>(null) }
     var emptyTrashConfirm by remember { mutableStateOf(false) }
     var deleteFontsConfirm by remember { mutableStateOf(false) }
     var clearRecordsConfirm by remember { mutableStateOf(false) }
     var trashTick by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
-    // songs 变化（删曲移入回收站后 reload）时刷新回收站列表
-    val trashFiles = remember(trashTick, songs) { library.trashFiles() }
+    // 文件操作进行中：防连点并发删/改同一批文件
+    var fileOpBusy by remember { mutableStateOf(false) }
+    // 长列表先封顶组合（详情是 verticalScroll+全量 for，
+    // 千首曲库整表组合必卡）；点「显示全部」才展开
+    var showAllSongs by remember { mutableStateOf(false) }
+    var showAllTrash by remember { mutableStateOf(false) }
+    var showAllRecords by remember { mutableStateOf(false) }
+
+    // 回收站/导出记录读盘移 IO 线程，组合期不再做文件 IO；
+    // songs 数量变化（删曲移入回收站后 reload）时刷新回收站
+    var trashFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var trashLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(trashTick, songs.size) {
+        trashFiles = withContext(Dispatchers.IO) { library.trashFiles() }
+        trashLoaded = true
+    }
     val downloadedCount = soundFonts.count { it.isDownloaded }
     var recordsTick by remember { mutableStateOf(0) }
-    val exportRecords = remember(recordsTick) {
-        WorkshopRecords.load(context)
+    var exportRecords by remember {
+        mutableStateOf<List<Pair<String, String>>>(emptyList())
+    }
+    var recordsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(recordsTick) {
+        exportRecords = withContext(Dispatchers.IO) {
+            WorkshopRecords.load(context)
+        }
+        recordsLoaded = true
     }
 
     // 曲库同步（26.4.2）：导出走保存选择器落盘分享，
@@ -819,12 +911,17 @@ private fun FileSettings(
         onImport = onImportSync,
         onCloudSync = {},
     )
+    status?.let {
+        Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = Win.TextMain)
+    }
     SettingsCard("01", "曲库文件") {
         if (songs.isEmpty()) {
             Text("曲库是空的，导入 MIDI 后在这里管理。",
                 fontSize = 12.sp, color = Win.TextDisabled)
         }
-        for (song in songs) {
+        val shownSongs = if (showAllSongs) songs else songs.take(50)
+        for (song in shownSongs) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(song.title, fontSize = 13.sp,
@@ -835,37 +932,74 @@ private fun FileSettings(
                 }
                 TextButton(onClick = {
                     renameTarget = song; renameText = song.title
+                    renameError = null
                 }) { Text("重命名") }
                 TextButton(onClick = { deleteTarget = song }) {
                     Text("移入回收站", color = Win.Danger)
                 }
             }
         }
+        if (songs.size > 50) {
+            TextButton(onClick = { showAllSongs = !showAllSongs }) {
+                Text(
+                    if (showAllSongs) "收起（共 ${songs.size} 首）"
+                    else "显示全部 ${songs.size} 首（当前显示前 50 首）",
+                )
+            }
+        }
     }
     SettingsCard("02", "回收站") {
-        if (trashFiles.isEmpty()) {
+        if (!trashLoaded) {
+            Text("回收站加载中…", fontSize = 12.sp, color = Win.TextDisabled)
+        } else if (trashFiles.isEmpty()) {
             Text("回收站是空的。删除的曲目先移入这里，可恢复。",
                 fontSize = 12.sp, color = Win.TextDisabled)
         }
-        for (trashed in trashFiles) {
+        val shownTrash = if (showAllTrash) trashFiles else trashFiles.take(50)
+        for (trashed in shownTrash) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(library.trashTitle(trashed), fontSize = 13.sp,
                     fontWeight = FontWeight.Medium, color = Win.TextMain,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
-                TextButton(onClick = {
-                    val title = library.trashTitle(trashed)
-                    status = if (library.restoreTrash(trashed)) {
-                        "已恢复「$title」到曲库"
-                    } else {
-                        "恢复失败，文件还在回收站"
-                    }
-                    trashTick++
-                }) { Text("恢复") }
+                TextButton(
+                    enabled = !fileOpBusy,
+                    onClick = {
+                        val title = library.trashTitle(trashed)
+                        scope.launch {
+                            if (fileOpBusy) return@launch
+                            fileOpBusy = true
+                            try {
+                                val ok = withContext(Dispatchers.IO) {
+                                    library.restoreTrash(trashed)
+                                }
+                                status = if (ok) {
+                                    "已恢复「$title」到曲库"
+                                } else {
+                                    "恢复失败，文件还在回收站"
+                                }
+                                trashTick++
+                            } finally {
+                                fileOpBusy = false
+                            }
+                        }
+                    },
+                ) { Text("恢复") }
+            }
+        }
+        if (trashFiles.size > 50) {
+            TextButton(onClick = { showAllTrash = !showAllTrash }) {
+                Text(
+                    if (showAllTrash) "收起（共 ${trashFiles.size} 首）"
+                    else "显示全部 ${trashFiles.size} 首（当前显示前 50 首）",
+                )
             }
         }
         if (trashFiles.isNotEmpty()) {
-            TextButton(onClick = { emptyTrashConfirm = true }) {
+            TextButton(
+                enabled = !fileOpBusy,
+                onClick = { emptyTrashConfirm = true },
+            ) {
                 Text("清空回收站（${trashFiles.size} 首）",
                     color = Win.Danger)
             }
@@ -874,11 +1008,19 @@ private fun FileSettings(
         }
     }
     SettingsCard("03", "导出记录") {
-        if (exportRecords.isEmpty()) {
+        if (!recordsLoaded) {
+            Text("导出记录加载中…", fontSize = 12.sp,
+                color = Win.TextDisabled)
+        } else if (exportRecords.isEmpty()) {
             Text("还没有导出记录。", fontSize = 12.sp,
                 color = Win.TextDisabled)
         } else {
-            for (record in exportRecords) {
+            val shownRecords = if (showAllRecords) {
+                exportRecords
+            } else {
+                exportRecords.take(50)
+            }
+            for (record in shownRecords) {
                 Column {
                     Text(record.first, fontSize = 13.sp,
                         fontWeight = FontWeight.Medium, color = Win.TextMain,
@@ -887,7 +1029,22 @@ private fun FileSettings(
                         color = Win.TextDisabled)
                 }
             }
-            TextButton(onClick = { clearRecordsConfirm = true }) {
+            if (exportRecords.size > 50) {
+                TextButton(onClick = { showAllRecords = !showAllRecords }) {
+                    Text(
+                        if (showAllRecords) {
+                            "收起（共 ${exportRecords.size} 条）"
+                        } else {
+                            "显示全部 ${exportRecords.size} 条" +
+                                "（当前显示前 50 条）"
+                        },
+                    )
+                }
+            }
+            TextButton(
+                enabled = !fileOpBusy,
+                onClick = { clearRecordsConfirm = true },
+            ) {
                 Text("清空导出记录", color = Win.Danger)
             }
         }
@@ -895,17 +1052,47 @@ private fun FileSettings(
     SettingsCard("04", "缓存与音色库") {
         // 临时文件与已下载大库分开清：清缓存不该连带删掉
         // 好不容易下载的大音色库
-        TextButton(onClick = {
-            context.cacheDir.listFiles()?.forEach {
-                it.deleteRecursively()
-            }
-            status = "临时文件已清理（音色库与曲库不受影响）"
-        }) { Text("只清临时文件") }
+        TextButton(
+            enabled = !fileOpBusy,
+            onClick = {
+                scope.launch {
+                    if (fileOpBusy) return@launch
+                    fileOpBusy = true
+                    try {
+                        // 后台删 + 逐项验结果，不无条件报成功
+                        val (total, failed) = withContext(Dispatchers.IO) {
+                            val files = context.cacheDir.listFiles()
+                                ?.toList().orEmpty()
+                            var fail = 0
+                            for (file in files) {
+                                if (!file.deleteRecursively() &&
+                                    file.exists()
+                                ) {
+                                    fail++
+                                }
+                            }
+                            files.size to fail
+                        }
+                        status = when {
+                            total == 0 -> "临时文件已是空的"
+                            failed == 0 ->
+                                "临时文件已清理（$total 项，" +
+                                    "音色库与曲库不受影响）"
+                            else ->
+                                "临时文件清理了 ${total - failed}/$total 项，" +
+                                    "$failed 项删除失败（可能正被占用）"
+                        }
+                    } finally {
+                        fileOpBusy = false
+                    }
+                }
+            },
+        ) { Text("只清临时文件") }
         Text("只删系统缓存目录的临时文件，不动音色库与曲库。",
             fontSize = 11.sp, color = Win.TextDisabled)
         TextButton(
             onClick = { deleteFontsConfirm = true },
-            enabled = downloadedCount > 0,
+            enabled = downloadedCount > 0 && !fileOpBusy,
         ) {
             Text(
                 "删除已下载音色库（$downloadedCount 个）",
@@ -918,10 +1105,6 @@ private fun FileSettings(
         }
         Text("删除后大音色库需重新下载；内置 TimGM6mb 与曲库不受影响。",
             fontSize = 11.sp, color = Win.TextDisabled)
-        status?.let {
-            Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                color = Win.TextMain)
-        }
     }
 
     renameTarget?.let { song ->
@@ -929,18 +1112,75 @@ private fun FileSettings(
             onDismissRequest = { renameTarget = null },
             title = { Text("重命名曲目") },
             text = {
-                OutlinedTextField(renameText, { renameText = it },
-                    label = { Text("新名称") }, singleLine = true)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        renameText,
+                        { renameText = it; renameError = null },
+                        label = { Text("新名称") }, singleLine = true,
+                    )
+                    renameError?.let {
+                        Text(it, fontSize = 12.sp, color = Win.Danger)
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val wasCurrent = state.currentSong?.id == song.id
-                    val renamed = library.rename(song, renameText)
-                    if (renamed != null && wasCurrent) {
-                        PlayerEngine.load(renamed, state.isPlaying)
-                    }
-                    renameTarget = null
-                }) { Text("保存") }
+                TextButton(
+                    enabled = !fileOpBusy,
+                    onClick = {
+                        val cleaned = renameText.trim()
+                        // 先校验再动手：空名/非法字符/重名都留在
+                        // 对话框里提示，不静默失败或自动加序号
+                        val error = when {
+                            cleaned.isEmpty() -> "名称不能为空"
+                            cleaned.length > 80 -> "名称太长（最多 80 字）"
+                            cleaned.any { it in "/\\:*?\"<>|" } ->
+                                "名称不能含 / \\ : * ? \" < > |"
+                            songs.any {
+                                it.id != song.id &&
+                                    it.title.equals(cleaned, ignoreCase = true)
+                            } -> "已有同名曲目，换个名字"
+                            else -> null
+                        }
+                        if (error != null) {
+                            renameError = error
+                        } else if (cleaned == song.title) {
+                            status = "名称未变化"
+                            renameTarget = null
+                            renameError = null
+                        } else {
+                            val wasCurrent =
+                                state.currentSong?.id == song.id
+                            scope.launch {
+                                if (fileOpBusy) return@launch
+                                fileOpBusy = true
+                                try {
+                                    val renamed =
+                                        withContext(Dispatchers.IO) {
+                                            library.rename(song, cleaned)
+                                        }
+                                    if (renamed == null) {
+                                        renameError =
+                                            "重命名失败，文件未改动"
+                                    } else {
+                                        if (wasCurrent &&
+                                            renamed.id != song.id
+                                        ) {
+                                            PlayerEngine.load(
+                                                renamed, state.isPlaying,
+                                            )
+                                        }
+                                        status =
+                                            "已重命名为「${renamed.title}」"
+                                        renameTarget = null
+                                        renameError = null
+                                    }
+                                } finally {
+                                    fileOpBusy = false
+                                }
+                            }
+                        }
+                    },
+                ) { Text("保存") }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) {
@@ -950,15 +1190,27 @@ private fun FileSettings(
         )
     }
     deleteTarget?.let { song ->
+        val isCurrent = state.currentSong?.id == song.id
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("移入回收站？") },
             text = {
-                Text("「${song.title}」将移入回收站，可在上方回收站恢复或清空。")
+                Text(
+                    "「${song.title}」将移入回收站，可在上方回收站恢复或清空。" +
+                        if (isCurrent) {
+                            "它正在播放，移入后会先停止播放并卸载。"
+                        } else {
+                            ""
+                        },
+                )
             },
             confirmButton = {
                 TextButton(onClick = {
+                    // 删正在播放的曲目先停播卸载，不留指向回收站
+                    // 文件的当前曲目；library.delete 自身走后台队列
+                    if (isCurrent) PlayerEngine.stopAndClear()
                     library.delete(song)
+                    status = "「${song.title}」正在移入回收站…"
                     deleteTarget = null
                 }) { Text("移入回收站", color = Win.Danger) }
             },
@@ -977,12 +1229,32 @@ private fun FileSettings(
                 Text("回收站里 ${trashFiles.size} 首曲目将被真删，不可恢复。")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val removed = library.emptyTrash()
-                    emptyTrashConfirm = false
-                    trashTick++
-                    status = "回收站已清空（$removed 首）"
-                }) { Text("清空", color = Win.Danger) }
+                TextButton(
+                    enabled = !fileOpBusy,
+                    onClick = {
+                        val expected = trashFiles.size
+                        emptyTrashConfirm = false
+                        scope.launch {
+                            if (fileOpBusy) return@launch
+                            fileOpBusy = true
+                            try {
+                                val removed =
+                                    withContext(Dispatchers.IO) {
+                                        library.emptyTrash()
+                                    }
+                                trashTick++
+                                status = if (removed >= expected) {
+                                    "回收站已清空（$removed 首）"
+                                } else {
+                                    "回收站删除了 $removed/$expected 首，" +
+                                        "其余删除失败仍在回收站"
+                                }
+                            } finally {
+                                fileOpBusy = false
+                            }
+                        }
+                    },
+                ) { Text("清空", color = Win.Danger) }
             },
             dismissButton = {
                 TextButton(onClick = { emptyTrashConfirm = false }) {
@@ -997,12 +1269,32 @@ private fun FileSettings(
             title = { Text("清空导出记录？") },
             text = { Text("只清记录列表，已导出的文件不受影响。") },
             confirmButton = {
-                TextButton(onClick = {
-                    WorkshopRecords.clear(context)
-                    recordsTick++
-                    clearRecordsConfirm = false
-                    status = "导出记录已清空"
-                }) { Text("清空", color = Win.Danger) }
+                TextButton(
+                    enabled = !fileOpBusy,
+                    onClick = {
+                        clearRecordsConfirm = false
+                        scope.launch {
+                            if (fileOpBusy) return@launch
+                            fileOpBusy = true
+                            try {
+                                val cleared =
+                                    withContext(Dispatchers.IO) {
+                                        WorkshopRecords.clear(context)
+                                        WorkshopRecords.load(context)
+                                            .isEmpty()
+                                    }
+                                recordsTick++
+                                status = if (cleared) {
+                                    "导出记录已清空"
+                                } else {
+                                    "导出记录清空失败，列表还在"
+                                }
+                            } finally {
+                                fileOpBusy = false
+                            }
+                        }
+                    },
+                ) { Text("清空", color = Win.Danger) }
             },
             dismissButton = {
                 TextButton(onClick = { clearRecordsConfirm = false }) {
@@ -1025,18 +1317,21 @@ private fun FileSettings(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    var removed = 0
+                    var submitted = 0
                     for (entry in soundFonts) {
                         if (entry.isDownloaded) {
                             // 统一走 PlayerEngine：正在用的先回退
-                            // TimGM6mb、每轨引用剥除后再删文件
+                            // TimGM6mb、每轨引用剥除后再删文件。
+                            // 该 API 异步且无回执，只能报「已提交」，
+                            // 不假装已删完/计数已验证
                             PlayerEngine.deleteSoundFont(entry)
-                            removed++
+                            submitted++
                         }
                     }
                     deleteFontsConfirm = false
-                    status = "已删除 $removed 个已下载音色库" +
-                        "（正在用的已回退 TimGM6mb）"
+                    status = "已提交删除 $submitted 个已下载音色库" +
+                        "（后台处理中，正在用的会先回退 TimGM6mb；" +
+                        "以音色列表刷新为准）"
                 }) { Text("删除", color = Win.Danger) }
             },
             dismissButton = {
@@ -1054,9 +1349,13 @@ private fun WorkshopSettings(onOpenWindow: (WinId) -> Unit) {
     var styleName by remember {
         mutableStateOf(
             // 未设置时与 DataStores 有效语法/iOS 默认一致：网易。
-            // 只改显示默认值，不落盘，已存 FOLLOW 等值原样保留
+            // 只改显示默认值，不落盘；已存非法值归一为网易，
+            // 避免选中项与说明文案自相矛盾
             context.getSharedPreferences("midi_player", Context.MODE_PRIVATE)
                 .getString("command_style", CommandStyle.NETEASE.name)
+                ?.takeIf { stored ->
+                    CommandStyle.entries.any { it.name == stored }
+                }
                 ?: CommandStyle.NETEASE.name,
         )
     }
@@ -1107,7 +1406,10 @@ private fun AboutSettings(songs: List<Song>) {
         Row {
             Text("版本", fontSize = 13.sp, color = Win.TextMain,
                 modifier = Modifier.weight(1f))
-            Text("v$versionName", fontSize = 13.sp, color = Win.TextDim)
+            Text(
+                    if (versionName.isBlank()) "未知" else "v$versionName",
+                    fontSize = 13.sp, color = Win.TextDim,
+                )
         }
         Row {
             Text("曲库", fontSize = 13.sp, color = Win.TextMain,

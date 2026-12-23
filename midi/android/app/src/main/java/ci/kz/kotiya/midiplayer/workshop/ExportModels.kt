@@ -1,15 +1,5 @@
 package ci.kz.kotiya.midiplayer.workshop
 
-import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
-import kotlin.math.min
-import kotlin.math.round
-import kotlin.math.sqrt
 // 模块化拆分：自 MusicExporter.kt 纯搬移，入口与逻辑不变。
 
 enum class LayoutKind { DENSE, SPIRAL }
@@ -42,7 +32,19 @@ data class InventoryPreset(
     val slot: Int = 0,
     val count: Int = 1,
     val structureName: String = "",
-)
+) {
+    init {
+        require(slot in 0..35) { "预置格位异常（$slot）" }
+        require(count in 1..64) { "预置数量异常（$count）" }
+        require(blockId in HIDDEN_BLOCK_PRESETS.map { it.first }) {
+            "预置方块不在白名单内（$blockId）"
+        }
+        require(structureName.length <= 128 &&
+            structureName.none { it.code < 0x20 || it.code == 0x7F }) {
+            "预置结构名不合法"
+        }
+    }
+}
 
 /** 可预置的隐藏方块清单：方块 id 到中文名，界面下拉直接用。 */
 val HIDDEN_BLOCK_PRESETS: List<Pair<String, String>> = listOf(
@@ -78,7 +80,29 @@ data class ExportOptions(
     val layerEnabled: Boolean = false,
     /** 叠加音色（默认铃铛）；原音色与它相同的不重复叠。 */
     val layerSound: Sound = Sound.BELL,
-)
+) {
+    init {
+        // 模型层全字段校验：坏值不许直达导出器（无声/坏档/命令注入）
+        require(title.length <= 512 &&
+            title.none { it.code < 0x20 || it.code == 0x7F }) {
+            "曲目标题不合法"
+        }
+        require(structureName.isNotBlank() && structureName.length <= 128 &&
+            structureName.none {
+                it.code < 0x20 || it.code == 0x7F || it in "\"/\\"
+            }) { "结构名不合法" }
+        require(side in 2..2048) { "布局边长异常（$side）" }
+        require(mutedChannels.all { it in 0..15 }) { "静音通道异常" }
+        require(soundOverrides.keys.all { it in 0..15 }) { "音色覆盖通道异常" }
+        require(transpose in -48..48) { "移调异常（$transpose）" }
+        require(speed.isFinite() && speed in 0.05..20.0) {
+            "变速异常（$speed）"
+        }
+        require(channelVolumes.all { (ch, v) ->
+            ch in 0..15 && v.isFinite() && v in 0.0..1.0
+        }) { "通道音量异常" }
+    }
+}
 
 data class Estimate(
     val blocks: Int,
@@ -111,4 +135,17 @@ data class Simulation(
     val totalTicks: Int,
     val syntax: CommandSyntax,
     val layout: LayoutKind,
+)
+
+/** 注入回执：实际用的语法/预置是否生效/命令开关处理，UI 明示，不再假成功。 */
+data class InjectResult(
+    val syntax: CommandSyntax,
+    val syntaxDetected: Boolean,
+    val templateName: String,
+    val presetApplied: Boolean,
+    val presetNote: String,
+    val commandsPatched: Boolean,
+    val tableFileNum: Long,
+    val sequence: Long,
+    val warning: String?,
 )

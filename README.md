@@ -1,6 +1,6 @@
 # MC音乐工坊
 
-把 MIDI 歌曲变成《我的世界》基岩版命令方块音乐的双端 App，自带专业级 MIDI 播放器。安卓（Kotlin + Compose）与 iOS（SwiftUI，最低 iOS 26）双端同步发版，当前正式版 **v26.4.4**（安卓 vc37 / iOS build32，双端同步）。
+把 MIDI 歌曲变成《我的世界》基岩版命令方块音乐的双端 App，自带专业级 MIDI 播放器。安卓（Kotlin + Compose）与 iOS（SwiftUI，最低 iOS 26）双端同步发版，当前版本 **v26.4.6**（安卓 vc39 / iOS build34，双端同步）。
 
 ## 功能
 
@@ -17,8 +17,7 @@
 | 路径 | 说明 |
 |---|---|
 | `midi/` | **现行整合版 App**（安卓 `midi/android/`、iOS `midi/App/`），包名 `ci.kz.kotiya.midiplayer`，显示名「MC音乐工坊」 |
-| `app/`、`ios/` | 旧独立版 MC 工坊，冻在 v2.0.7，不再更新 |
-| `.github/workflows/` | `midi-android.yml` / `midi-ios.yml` 为现行双端构建；`build.yml` / `build-ios.yml` 为旧版构建 |
-| `engine-test/` | 导出引擎验证脚本 |
+| `.github/workflows/` | `midi-android.yml` / `midi-ios.yml` 现行双端构建 |
+| `codemagic.yaml`、`.circleci/` | 双端竞速构建（手动/API 触发） |
 
 详细说明见 [`midi/README.md`](midi/README.md)。音色库不入库：TimGM6mb 构建时下载校验随包，GeneralUser GS / FluidR3 Mono 由 App 从 `soundfonts-v1` Release 附件按需下载并校验 SHA-256，许可证见 `midi/*-LICENSE.txt`；不含 Mojang 原版采样。
