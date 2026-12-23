@@ -10,7 +10,7 @@ on:
       - ".github/workflows/midi-ios.yml"
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: groundbox-macos-6vcpu
     defaults:
       run:
         working-directory: midi
