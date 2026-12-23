@@ -22,30 +22,47 @@ struct UI2SearchSoundView: View {
     private enum Segment: Hashable { case search, soundFonts }
 
     var body: some View {
-        VStack(spacing: 16) {
-            GlassSegmented(
-                options: [(Segment.search, "曲库搜索"),
-                          (Segment.soundFonts, "音色库")],
-                selection: $segment)
-                .frame(maxWidth: .infinity)
+        // 原生栏结构：双段胶囊+搜索框走 safeAreaBar，
+        // 列表/音色内容滑到玻璃栏下渐变模糊透出，
+        // 不再 VStack 固定头 + 滚动框直角硬切。
+        Group {
             if segment == .search {
-                searchField
-                    .transition(.gradientBlurPop)
                 resultList
                     .transition(.gradientBlurPop)
             } else {
                 SoundFontView()
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
-                    .clipped()
+                    // 内嵌滚动区同享原生软边缘 + 末行避 Dock
+                    .scrollEdgeEffectStyle(
+                        .soft, for: [.top, .bottom])
+                    .contentMargins(
+                        .bottom, DesignTokens.dockClearance,
+                        for: .scrollContent)
                     .transition(.gradientBlurPop)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaBar(edge: .top, spacing: 0) {
+            VStack(spacing: 12) {
+                GlassSegmented(
+                    options: [(Segment.search, "曲库搜索"),
+                              (Segment.soundFonts, "音色库")],
+                    selection: $segment)
+                    .frame(maxWidth: .infinity)
+                if segment == .search {
+                    searchField
+                        .transition(.gradientBlurPop)
+                }
+            }
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity)
         }
         .animation(UI2Motion.resolve(
             reduceMotion: searchReduceMotion,
             .easeInOut(duration: 0.32)), value: segment)
-        .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, 12)
         .foregroundStyle(DesignTokens.ink)
         .onAppear {
             recomputeTitled()
@@ -132,13 +149,16 @@ struct UI2SearchSoundView: View {
                         resultRow(row.track, title: row.title)
                     }
                 }
+                .padding(.horizontal, DesignTokens.margin)
+                .padding(.top, 6)
                 .padding(.bottom, DesignTokens.dockClearance)
                 .animation(UI2Motion.resolve(
                     reduceMotion: searchReduceMotion,
                     .snappy(duration: 0.3)),
                     value: rows.map(\.track.id))
             }
-            .scrollEdgeGradientBlur(top: 56, bottom: 88)
+            .scrollEdgeEffectStyle(.soft,
+                                   for: [.top, .bottom])
             .scrollIndicators(.hidden)
         }
     }
@@ -217,6 +237,7 @@ struct UI2SearchSoundView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, DesignTokens.margin)
         .padding(.bottom, DesignTokens.dockClearance)
     }
 }
@@ -256,7 +277,7 @@ struct UI2ControlView: View {
             .padding(.top, 16)
             .padding(.bottom, DesignTokens.dockClearance)
         }
-        .scrollEdgeGradientBlur(top: 56, bottom: 88)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
         .foregroundStyle(DesignTokens.ink)
         .onAppear {

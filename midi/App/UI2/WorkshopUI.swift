@@ -300,8 +300,12 @@ struct UI2WorkshopView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
+        // 原生栏结构：顶栏走 safeAreaBar，流水线/记录
+        // 滚动内容铺满全高滑到栏下，由系统 scroll edge
+        // effect (.soft) 逐级渐变模糊——旧版 VStack 固定
+        // 顶栏 + 下方滚动框 mask 淡出，在栏下切出直角
+        // 黑带（真机截图实证），禁止回退。
+        Group {
             if tab == 0 {
                 pipeline
                     .transition(.gradientBlurPop)
@@ -310,6 +314,8 @@ struct UI2WorkshopView: View {
                     .transition(.gradientBlurPop)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaBar(edge: .top, spacing: 0) { topBar }
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.32)), value: tab)
@@ -522,13 +528,14 @@ struct UI2WorkshopView: View {
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 10)
         .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: Wallet 层叠步骤卡
 
     private var pipeline: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(spacing: -8) {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: -12) {
                 ForEach(UI2WorkshopStep.allCases) { step in
                     stepCard(step)
                         .zIndex(step == expanded ? 10
@@ -539,10 +546,10 @@ struct UI2WorkshopView: View {
                     .padding(.top, 26)
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 6)
+            .padding(.top, 10)
             .padding(.bottom, DesignTokens.dockClearance + 28)
         }
-        .scrollEdgeGradientBlur(top: 48, bottom: 88)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
 
     private func stepCard(_ step: UI2WorkshopStep) -> some View {
@@ -657,12 +664,12 @@ struct UI2WorkshopView: View {
                     cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)
                     .stroke(isOpen
-                            ? Color.white.opacity(0.45)
+                            ? Color.white.opacity(0.22)
                             : DesignTokens.glassStroke,
-                            lineWidth: isOpen ? 1 : DesignTokens.glassStrokeWidth))
+                            lineWidth: DesignTokens.glassStrokeWidth))
                 .shadow(color: .black.opacity(
-                            colorScheme == .dark ? 0.45 : 0.28),
-                        radius: 20, y: 10)
+                            colorScheme == .dark ? 0.32 : 0.20),
+                        radius: 26, y: 14)
         }
     }
 
@@ -798,6 +805,7 @@ struct UI2WorkshopView: View {
                                     .font(.system(size: 11))
                                     .foregroundStyle(
                                         .white.opacity(0.6))
+                                    .lineLimit(1)
                             }
                             Spacer()
                             if effectiveTrack?.id == track.id {
@@ -1996,7 +2004,7 @@ struct UI2WorkshopView: View {
     // MARK: 导出记录
 
     private var recordsList: some View {
-        ScrollView(.vertical, showsIndicators: true) {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("最近 20 条，分享保存成功才记录")
@@ -2075,10 +2083,10 @@ struct UI2WorkshopView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 6)
+            .padding(.top, 10)
             .padding(.bottom, DesignTokens.dockClearance + 28)
         }
-        .scrollEdgeGradientBlur(top: 48, bottom: 88)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
 
     @ViewBuilder

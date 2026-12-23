@@ -115,14 +115,15 @@ struct GradientBlurMelt: View {
     }
 }
 
-/// 滚动边缘渐变模糊（全局）：滚动内容上下（或左右）
-/// 边缘先被 mask 渐变淡出、露出环境光底布，再叠一层
-/// 材质模糊色雾（ultraThinMaterial 被渐变 mask 羽化，
-/// 真模糊其下滚动内容）+ 画布色渐变。固定顶栏/头像行/
-/// 刻度带/Dock 下方内容渐隐过渡，不再直角硬切。
-/// 淡出长度按滚动区尺寸封顶（每边 ≤24%），小滚动区
-/// （日志/歌词）不会被吃掉大半。overlay 不拦触摸，
-/// mask 不影响命中，半淡卡片仍可点。
+/// 滚动边缘渐变模糊（全局，内嵌小滚动区用）：
+/// 只叠材质模糊色雾（ultraThinMaterial 被渐变 mask
+/// 羽化，真模糊其下内容）+ 画布色渐变，绝不 mask
+/// 内容本体——旧版 mask 把内容淡成透明露出深色底布，
+/// 在滚动框直边处切出一条直角黑带（工坊真机实证）。
+/// 主页面顶/底栏改走原生 safeAreaBar +
+/// scrollEdgeEffectStyle(.soft)（见各页），本组件只
+/// 留给日志/歌词/横滑 chip 等无栏内嵌滚动区。
+/// overlay 不拦触摸，内容仍可点。
 struct ScrollEdgeGradientBlur: ViewModifier {
     var axis: Axis = .vertical
     var top: CGFloat = 54
@@ -132,39 +133,14 @@ struct ScrollEdgeGradientBlur: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .mask { fadeMask }
+            // 原生渐变模糊边缘（iOS 26 scroll edge
+            // effect soft）：内容滑入边缘时系统逐级
+            // 模糊淡出，与工具栏下效果同源。
+            .scrollEdgeEffectStyle(
+                .soft,
+                for: axis == .vertical
+                    ? [.top, .bottom] : [.leading, .trailing])
             .overlay { fogOverlay }
-    }
-
-    // MARK: mask 渐变淡出
-
-    private var fadeMask: some View {
-        GeometryReader { geo in
-            LinearGradient(
-                stops: stops(size: axis == .vertical
-                              ? geo.size.height : geo.size.width),
-                startPoint: axis == .vertical ? .top : .leading,
-                endPoint: axis == .vertical ? .bottom : .trailing)
-        }
-    }
-
-    private func stops(size: CGFloat) -> [Gradient.Stop] {
-        let total = max(size, 1)
-        let head = axis == .vertical ? top : leading
-        let tail = axis == .vertical ? bottom : trailing
-        let headFrac = min(head / total, 0.24)
-        let tailFrac = min(tail / total, 0.24)
-        // 多停靠点：0 → 35% → 100% 羽化，无直角线
-        return [
-            .init(color: .black.opacity(0), location: 0),
-            .init(color: .black.opacity(0.35),
-                  location: headFrac * 0.45),
-            .init(color: .black, location: headFrac),
-            .init(color: .black, location: 1 - tailFrac),
-            .init(color: .black.opacity(0.35),
-                  location: 1 - tailFrac * 0.45),
-            .init(color: .black.opacity(0), location: 1),
-        ]
     }
 
     // MARK: 模糊色雾 overlay
@@ -203,19 +179,23 @@ struct ScrollEdgeGradientBlur: ViewModifier {
                 .fill(.ultraThinMaterial)
                 .mask(LinearGradient(
                     stops: [
-                        .init(color: .black.opacity(0.85),
+                        .init(color: .black.opacity(0.72),
                               location: 0),
-                        .init(color: .black.opacity(0.38),
-                              location: 0.5),
+                        .init(color: .black.opacity(0.42),
+                              location: 0.45),
+                        .init(color: .black.opacity(0.14),
+                              location: 0.78),
                         .init(color: .clear, location: 1),
                     ],
                     startPoint: start, endPoint: end))
             LinearGradient(
                 stops: [
                     .init(color: DesignTokens.canvas
-                        .opacity(0.42), location: 0),
+                        .opacity(0.34), location: 0),
                     .init(color: DesignTokens.canvas
-                        .opacity(0.16), location: 0.55),
+                        .opacity(0.15), location: 0.5),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.04), location: 0.82),
                     .init(color: .clear, location: 1),
                 ],
                 startPoint: start, endPoint: end)
@@ -239,6 +219,54 @@ extension View {
         modifier(ScrollEdgeGradientBlur(
             axis: axis, top: top, bottom: bottom,
             leading: leading, trailing: trailing))
+    }
+}
+
+/// 栏下渐变模糊色雾（Dock/悬浮栏专用）：材质真模糊
+/// + 画布色渐变，靠栏一侧最浓、向内容侧多停靠点
+/// 羽化到透明。垫在玻璃 Dock 背后，内容滑进 Dock
+/// 区域先化成色雾，不再在 Dock 缝隙里锐利透出乱字；
+/// 玻璃本体仍透出模糊后的环境色（2ONE 图二）。
+/// 不拦触摸。
+struct GradientBlurScrim: View {
+    enum Edge { case top, bottom }
+    var edge: Edge = .bottom
+    var height: CGFloat = 160
+    /// 0...1 整体强度
+    var strength: Double = 1
+
+    var body: some View {
+        let start: UnitPoint = edge == .bottom ? .bottom : .top
+        let end: UnitPoint = edge == .bottom ? .top : .bottom
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(
+                            0.88 * strength), location: 0),
+                        .init(color: .black.opacity(
+                            0.50 * strength), location: 0.34),
+                        .init(color: .black.opacity(
+                            0.16 * strength), location: 0.62),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: start, endPoint: end))
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.52 * strength), location: 0),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.24 * strength), location: 0.36),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.05 * strength), location: 0.66),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: start, endPoint: end)
+        }
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
     }
 }
 

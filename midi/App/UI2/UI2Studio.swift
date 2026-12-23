@@ -901,7 +901,7 @@ var body: some View {
              ? "+\(engine.transpose)"
              : "\(engine.transpose)"),
     ]
-    return ScrollView {
+    return ScrollView(.vertical, showsIndicators: false) {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()),
                     id: \.offset) { index, row in
@@ -1033,7 +1033,7 @@ private struct UI2LyricsLeaf: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             LyricsChordsView(
                 parsed: engine.parsed,
                 position: engine.position,

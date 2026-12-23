@@ -505,7 +505,7 @@ struct UI2DockCoverButton: View {
 // MARK: - 根视图
 
 /// UI2 根视图：Backdrop + 按 tab 切换的内容 +
-/// 悬浮 Dock；内容底部留 dockClearance(84) 避让；
+/// 悬浮 Dock；内容铺满滚到 Dock 下方渐变模糊透出；
 /// 播放页 fullScreenCover 由父级 showStudio 绑定控制，
 /// Dock 右圆钮点击即置 true。主题跟随设置
 /// （App 根 preferredColorScheme），本壳不强制深色：
@@ -614,13 +614,20 @@ struct UI2RootView: View {
     }
 
     private var dockLayer: some View {
-        VStack {
-            Spacer()
+        // Dock 背后垫渐变模糊色雾：各页内容滑进 Dock
+        // 区域先化开，不在玻璃缝隙里锐利透出乱字
+        // （工坊截图底栏下「模拟器」透出实证）；
+        // 色雾延到屏幕底边，无直角切线。
+        ZStack(alignment: .bottom) {
+            GradientBlurScrim(edge: .bottom, height: 160)
+                .ignoresSafeArea(.container, edges: .bottom)
             UI2Dock(tab: $tab,
                     onImportMidi: onImportMidi,
                     onImportSoundFont: onImportSoundFont,
                     onImportSync: onImportSync,
                     onOpenStudio: { showStudio = true })
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .bottom)
     }
 }

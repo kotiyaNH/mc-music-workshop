@@ -105,13 +105,11 @@ struct UI2SettingsSheet: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            ScrollView(.vertical, showsIndicators: false) {
+        // 原生栏结构：标题+关闭钮走 safeAreaBar，
+        // 设置内容滑到栏下渐变模糊，不再标题随滚
+        // + 关闭钮悬浮压内容、边缘 mask 切黑带。
+        ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
-                    Text("设置")
-                        .font(DesignTokens.titleFont(30))
-                        .foregroundStyle(DesignTokens.ink)
-                        .padding(.top, 8)
                     if let statusText {
                         Text(statusText)
                             .font(.system(size: 13, weight: .medium))
@@ -126,17 +124,30 @@ struct UI2SettingsSheet: View {
                     diagnosticsGroup
                 }
                 .padding(.horizontal, DesignTokens.margin)
+                .padding(.top, 8)
                 .padding(.bottom, 40)
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .scrollEdgeGradientBlur(top: 64, bottom: 88)
-            WhiteCircleButton(systemImage: "checkmark", size: 48) {
-                dismiss()
+            .scrollEdgeEffectStyle(.soft,
+                                   for: [.top, .bottom])
+        .safeAreaBar(edge: .top, spacing: 0) {
+            HStack {
+                Text("设置")
+                    .font(DesignTokens.titleFont(30))
+                    .foregroundStyle(DesignTokens.ink)
+                Spacer()
+                WhiteCircleButton(systemImage: "checkmark",
+                                  size: 48) {
+                    dismiss()
+                }
+                .accessibilityLabel("完成并关闭设置")
             }
-            .accessibilityLabel("完成并关闭设置")
+            .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 14)
-            .padding(.trailing, DesignTokens.margin)
+            .padding(.bottom, 10)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
         }
         .background(DesignTokens.canvas)
         .tint(themeStore.accentColor)
@@ -783,6 +794,7 @@ struct UI2SettingsSheet: View {
                             .truncationMode(.middle)
                             .font(.system(size: 12))
                             .foregroundStyle(DesignTokens.inkSecondary)
+                            .lineLimit(1)
                     }
                     Spacer()
                     Button("重命名") {
@@ -1008,7 +1020,7 @@ struct UI2SettingsSheet: View {
                         .foregroundStyle(DesignTokens.ink)
                         .buttonStyle(PressScaleButtonStyle())
                 }
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     Text(logText)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(DesignTokens.ink.opacity(0.75))

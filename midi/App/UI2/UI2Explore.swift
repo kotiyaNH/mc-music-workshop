@@ -246,22 +246,8 @@ struct UI2ExploreView: View {
                     reduceMotion: reduceMotion,
                     .easeInOut(duration: 0.32)),
                     value: selectedPlaylistID)
-            // 底缘渐隐：内容进 Dock 玻璃前先化开，
-            // 不直角切（图二底栏下渐隐）
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: DesignTokens.canvas
-                            .opacity(0.38), location: 0.62),
-                        .init(color: DesignTokens.canvas
-                            .opacity(0.72), location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-                    .frame(height: 150)
-                    .allowsHitTesting(false)
-            }
+            // 底缘渐隐由 Shell Dock 色雾统一承接
+            // （一屏一层，不再叠自有画布渐变）
             VStack(spacing: 0) {
                 topBar
                     .padding(.horizontal, 16)
@@ -868,6 +854,7 @@ extension UI2ExploreView {
             }
         }
         .listStyle(.plain)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollContentBackground(.hidden)
         .contentMargins(.top, 186, for: .scrollContent)
         .contentMargins(.bottom, 262, for: .scrollContent)
@@ -1367,6 +1354,8 @@ extension UI2ExploreView {
                     .padding(.top, 82)
                     .padding(.bottom, 104)
                 }
+                .scrollEdgeEffectStyle(.soft,
+                                       for: [.top, .bottom])
                 .scrollIndicators(.hidden)
             }
         }
@@ -1466,6 +1455,7 @@ extension UI2ExploreView {
                 .padding(.top, 82)
                 .padding(.bottom, 104)
             }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .scrollIndicators(.hidden)
         }
     }
@@ -1658,6 +1648,7 @@ extension UI2ExploreView {
             .padding(.top, 82)
             .padding(.bottom, 104)
         }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
     }
 
@@ -1760,7 +1751,17 @@ extension UI2ExploreView {
                 }
             }
         }
-        .background(DesignTokens.themed(melt).opacity(0.82))
+        // 顶部与封面融底同相位渐入，无直角接缝
+        .background(LinearGradient(
+            stops: [
+                .init(color: DesignTokens.themed(melt)
+                    .opacity(0.45), location: 0),
+                .init(color: DesignTokens.themed(melt)
+                    .opacity(0.82), location: 0.18),
+                .init(color: DesignTokens.themed(melt)
+                    .opacity(0.82), location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom))
         .background(.black.opacity(0.55))
     }
 

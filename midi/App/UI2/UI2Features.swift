@@ -208,31 +208,10 @@ struct UI2FeaturesView: View {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("歌单与工具")
-                    .font(.system(size: 22, weight: .heavy))
-                    .foregroundStyle(DesignTokens.ink)
-                Spacer()
-                Button("关闭") { onClose() }
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .liquidGlassSurface(
-                        in: Capsule(), interactive: true)
-                    .buttonStyle(PressScaleButtonStyle())
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(UI2FeatureTab.allCases) { item in
-                        featureChip(item.label, tab == item) {
-                            tab = item
-                        }
-                    }
-                }
-            }
-            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
+        // 原生栏结构：标题+页签 chip 走 safeAreaBar，
+        // 各页签内容滑到栏下渐变模糊，不再固定头
+        // + 滚动框直角硬切。
+        Group {
             switch tab {
             case .playlists:
                 playlistsTab
@@ -248,12 +227,47 @@ struct UI2FeaturesView: View {
                     .transition(.gradientBlurPop)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaBar(edge: .top, spacing: 0) {
+            VStack(spacing: 12) {
+                HStack {
+                    Text("歌单与工具")
+                        .font(.system(size: 22, weight: .heavy))
+                        .foregroundStyle(DesignTokens.ink)
+                    Spacer()
+                    Button("关闭") { onClose() }
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .liquidGlassSurface(
+                            in: Capsule(), interactive: true)
+                        .buttonStyle(PressScaleButtonStyle())
+                }
+                ScrollView(.horizontal,
+                           showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(UI2FeatureTab.allCases) { item in
+                            featureChip(item.label,
+                                        tab == item) {
+                                tab = item
+                            }
+                        }
+                    }
+                }
+                .scrollEdgeGradientBlur(
+                    axis: .horizontal,
+                    leading: 24, trailing: 24)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity)
+        }
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.32)), value: tab)
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .top)
+        .padding(.horizontal, 20)
         .background(DesignTokens.canvas)
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(player)
@@ -310,7 +324,7 @@ struct UI2FeaturesView: View {
     @State private var pendingDelete: UI2Playlist?
 
     private var playlistsTab: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 12) {
                 HStack(spacing: 8) {
                     featureField($newName, hint: "新歌单名称")
@@ -348,7 +362,8 @@ struct UI2FeaturesView: View {
                 }
             }
         }
-        .scrollEdgeGradientBlur(top: 44, bottom: 64)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .contentMargins(.bottom, 24, for: .scrollContent)
     }
 
     @ViewBuilder
@@ -538,7 +553,7 @@ struct UI2FeaturesView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 8) {
                     ForEach(list) { track in
                         HStack(spacing: 6) {
@@ -555,7 +570,8 @@ struct UI2FeaturesView: View {
                     }
                 }
             }
-            .scrollEdgeGradientBlur(top: 44, bottom: 64)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .contentMargins(.bottom, 24, for: .scrollContent)
         }
     }
 
@@ -765,7 +781,7 @@ struct UI2BatchExportView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 8) {
                     ForEach(library.tracks) { track in
                         let checked = selected.contains(track.id)
@@ -811,7 +827,8 @@ struct UI2BatchExportView: View {
                     }
                 }
             }
-            .scrollEdgeGradientBlur(top: 44, bottom: 64)
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .contentMargins(.bottom, 24, for: .scrollContent)
         }
         .sheet(item: $shareItem) { item in
             UI2ShareSheet(url: item.url)
@@ -1228,13 +1245,14 @@ struct UI2ToolsView: View {
     @State private var audioStatus: String?
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 12) {
                 metronomeCard
                 tunerCard
             }
         }
-        .scrollEdgeGradientBlur(top: 44, bottom: 64)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .onDisappear {
             stopMetronome()
             tone.stopReference()
