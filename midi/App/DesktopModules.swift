@@ -282,8 +282,13 @@ private struct DesktopIconView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(pal.text)
                 .lineLimit(1)
-                .frame(maxWidth: 76)
-                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .frame(maxWidth: 84)
+                // 审计：标签裸字压莫奈色块，阴影救不了浅色
+                // 块；加 barGlass 液态玻璃胶囊底（material+
+                // 0.76 底），任意壁纸色上可读
+                .liquidGlass(in: Capsule(), base: pal.barGlass)
+                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
         }
         .offset(dragOffset)
         .contentShape(Rectangle())
@@ -390,6 +395,10 @@ struct NowPlayingWidgetView: View {
                 RoundedRectangle(cornerRadius: 20)
                     .fill(pal.windowGlass(
                         blurPercent: desktop.config.blurPercent))
+                // 原生液态玻璃边缘层（同窗口）
+                Color.clear.glassEffect(
+                    .regular,
+                    in: RoundedRectangle(cornerRadius: 20))
             }
         }
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(

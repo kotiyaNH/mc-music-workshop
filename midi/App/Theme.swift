@@ -156,57 +156,79 @@ struct Palette {
     // 聚焦靠明暗差，不用彩色光晕）
     /// 壁纸基底（26.4.5 莫奈）：深色睡莲夜塘靛蓝、浅色
     /// 晨雾鸢尾的暖象牙→淡紫，细节色块见 GridBackgroundView。
-    var desktopTop: Color { isDark ? hex(0x26304A) : hex(0xF7F0E1) }
-    var desktopBottom: Color { isDark ? hex(0x0B101E) : hex(0xDCE3F2) }
+    /// 必须半透：此色两处使用——根层径向渐变（在壁纸之下）
+    /// 与 DesktopView 线性渐变（在壁纸之上、窗口之下）。
+    /// 旧版不透明时桌面层把根层莫奈色块整层盖死，窗口
+    /// material 只能模糊到一层平色渐变 =「模糊不生效」
+    /// 的真根因。现上层渐变只压 42%→60%，色块保留
+    /// 58%→40% 进入桌面与窗口 backdrop；根层半透叠在
+    /// 系统窗底（深黑/浅白）上同色相，不露底色差。
+    var desktopTop: Color {
+        (isDark ? hex(0x26304A) : hex(0xF7F0E1)).opacity(0.42)
+    }
+    var desktopBottom: Color {
+        (isDark ? hex(0x0B101E) : hex(0xDCE3F2)).opacity(0.60)
+    }
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
     var glassFill: Color { isDark ? Color.white.opacity(0.07)
                                   : Color.black.opacity(0.045) }
     var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
                                        : Color.black.opacity(0.10) }
-    /// 窗口毛玻璃（26.4.5）：底色降到 0.22–0.30 档位映射，
-    /// 真模糊交给 material 本身（其自带填充+vibrancy），
-    /// 旧版 0.58–0.68 实底把模糊和壁纸一起盖死=「模糊不
-    /// 生效」。此静态值 = 默认 12% 档（0.26），供无设置
-    /// 上下文处（标题栏等叠在窗底之上的层）使用。
-    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.26)
-                                    : Color.white.opacity(0.26) }
-    /// 模糊设置（0~30%）档位映射（26.4.5）：
-    /// 0% = 无 material + 全不透明底（真关）；
-    /// (0,8) thin + 底 0.30；[8,20) regular + 底 0.26
-    /// （默认 12% 落此档）；[20,30] thick + 底 0.22。
-    /// 档越高 material 越厚、底色越透，壁纸莫奈色块透过
-    /// 模糊显形，下层文字仍被 material 糊到不可读。
+    /// 窗口毛玻璃 tint（叠在 material 之上的一层）：此静态
+    /// 值 = 默认 12% 档（thickMaterial + 0.54），供无设置
+    /// 上下文处使用。等效覆盖见 blurMaterial 注释。
+    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.54)
+                                    : Color.white.opacity(0.54) }
+    /// 真 backdrop 档位映射：material 必须是最底层、先模糊
+    /// 其下全部内容（壁纸 + 下层窗口 + 图标），tint 再叠
+    /// 在 material 之上压覆盖率；顺序反了或 tint 在下，
+    /// 模糊的就不是下层。各调用点 ZStack 均为此序。
+    ///
+    /// 等效覆盖 = 1-(1-material alpha)(1-tint alpha)，
+    /// 按系统 material alpha 保守下限估算（regular 0.60 /
+    /// thick 0.72 / ultraThick 0.82，实测通常更高）：
+    /// 0%        无 material + tint 1.00 → 100%（真关）
+    /// (0,8)     regular    + tint 0.68 → ≈87%
+    /// [8,20)    thick      + tint 0.54 → ≈87%（默认 12%）
+    /// [20,30]   ultraThick + tint 0.34 → ≈88%
+    /// 三档均 ≥85% 可读底线：下层 11–13pt 文字先被大半径
+    /// 模糊溶成色块（thin/ultraThin 半径太小、字形残影
+    /// 可辨，已弃用），残余色块再被 tint 压到约 13% 透射，
+    /// 只剩莫奈色晕、不可读。滑杆升档 = 模糊半径与
+    /// material 厚度增加、tint 同步变透，等效覆盖恒定，
+    /// 不再出现「越调越透字」或「实底盖死模糊」。
     /// 返回值 nil = 不叠 material。
     func blurMaterial(blurPercent: Double) -> Material? {
         switch blurPercent {
         case ..<0.5: return nil
-        case ..<8: return .thinMaterial
-        case ..<20: return .regularMaterial
-        default: return .thickMaterial
+        case ..<8: return .regularMaterial
+        case ..<20: return .thickMaterial
+        default: return .ultraThickMaterial
         }
     }
     func windowGlass(blurPercent: Double) -> Color {
         let opacity: Double
         switch blurPercent {
         case ..<0.5: opacity = 1.0
-        case ..<8: opacity = 0.30
-        case ..<20: opacity = 0.26
-        default: opacity = 0.22
+        case ..<8: opacity = 0.68
+        case ..<20: opacity = 0.54
+        default: opacity = 0.34
         }
         return isDark ? hex(0x0B0B0D).opacity(opacity)
                       : Color.white.opacity(opacity)
     }
-    /// 模块卡填充（26.4.5 随窗底降）：42% 不透明，叠在
-    /// material+0.26 窗底上仍保卡内文字对比，又不把玻璃
-    /// 重新糊成实底。
-    var cardFill: Color { isDark ? hex(0x17171B).opacity(0.42)
-                                 : Color.white.opacity(0.42) }
-    /// 悬浮条玻璃（任务栏，26.4.5 随窗底降）：55% 不透明
-    /// + ultraThinMaterial（ContentView 已叠），浮在壁纸上
-    /// 透出莫奈色，文字对比仍足。
-    var barGlass: Color { isDark ? hex(0x17171B).opacity(0.55)
+    /// 模块卡填充：55% 不透明，叠在 ≈87% 等效窗底上卡区
+    /// 等效 ≈94%，卡内文字对比足；桌面图标底同此值，浮在
+    /// 莫奈壁纸上靠此 + 描边与窗内卡片同层级语言。
+    var cardFill: Color { isDark ? hex(0x17171B).opacity(0.55)
                                  : Color.white.opacity(0.55) }
+    /// 悬浮条玻璃（任务栏）：76% 不透明 + ultraThinMaterial
+    /// （ContentView 已叠，alpha 下限约 0.30）等效 ≈83%，
+    /// 浮在壁纸/窗口之上文字不被下层色块抢读；旧 55%
+    /// 等效仅 ≈69%，下层字形透出。
+    var barGlass: Color { isDark ? hex(0x17171B).opacity(0.76)
+                                 : Color.white.opacity(0.76) }
     var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
     var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
     var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
@@ -665,13 +687,39 @@ extension View {
     func moduleEntrance(_ index: Int) -> some View {
         modifier(ModuleEntrance(index: index))
     }
+
+    /// 原生液态玻璃（iOS 26 glassEffect）+ 可读底：
+    /// 部署目标 iOS 26，无需 availability 守卫。三层序：
+    /// material 真模糊下层 → base tint 补等效覆盖（调用方
+    /// 给 barGlass/windowGlass 等已抬升的底，勿传 glassFill
+    /// 这类 0.07 透底）→ glassEffect 层只贡献折射边缘、
+    /// 高光与 interactive 按压反馈，不承担覆盖率。
+    /// 单靠 .regular 玻璃下层文字仍可辨，故可读底不可省；
+    /// 玻璃层在 tint 之上、内容之下，覆盖率只增不减。
+    /// interactive 只给真按钮/胶囊，静态浮层传 false。
+    func liquidGlass<S: Shape>(in shape: S, base: Color,
+                               interactive: Bool = false)
+        -> some View {
+        background {
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(base)
+                Color.clear.glassEffect(
+                    interactive
+                        ? Glass.regular.interactive()
+                        : Glass.regular,
+                    in: shape)
+            }
+        }
+    }
 }
 
 /// 壁纸（26.4.5 莫奈细节）：睡莲/鸢尾式色块——靛蓝塘面、
 /// 紫鸢尾、鼠尾草绿、桃粉、雾蓝以大半径径向渐变叠染，
 /// 缓慢漂移（18s 正弦，振幅 12pt）+ 细碎笔触光点；
-/// 36pt 网格退到 4% 只作结构。色块是窗口玻璃模糊的
-/// 「内容」：底色降到 0.22–0.30 后透过 material 显形。
+/// 36pt 网格退到 3.5% 只作结构（同安卓）。色块是窗口玻璃模糊的
+/// 「内容」：桌面渐变半透（见 desktopTop）后色块进入
+/// 窗口 backdrop，被 material 糊成色晕透过 tint 显形。
 /// TimelineView 单层 Canvas（30fps，约 7 个渐变+36 点，
 /// 性能克制）；优雅动画关或减弱动态效果时静止。
 struct GridBackgroundView: View {
@@ -749,8 +797,12 @@ struct GridBackgroundView: View {
                             (dark ? Color.white : Color.black)
                                 .opacity(dark ? 0.10 : 0.07)))
                 }
+                // 网格/光晕/光点强度与安卓 GridBackground
+                // 逐项一致（26.4.2 定版压暗档）：线 3.5%/3%、
+                // 光晕 3%+1.5%·b、光点峰值 22%。旧 iOS 值
+                // 全面偏亮一档，窗口模糊采样里抢内容。
                 let line = (dark ? Color.white : Color.black)
-                    .opacity(dark ? 0.04 : 0.035)
+                    .opacity(dark ? 0.035 : 0.03)
                 var path = Path()
                 var x = -cell + off
                 while x < size.width {
@@ -777,7 +829,7 @@ struct GridBackgroundView: View {
                        with: .radialGradient(
                         Gradient(colors: [
                             (dark ? Color.white : Color.black)
-                                .opacity(0.05 + 0.03 * b),
+                                .opacity(0.03 + 0.015 * b),
                             .clear]),
                         center: center, startRadius: 0,
                         endRadius: glowR))
@@ -789,7 +841,7 @@ struct GridBackgroundView: View {
                         let p = (t / 9 + delay)
                             .truncatingRemainder(dividingBy: 1)
                         let alpha = p < 0.25
-                            ? p / 0.25 * 0.5 : (1 - p) / 0.75 * 0.5
+                            ? p / 0.25 * 0.22 : (1 - p) / 0.75 * 0.22
                         let r: CGFloat = 2
                         g.fill(Path(ellipseIn: CGRect(
                                 x: size.width * fx - r,

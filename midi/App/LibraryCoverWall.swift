@@ -17,15 +17,17 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// 排序：最近添加（曲库扫描序 = 文件修改时间降序）/ 名称 / 时长（短→长）。
+/// 排序（与安卓 LibrarySort 一致）：导入时间（曲库扫描序
+/// = 文件修改时间降序）/ 名称 / 时长（长→短）/ 音符数（多→少）。
 enum LibrarySort: String, CaseIterable, Identifiable {
-    case added, name, duration
+    case added, name, duration, notes
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .added: return "最近添加"
+        case .added: return "导入时间"
         case .name: return "名称"
         case .duration: return "时长"
+        case .notes: return "音符数"
         }
     }
 }
@@ -41,18 +43,40 @@ enum LibraryViewMode: String {
 enum LibraryNaming {
     private static let aliasKey = "librarySongAliases"
 
-    /// 哈希长名：去掉 -/_ 后 ≥16 位且全为十六进制字符
-    /// （如同步/导出工具生成的 a1b2c3… 文件名），
-    /// 正常曲名含空格/中文/其它字母不会误判。
+    /// 哈希长名（与安卓 isHashLikeTitle 逐项一致）：长十六
+    /// 进制（≥16 且含数字+字母）、UUID、纯数字时间戳
+    /// （≥10 位）、长 base64 式令牌（≥24 位且大小写+数字
+    /// 俱全）。含中文/非 ASCII 或空格的一律视为真名，
+    /// 不误伤正常曲名。旧 iOS 只认十六进制，时间戳与
+    /// 令牌名在两端显示不一致。
     static func isHashName(_ title: String) -> Bool {
-        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        let t = title.trimmingCharacters(in: .whitespaces)
         // 空标题（如 ".mid" 文件）同安卓显示「未命名曲目 N」
-        if trimmed.isEmpty { return true }
-        guard trimmed.allSatisfy({
-            $0.isHexDigit || $0 == "-" || $0 == "_"
-        }) else { return false }
-        let core = trimmed.filter { $0.isHexDigit }
-        return core.count >= 16
+        if t.isEmpty { return true }
+        if t.contains(where: { !$0.isASCII }) { return false }
+        if t.contains(" ") { return false }
+        // UUID：8-4-4-4-12 十六进制
+        let parts = t.split(separator: "-",
+                            omittingEmptySubsequences: false)
+        if parts.count == 5,
+           zip(parts, [8, 4, 4, 4, 12]).allSatisfy({
+               $0.count == $1 && $0.allSatisfy(\.isHexDigit)
+           }) {
+            return true
+        }
+        if t.allSatisfy(\.isHexDigit), t.count >= 16,
+           t.contains(where: \.isNumber),
+           t.contains(where: \.isLetter) {
+            return true
+        }
+        if t.allSatisfy(\.isNumber), t.count >= 10 { return true }
+        return t.count >= 24
+            && t.allSatisfy {
+                $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
+            }
+            && t.contains(where: \.isNumber)
+            && t.contains(where: \.isUppercase)
+            && t.contains(where: \.isLowercase)
     }
 
     /// 哈希名曲目的「未命名曲目 N」编号：按曲目 id 排序赋值，
@@ -143,10 +167,29 @@ struct SongCoverView: View {
 
     var body: some View {
         Canvas { context, size in
-            // 底色与列表/墙面同源（panelAlt），无黑底断层
-            context.fill(Path(CGRect(origin: .zero, size: size)),
-                         with: .color(pal.panelAlt))
-            let lanes = 10
+            // 中性灰渐变底（同安卓 LibraryCoverArt）：深色
+            // #232329→#121216、浅色 #F4F4F7→#DEDEE4，
+            // 明暗随 id 微变，封面墙不整片同底
+            var seedRng = LibrarySeededRNG(seedString: songID)
+            let shade = Double(seedRng.next() & 0xFF) / 255
+            let top = pal.isDark
+                ? Color(red: 0x23 / 255, green: 0x23 / 255,
+                        blue: 0x29 / 255)
+                    .opacity(0.85 + shade * 0.15)
+                : Color(red: 0xF4 / 255, green: 0xF4 / 255,
+                        blue: 0xF7 / 255)
+            let bottom = pal.isDark
+                ? Color(red: 0x12 / 255, green: 0x12 / 255,
+                        blue: 0x16 / 255)
+                : Color(red: 0xDE / 255, green: 0xDE / 255,
+                        blue: 0xE4 / 255)
+            context.fill(
+                Path(CGRect(origin: .zero, size: size)),
+                with: .linearGradient(
+                    Gradient(colors: [top, bottom]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: 0, y: size.height)))
+            let lanes = 9 // 同安卓 9 行卷帘
             let laneHeight = size.height / CGFloat(lanes)
             // 卷帘横格（音高行）+ 竖格（小节）
             var grid = Path()
@@ -161,9 +204,10 @@ struct SongCoverView: View {
                 grid.addLine(to: CGPoint(x: x, y: size.height))
             }
             context.stroke(grid, with: .color(pal.grid), lineWidth: 1)
-            // 音符色块：约三成莫奈淡彩，其余黑白灰阶
+            // 音符色块：约三成莫奈淡彩（逐块取色，同安卓
+            // 多色混排；旧 iOS 整曲单色，墙面发单调），
+            // 其余黑白灰阶
             var rng = LibrarySeededRNG(seedString: songID)
-            let accent = pastel(seed: rng.next())
             let greys = [pal.faint, pal.secondary, pal.accent]
             let noteCount = 20 + Int.random(in: 0...8, using: &rng)
             for _ in 0..<noteCount {
@@ -182,7 +226,8 @@ struct SongCoverView: View {
                 let usePastel = Double.random(in: 0...1, using: &rng)
                     < 0.32
                 let color = usePastel
-                    ? accent.opacity(pal.isDark ? 0.9 : 0.85)
+                    ? pastel(seed: rng.next())
+                        .opacity(pal.isDark ? 0.9 : 0.85)
                     : greys[Int.random(in: 0..<greys.count,
                                        using: &rng)]
                         .opacity(Double.random(in: 0.45...0.9,
@@ -192,6 +237,19 @@ struct SongCoverView: View {
                          cornerRadius: min(3, height / 2)),
                     with: .color(color))
             }
+            // 底部压暗（同安卓）：时长/播放徽标压在封面上
+            // 也读得清，深 0.22 / 浅 0.10，55% 高度起渐入
+            context.fill(
+                Path(CGRect(origin: .zero, size: size)),
+                with: .linearGradient(
+                    Gradient(colors: [
+                        .clear,
+                        Color.black.opacity(
+                            pal.isDark ? 0.22 : 0.10),
+                    ]),
+                    startPoint: CGPoint(
+                        x: 0, y: size.height * 0.55),
+                    endPoint: CGPoint(x: 0, y: size.height)))
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius,
                                     style: .continuous))
@@ -213,7 +271,7 @@ struct SongWaveformView: View {
     var body: some View {
         Canvas { context, size in
             var rng = LibrarySeededRNG(seedString: songID + "#wave")
-            let bars = 44
+            let bars = 36 // 同安卓 LibraryWaveform
             let gap: CGFloat = 2
             let barWidth = max(
                 1, (size.width - gap * CGFloat(bars - 1))
@@ -259,7 +317,7 @@ struct ContinuePlayingCard: View {
             HStack(spacing: 12) {
                 SongCoverView(songID: song.id, pal: pal,
                               cornerRadius: 12)
-                    .frame(width: 54, height: 54)
+                    .frame(width: 58, height: 58) // 同安卓 58
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         // 绿只作状态点：播放中才亮
@@ -267,7 +325,7 @@ struct ContinuePlayingCard: View {
                             Circle().fill(pal.green)
                                 .frame(width: 6, height: 6)
                         }
-                        Text(isPlaying ? "正在播放" : "继续播放")
+                        Text(isPlaying ? "继续播放 · 播放中" : "继续播放")
                             .font(.system(size: 10, weight: .semibold))
                             .tracking(1.5)
                             .foregroundStyle(pal.faint)
@@ -278,7 +336,7 @@ struct ContinuePlayingCard: View {
                         .keyText(minScale: 0.85)
                     SongWaveformView(songID: song.id,
                                      progress: progress, pal: pal)
-                        .frame(height: 22)
+                        .frame(height: 28) // 同安卓波形高 28
                     Text(timeText)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(pal.secondary)
@@ -289,15 +347,18 @@ struct ContinuePlayingCard: View {
                       ? "pause.fill" : "play.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(pal.onAccent)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 46, height: 46) // 同安卓播放键 46
                     .background(pal.accent, in: Circle())
                     .contentTransition(.symbolEffect(.replace))
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(pal.cardFill,
-                        in: RoundedRectangle(cornerRadius: 18,
-                                             style: .continuous))
+            // 整卡液态玻璃（interactive 按压反馈），
+            // cardFill 可读底不变
+            .liquidGlass(
+                in: RoundedRectangle(cornerRadius: 18,
+                                     style: .continuous),
+                base: pal.cardFill, interactive: true)
             .overlay(RoundedRectangle(cornerRadius: 18,
                                       style: .continuous)
                 .stroke(LinearGradient(
@@ -330,8 +391,13 @@ struct LibraryFilterCapsule: View {
                 .lineLimit(1)
                 .padding(.horizontal, 14)
                 .frame(height: 32)
-                .background(selected ? pal.accent : pal.glassFill,
-                            in: Capsule())
+                // 液态玻璃胶囊按钮：选中 accent 实底、未选
+                // cardFill 可读底（旧 glassFill 0.07 太透），
+                // interactive 按压反馈
+                .liquidGlass(
+                    in: Capsule(),
+                    base: selected ? pal.accent : pal.cardFill,
+                    interactive: true)
                 .overlay(Capsule().stroke(
                     selected ? pal.borderStrong : pal.border,
                     lineWidth: 1))
@@ -372,7 +438,10 @@ struct LibrarySearchCapsule: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 42)
-        .background(pal.barGlass, in: Capsule())
+        // 审计：补 material——液态玻璃三层（ultraThin
+        // 模糊封面墙 + barGlass 底 + glassEffect 边缘），
+        // 搜索字不压在封面色块上
+        .liquidGlass(in: Capsule(), base: pal.barGlass)
         .overlay(Capsule().stroke(pal.border, lineWidth: 1))
         .shadow(color: Color.black.opacity(pal.isDark ? 0.35 : 0.12),
                 radius: 10, y: 3)

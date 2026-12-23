@@ -477,6 +477,8 @@ private fun DesktopIcon(
                 )
             }
             Spacer(Modifier.height(5.dp))
+            // 标签胶囊底：桌面光晕/图标上文字保对比，
+            // 不再裸字压在彩色光晕上
             Text(
                 shortcut.title,
                 fontSize = 11.sp,
@@ -484,6 +486,10 @@ private fun DesktopIcon(
                 color = Win.TextMain,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(WinRadius.Capsule)
+                    .background(Win.BarGlass)
+                    .padding(horizontal = 7.dp, vertical = 1.dp),
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = {
@@ -517,7 +523,9 @@ private fun NowPlayingWidget(
         modifier
             .shadow(16.dp, WinRadius.Card)
             .clip(WinRadius.Card)
-            .background(Win.WindowGlass)
+            // 小部件浮在桌面上无真模糊采样：BarGlass 88%
+            // 保可读（WindowGlass 随模糊变透且此处无模糊层）
+            .background(Win.BarGlass)
             .border(1.dp, Win.GlassHighlight, WinRadius.Card)
             .padding(13.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

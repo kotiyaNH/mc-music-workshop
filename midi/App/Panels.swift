@@ -83,6 +83,8 @@ struct LibraryView: View {
                 }
             case .duration:
                 result.sort { $0.duration > $1.duration }
+            case .notes:
+                result.sort { $0.noteCount > $1.noteCount }
             }
         }
         return result
@@ -212,15 +214,14 @@ struct LibraryView: View {
             return song.duration > 0 ? resumeAt / song.duration : 0
         }()
         let timeText: String = {
+            // 同安卓：位置 / 时长，非当前且有断点缀「断点续播」
             if isCurrent {
                 return "\(formatTime(engine.position)) / "
                     + formatTime(song.duration)
             }
-            if resumeAt > 0 {
-                return "断点 \(formatTime(resumeAt)) / "
-                    + formatTime(song.duration)
-            }
-            return formatTime(song.duration)
+            return "\(formatTime(resumeAt)) / "
+                + formatTime(song.duration)
+                + (resumeAt > 0 ? " · 断点续播" : "")
         }()
         return ContinuePlayingCard(
             song: song, displayTitle: displayTitle(song),
@@ -278,7 +279,8 @@ struct LibraryView: View {
             }
             .foregroundStyle(pal.text)
             .padding(.horizontal, 10).frame(height: 32)
-            .background(pal.glassFill, in: Capsule())
+            .liquidGlass(in: Capsule(), base: pal.cardFill,
+                         interactive: true)
             .overlay(Capsule().stroke(pal.border, lineWidth: 1))
             .contentShape(Capsule())
         }
@@ -296,7 +298,8 @@ struct LibraryView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(pal.text)
                 .frame(width: 32, height: 32)
-                .background(pal.glassFill, in: Circle())
+                .liquidGlass(in: Circle(), base: pal.cardFill,
+                             interactive: true)
                 .overlay(Circle().stroke(pal.border, lineWidth: 1))
                 .contentShape(Circle())
         }
@@ -318,8 +321,8 @@ struct LibraryView: View {
                     LazyVGrid(
                         columns: [GridItem(
                             .adaptive(minimum: 104, maximum: 168),
-                            spacing: 12)],
-                        alignment: .leading, spacing: 16) {
+                            spacing: 10)],
+                        alignment: .leading, spacing: 12) {
                         ForEach(Array(filtered.enumerated()),
                                 id: \.element.id) { index, song in
                             coverCell(song, staggerIndex: index)
@@ -345,15 +348,15 @@ struct LibraryView: View {
                 SongCoverView(songID: song.id, pal: pal)
                     .aspectRatio(1, contentMode: .fit)
                     .overlay(alignment: .topTrailing) {
+                        // 同安卓：白星 + 黑 45% 圆底，压任意封面色可辨
                         if memory.isFavorite(song.id) {
                             Image(systemName: "star.fill")
                                 .font(.system(size: 10,
                                               weight: .semibold))
-                                .foregroundStyle(pal.accent)
+                                .foregroundStyle(Color.white)
                                 .frame(width: 22, height: 22)
-                                .background(pal.barGlass, in: Circle())
-                                .overlay(Circle().stroke(
-                                    pal.border, lineWidth: 1))
+                                .background(Color.black.opacity(0.45),
+                                            in: Circle())
                                 .padding(6)
                         }
                     }
@@ -369,14 +372,34 @@ struct LibraryView: View {
                                 pal.border, lineWidth: 1))
                             .padding(6)
                     }
-                    .overlay(alignment: .topLeading) {
+                    .overlay(alignment: .bottomLeading) {
+                        // 同安卓：当前曲黑 55% 胶囊徽标（播放中/
+                        // 已打开），旧绿点太小、状态不明
                         if isCurrent {
-                            // 绿只作状态点
-                            Circle().fill(pal.green)
-                                .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(
-                                    pal.windowBG, lineWidth: 1.5))
-                                .padding(8)
+                            HStack(spacing: 3) {
+                                Image(systemName: engine.isPlaying
+                                      ? "waveform" : "play.fill")
+                                    .font(.system(size: 9,
+                                                  weight: .semibold))
+                                Text(engine.isPlaying
+                                     ? "播放中" : "已打开")
+                                    .font(.system(size: 10))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.55),
+                                        in: Capsule())
+                            .padding(6)
+                        }
+                    }
+                    .overlay {
+                        // 同安卓：当前曲封面 2pt 主色边框
+                        if isCurrent {
+                            RoundedRectangle(cornerRadius: 14,
+                                             style: .continuous)
+                                .stroke(pal.accent, lineWidth: 2)
                         }
                     }
                 VStack(alignment: .leading, spacing: 1) {
@@ -386,12 +409,12 @@ struct LibraryView: View {
                                           ? .semibold : .medium))
                         .foregroundStyle(pal.text)
                         .keyText(minScale: 0.85)
-                    Text(isCurrent
-                         ? (engine.isPlaying ? "播放中" : "已打开")
-                         : resumeAt > 0
-                            ? "断点 \(formatTime(resumeAt))"
-                            : "\(song.channelCount) 通道 · "
-                                + "\(song.noteCount) 音符")
+                    // 同安卓副题：续播位置 · 时长，否则
+                    // 时长 · 通道 · 音符（song.subtitle）
+                    Text(!isCurrent && resumeAt > 0
+                         ? "续播 \(formatTime(resumeAt)) · "
+                             + formatTime(song.duration)
+                         : song.subtitle)
                         .font(.system(size: 11))
                         .foregroundStyle(pal.secondary)
                         .keyText(minScale: 0.85)

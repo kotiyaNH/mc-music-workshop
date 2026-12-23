@@ -344,39 +344,45 @@ internal object Win {
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
                 else Color.Black.copy(alpha = 0.10f)
-    /** 窗口毛玻璃（26.4.5 模糊真生效）：底色 alpha 随模糊
-     *  强度映射 0.78-(blur/30)*0.20（默认 12%→0.70，
-     *  30%→0.58），滑杆越大玻璃越透、桌面采样模糊越
-     *  明显；旧版固定 88% 把模糊层几乎全盖住，看不出
-     *  变化。下层窗口不在桌面采样层里，靠模糊层遮挡，
-     *  0.58 下限仍保文字可读。模糊 0% 真关：不画模糊层
-     *  且底色 94%；API <31 无 RenderEffect，底色 92%。 */
+    /** 窗口毛玻璃（真 backdrop）：底色 alpha 随模糊强度
+     *  映射 0.90-(blur/30)*0.05（默认 12%→0.88，
+     *  30%→0.85 下限），滑杆越大玻璃越透、采样模糊越
+     *  明显。26.4.5 的 0.58~0.78 太透：采样层当时只有
+     *  桌面，下层窗口文字锐利透出叠字。现采样层含全部
+     *  下层窗口（见 WinBackdrop.windowLayers），下层先
+     *  被真模糊成色块；底色再兜底 ≥85%，即使某机型
+     *  RenderEffect 没画出来，下层文字也只剩 ≤15%
+     *  对比、不可读，模糊色块仍透得出。模糊 0% 真关：
+     *  不画模糊层且底色 94%；API <31 无 RenderEffect，
+     *  底色 92%。 */
     val WindowGlass: Color
         get() {
             val blur = DesktopStore.config.blurPercent
             val a = when {
                 blur <= 0f -> 0.94f
                 android.os.Build.VERSION.SDK_INT >= 31 ->
-                    0.78f - (blur.coerceIn(0f, 30f) / 30f) * 0.20f
+                    0.90f - (blur.coerceIn(0f, 30f) / 30f) * 0.05f
                 else -> 0.92f
             }
             return if (isDark) Color(0xFF0B0B0D).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
-    /** 模块卡填充（26.4.5）：45% 不透明（旧 60%），与
-     *  随模糊变透的窗口底叠加后仍透出桌面模糊，卡内
-     *  文字靠字重/字号对比保持可读。 */
+    /** 模块卡填充：60% 不透明，与 ≥85% 窗口底叠加后
+     *  约 94% 覆盖，卡内文字对比保可读，卡间隙仍透出
+     *  采样模糊色块。26.4.5 的 45% 叠 0.58~0.78 窗口
+     *  底太透，下层文字透进卡内叠字。 */
     val CardFill: Color
-        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.45f)
-                else Color.White.copy(alpha = 0.45f)
+        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.60f)
+                else Color.White.copy(alpha = 0.60f)
     /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
      *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
     val SelectedSoft: Color get() = palette.greenSoft
-    /** 悬浮条玻璃（任务栏/菜单栏/工具栏）：比窗口玻璃更实，
-     *  浮在桌面/页面底上保文字对比（无真模糊层可用）。 */
+    /** 悬浮条玻璃（任务栏/菜单栏/工具栏/桌面小部件）：
+     *  88% 不透明，浮在桌面/窗口之上保文字对比（无真
+     *  模糊层可用，旧 78% 下层文字透出叠字）。 */
     val BarGlass: Color
-        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.78f)
-                else Color.White.copy(alpha = 0.78f)
+        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.88f)
+                else Color.White.copy(alpha = 0.88f)
     /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
     val DialogGlass: Color
         get() = if (isDark) Color(0xFF16161A).copy(alpha = 0.92f)
@@ -408,15 +414,20 @@ internal object WinRadius {
 internal const val WIN_PRESS_SCALE = 0.96f
 
 /**
- * 真背景模糊（26.3.9）：桌面层（环境光背景 + 图标 + 小部件）
- * 每帧录入 GraphicsLayer；窗口背景把该层按窗口位置偏移后
- * 以 BlurEffect（RenderEffect，API 31+）绘制，再叠随模糊
- * 强度映射的 WindowGlass 底色（26.4.5，见 Win.WindowGlass）。
- * 桌面渐变/莫奈光晕/网格/图标/小部件全在采样层内，窗口
- * 模糊采到的就是完整桌面；下层窗口不在采样层内，靠模糊
- * 层 + 底色遮挡保可读。
- * API <31（minSdk 26）无 RenderEffect：不画模糊层，底色自动
- * 加深到 92%（见 Win.WindowGlass）。
+ * 真背景模糊（真 backdrop）：桌面层（环境光背景 + 图标 +
+ * 小部件）按需录入 GraphicsLayer；每个被上层窗口压住的
+ * 窗口也把自身（玻璃底+边框+内容+非焦点压暗，不含自身
+ * 模糊层与阴影）节流录入各自的 GraphicsLayer 并登记到
+ * WinBackdrop.windowLayers。窗口背景录制时按 z 升序把
+ * 桌面层 + 全部下层窗口层按各自几何叠好，再以
+ * BlurEffect（RenderEffect，API 31+）整体模糊绘制，最后
+ * 叠 ≥85% 的 WindowGlass 底色（见 Win.WindowGlass）：
+ * 下层窗口文字先被模糊成不可读色块，底色再兜底遮挡。
+ * 性能克制：没被压住的窗口不自录；自录至多约 150ms
+ * 一次（几何/焦点变化立即录）；模糊层降采样录制、
+ * 缓存命中不重录、拖动降半径+降采样（见 winBackdropBlur）。
+ * API <31（minSdk 26）无 RenderEffect：不画模糊层，底色
+ * 自动加深到 92%（见 Win.WindowGlass）。
  */
 /** 窗口可见性（G 性能）：最小化/被上层窗口完全遮挡时为 false，
  *  内容里的帧时钟与进度订阅据此停跑，不再为看不见的窗口逐帧
@@ -453,6 +464,34 @@ internal object WinBackdrop {
      *  否则采样位置整体下移一个菜单栏+工具栏的高度。 */
     var desktopTopDp = 0f
     var desktopLeftDp = 0f
+
+    /** 单个窗口的自录采样层登记：layer 为窗口自身渲染
+     *  （玻璃底+边框+内容+非焦点压暗），几何为录制时
+     *  显示几何（dp，桌面坐标系），与 layer 尺寸成对，
+     *  上层窗口采样时按此几何平移绘制。仅主线程
+     *  组合/绘制阶段读写。 */
+    internal class WinLayerEntry(var layer: GraphicsLayer) {
+        var z: Int = 0
+        var visible: Boolean = false
+        var recorded: Boolean = false
+        var focused: Boolean = false
+        var xDp: Float = 0f
+        var yDp: Float = 0f
+        var wDp: Float = 0f
+        var hDp: Float = 0f
+        var lastRecordMs: Long = 0L
+    }
+
+    /** 全部已打开窗口的自录层（key=窗口种类）：上层
+     *  窗口模糊采样时取 z 更低且可见、已录制的条目
+     *  按 z 升序叠在桌面层之上。 */
+    val windowLayers = mutableMapOf<WinId, WinLayerEntry>()
+
+    /** 窗口堆叠版本：任一窗口自录完成、z/可见性变化
+     *  或注销时递增；上层窗口在 draw 阶段读它，变化即
+     *  失效重绘并按缓存比对决定是否重录模糊层。只在
+     *  draw 阶段读、组合/绘制阶段写，不触发重组。 */
+    val stackVersion = androidx.compose.runtime.mutableStateOf(0)
 }
 
 @Composable
@@ -464,14 +503,20 @@ internal fun Modifier.winBackdropBlur(
     // 缓存比对自动补录一次）；拖动中降半径+降采样+偏移量化
     focused: Boolean = true,
     dragging: () -> Boolean = { false },
+    // 真 backdrop：只采样 z 低于 belowZ 的下层窗口层
+    // （selfId 再排除自身防 z 重复时自采样递归）；
+    // 开始菜单等桌面外浮层不传，维持只采桌面+高不透明底
+    belowZ: Int = Int.MIN_VALUE,
+    selfId: WinId? = null,
 ): Modifier {
     if (android.os.Build.VERSION.SDK_INT < 31) return this
     // 模糊 0% 真关：连 GraphicsLayer 都不建、不录制
     if (DesktopStore.config.blurPercent <= 0f) return this
     val blurLayer = rememberGraphicsLayer()
-    // blurLayer 缓存：几何/半径/采样没变且桌面没变就不重录，
-    // 只重绘已录图层。cache: ox/oy/w/h/radius/version/scale
-    val cache = remember { FloatArray(7) { Float.NaN } }
+    // blurLayer 缓存：几何/半径/采样没变且桌面与下层堆叠
+    // 没变就不重录，只重绘已录图层。
+    // cache: ox/oy/w/h/radius/桌面版本/scale/堆叠版本/belowZ
+    val cache = remember { FloatArray(9) { Float.NaN } }
     // 裁剪 Path 预分配复用：尺寸/圆角没变不重建、不分配
     val clip = remember { Path() }
     val clipGeom = remember { FloatArray(3) { Float.NaN } }
@@ -524,22 +569,30 @@ internal fun Modifier.winBackdropBlur(
             } else {
                 rawOy
             }
+            // draw 阶段读堆叠版本：下层窗口自录/z/可见性
+            // 变化时本窗自动失效重绘，再按缓存决定重录
+            val stackVer = WinBackdrop.stackVersion.value
             val sizeChanged = cache[2] != size.width ||
                 cache[3] != size.height
             val stale = sizeChanged ||
                 cache[5] != WinBackdrop.version.value.toFloat() ||
+                cache[7] != stackVer.toFloat() ||
+                cache[8] != belowZ.toFloat() ||
                 kotlin.math.abs(cache[0] - ox) > 1f ||
                 kotlin.math.abs(cache[1] - oy) > 1f ||
                 cache[4] != radius || cache[6] != recordScale
             // 非聚焦不重录（尺寸变了除外：旧图层尺寸对不上会
-            // 拉伸/裁切，必须补录）；桌面换内容/半径变化等
+            // 拉伸/裁切，必须补录）；桌面/下层堆叠换内容等
             // 聚焦后再按 stale 比对补录一次，不留永久旧影。
+            // 非聚焦窗本身有压暗+≥85% 底，旧色块不叠字。
             if (stale && (focused || sizeChanged)) {
                 cache[0] = ox; cache[1] = oy
                 cache[2] = size.width; cache[3] = size.height
                 cache[4] = radius
                 cache[5] = WinBackdrop.version.value.toFloat()
                 cache[6] = recordScale
+                cache[7] = stackVer.toFloat()
+                cache[8] = belowZ.toFloat()
                 // BlurEffect 只在半径真变时新建，不逐帧分配
                 // 图层按 recordScale 降采样录制、绘制时放大
                 // 1/recordScale，半径须先乘 recordScale，
@@ -555,6 +608,13 @@ internal fun Modifier.winBackdropBlur(
                 // size 按降采样后的窗口像素，绘制时再放大回去；
                 // density/layoutDirection 同理传当前 DrawScope，
                 // 默认 density=1 会让采样内容 dp 换算错位。
+                // 本窗矩形（dp）须在录制前捕获：record lambda
+                // 内的 size 是降采样尺寸，不能拿来算相交。
+                val winXDp = ox / density
+                val winYDp = oy / density
+                val winWDp = size.width / density
+                val winHDp = size.height / density
+                val densityPx = density
                 blurLayer.record(
                     density = this,
                     layoutDirection = layoutDirection,
@@ -570,6 +630,35 @@ internal fun Modifier.winBackdropBlur(
                         translate(-ox, -oy)
                     }) {
                         drawLayer(source)
+                        // 真 backdrop：下层窗口按 z 升序叠在
+                        // 桌面之上一起模糊，下层文字糊成色块
+                        // 而不是锐利透出。只叠与本窗相交的
+                        // 可见已录层；下层自录不含其自身模糊
+                        // 层，半透玻璃在此与桌面/更下层正确
+                        // 合成后再整体模糊，无嵌套 RenderEffect。
+                        if (belowZ != Int.MIN_VALUE) {
+                            val lowers = WinBackdrop.windowLayers
+                                .entries
+                                .filter { (id, e) ->
+                                    id != selfId && e.visible &&
+                                        e.recorded && e.z < belowZ &&
+                                        e.xDp < winXDp + winWDp &&
+                                        e.xDp + e.wDp > winXDp &&
+                                        e.yDp < winYDp + winHDp &&
+                                        e.yDp + e.hDp > winYDp
+                                }
+                                .sortedBy { it.value.z }
+                            for ((_, e) in lowers) {
+                                withTransform({
+                                    translate(
+                                        e.xDp * densityPx,
+                                        e.yDp * densityPx,
+                                    )
+                                }) {
+                                    drawLayer(e.layer)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2850,6 +2939,36 @@ private fun MidiPlayerApp(
                                                 oy + oh >= wy + wh - 0.001f
                                         }
                                 }
+                                // 真 backdrop：本窗被任一上层可见
+                                // 窗口压住（矩形相交）时才自录采样
+                                // 层供上层模糊；没被压住不录，省
+                                // GPU。最大化按全屏矩形算。
+                                fun rectOf(s: WinState): FloatArray =
+                                    if (s.maximized) {
+                                        floatArrayOf(0f, 0f, 1f, 1f)
+                                    } else {
+                                        floatArrayOf(s.x, s.y, s.w, s.h)
+                                    }
+                                val selfRect = rectOf(winState)
+                                val sampledByUpper =
+                                    !winState.minimized &&
+                                        wins.entries.any {
+                                            (otherId, other) ->
+                                            otherId != id && other.open &&
+                                                !other.minimized &&
+                                                other.z > winState.z &&
+                                                run {
+                                                    val r = rectOf(other)
+                                                    r[0] < selfRect[0] +
+                                                        selfRect[2] &&
+                                                        r[0] + r[2] >
+                                                        selfRect[0] &&
+                                                        r[1] < selfRect[1] +
+                                                        selfRect[3] &&
+                                                        r[1] + r[3] >
+                                                        selfRect[1]
+                                                }
+                                        }
                                 key(id) {
                                 FloatingWindow(
                                     kind = id,
@@ -2868,6 +2987,7 @@ private fun MidiPlayerApp(
                                         !winState.minimized,
                                     minimized = winState.minimized,
                                     visible = !occluded,
+                                    sampledByUpper = sampledByUpper,
                                     enterKind = when (id) {
                                         in restoringWindows ->
                                             WinEnterKind.RESTORE
@@ -2961,7 +3081,9 @@ private fun MidiPlayerApp(
                     Modifier.align(Alignment.BottomCenter)
                         .padding(bottom = 72.dp)
                         .clip(WinRadius.Capsule)
-                        .background(Win.PanelHigh)
+                        // 导入浮条浮在窗口之上：DialogGlass
+                        // 92% 保可读（PanelHigh 深色仅白 8%）
+                        .background(Win.DialogGlass)
                         .border(1.dp, Win.ButtonBorder, WinRadius.Capsule)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -7272,6 +7394,9 @@ private fun FloatingWindow(
     minimized: Boolean = false,
     // 被上层窗口完全遮挡时 false：内容停 tick/进度订阅
     visible: Boolean = true,
+    // 被上层窗口压住（矩形相交）时 true：自录采样层
+    // 供上层真 backdrop 模糊；没被压住不录省 GPU
+    sampledByUpper: Boolean = false,
     enterKind: WinEnterKind?,
     exitKind: WinExitKind?,
     onEnterFinished: () -> Unit,
@@ -7284,6 +7409,41 @@ private fun FloatingWindow(
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
+    // 真 backdrop 自录层登记：z/可见性变化递增堆叠版本，
+    // 上层窗口据此重采样；几何与录制状态在绘制阶段更新
+    // （见下方 drawWithContent），不在组合阶段读动画几何。
+    val selfLayer = rememberGraphicsLayer()
+    SideEffect {
+        val entry = WinBackdrop.windowLayers.getOrPut(kind) {
+            WinBackdrop.WinLayerEntry(selfLayer)
+        }
+        var changed = false
+        if (entry.layer !== selfLayer) {
+            entry.layer = selfLayer
+            entry.recorded = false
+            changed = true
+        }
+        if (entry.z != winState.z) {
+            entry.z = winState.z
+            changed = true
+        }
+        if (entry.visible != !minimized) {
+            entry.visible = !minimized
+            changed = true
+        }
+        if (changed) WinBackdrop.stackVersion.value++
+    }
+    DisposableEffect(kind) {
+        onDispose {
+            // 只注销自己那份：同 kind 新窗口已登记时不误删
+            if (WinBackdrop.windowLayers[kind]?.layer ===
+                selfLayer
+            ) {
+                WinBackdrop.windowLayers.remove(kind)
+                WinBackdrop.stackVersion.value++
+            }
+        }
+    }
     val focusedState = rememberUpdatedState(focused)
     val onEnterFinishedRef = rememberUpdatedState(onEnterFinished)
     val onToggleMaximizeRef = rememberUpdatedState(onToggleMaximize)
@@ -7670,12 +7830,9 @@ private fun FloatingWindow(
             .graphicsLayer {
                 scaleX = winScale.value
                 scaleY = winScale.value
-                // 非聚焦整体变暗去光晕，聚焦全亮
-                alpha = if (minimized) {
-                    0f
-                } else {
-                    winAlpha.value * (if (focused) 1f else 0.93f)
-                }
+                // 非聚焦靠下方压暗层变暗，不再整体降 alpha：
+                // 0.93 透明会让更下层文字锐利透出叠字
+                alpha = if (minimized) 0f else winAlpha.value
                 translationY = winOffsetY.value * densityPx
                 transformOrigin = TransformOrigin(0.5f, originY)
             }
@@ -7701,9 +7858,58 @@ private fun FloatingWindow(
                         },
                         focused = focused,
                         dragging = { drag.active },
+                        belowZ = winState.z,
+                        selfId = kind,
                     )
                 },
             )
+            // 真 backdrop 自录：录玻璃底+边框+内容+压暗+
+            // 液态玻璃边缘（不含自身模糊层/阴影，上层采样
+            // 时与桌面及更下层合成后整体模糊）。仅被上层
+            // 压住时录，至多约 150ms 一次，几何/焦点变化
+            // 立即录；未到录制时机直接画活内容，视觉一致。
+            .drawWithContent {
+                if (!sampledByUpper || minimized) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val entry = WinBackdrop.windowLayers[kind]
+                val geom = displayedGeom()
+                val nowMs = System.currentTimeMillis()
+                val geomChanged = entry == null || !entry.recorded ||
+                    abs(entry.xDp - geom[0]) > 0.5f ||
+                    abs(entry.yDp - geom[1]) > 0.5f ||
+                    abs(entry.wDp - geom[2]) > 0.5f ||
+                    abs(entry.hDp - geom[3]) > 0.5f
+                val due = entry != null &&
+                    android.os.Build.VERSION.SDK_INT >= 31 &&
+                    DesktopStore.config.blurPercent > 0f &&
+                    (geomChanged || entry.focused != focused ||
+                        nowMs - entry.lastRecordMs >= 150L)
+                if (due && entry != null) {
+                    entry.layer.record(
+                        density = this,
+                        layoutDirection = layoutDirection,
+                        size = IntSize(
+                            size.width.roundToInt().coerceAtLeast(1),
+                            size.height.roundToInt().coerceAtLeast(1),
+                        ),
+                    ) {
+                        this@drawWithContent.drawContent()
+                    }
+                    entry.xDp = geom[0]
+                    entry.yDp = geom[1]
+                    entry.wDp = geom[2]
+                    entry.hDp = geom[3]
+                    entry.focused = focused
+                    entry.recorded = true
+                    entry.lastRecordMs = nowMs
+                    WinBackdrop.stackVersion.value++
+                    drawLayer(entry.layer)
+                } else {
+                    drawContent()
+                }
+            }
             .background(Win.WindowGlass, shape)
             .border(
                 width = when {
@@ -7718,14 +7924,89 @@ private fun FloatingWindow(
             .drawWithContent {
                 drawContent()
                 if (!focused) {
+                    // 非焦点压暗（深色压黑/浅色洗白）：只压
+                    // 内容不降 alpha，下层文字不透出
                     drawRect(
                         if (Win.isDark) {
-                            Color.Black.copy(alpha = 0.22f)
+                            Color.Black.copy(alpha = 0.30f)
                         } else {
-                            Color.White.copy(alpha = 0.28f)
+                            Color.White.copy(alpha = 0.34f)
                         },
                     )
                 }
+                // 液态玻璃边缘（静态绘制零动画开销）：内侧
+                // 一圈宽描边渐变模拟边缘折射——左上受光亮、
+                // 右下沉暗，中间透空不压内容可读性；再叠
+                // 顶部高光发丝，渐变向下迅速衰减。聚焦强、
+                // 非聚焦弱，与压暗层同序（边缘在压暗之上
+                // 仍保留轮廓）。最大化时圆角为 0 同样适用。
+                val cornerPx = if (winState.maximized) {
+                    0f
+                } else {
+                    WinRadius.WindowDp * density
+                }
+                val edgeAlpha = if (focused) 1f else 0.55f
+                val refractW = 7f * density
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(
+                                alpha = (if (Win.isDark) {
+                                    0.20f
+                                } else {
+                                    0.55f
+                                }) * edgeAlpha,
+                            ),
+                            Color.White.copy(alpha = 0.02f),
+                            Color.Transparent,
+                            (if (Win.isDark) {
+                                Color.Black
+                            } else {
+                                Color(0xFF8A93A6)
+                            }).copy(alpha = 0.14f * edgeAlpha),
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                    topLeft = Offset(refractW / 2f, refractW / 2f),
+                    size = Size(
+                        (size.width - refractW).coerceAtLeast(0f),
+                        (size.height - refractW).coerceAtLeast(0f),
+                    ),
+                    cornerRadius = CornerRadius(
+                        (cornerPx - refractW / 2f).coerceAtLeast(0f),
+                        (cornerPx - refractW / 2f).coerceAtLeast(0f),
+                    ),
+                    style = Stroke(width = refractW),
+                )
+                val hairW = 1.2f * density
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(
+                                alpha = (if (Win.isDark) {
+                                    0.55f
+                                } else {
+                                    0.95f
+                                }) * edgeAlpha,
+                            ),
+                            Color.White.copy(alpha = 0.10f * edgeAlpha),
+                            Color.Transparent,
+                        ),
+                        startY = 0f,
+                        endY = size.height * 0.22f,
+                    ),
+                    topLeft = Offset(hairW / 2f, hairW / 2f),
+                    size = Size(
+                        (size.width - hairW).coerceAtLeast(0f),
+                        (size.height - hairW).coerceAtLeast(0f),
+                    ),
+                    cornerRadius = CornerRadius(
+                        (cornerPx - hairW / 2f).coerceAtLeast(0f),
+                        (cornerPx - hairW / 2f).coerceAtLeast(0f),
+                    ),
+                    style = Stroke(width = hairW),
+                )
             }
             .pointerInput(Unit) {
                 // 观察按下置顶，不消费事件，内部滚动/seek 不受影响

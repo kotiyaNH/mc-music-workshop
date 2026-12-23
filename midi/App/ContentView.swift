@@ -76,7 +76,10 @@ struct ContentView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
                 .frame(maxWidth: 520)
-                .background(pal.glassFill, in: Capsule())
+                // 审计：旧 glassFill 0.07 透底，toast 字压在
+                // 窗口内容上不可读；改 barGlass+material
+                // 液态玻璃（helper 三层），等效 ≈83%+
+                .liquidGlass(in: Capsule(), base: pal.barGlass)
                 .overlay(Capsule().stroke(
                     LinearGradient(colors: [pal.glassHighlight, .clear],
                                    startPoint: .top, endPoint: .bottom),
@@ -127,6 +130,9 @@ struct ContentView: View {
                         }
                         pal.windowGlass(
                             blurPercent: desktop.config.blurPercent)
+                        // 原生液态玻璃边缘层（同桌面窗口）
+                        Color.clear.glassEffect(
+                            .regular, in: Rectangle())
                     }
                 }
                 .transition(.opacity.combined(
@@ -290,6 +296,10 @@ struct ContentView: View {
                 }
                 pal.windowGlass(
                     blurPercent: desktop.config.blurPercent)
+                // 原生液态玻璃边缘层（同窗口）
+                Color.clear.glassEffect(
+                    .regular,
+                    in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -910,7 +920,9 @@ struct LyricBarView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(pal.accent.opacity(0.10))
+        // 审计：旧 accent 0.10 透底，歌词压在壁纸色块上
+        // 对比不足；改 chrome 不透明底（同菜单栏层级）
+        .background(pal.chrome)
     }
 }
 
@@ -969,12 +981,9 @@ struct StatusTaskBarView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 52)
-        .background {
-            ZStack {
-                Capsule().fill(.ultraThinMaterial)
-                Capsule().fill(pal.barGlass)
-            }
-        }
+        // 任务栏胶囊原生液态玻璃：material+barGlass 可读
+        // 底不变（等效 ≈83%），glassEffect 加折射边缘
+        .liquidGlass(in: Capsule(), base: pal.barGlass)
         .overlay(Capsule().stroke(
             LinearGradient(colors: [pal.glassHighlight, .clear],
                            startPoint: .top, endPoint: .bottom),
