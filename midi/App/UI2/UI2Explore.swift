@@ -113,6 +113,10 @@ struct UI2ExploreView: View {
     @State private var palettes: [String: CoverPalette] = [:]
     @State private var paletteBox = UI2PaletteBox()
     @State private var showFeatures = false
+    /// 沉浸隐藏：顶栏/头像行/刻度/转盘可整体隐藏，
+    /// 大卡随之放大；隐藏后顶部留小胶囊恢复
+    /// （真机反馈：上面几个固定着没法隐藏）。
+    @State private var chromeHidden = false
     @StateObject private var trackActions =
         UI2TrackActionController()
     @State private var exportedNames: [String] = []
@@ -295,6 +299,38 @@ struct UI2ExploreView: View {
                         .padding(.bottom, 96)
                 }
             }
+            // 沉浸隐藏：整组 chrome 渐变模糊上移淡出，
+            // 隐藏时不拦触摸（大卡全域可点/可滑）
+            .opacity(chromeHidden ? 0 : 1)
+            .blur(radius: chromeHidden ? 8 : 0)
+            .offset(y: chromeHidden ? -28 : 0)
+            .allowsHitTesting(!chromeHidden)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .easeInOut(duration: 0.32)),
+                value: chromeHidden)
+            if chromeHidden {
+                VStack(spacing: 0) {
+                    Button {
+                        chromeHidden = false
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13,
+                                          weight: .bold))
+                            .foregroundStyle(DesignTokens.ink)
+                            .frame(width: 56, height: 30)
+                            .liquidGlassSurface(
+                                in: Capsule(),
+                                interactive: true, clear: true)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel("显示顶栏")
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 10)
+                .transition(.gradientBlurPop)
+            }
         }
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
         .tint(DesignTokens.accent)
@@ -357,9 +393,29 @@ extension UI2ExploreView {
             HStack {
                 menuCircle
                 Spacer(minLength: 0)
+                hideChromeButton
             }
         }
         .frame(height: 56)
+    }
+
+    /// 右圆钮：隐藏顶栏/头像/转盘进沉浸大卡，
+    /// 隐藏后顶部小胶囊恢复（不靠手势猜）。
+    private var hideChromeButton: some View {
+        Button {
+            chromeHidden = true
+        } label: {
+            Image(systemName: "chevron.up")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(DesignTokens.ink)
+                .frame(width: 52, height: 52)
+                .liquidGlassSurface(in: Circle(),
+                                    interactive: true,
+                                    clear: true)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("隐藏顶栏")
     }
 
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
@@ -669,8 +725,12 @@ extension UI2ExploreView {
             }
             .scrollIndicators(.hidden)
         }
-        .padding(.top, 186)
-        .padding(.bottom, 262)
+        // chrome 隐藏时大卡放大占满（只留恢复胶囊/Dock）
+        .padding(.top, chromeHidden ? 52 : 186)
+        .padding(.bottom, chromeHidden ? 108 : 262)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.32)), value: chromeHidden)
     }
 
     private func heroCard(_ track: CoreTrack) -> some View {
@@ -806,6 +866,11 @@ extension UI2ExploreView {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
+            // 纯文字层不拦触摸：旧版标题/小字盖住
+            // 封面按钮，整卡大半面积点不动（真机反馈）；
+            // 点按穿透到封面按钮播放/暂停，
+            // 随机/播放键在层外仍可点
+            .allowsHitTesting(false)
             Spacer(minLength: 8)
             shuffleButton(queue: filtered)
             // 2ONE 白色大圆播放键：恒白底黑图标（不随深浅反转）
@@ -930,8 +995,10 @@ extension UI2ExploreView {
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollContentBackground(.hidden)
-        .contentMargins(.top, 186, for: .scrollContent)
-        .contentMargins(.bottom, 262, for: .scrollContent)
+        .contentMargins(.top, chromeHidden ? 52 : 186,
+                        for: .scrollContent)
+        .contentMargins(.bottom, chromeHidden ? 108 : 262,
+                        for: .scrollContent)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.3)),
@@ -1422,7 +1489,7 @@ extension UI2ExploreView {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
-                    .padding(.top, 118)
+                    .padding(.top, chromeHidden ? 52 : 118)
                     .padding(.bottom, 104)
                 }
                 .scrollEdgeEffectStyle(.soft,
@@ -1524,7 +1591,7 @@ extension UI2ExploreView {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
-                .padding(.top, 118)
+                .padding(.top, chromeHidden ? 52 : 118)
                 .padding(.bottom, 104)
             }
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -1743,7 +1810,7 @@ extension UI2ExploreView {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 118)
+            .padding(.top, chromeHidden ? 52 : 118)
             .padding(.bottom, 104)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -1852,18 +1919,26 @@ extension UI2ExploreView {
                 }
             }
         }
-        // 顶部与封面融底同相位渐入，无直角接缝
-        .background(LinearGradient(
-            stops: [
-                .init(color: DesignTokens.themed(melt)
-                    .opacity(0.45), location: 0),
-                .init(color: DesignTokens.themed(melt)
-                    .opacity(0.82), location: 0.18),
-                .init(color: DesignTokens.themed(melt)
-                    .opacity(0.82), location: 1),
-            ],
-            startPoint: .top, endPoint: .bottom))
-        .background(.black.opacity(0.55))
+        // 顶部与封面融底同相位渐入，无直角接缝；
+        // 背景渐变不拦触摸（行间空隙穿透到封面按钮，
+        // 行内按钮/菜单照常）
+        .background {
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.themed(melt)
+                        .opacity(0.45), location: 0),
+                    .init(color: DesignTokens.themed(melt)
+                        .opacity(0.82), location: 0.18),
+                    .init(color: DesignTokens.themed(melt)
+                        .opacity(0.82), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+            .allowsHitTesting(false)
+        }
+        .background {
+            Color.black.opacity(0.55)
+                .allowsHitTesting(false)
+        }
     }
 
     private func meltRow(_ track: CoreTrack, number: Int,
@@ -1927,7 +2002,8 @@ extension UI2ExploreView {
         // 未命名曲目多一行小字，行高随内容长（最少 48）
         .frame(minHeight: 48)
         .padding(.vertical, 4)
-        .contentShape(Rectangle())
+        // 不设整行 contentShape：无手势的命中形会
+        // 盖住封面按钮成死区；行内按钮自带命中形
         // 不挂长按菜单：与整卡 contextMenu 嵌套会
         // 叠长按识别器抢横滑；本行 ··· 菜单保留全功能
     }

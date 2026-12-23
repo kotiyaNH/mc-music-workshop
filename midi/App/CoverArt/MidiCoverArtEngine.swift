@@ -765,6 +765,20 @@ struct CoverArtCanvas: View {
     }
 }
 
+/// 条件 contextMenu：禁用时完全不挂识别器。
+private struct CoverMenuModifier<MenuContent: View>:
+    ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menu: () -> MenuContent
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu { menu() }
+        } else {
+            content
+        }
+    }
+}
+
 /// 封面视图：缓存图/自定义图/实时模板三级回填，
 /// 长按切换模板或导入相册自定义封面。
 struct CoverArtView: View, Equatable {
@@ -837,8 +851,9 @@ struct CoverArtView: View, Equatable {
             .easeInOut(duration: 0.35)), value: appeared)
         .task(id: "\(track.id)|\(track.noteCount)"
               + "|\(track.duration)") { await load() }
-        .contextMenu {
-            if menuEnabled {
+        // menuEnabled=false 时不挂空 contextMenu：
+        // 空菜单仍装长按识别器，会抢大卡点按/整卡菜单
+        .modifier(CoverMenuModifier(enabled: menuEnabled) {
             ForEach(CoverTemplate.allCases) { template in
                 Button(template.title) {
                     applyTemplate(template)
@@ -855,8 +870,7 @@ struct CoverArtView: View, Equatable {
                     removeCustom()
                 }
             }
-            }
-        }
+        })
         .photosPicker(isPresented: $showPhotoPicker,
                       selection: $photoItem,
                       matching: .images)
