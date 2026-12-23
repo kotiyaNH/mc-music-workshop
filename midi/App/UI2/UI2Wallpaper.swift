@@ -1,3 +1,4 @@
+import CoreImage
 import ImageIO
 import PhotosUI
 import SwiftUI
@@ -26,10 +27,18 @@ final class UI2WallpaperStore: ObservableObject {
     }
 
     @Published private(set) var image: UIImage?
+    /// 预模糊低清图：导入/改模糊时后台 CoreImage
+    /// 一次渲染（长边 ≤640，糊了看不出），画布层
+    /// 直接贴图不再挂全屏 .blur 逐帧 GPU 高斯，
+    /// 这是发热大头。nil 时回退原图。
+    @Published private(set) var displayImage: UIImage?
     /// 壁纸模糊 0~100，默认 10（轻糊保文字对比）
     @Published private(set) var blurPercent: Double
     /// 壁纸压暗 0~100，默认 30
     @Published private(set) var dimPercent: Double
+
+    private var renderTask: Task<Void, Never>?
+    private var renderGeneration = 0
 
     private init() {
         let defaults = UserDefaults.standard
@@ -43,6 +52,8 @@ final class UI2WallpaperStore: ObservableObject {
            let data = try? Data(contentsOf: Self.fileURL),
            let loaded = UIImage(data: data) {
             image = loaded
+            displayImage = loaded
+            scheduleRender(debounce: false)
         } else {
             image = nil
             if defaults.bool(forKey: Key.hasImage) {
@@ -70,6 +81,63 @@ final class UI2WallpaperStore: ObservableObject {
         guard v.isFinite else { return }
         blurPercent = min(100, max(0, v))
         UserDefaults.standard.set(blurPercent, forKey: Key.blur)
+        // 拖滑杆防抖重渲染预模糊图，不逐帧算
+        scheduleRender(debounce: true)
+    }
+
+    /// 后台渲染预模糊图；代际防旧结果覆盖新值。
+    private func scheduleRender(debounce: Bool) {
+        guard let source = image else {
+            displayImage = nil
+            return
+        }
+        renderGeneration += 1
+        let generation = renderGeneration
+        let percent = blurPercent
+        renderTask?.cancel()
+        renderTask = Task { [weak self] in
+            if debounce {
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled else { return }
+            }
+            let rendered = await Task.detached(
+                priority: .userInitiated) {
+                Self.preBlurred(source, percent: percent)
+            }.value
+            guard let self, !Task.isCancelled,
+                  self.renderGeneration == generation
+            else { return }
+            if let rendered {
+                self.displayImage = rendered
+            }
+        }
+    }
+
+    /// 降采样到长边 640 后 CoreImage 高斯模糊一次。
+    /// percent 0 直接给降采样图（画布不需要 2048）。
+    private nonisolated static func preBlurred(
+        _ source: UIImage, percent: Double
+    ) -> UIImage? {
+        let small = downscaled(source, maxDimension: 640)
+        guard percent > 0.5, let cg = small.cgImage
+        else { return small }
+        let input = CIImage(cgImage: cg)
+        // 640 宽下 100% ≈ 22px 半径，观感对齐旧
+        // 全屏 blur 35 封顶；clamped 防边缘透底
+        let radius = percent * 0.22
+        guard let filter = CIFilter(
+            name: "CIGaussianBlur") else { return small }
+        filter.setValue(input.clampedToExtent(),
+                        forKey: kCIInputImageKey)
+        filter.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let output = filter.outputImage else {
+            return small
+        }
+        let context = CIContext(options: [
+            .useSoftwareRenderer: false])
+        guard let result = context.createCGImage(
+            output, from: input.extent) else { return small }
+        return UIImage(cgImage: result)
     }
 
     func setDimPercent(_ v: Double) {
@@ -104,6 +172,8 @@ final class UI2WallpaperStore: ObservableObject {
             return "图片能读，但保存壁纸失败，请检查剩余空间后重试"
         }
         image = scaled
+        displayImage = scaled
+        scheduleRender(debounce: false)
         UserDefaults.standard.set(true, forKey: Key.hasImage)
         return nil
     }
@@ -127,7 +197,10 @@ final class UI2WallpaperStore: ObservableObject {
     /// 恢复默认：删图 + 模糊/压暗回默认，画布回环境光底。
     func reset() {
         try? FileManager.default.removeItem(at: Self.fileURL)
+        renderTask?.cancel()
+        renderGeneration += 1
         image = nil
+        displayImage = nil
         blurPercent = Self.defaultBlur
         dimPercent = Self.defaultDim
         let defaults = UserDefaults.standard
@@ -136,7 +209,7 @@ final class UI2WallpaperStore: ObservableObject {
         defaults.set(dimPercent, forKey: Key.dim)
     }
 
-    private static func downscaled(_ image: UIImage,
+    private nonisolated static func downscaled(_ image: UIImage,
                                    maxDimension: CGFloat) -> UIImage {
         let size = image.size
         let longest = max(size.width, size.height)
@@ -150,7 +223,7 @@ final class UI2WallpaperStore: ObservableObject {
             height: (size.height * scale).rounded()))
     }
 
-    private static func redrawn(_ image: UIImage,
+    private nonisolated static func redrawn(_ image: UIImage,
                                 size: CGSize) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -171,7 +244,7 @@ struct UI2WallpaperBackdropLayer: View {
     @ObservedObject private var store = UI2WallpaperStore.shared
 
     var body: some View {
-        if let image = store.image {
+        if let image = store.displayImage ?? store.image {
             GeometryReader { geo in
                 Image(uiImage: image)
                     .resizable()
@@ -180,11 +253,8 @@ struct UI2WallpaperBackdropLayer: View {
                            height: geo.size.height)
                     .clipped()
                     .saturation(DesignTokens.isMono ? 0 : 1)
-                    // 性能封顶 35（旧 100% = 全屏 60）
-                    .blur(radius: min(
-                        store.blurPercent * 0.35, 35))
-                    .scaleEffect(
-                        1 + store.blurPercent / 100 * 0.12)
+                    // 预模糊图直贴，不再全屏 .blur 逐帧算
+                    .scaleEffect(1.04)
                     .overlay(
                         Color.black.opacity(
                             store.dimPercent / 100 * 0.85))
@@ -279,7 +349,7 @@ struct UI2WallpaperSettingsSection: View {
         ZStack {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(DesignTokens.cardStrong)
-            if let image = store.image {
+            if let image = store.displayImage ?? store.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -287,9 +357,7 @@ struct UI2WallpaperSettingsSection: View {
                     .frame(height: 110)
                     .clipped()
                     .saturation(DesignTokens.isMono ? 0 : 1)
-                    .blur(radius: store.blurPercent * 0.25)
-                    .scaleEffect(
-                        1 + store.blurPercent / 100 * 0.12)
+                    .scaleEffect(1.04)
                     .overlay(Color.black.opacity(
                         store.dimPercent / 100 * 0.85))
             } else {

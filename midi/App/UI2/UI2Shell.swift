@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - UI2 外壳（全重写路3-甲）
 //
-// 规范：双态画布（深 OLED #08090C / 浅近白 #F2F3F5，
+// 规范：双态画布（深纯黑 OLED #000000 / 浅近白 #F2F3F5，
 // DesignTokens.canvas 动态色）、真 Liquid Glass
 // （.glassEffect + GlassEffectContainer）、底栏纯图标
 // 无文字、一屏一层玻璃（Dock 为唯一玻璃层，页面内
@@ -78,7 +78,7 @@ enum UI2AmbientSource {
 }
 
 /// 环境光优先级中枢（单例）：
-/// explore 强（0.78）> playback 弱（0.38）> fallback 中性。
+/// explore 氛围（0.34）> playback 弱（0.20）> fallback 中性。
 /// 曲库页上报居中卡 palette，播放上报当前曲 palette，
 /// Backdrop 只读 effectivePalette / effectiveIntensity。
 @MainActor
@@ -90,12 +90,12 @@ final class UI2AmbientStore: ObservableObject {
     /// 当前播放曲 palette（弱跟随）
     @Published private(set) var playbackPalette: CoverPalette?
 
-    /// explore 强光强度
-    static let exploreIntensity: Double = 0.78
+    /// explore 氛围强度（纯黑底上只留光晕不抬底色）
+    static let exploreIntensity: Double = 0.34
     /// playback 弱光强度
-    static let playbackIntensity: Double = 0.38
+    static let playbackIntensity: Double = 0.20
     /// 无来源时 fallback 强度（只留一丝色相）
-    static let idleIntensity: Double = 0.12
+    static let idleIntensity: Double = 0.05
 
     private init() {}
 
@@ -196,7 +196,7 @@ struct UI2Backdrop: View {
                 .drawingGroup()
                 .opacity(0.25 + blurPercent / 100 * 0.75)
             }
-            // 双态遮罩：深黑 60% 压亮保白字 / 浅白 55%
+            // 双态遮罩：深黑 35% 压氛围 / 浅白 55%
             // 提亮保黑字，均 ≥4.5:1，柔光色相仍可见。
             // 有壁纸时降至 35%（压暗改由壁纸滑杆控制，
             // 否则壁纸被遮罩埋掉）。

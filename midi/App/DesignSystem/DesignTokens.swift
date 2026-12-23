@@ -19,10 +19,10 @@ enum DesignTokens {
         })
     }
 
-    /// 全局底层画布：深 #08090C / 浅近白 #F2F3F5
+    /// 全局底层画布：深纯黑 OLED #000000（像素熄灭省电，
+    /// 环境色只做氛围光晕不抬底色）/ 浅近白 #F2F3F5
     static let canvas = adaptive(
-        dark: UIColor(red: 8 / 255, green: 9 / 255,
-                      blue: 12 / 255, alpha: 1),
+        dark: .black,
         light: UIColor(red: 242 / 255, green: 243 / 255,
                        blue: 245 / 255, alpha: 1))
     /// 主文字/图标：深白 / 浅近黑
@@ -57,10 +57,10 @@ enum DesignTokens {
                                       light: .black)
     static let primaryInk = adaptive(dark: .black,
                                      light: .white)
-    /// 环境光遮罩：深黑 60% 压亮保白字 /
-    /// 浅白 55% 提亮保黑字
+    /// 环境光遮罩：深黑 35%（底已纯黑、光晕已降强，
+    /// 只压氛围不糊底）/ 浅白 55% 提亮保黑字
     static let ambientVeil = adaptive(
-        dark: UIColor.black.withAlphaComponent(0.60),
+        dark: UIColor.black.withAlphaComponent(0.35),
         light: UIColor.white.withAlphaComponent(0.55))
     /// 选中滑块渐变两端
     static let selectionTop = adaptive(

@@ -20,8 +20,56 @@ struct UI2SearchSoundView: View {
     @State private var titledCache:
         [(track: CoreTrack, title: String)] = []
     @State private var titledComputed = false
+    /// 防抖后生效的搜索词：打字不逐键过滤全库，
+    /// 停 250ms 才算；清除按钮立即生效。
+    @State private var debouncedNeedle = ""
+    /// 过滤+排序后的行快照，只在输入落定/库变化时重算
+    @State private var filteredRows:
+        [(track: CoreTrack, title: String)] = []
+    @AppStorage("searchSortKey") private var sortKeyRaw =
+        SortKey.added.rawValue
+    @AppStorage("searchSortAscending")
+    private var sortAscending = false
+    @AppStorage("searchFilter") private var filterRaw =
+        FilterKind.all.rawValue
+    @State private var selecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var batchDeleteConfirm = false
+    @State private var batchShareURLs: [URL]?
+    @ObservedObject private var playlistStore =
+        UI2PlaylistStore.shared
 
     private enum Segment: Hashable { case search, soundFonts }
+
+    private enum SortKey: String, CaseIterable {
+        case added, title, duration, notes
+        var label: String {
+            switch self {
+            case .added: return "添加日期"
+            case .title: return "标题"
+            case .duration: return "时长"
+            case .notes: return "音符数"
+            }
+        }
+    }
+
+    private enum FilterKind: String, CaseIterable {
+        case all, favorite, unnamed
+        var label: String {
+            switch self {
+            case .all: return "全部"
+            case .favorite: return "收藏"
+            case .unnamed: return "未命名"
+            }
+        }
+    }
+
+    private var sortKey: SortKey {
+        SortKey(rawValue: sortKeyRaw) ?? .added
+    }
+    private var filterKind: FilterKind {
+        FilterKind(rawValue: filterRaw) ?? .all
+    }
 
     var body: some View {
         // 原生栏结构：双段胶囊+搜索框走 safeAreaBar，
@@ -55,6 +103,8 @@ struct UI2SearchSoundView: View {
                 if segment == .search {
                     searchField
                         .transition(.gradientBlurPop)
+                    sortFilterBar
+                        .transition(.gradientBlurPop)
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
@@ -67,6 +117,47 @@ struct UI2SearchSoundView: View {
             .easeInOut(duration: 0.32)), value: segment)
         .foregroundStyle(DesignTokens.ink)
         .ui2TrackActions(trackActions)
+        .overlay(alignment: .bottom) {
+            if selecting, segment == .search {
+                batchBar
+                    .padding(.horizontal, DesignTokens.margin)
+                    .padding(.bottom,
+                             DesignTokens.dockClearance + 10)
+                    .transition(.gradientBlurPop)
+            }
+        }
+        .task(id: query) {
+            // 搜索防抖：连续打字只在停顿后过滤一次
+            let raw = query
+            if raw.isEmpty {
+                debouncedNeedle = ""
+                recomputeRows()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            debouncedNeedle = raw.trimmingCharacters(
+                in: .whitespaces).lowercased()
+            recomputeRows()
+        }
+        .confirmationDialog(
+            "删除选中的 \(selectedIDs.count) 首？",
+            isPresented: $batchDeleteConfirm,
+            titleVisibility: .visible) {
+            Button("移入回收站", role: .destructive) {
+                batchDelete()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将移入回收站，可在设置里恢复。")
+        }
+        .sheet(item: Binding(
+            get: { batchShareURLs.map {
+                BatchShareFiles(urls: $0) } },
+            set: { if $0 == nil { batchShareURLs = nil } })
+        ) { files in
+            ShareSheet(items: files.urls)
+        }
         .onAppear {
             recomputeTitled()
             PlaybackSettingsPersistence.shared.attach(engine)
@@ -79,6 +170,19 @@ struct UI2SearchSoundView: View {
         .onChange(of: library.aliases) { _, _ in
             recomputeTitled()
         }
+        .onChange(of: library.favorites) { _, _ in
+            recomputeRows()
+        }
+        .onChange(of: sortKeyRaw) { _, _ in recomputeRows() }
+        .onChange(of: sortAscending) { _, _ in
+            recomputeRows()
+        }
+        .onChange(of: filterRaw) { _, _ in recomputeRows() }
+    }
+
+    private struct BatchShareFiles: Identifiable {
+        let urls: [URL]
+        var id: String { urls.map(\.path).joined() }
     }
 
     // MARK: 玻璃搜索框
@@ -129,54 +233,297 @@ struct UI2SearchSoundView: View {
     private func recomputeTitled() {
         titledCache = computeTitled()
         titledComputed = true
+        recomputeRows()
     }
 
-    private var results: [(track: CoreTrack, title: String)] {
-        let titled = titledComputed
+    /// 防抖词 + 筛选 + 排序一次算完存快照，
+    /// body 渲染不再逐帧过滤全库。
+    private func recomputeRows() {
+        var rows = titledComputed
             ? titledCache : computeTitled()
-        let needle = query.trimmingCharacters(
-            in: .whitespaces).lowercased()
-        guard !needle.isEmpty else { return titled }
-        return titled.filter {
-            $0.title.lowercased().contains(needle)
+        switch filterKind {
+        case .all: break
+        case .favorite:
+            rows = rows.filter {
+                library.isFavorite($0.track) }
+        case .unnamed:
+            rows = rows.filter {
+                $0.title == "未命名曲目"
+                    || $0.title.hasPrefix("未命名曲目 ") }
         }
+        if !debouncedNeedle.isEmpty {
+            rows = rows.filter {
+                $0.title.lowercased()
+                    .contains(debouncedNeedle)
+                    || $0.track.title.lowercased()
+                        .contains(debouncedNeedle)
+            }
+        }
+        let ascending = sortAscending
+        rows.sort { a, b in
+            let less: Bool
+            switch sortKey {
+            case .added:
+                less = (a.track.addedAt ?? .distantPast)
+                    < (b.track.addedAt ?? .distantPast)
+            case .title:
+                less = a.title.localizedStandardCompare(
+                    b.title) == .orderedAscending
+            case .duration:
+                less = a.track.duration < b.track.duration
+            case .notes:
+                less = a.track.noteCount < b.track.noteCount
+            }
+            return ascending ? less : !less
+        }
+        filteredRows = rows
+        // 已删/已筛掉的选中项清掉，批量数不虚报
+        selectedIDs.formIntersection(
+            Set(rows.map(\.track.id)))
+    }
+
+    // MARK: 排序 / 筛选 / 多选栏
+
+    private var sortFilterBar: some View {
+        HStack(spacing: 8) {
+            ForEach(FilterKind.allCases, id: \.self) { kind in
+                Button {
+                    filterRaw = kind.rawValue
+                } label: {
+                    Text(kind.label)
+                        .font(.system(size: 13, weight:
+                            filterKind == kind
+                                ? .bold : .medium))
+                        .foregroundStyle(filterKind == kind
+                            ? DesignTokens.primaryInk
+                            : DesignTokens.ink)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .background(filterKind == kind
+                            ? DesignTokens.primaryFill
+                            : DesignTokens.cardStrong,
+                            in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityAddTraits(
+                    filterKind == kind ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Picker("排序", selection: Binding(
+                    get: { sortKey },
+                    set: { sortKeyRaw = $0.rawValue })) {
+                    ForEach(SortKey.allCases, id: \.self) {
+                        Text($0.label).tag($0)
+                    }
+                }
+                Divider()
+                Button {
+                    sortAscending.toggle()
+                } label: {
+                    Label(sortAscending ? "升序" : "降序",
+                          systemImage: sortAscending
+                              ? "arrow.up" : "arrow.down")
+                }
+            } label: {
+                Label(sortKey.label,
+                      systemImage: "arrow.up.arrow.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .liquidGlassSurface(in: Capsule())
+                    .contentShape(Capsule())
+            }
+            Button(selecting ? "完成" : "多选") {
+                selecting.toggle()
+                if !selecting { selectedIDs = [] }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .liquidGlassSurface(in: Capsule())
+            .buttonStyle(PressScaleButtonStyle())
+        }
+    }
+
+    private var batchBar: some View {
+        HStack(spacing: 14) {
+            Text("已选 \(selectedIDs.count)")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(DesignTokens.ink)
+                .fixedSize()
+            Button("全选") {
+                selectedIDs = Set(filteredRows.map(\.track.id))
+            }
+            .disabled(filteredRows.isEmpty)
+            Button("收藏") { batchFavorite() }
+                .disabled(selectedIDs.isEmpty)
+            Menu {
+                ForEach(playlistStore.playlists) { playlist in
+                    Button(playlist.name) {
+                        batchAddToPlaylist(playlist)
+                    }
+                }
+                if !playlistStore.playlists.isEmpty {
+                    Divider()
+                }
+                Button("新建歌单并加入") {
+                    if let created = playlistStore
+                        .create(name: "") {
+                        batchAddToPlaylist(created)
+                    } else {
+                        trackActions.notice =
+                            "歌单已达上限，未创建。"
+                    }
+                }
+            } label: {
+                Text("歌单")
+            }
+            .disabled(selectedIDs.isEmpty)
+            Button("分享") {
+                batchShareURLs = selectedTracks.map(\.url)
+            }
+            .disabled(selectedIDs.isEmpty)
+            Spacer(minLength: 0)
+            Button(role: .destructive) {
+                batchDeleteConfirm = true
+            } label: {
+                Image(systemName: "trash")
+            }
+            .disabled(selectedIDs.isEmpty)
+            .accessibilityLabel("删除选中")
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(DesignTokens.ink)
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+        .liquidGlassSurface(in: Capsule(), interactive: true)
+    }
+
+    private var selectedTracks: [CoreTrack] {
+        filteredRows.map(\.track)
+            .filter { selectedIDs.contains($0.id) }
+    }
+
+    private func batchFavorite() {
+        let tracks = selectedTracks
+        let allFavorite = tracks.allSatisfy {
+            library.isFavorite($0) }
+        for track in tracks
+        where library.isFavorite(track) == allFavorite {
+            library.toggleFavorite(track)
+        }
+        trackActions.notice = allFavorite
+            ? "已取消收藏 \(tracks.count) 首。"
+            : "已收藏 \(tracks.count) 首。"
+    }
+
+    private func batchAddToPlaylist(_ playlist: UI2Playlist) {
+        var added = 0
+        for track in selectedTracks
+        where playlistStore.addTrack(
+            playlistID: playlist.id, trackID: track.id) {
+            added += 1
+        }
+        trackActions.notice = added > 0
+            ? "已加入歌单「\(playlist.name)」\(added) 首。"
+            : "选中的都已在歌单「\(playlist.name)」里。"
+    }
+
+    private func batchDelete() {
+        let tracks = selectedTracks
+        for track in tracks {
+            library.delete(track: track)
+            engine.removeFromQueue(trackID: track.id)
+        }
+        selectedIDs = []
+        selecting = false
+        trackActions.notice =
+            "已移入回收站 \(tracks.count) 首，可恢复。"
     }
 
     @ViewBuilder
     private var resultList: some View {
-        let rows = results
+        let rows = filteredRows
         if rows.isEmpty {
             emptyState
         } else {
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(rows, id: \.track.id) { row in
-                        resultRow(row.track, title: row.title)
-                    }
+            // 原生 List 承载官方 swipeActions 左滑删除/
+            // 右滑收藏，不自绘手势与滚动打架
+            List {
+                ForEach(rows, id: \.track.id) { row in
+                    resultRow(row.track, title: row.title)
+                        .listRowInsets(EdgeInsets(
+                            top: 2, leading: DesignTokens.margin,
+                            bottom: 2,
+                            trailing: DesignTokens.margin))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .swipeActions(
+                            edge: .trailing,
+                            allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                trackActions.requestDelete(
+                                    row.track)
+                            } label: {
+                                Label("删除",
+                                      systemImage: "trash")
+                            }
+                        }
+                        .swipeActions(
+                            edge: .leading,
+                            allowsFullSwipe: true) {
+                            Button {
+                                library.toggleFavorite(row.track)
+                            } label: {
+                                Label(
+                                    library.isFavorite(row.track)
+                                        ? "取消收藏" : "收藏",
+                                    systemImage:
+                                        library.isFavorite(
+                                            row.track)
+                                            ? "star.slash"
+                                            : "star")
+                            }
+                            .tint(DesignTokens.accent)
+                        }
                 }
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.top, 6)
-                .padding(.bottom, DesignTokens.dockClearance)
-                .animation(UI2Motion.resolve(
-                    reduceMotion: searchReduceMotion,
-                    .snappy(duration: 0.3)),
-                    value: rows.map(\.track.id))
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom,
+                            DesignTokens.dockClearance,
+                            for: .scrollContent)
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
             .scrollIndicators(.hidden)
+            .animation(UI2Motion.resolve(
+                reduceMotion: searchReduceMotion,
+                .snappy(duration: 0.3)),
+                value: rows.map(\.track.id))
         }
     }
 
     private func resultRow(_ track: CoreTrack, title: String)
         -> some View {
         let isCurrent = engine.currentTrack?.id == track.id
+        let isSelected = selectedIDs.contains(track.id)
         return Button {
-            if isCurrent {
+            if selecting {
+                if isSelected {
+                    selectedIDs.remove(track.id)
+                } else {
+                    selectedIDs.insert(track.id)
+                }
+            } else if isCurrent {
                 engine.isPlaying ? engine.pause() : engine.play()
             } else {
                 engine.playFromLibrary(track,
-                                       queue: library.tracks,
+                                       queue: filteredRows
+                                           .map(\.track),
                                        library: library)
             }
         } label: {
@@ -199,6 +546,15 @@ struct UI2SearchSoundView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                if selecting {
+                    Image(systemName: isSelected
+                          ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(isSelected
+                            ? DesignTokens.accent
+                            : DesignTokens.inkTertiary)
+                        .frame(width: 36, height: 36)
+                } else {
                 Image(systemName: isCurrent && engine.isPlaying
                       ? "pause.fill" : "play.fill")
                     .contentTransition(.symbolEffect(.replace))
@@ -211,6 +567,7 @@ struct UI2SearchSoundView: View {
                                      ? DesignTokens.accent
                                      : DesignTokens.inkTertiary)
                     .frame(width: 36, height: 36)
+                }
             }
             .padding(.vertical, 7)
             .contentShape(Rectangle())
@@ -232,7 +589,7 @@ struct UI2SearchSoundView: View {
                 .foregroundStyle(DesignTokens.inkTertiary)
             Text(library.tracks.isEmpty
                  ? "曲库还是空的，先导入 MIDI"
-                 : "没有找到「\(query)」")
+                 : "没有找到「\(debouncedNeedle)」")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
             if !library.tracks.isEmpty, !query.isEmpty {
@@ -366,12 +723,20 @@ struct UI2ControlView: View {
     private func recentThumb(_ track: CoreTrack, title: String)
         -> some View {
         let isCurrent = engine.currentTrack?.id == track.id
+        let isSelected = selectedIDs.contains(track.id)
         return Button {
-            if isCurrent {
+            if selecting {
+                if isSelected {
+                    selectedIDs.remove(track.id)
+                } else {
+                    selectedIDs.insert(track.id)
+                }
+            } else if isCurrent {
                 engine.isPlaying ? engine.pause() : engine.play()
             } else {
                 engine.playFromLibrary(track,
-                                       queue: library.tracks,
+                                       queue: filteredRows
+                                           .map(\.track),
                                        library: library)
             }
         } label: {

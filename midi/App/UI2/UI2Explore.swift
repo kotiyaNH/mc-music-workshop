@@ -72,6 +72,13 @@ private enum UI2CollectionMode: String, CaseIterable {
     }
 }
 
+/// 滚动中 palette 暂存盒（非观察）：新卡滑入时
+/// palette 入 @State 会整页重渲染与拖动抢帧，
+/// 先存盒、停稳再一次性落缓存。
+private final class UI2PaletteBox {
+    var pending: [String: CoverPalette] = [:]
+}
+
 struct UI2ExploreView: View {
     /// 导入回调（空曲库空态动作）；nil 时空态不渲染死按钮。
     var onImport: (() -> Void)? = nil
@@ -98,7 +105,13 @@ struct UI2ExploreView: View {
     @AppStorage("ui2ExploreViewMode") private var viewModeRaw =
         UI2ExploreViewMode.gallery.rawValue
     @State private var heroID: String?
+    /// 滚动中只记待定居中卡，停稳才落 heroID：
+    /// 中途改 heroID 会整页重渲染+环境光动画，
+    /// 与拖动抢帧，大卡像转不动（真机反馈根治）。
+    @State private var pendingHeroID: String?
+    @State private var carouselScrolling = false
     @State private var palettes: [String: CoverPalette] = [:]
+    @State private var paletteBox = UI2PaletteBox()
     @State private var showFeatures = false
     @StateObject private var trackActions =
         UI2TrackActionController()
@@ -615,9 +628,7 @@ extension UI2ExploreView {
                                 // 滚动逐帧变换整卡含模糊层）
                                 content
                                     .scaleEffect(
-                                        1 - abs(phase.value) * 0.04)
-                                    .opacity(
-                                        1 - abs(phase.value) * 0.4)
+                                        1 - abs(phase.value) * 0.03)
                             }
                     }
                 }
@@ -636,8 +647,24 @@ extension UI2ExploreView {
             // 只读跟踪居中卡（84% 卡宽下仅居中卡过半可见）。
             .onScrollTargetVisibilityChange(
                 idType: String.self, threshold: 0.5) { ids in
-                if let id = ids.first, id != heroID {
+                guard let id = ids.first else { return }
+                if carouselScrolling {
+                    pendingHeroID = id
+                } else if id != heroID {
                     heroID = id
+                }
+            }
+            .onScrollPhaseChange { _, phase in
+                carouselScrolling = phase != .idle
+                if phase == .idle {
+                    flushPendingPalettes()
+                }
+                if phase == .idle,
+                   let pending = pendingHeroID {
+                    pendingHeroID = nil
+                    if pending != heroID {
+                        heroID = pending
+                    }
                 }
             }
             .scrollIndicators(.hidden)
@@ -654,12 +681,16 @@ extension UI2ExploreView {
             // 点按只挂封面层：与播放键/菜单互不叠加不双触发；
             // 长按走整卡曲目菜单（封面模板菜单让位，
             // 播放页封面仍可切模板）
-            CoverArtView(track: track, onPalette: { palette in
-                receivePalette(palette, for: track.id)
-            }, menuEnabled: false)
-            .equatable()
-            .contentShape(Rectangle())
-            .onTapGesture { playOrToggle(track) }
+            Button { playOrToggle(track) } label: {
+                CoverArtView(track: track, onPalette: { palette in
+                    receivePalette(palette, for: track.id)
+                }, menuEnabled: false)
+                .equatable()
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             cardBottomShade(melt: melt, track: track)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -678,7 +709,6 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 12, y: 6)
         .contextMenu { trackMenuItems(track) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
@@ -825,8 +855,7 @@ extension UI2ExploreView {
                         .foregroundStyle(.white)
                         .frame(width: 38, height: 38)
                         .background(.black.opacity(0.30), in: Circle())
-                        .liquidGlassSurface(in: Circle(),
-                                            interactive: true)
+                        .liquidGlassSurface(in: Circle())
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("曲目菜单")
@@ -872,6 +901,29 @@ extension UI2ExploreView {
                         bottom: 5, trailing: DesignTokens.margin))
                     .listRowBackground(Color.clear)
                     .listRowSeparatorTint(DesignTokens.glassStroke)
+                    // 官方 swipeActions：左滑删除（确认后
+                    // 移回收站）、右滑收藏，不自绘手势
+                    .swipeActions(edge: .trailing,
+                                  allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            trackActions.requestDelete(track)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                    .swipeActions(edge: .leading,
+                                  allowsFullSwipe: true) {
+                        Button {
+                            library.toggleFavorite(track)
+                        } label: {
+                            Label(library.isFavorite(track)
+                                  ? "取消收藏" : "收藏",
+                                  systemImage: library
+                                      .isFavorite(track)
+                                      ? "star.slash" : "star")
+                        }
+                        .tint(DesignTokens.accent)
+                    }
             }
         }
         .listStyle(.plain)
@@ -928,24 +980,9 @@ extension UI2ExploreView {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .swipeActions(edge: .leading) {
-            Button {
-                library.toggleFavorite(track)
-            } label: {
-                Label(library.isFavorite(track)
-                      ? "取消收藏" : "收藏",
-                      systemImage: library.isFavorite(track)
-                          ? "star.slash" : "star.fill")
-            }
-            .tint(DesignTokens.accent)
-        }
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                trackActions.requestDelete(track)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
+        // 左滑删除/右滑收藏由外层 List 行官方
+        // swipeActions 承载，此处不重复挂（双挂
+        // 会叠手势、动作重复出现）
         .contextMenu { trackMenuItems(track) }
     }
 }
@@ -1158,10 +1195,23 @@ extension UI2ExploreView {
         } ?? ids.first
     }
 
+    private func flushPendingPalettes() {
+        guard !paletteBox.pending.isEmpty else { return }
+        for (id, palette) in paletteBox.pending
+        where palettes[id] != palette {
+            palettes[id] = palette
+        }
+        paletteBox.pending.removeAll()
+    }
+
     private func receivePalette(_ palette: CoverPalette,
                                 for trackID: String) {
-        // 邻卡/缩略图 palette 只入缓存，居中卡才驱动环境光
-        if palettes[trackID] != palette {
+        // 邻卡/缩略图 palette 只入缓存，居中卡才驱动环境光；
+        // 大卡滚动中先暂存非观察盒，停稳 flush，
+        // 防新卡 palette 触发整页重渲染卡住拖动
+        if carouselScrolling, palettes[trackID] == nil {
+            paletteBox.pending[trackID] = palette
+        } else if palettes[trackID] != palette {
             palettes[trackID] = palette
         }
         if trackID == heroID, !filtered.isEmpty {
@@ -1878,10 +1928,8 @@ extension UI2ExploreView {
         .frame(minHeight: 48)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-        .contextMenu {
-            trackMenuItems(track, queue: queue,
-                           playlistID: playlistID)
-        }
+        // 不挂长按菜单：与整卡 contextMenu 嵌套会
+        // 叠长按识别器抢横滑；本行 ··· 菜单保留全功能
     }
 
     /// 随机玻璃圆（2ONE）：切 loopMode 随机⇄列表；
@@ -1908,7 +1956,7 @@ extension UI2ExploreView {
                                      : Color.white)
                 .frame(width: 56, height: 56)
                 .background(.black.opacity(0.30), in: Circle())
-                .liquidGlassSurface(in: Circle(), interactive: true)
+                .liquidGlassSurface(in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())

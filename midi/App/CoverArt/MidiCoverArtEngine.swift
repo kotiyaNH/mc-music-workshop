@@ -278,6 +278,41 @@ enum MidiCoverArtEngine {
             "\(fingerprint)_custom.jpg")
     }
 
+    /// 可清理缓存大小：渲染封面+签名 sidecar，
+    /// 不含用户自定义封面（_custom.jpg 永不清）。
+    static func clearableCacheBytes() -> Int64 {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey])
+        else { return 0 }
+        return files.reduce(0) { sum, url in
+            guard !url.lastPathComponent
+                .hasSuffix("_custom.jpg") else { return sum }
+            let size = (try? url.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            return sum + Int64(size)
+        }
+    }
+
+    /// 清理缓存：删渲染图与签名缓存、清内存，
+    /// 自定义封面保留；返回实际释放字节。
+    @discardableResult
+    static func clearCache() -> Int64 {
+        let before = clearableCacheBytes()
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(
+            at: cacheDirectory, includingPropertiesForKeys: nil) {
+            for url in files
+            where !url.lastPathComponent
+                .hasSuffix("_custom.jpg") {
+                try? fm.removeItem(at: url)
+            }
+        }
+        CoverCache.shared.clearAll()
+        return max(before - clearableCacheBytes(), 0)
+    }
+
     /// 模板覆盖（长按切换）持久化
     static func templateOverride(fingerprint: String)
         -> CoverTemplate? {
@@ -471,6 +506,19 @@ final class CoverCache: @unchecked Sendable {
             == generation else { return }
         if pngDatas.count >= 64 { pngDatas.removeAll() }
         pngDatas[fingerprint] = data
+    }
+
+    /// 清空内存缓存（设置「清理缓存」用）：
+    /// 签名/PNG/解码位图全清，代次全涨防在途回填。
+    func clearAll() {
+        decodedImages.removeAllObjects()
+        lock.lock(); defer { lock.unlock() }
+        signatures.removeAll()
+        pngDatas.removeAll()
+        for key in pngGenerations.keys {
+            pngGenerations[key] =
+                (pngGenerations[key] ?? 0) + 1
+        }
     }
 
     func evictPNG(for fingerprint: String) {

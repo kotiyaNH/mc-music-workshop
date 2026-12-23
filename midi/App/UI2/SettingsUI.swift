@@ -121,6 +121,7 @@ struct UI2SettingsSheet: View {
     @State private var clearLogsConfirm = false
     @State private var showHelp = false
     @State private var syncStatus = ""
+    @State private var cacheBytes: Int64?
     @State private var syncShareURL: URL?
     @State private var logShareURL: URL?
 
@@ -913,6 +914,41 @@ struct UI2SettingsSheet: View {
             actionRow("清空导出记录", icon: "clock.arrow.circlepath",
                       destructive: true) {
                 clearRecordsConfirm = true
+            }
+            Divider().overlay(DesignTokens.glassStroke)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("封面缓存")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(DesignTokens.ink)
+                    Text(cacheBytes.map {
+                        "可清理 \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))，自定义封面不删"
+                    } ?? "正在计算…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+                Spacer()
+                Button("清理缓存") {
+                    let freed = MidiCoverArtEngine.clearCache()
+                    cacheBytes = MidiCoverArtEngine
+                        .clearableCacheBytes()
+                    statusText = freed > 0
+                        ? "已清理缓存，释放 "
+                            + ByteCountFormatter.string(
+                                fromByteCount: freed,
+                                countStyle: .file)
+                        : "缓存已是空的"
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.ink)
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled((cacheBytes ?? 0) == 0)
+            }
+            .task {
+                cacheBytes = await Task.detached(
+                    priority: .utility) {
+                    MidiCoverArtEngine.clearableCacheBytes()
+                }.value
             }
         }
     }
