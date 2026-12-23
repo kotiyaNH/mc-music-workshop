@@ -719,7 +719,7 @@ extension View {
     /// 无 material，base 应传实底色真关）。
     func liquidGlass<S: Shape>(in shape: S, base: Color,
                                interactive: Bool = false,
-                               material: Material? = .ultraThinMaterial)
+                               material: Material? = nil)
         -> some View {
         background {
             ZStack {

@@ -224,6 +224,9 @@ struct UI2WorkshopView: View {
     @State private var parseError: String?
     @State private var loadGeneration = 0
     @State private var showAllExports = false
+    /// 模拟器二选一：等距/3D 只挂一个（双 30Hz
+    /// Canvas 同挂是工坊页发热大头）
+    @AppStorage("ui2SimulatorMode") private var simulatorMode = 0
     @State private var shareItem: WCShareItem?
     /// 已落记录的回执 id：同一回执重复分享不重复记账
     @State private var recordedReceiptIDs: Set<UUID> = []
@@ -763,6 +766,19 @@ struct UI2WorkshopView: View {
             .frame(width: 44, height: 44)
     }
 
+    /// 选曲列表封顶：全库数百首全量建行展开即卡；
+    /// 已选曲恒在列，其余取前 80（跟随当前播放
+    /// 不受限，曲库页选播后再回来跟随即可）。
+    private var songListTracks: [CoreTrack] {
+        var list = Array(library.tracks.prefix(80))
+        if !selectedTrackID.isEmpty,
+           !list.contains(where: { $0.id == selectedTrackID }),
+           let selected = library.track(id: selectedTrackID) {
+            list.insert(selected, at: 0)
+        }
+        return list
+    }
+
     private var songContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             if library.tracks.isEmpty {
@@ -791,7 +807,7 @@ struct UI2WorkshopView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
-                ForEach(library.tracks) { track in
+                ForEach(songListTracks) { track in
                     Button {
                         selectedTrackID = track.id
                     } label: {
@@ -1628,14 +1644,22 @@ struct UI2WorkshopView: View {
                                                          style: .continuous))
                 }
             }
-            McSimulatorModule(preview: session.preview,
-                              resetKey: resetKey,
-                              pal: Palette(isDark: true),
-                              entranceIndex: 4)
-            McSimulator3DModule(preview: session.preview,
-                                resetKey: resetKey,
-                                pal: Palette(isDark: true),
-                                entranceIndex: 5)
+            Picker("模拟器", selection: $simulatorMode) {
+                Text("等距模拟").tag(0)
+                Text("3D 模拟").tag(1)
+            }
+            .pickerStyle(.segmented)
+            if simulatorMode == 0 {
+                McSimulatorModule(preview: session.preview,
+                                  resetKey: resetKey,
+                                  pal: Palette(isDark: true),
+                                  entranceIndex: 4)
+            } else {
+                McSimulator3DModule(preview: session.preview,
+                                    resetKey: resetKey,
+                                    pal: Palette(isDark: true),
+                                    entranceIndex: 5)
+            }
         }
     }
 

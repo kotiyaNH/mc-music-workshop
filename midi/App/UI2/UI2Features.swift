@@ -325,7 +325,7 @@ struct UI2FeaturesView: View {
 
     private var playlistsTab: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 12) {
+            LazyVStack(spacing: 12) {
                 HStack(spacing: 8) {
                     featureField($newName, hint: "新歌单名称")
                     Button("新建歌单") {
@@ -554,7 +554,7 @@ struct UI2FeaturesView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 8) {
+                LazyVStack(spacing: 8) {
                     ForEach(list) { track in
                         HStack(spacing: 6) {
                             trackRow(track, trailing: "▶") {
@@ -790,7 +790,7 @@ struct UI2BatchExportView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 8) {
+                LazyVStack(spacing: 8) {
                     ForEach(library.tracks) { track in
                         let checked = selected.contains(track.id)
                         Button {

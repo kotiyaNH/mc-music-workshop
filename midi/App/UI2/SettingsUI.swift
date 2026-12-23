@@ -51,6 +51,29 @@ private struct SettingsShareFile: Identifiable {
     var id: String { url.path }
 }
 
+/// 设置 Sheet 入口锚点：中控台「回收站与同步 /
+/// 设置 / 诊断日志」三入口旧版都打开同一页顶部，
+/// 点回收站/日志看到的是设置。现按锚点滚动到
+/// 对应分组，诊断锚点自动展开日志。
+enum UI2SettingsAnchor {
+    case top, trashSync, diagnostics
+
+    var title: String {
+        switch self {
+        case .top: return "设置"
+        case .trashSync: return "回收站与同步"
+        case .diagnostics: return "诊断日志"
+        }
+    }
+    var scrollID: String? {
+        switch self {
+        case .top: return nil
+        case .trashSync: return "settings-trash-sync"
+        case .diagnostics: return "settings-diagnostics"
+        }
+    }
+}
+
 struct UI2SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: CoreLibrary
@@ -83,6 +106,8 @@ struct UI2SettingsSheet: View {
     var onOpenWorkshop: (() -> Void)? = nil
     var onOpenSoundFont: (() -> Void)? = nil
     var onOpenHelp: (() -> Void)? = nil
+    /// 入口锚点（回收站/诊断直达对应分组）。
+    var anchor: UI2SettingsAnchor = .top
 
     @State private var renameTarget: CoreTrack?
     @State private var renameText = ""
@@ -108,6 +133,7 @@ struct UI2SettingsSheet: View {
         // 原生栏结构：标题+关闭钮走 safeAreaBar，
         // 设置内容滑到栏下渐变模糊，不再标题随滚
         // + 关闭钮悬浮压内容、边缘 mask 切黑带。
+        ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
                     if let statusText {
@@ -122,6 +148,7 @@ struct UI2SettingsSheet: View {
                     libraryGroup
                     aboutGroup
                     diagnosticsGroup
+                        .id("settings-diagnostics")
                 }
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, 8)
@@ -131,9 +158,25 @@ struct UI2SettingsSheet: View {
             }
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
+        .task {
+            // 锚点直达：等 Sheet 呈现+分组布局后滚动；
+            // 诊断入口先展开日志再滚，落点即日志区。
+            guard let scrollID = anchor.scrollID else { return }
+            if anchor == .diagnostics, !showLogs {
+                showLogs = true
+                AppLog.action("查看诊断日志")
+                logTick += 1
+            }
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.35)) {
+                proxy.scrollTo(scrollID, anchor: .top)
+            }
+        }
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
             HStack {
-                Text("设置")
+                Text(anchor.title)
                     .font(DesignTokens.titleFont(30))
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
@@ -746,17 +789,25 @@ struct UI2SettingsSheet: View {
         }
     }
 
-    /// 音色行点选设默认：未下载的只提示去音色页，
-    /// 不把默认指向播不了的库。
+    /// 音色行点选设默认，与音色页同一口径：未下载
+    /// 先落选中并下载（完成前回退 TimGM6mb，下载
+    /// 完自动生效）；已下载校验失败不设默认并明说。
+    /// 旧版设置页拒绝未下载、音色页只下载不落选中，
+    /// 两处状态互相矛盾。
     private func selectSoundFont(_ item: CoreSoundFontItem) {
         if item.isDownloadable, !item.isDownloaded {
-            statusText = "「\(item.shortName)」未下载，"
-                + "点上方打开音色页下载后再选"
+            engine.setSoundFont(id: item.id)
+            engine.setSoundMode(.soundFont)
+            catalog.download(item)
+            statusText = "默认音色已设为「\(item.shortName)」，"
+                + "下载中，完成前回退 TimGM6mb"
             return
         }
-        guard catalog.url(for: item) != nil else {
-            statusText = "「\(item.shortName)」文件缺失，"
+        guard catalog.canLoad(item) else {
+            statusText = "「\(item.shortName)」无法加载，"
                 + "未设为默认"
+                + (item.isDownloadable
+                   ? "，可到音色页删除后重新下载" : "")
             return
         }
         engine.setSoundFont(id: item.id)
@@ -814,6 +865,10 @@ struct UI2SettingsSheet: View {
                         "删除 \(library.displayTitle(for: track))")
                 }
             }
+            // 回收站与同步锚点（回收站为空时落点为
+            // 下方同步包行，入口永不落空）。
+            Color.clear.frame(height: 1)
+                .id("settings-trash-sync")
             if !trashFiles.isEmpty {
                 Divider().overlay(DesignTokens.glassStroke)
                 Text("回收站（\(trashFiles.count) 首）")

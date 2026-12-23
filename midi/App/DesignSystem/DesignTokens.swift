@@ -94,7 +94,7 @@ enum DesignTokens {
     /// 内容底部安全间距（避悬浮 Dock）
     static let dockClearance: CGFloat = 104
     /// 环境光切歌过渡
-    static let ambientTransition: Double = 0.45
+    static let ambientTransition: Double = 0.3
 
     static func titleFont(_ size: CGFloat) -> Font {
         .system(size: size, weight: .heavy, design: .rounded)

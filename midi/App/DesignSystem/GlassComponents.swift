@@ -44,8 +44,9 @@ extension View {
                     endPoint: .bottomTrailing),
                 lineWidth: 0.5)
                 .allowsHitTesting(false))
-            .shadow(color: DesignTokens.shadow,
-                    radius: 14, y: 6)
+            // 性能：玻璃面不再自带阴影（23 处实例滚动
+            // 时逐块离屏阴影合成）；深度靠玻璃本体+
+            // 高光描边，Dock 另有色雾垫底。
     }
 
     /// 选中态液态高光滑块（半透明折射感，非死白实心）
@@ -63,8 +64,6 @@ extension View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing),
                     lineWidth: 0.8))
-                .shadow(color: DesignTokens.shadow,
-                        radius: 8, y: 2)
         }
     }
 }
@@ -94,7 +93,9 @@ struct GradientBlurMelt: View {
                 ],
                 center: UnitPoint(x: 0.5, y: 1.05),
                 startRadius: 10, endRadius: 420)
-                .blur(radius: 42)
+            // 性能：径向渐变本身已羽化到 clear，
+            // 不再叠 blur(42)——每卡/每页一份大半径
+            // 离屏模糊是滚动卡顿发热主因之一。
             // 多停靠点渐变：透明→半融→全融，无硬线
             LinearGradient(
                 stops: [
@@ -174,32 +175,21 @@ struct ScrollEdgeGradientBlur: ViewModifier {
         let end: UnitPoint = axis == .vertical
             ? (fromStart ? .bottom : .top)
             : (fromStart ? .trailing : .leading)
-        return ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.72),
-                              location: 0),
-                        .init(color: .black.opacity(0.42),
-                              location: 0.45),
-                        .init(color: .black.opacity(0.14),
-                              location: 0.78),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: start, endPoint: end))
-            LinearGradient(
-                stops: [
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.34), location: 0),
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.15), location: 0.5),
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.04), location: 0.82),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: start, endPoint: end)
-        }
+        // 性能：真模糊交给原生 scrollEdgeEffectStyle
+        // (.soft)（上方已挂），此处只叠画布色渐变；
+        // 旧版再叠 ultraThinMaterial = 双重模糊，
+        // 全 App 27 处滚动区每处一份材质离屏采样。
+        return LinearGradient(
+            stops: [
+                .init(color: DesignTokens.canvas
+                    .opacity(0.42), location: 0),
+                .init(color: DesignTokens.canvas
+                    .opacity(0.18), location: 0.5),
+                .init(color: DesignTokens.canvas
+                    .opacity(0.05), location: 0.82),
+                .init(color: .clear, location: 1),
+            ],
+            startPoint: start, endPoint: end)
         .frame(width: axis == .horizontal ? length : nil,
                height: axis == .vertical ? length : nil)
         .frame(maxWidth: axis == .vertical ? .infinity : nil,
@@ -238,32 +228,20 @@ struct GradientBlurScrim: View {
     var body: some View {
         let start: UnitPoint = edge == .bottom ? .bottom : .top
         let end: UnitPoint = edge == .bottom ? .top : .bottom
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(
-                            0.88 * strength), location: 0),
-                        .init(color: .black.opacity(
-                            0.50 * strength), location: 0.34),
-                        .init(color: .black.opacity(
-                            0.16 * strength), location: 0.62),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: start, endPoint: end))
-            LinearGradient(
-                stops: [
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.52 * strength), location: 0),
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.24 * strength), location: 0.36),
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.05 * strength), location: 0.66),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: start, endPoint: end)
-        }
+        // 性能：不再叠 ultraThinMaterial 全宽材质层
+        // （Dock 玻璃本体已真模糊其下内容）；只留
+        // 画布色多停靠点渐变把内容化开，浓度补足。
+        LinearGradient(
+            stops: [
+                .init(color: DesignTokens.canvas
+                    .opacity(0.78 * strength), location: 0),
+                .init(color: DesignTokens.canvas
+                    .opacity(0.42 * strength), location: 0.36),
+                .init(color: DesignTokens.canvas
+                    .opacity(0.12 * strength), location: 0.66),
+                .init(color: .clear, location: 1),
+            ],
+            startPoint: start, endPoint: end)
         .frame(height: height)
         .frame(maxWidth: .infinity)
         .allowsHitTesting(false)
@@ -298,13 +276,13 @@ extension AnyTransition {
         .asymmetric(
             insertion: .modifier(
                 active: GradientBlurShape(
-                    opacity: 0, blur: 18, scale: 0.97,
+                    opacity: 0, blur: 8, scale: 0.97,
                     yOffset: 14),
                 identity: GradientBlurShape(
                     opacity: 1, blur: 0, scale: 1, yOffset: 0)),
             removal: .modifier(
                 active: GradientBlurShape(
-                    opacity: 0, blur: 14, scale: 0.98,
+                    opacity: 0, blur: 8, scale: 0.98,
                     yOffset: 8),
                 identity: GradientBlurShape(
                     opacity: 1, blur: 0, scale: 1, yOffset: 0)))
@@ -324,7 +302,7 @@ struct GradientBlurAppear: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .blur(radius: shown ? 0 : 16)
+            .blur(radius: shown ? 0 : 8)
             .scaleEffect(shown ? 1 : 0.98)
             .offset(y: shown ? 0 : 16)
             .onAppear {

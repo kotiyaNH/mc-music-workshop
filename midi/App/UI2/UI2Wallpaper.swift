@@ -148,7 +148,9 @@ struct UI2WallpaperBackdropLayer: View {
                            height: geo.size.height)
                     .clipped()
                     .saturation(DesignTokens.isMono ? 0 : 1)
-                    .blur(radius: store.blurPercent * 0.6)
+                    // 性能封顶 35（旧 100% = 全屏 60）
+                    .blur(radius: min(
+                        store.blurPercent * 0.35, 35))
                     .scaleEffect(
                         1 + store.blurPercent / 100 * 0.12)
                     .overlay(

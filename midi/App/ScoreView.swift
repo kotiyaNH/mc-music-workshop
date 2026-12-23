@@ -6,6 +6,7 @@ import UIKit
 /// 简化记谱：升号临时记号、符干/符尾、附点、休止符、小节号、调号；
 /// 连音线 beam 与连音弧 tie 与安卓 Score.kt 对齐（26.3.0 补齐）。
 struct ScoreView: View {
+    var embedded = false
     @EnvironmentObject private var engine: CorePlayer
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
@@ -36,7 +37,9 @@ struct ScoreView: View {
                 // 缩放+导出，手机必溢出）；宽屏一行。
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        ModuleHeader(number: "01", title: "五线谱", pal: pal)
+                        if !embedded {
+                            ModuleHeader(number: "01", title: "五线谱", pal: pal)
+                        }
                         TrackPicker()
                         Spacer(minLength: 8)
                         pageControls(pal: pal, page: page,
@@ -51,8 +54,10 @@ struct ScoreView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     VStack(spacing: 2) {
                         HStack(spacing: 8) {
-                            ModuleHeader(number: "01", title: "五线谱",
-                                         pal: pal).fixedSize()
+                            if !embedded {
+                                ModuleHeader(number: "01", title: "五线谱",
+                                             pal: pal).fixedSize()
+                            }
                             TrackPicker().layoutPriority(1)
                             Spacer(minLength: 2)
                             exportButton(parsed: parsed, page: page,

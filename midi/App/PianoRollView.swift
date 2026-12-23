@@ -5,6 +5,7 @@ import UIKit
 // MARK: - 钢琴卷帘（音高键盘标尺 + 三级网格 + 力度色阶 + 力度条）
 
 struct PianoRollView: View {
+    var embedded = false
     @EnvironmentObject private var engine: CorePlayer
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
@@ -125,7 +126,9 @@ struct PianoRollView: View {
         // 宽屏一行不浪费高度，窄屏自动两行完整显示。
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                ModuleHeader(number: "01", title: "钢琴卷帘", pal: pal)
+                if !embedded {
+                    ModuleHeader(number: "01", title: "钢琴卷帘", pal: pal)
+                }
                 TrackPicker()
                 Spacer(minLength: 8)
                 Toggle("力度条", isOn: $showVelocity)
@@ -143,8 +146,10 @@ struct PianoRollView: View {
             .fixedSize(horizontal: true, vertical: false)
             VStack(spacing: 2) {
                 HStack(spacing: 8) {
-                    ModuleHeader(number: "01", title: "钢琴卷帘", pal: pal)
-                        .fixedSize()
+                    if !embedded {
+                        ModuleHeader(number: "01", title: "钢琴卷帘", pal: pal)
+                            .fixedSize()
+                    }
                     TrackPicker().layoutPriority(1)
                     Spacer(minLength: 2)
                     Toggle("力度条", isOn: $showVelocity)

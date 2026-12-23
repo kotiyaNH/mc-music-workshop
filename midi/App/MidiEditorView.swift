@@ -125,6 +125,24 @@ enum MidiEditorDraftStore {
 
     static func save(_ draft: MidiEditorDraft) {
         guard let url = fileURL(songID: draft.songID) else { return }
+        // 大曲草稿 JSON 编码+写盘移后台：旧版主线程
+        // 同步编码数万音符，每次编辑后卡一下。
+        // 小草稿同步写，保关闭即重开不丢。
+        if draft.notes.count > 2000 {
+            Task.detached(priority: .utility) {
+                write(draft, to: url)
+                await MainActor.run {
+                    loadCache.removeValue(forKey: draft.songID)
+                }
+            }
+        } else {
+            write(draft, to: url)
+            loadCache.removeValue(forKey: draft.songID)
+        }
+    }
+
+    private static func write(_ draft: MidiEditorDraft,
+                              to url: URL) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(draft) else { return }
@@ -132,7 +150,6 @@ enum MidiEditorDraftStore {
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
-        loadCache.removeValue(forKey: draft.songID)
     }
 
     static func load(songID: String) -> MidiEditorDraft? {
@@ -236,8 +253,22 @@ final class MidiEditorState: ObservableObject {
     private var nextID: Int
     private var undoStack: [[EditableNote]] = []
     private var redoStack: [[EditableNote]] = []
+    /// 缓存派生量：body 每帧读，旧版每次全曲扫描
+    /// （channels/isDirty/maxEnd/pitchRange/selected）
+    /// 数万音符时编辑器肉眼卡顿。变更时统一刷新。
+    private(set) var cachedChannels: [Int] = []
+    private(set) var cachedMaxEndTick = 0
+    private(set) var cachedMinPitch = 48
+    private(set) var cachedMaxPitch = 72
+    private(set) var cachedMaxDuration = 0
+    private var cachedDirty = false
+    private var indexByID: [Int: Int] = [:]
+    /// 草稿恢复时间（init 内定，视图懒建时读）
+    var draftRestoredAt: Date?
 
-    static let maxUndo = 100
+    /// 撤销上限按曲目大小缩放：大曲 100 份全量快照
+    /// 内存爆炸（COW 共享页仍随编辑逐份复制）。
+    var maxUndo: Int { notes.count > 20000 ? 20 : 100 }
     /// SMPTE 曲目重建 tick 用的固定 PPQ（与安卓 EDITOR_PPQ 一致）。
     static let editorPPQ = 480
 
@@ -247,21 +278,47 @@ final class MidiEditorState: ObservableObject {
         self.notes = sorted
         self.initialNotes = sorted
         self.nextID = (sorted.map(\.id).max() ?? -1) + 1
+        refreshCaches()
+    }
+
+    private func refreshCaches() {
+        var channels = Set(document.programs.keys)
+        var maxEnd = 0
+        var minPitch = 127
+        var maxPitch = 0
+        var maxDuration = 0
+        indexByID.removeAll(keepingCapacity: true)
+        for (index, note) in notes.enumerated() {
+            channels.insert(note.channel)
+            maxEnd = max(maxEnd, note.endTick)
+            minPitch = min(minPitch, note.pitch)
+            maxPitch = max(maxPitch, note.pitch)
+            maxDuration = max(maxDuration, note.durationTicks)
+            indexByID[note.id] = index
+        }
+        cachedChannels = channels.sorted()
+        cachedMaxEndTick = maxEnd
+        cachedMinPitch = notes.isEmpty ? 48 : minPitch
+        cachedMaxPitch = notes.isEmpty ? 72 : maxPitch
+        cachedMaxDuration = maxDuration
+        cachedDirty = notes != (exportedNotes ?? initialNotes)
     }
 
     var selectedNote: EditableNote? {
-        guard let selectedID else { return nil }
-        return notes.first { $0.id == selectedID }
+        guard let selectedID,
+              let index = indexByID[selectedID],
+              notes.indices.contains(index) else { return nil }
+        return notes[index]
     }
 
     var undoDepth: Int { undoStack.count }
 
     /// 与打开/最近导出时相比是否有未导出改动。
-    var isDirty: Bool { notes != (exportedNotes ?? initialNotes) }
+    var isDirty: Bool { cachedDirty }
 
     /// 导出成功后调用（UI 在 onExport 返回 true 后调），
     /// dirty 基准前移；导出失败绝不调用。
-    func markExported() { exportedNotes = notes }
+    func markExported() { exportedNotes = notes; cachedDirty = false }
 
     /// 恢复草稿音符（基准仍为打开时的原曲，恢复后 isDirty=true）。
     /// 草稿文件可能被改坏：字段全部钳制，id 重复则重新编号。
@@ -282,6 +339,7 @@ final class MidiEditorState: ObservableObject {
         exportedNotes = nil
         undoStack.removeAll()
         redoStack.removeAll()
+        refreshCaches()
         refreshUndoFlags()
     }
 
@@ -291,13 +349,36 @@ final class MidiEditorState: ObservableObject {
         selectedID = nil
         undoStack.removeAll()
         redoStack.removeAll()
+        refreshCaches()
         refreshUndoFlags()
     }
 
     /// 出现过的通道（含只有 program 无音符的通道），升序。
-    var channels: [Int] {
-        Array(Set(document.programs.keys).union(notes.map(\.channel)))
-            .sorted()
+    var channels: [Int] { cachedChannels }
+
+    /// 窗口内音符（二分切片）：notes 按 startTick 排序，
+    /// 只扫窗口+最长音符回看段，不全曲过滤。
+    func notesInWindow(channel: Int?, start: Int,
+                       end: Int) -> [EditableNote] {
+        let from = start - cachedMaxDuration
+        var lo = 0
+        var hi = notes.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if notes[mid].startTick < from { lo = mid + 1 }
+            else { hi = mid }
+        }
+        var result: [EditableNote] = []
+        var index = lo
+        while index < notes.count, notes[index].startTick < end {
+            let note = notes[index]
+            if note.endTick > start,
+               channel == nil || note.channel == channel {
+                result.append(note)
+            }
+            index += 1
+        }
+        return result
     }
 
     func notesInChannel(_ channel: Int?) -> [EditableNote] {
@@ -306,7 +387,7 @@ final class MidiEditorState: ObservableObject {
     }
 
     func select(_ id: Int?) {
-        if let id, notes.contains(where: { $0.id == id }) {
+        if let id, indexByID[id] != nil {
             selectedID = id
         } else {
             selectedID = nil
@@ -316,12 +397,8 @@ final class MidiEditorState: ObservableObject {
     /// 卷帘点选命中：tick/pitch 处的音符（channel 非 nil 时只查该
     /// 通道）；同位置多音取最短者（小音符优先被点中）。无命中 nil。
     func noteAt(tick: Int, pitch: Int, channel: Int? = nil) -> EditableNote? {
-        notes
-            .filter {
-                $0.pitch == pitch
-                    && tick >= $0.startTick && tick < $0.endTick
-                    && (channel == nil || $0.channel == channel)
-            }
+        notesInWindow(channel: channel, start: tick, end: tick + 1)
+            .filter { $0.pitch == pitch && tick < $0.endTick }
             .min { $0.durationTicks < $1.durationTicks }
     }
 
@@ -438,6 +515,7 @@ final class MidiEditorState: ObservableObject {
         guard let previous = undoStack.popLast() else { return false }
         redoStack.append(notes)
         notes = previous
+        refreshCaches()
         keepSelectionValid()
         refreshUndoFlags()
         return true
@@ -448,6 +526,7 @@ final class MidiEditorState: ObservableObject {
         guard let next = redoStack.popLast() else { return false }
         undoStack.append(notes)
         notes = next
+        refreshCaches()
         keepSelectionValid()
         refreshUndoFlags()
         return true
@@ -586,16 +665,17 @@ final class MidiEditorState: ObservableObject {
 
     private func commit(_ next: [EditableNote]) {
         undoStack.append(notes)
-        while undoStack.count > Self.maxUndo { undoStack.removeFirst() }
+        while undoStack.count > maxUndo { undoStack.removeFirst() }
         redoStack.removeAll()
         notes = Self.sortNotes(next)
+        refreshCaches()
         keepSelectionValid()
         refreshUndoFlags()
     }
 
     private func keepSelectionValid() {
         guard let selectedID else { return }
-        if !notes.contains(where: { $0.id == selectedID }) {
+        if indexByID[selectedID] == nil {
             self.selectedID = nil
         }
     }
@@ -673,6 +753,23 @@ final class MidiEditorState: ObservableObject {
                 : tempos))
     }
 
+    /// 建会话+恢复草稿（只在 StateObject 首次创建时
+    /// 经 autoclosure 调用；旧版在 View.init 里建，
+    /// 父级每帧重绘都全曲 map+sort+草稿全数组比较，
+    /// 播放中打开编辑器直接卡死发热）。
+    static func makeSession(parsed: CoreParsedMIDI,
+                            title: String,
+                            songID: String) -> MidiEditorState {
+        let session = fromParsed(parsed, title: title)
+        if let draft = MidiEditorDraftStore.load(songID: songID),
+           draft.division == session.document.division,
+           draft.notes != session.notes {
+            session.applyDraft(draft.notes)
+            session.draftRestoredAt = draft.savedAt
+        }
+        return session
+    }
+
     /// 空白新曲（单通道起步，集成层「新建 MIDI」可用）。
     static func blank(title: String = "未命名", channel: Int = 0,
                       program: Int = 0, bpm: Double = 120) -> MidiEditorState {
@@ -715,23 +812,16 @@ struct MidiEditorView: View {
     @State private var exportedOnce = false
     @State private var exportFailed = false
     @State private var showCloseConfirm = false
-    @State private var draftRestoredAt: Date?
     @State private var draftWork: DispatchWorkItem?
 
     init(parsed: CoreParsedMIDI, title: String, songID: String = "",
          onExport: @escaping (Data, String) -> Bool,
          onClose: (() -> Void)? = nil,
          onRegisterActions: ((String, MidiEditorActions?) -> Void)? = nil) {
-        let session = MidiEditorState.fromParsed(parsed, title: title)
-        var restoredAt: Date?
-        if let draft = MidiEditorDraftStore.load(songID: songID),
-           draft.division == session.document.division,
-           draft.notes != session.notes {
-            session.applyDraft(draft.notes)
-            restoredAt = draft.savedAt
-        }
-        _state = StateObject(wrappedValue: session)
-        _draftRestoredAt = State(initialValue: restoredAt)
+        // autoclosure 懒建：父级重绘不重建会话
+        _state = StateObject(wrappedValue:
+            MidiEditorState.makeSession(
+                parsed: parsed, title: title, songID: songID))
         self.title = title
         self.songID = songID
         self.onExport = onExport
@@ -760,7 +850,7 @@ struct MidiEditorView: View {
                              songID: songID, onExport: onExport)
         exportedOnce = ok || exportedOnce
         exportFailed = !ok
-        if ok { draftRestoredAt = nil }
+        if ok { state.draftRestoredAt = nil }
         return ok
     }
 
@@ -780,7 +870,7 @@ struct MidiEditorView: View {
     private func discardEdits() {
         MidiEditorDraftStore.clear(songID: songID)
         state.discardEdits()
-        draftRestoredAt = nil
+        state.draftRestoredAt = nil
         exportFailed = false
     }
 
@@ -815,7 +905,12 @@ struct MidiEditorView: View {
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         let document = state.document
-        let visibleNotes = state.notesInChannel(channelFilter)
+        // 只取当前卷帘窗口（二分切片）：旧版全曲过滤+
+        // 全量列表 ForEach，数万音符打开即卡。
+        let visibleNotes = state.notesInWindow(
+            channel: channelFilter, start: viewStartTick,
+            end: viewStartTick
+                + document.ticksPerBar * visibleBars)
         let selected = state.selectedNote
         let addChannel = channelFilter ?? selected?.channel
             ?? state.channels.first ?? 0
@@ -859,7 +954,7 @@ struct MidiEditorView: View {
                     .foregroundStyle(pal.danger)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let draftRestoredAt {
+                if let draftRestoredAt = state.draftRestoredAt {
                     HStack(spacing: 6) {
                         Text("已恢复未保存草稿（\(draftRestoredAt.formatted(date: .omitted, time: .shortened)) 自动保存）")
                             .font(.system(size: 11))
@@ -916,7 +1011,7 @@ struct MidiEditorView: View {
                     chip(pal, "小节 ▶") {
                         // 不许无限往后翻到空白：最多到末音后一小节
                         let maxStart = max(
-                            0, (state.notes.map(\.endTick).max() ?? 0)
+                            0, state.cachedMaxEndTick
                                 / document.ticksPerBar
                                 * document.ticksPerBar)
                         viewStartTick = min(
@@ -1026,7 +1121,7 @@ struct MidiEditorView: View {
             }
 
             // 04 音符列表
-            ModuleCard(number: "04", title: "音符列表（\(visibleNotes.count)）",
+            ModuleCard(number: "04", title: "音符列表（本页 \(visibleNotes.count)）",
                        pal: pal, entranceIndex: 3) {
                 if visibleNotes.isEmpty {
                     Text("暂无音符：在卷帘长按空白，或点「＋ 加音」")
@@ -1034,10 +1129,16 @@ struct MidiEditorView: View {
                         .foregroundStyle(pal.secondary)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(visibleNotes.enumerated()),
+                        ForEach(Array(visibleNotes.prefix(300)
+                                        .enumerated()),
                                 id: \.element.id) { index, note in
                             noteRow(pal, document, index, note)
                         }
+                    }
+                    if visibleNotes.count > 300 {
+                        Text("本页仅列前 300 个，放大卷帘或按通道过滤查看其余。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
                     }
                 }
             }
@@ -1369,6 +1470,14 @@ private struct MidiEditorPianoRoll: View {
             if lo > 0 { lo -= 1 }
             if hi < 127 { hi += 1 }
             if lo == 0 && hi == 127 { break }
+        }
+        // 纵轴封顶 37 行以光标为中心：全音域行高
+        // 塌到 2pt 音符挤成线（界面显示异常）。
+        if hi - lo > 36 {
+            let center = min(max(cursorPitch, 18), 109)
+            lo = max(0, center - 18)
+            hi = min(127, lo + 36)
+            lo = max(0, hi - 36)
         }
         return (max(0, lo), min(127, hi))
     }

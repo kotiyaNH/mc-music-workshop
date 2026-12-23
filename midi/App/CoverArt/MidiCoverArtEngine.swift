@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import ImageIO
 
 /// MIDI 程序化艺术封面引擎（废弃密排卷帘缩略图）。
 /// 输入签名确定性生成：同曲跨启动/跨设备封面一致。
@@ -156,9 +157,21 @@ enum MidiCoverArtEngine {
     /// 无缓存返回 nil，调用方走 Canvas 实时绘制。
     static func cachedCoverImage(fingerprint: String) async
         -> UIImage? {
+        // 解码后位图缓存：同曲多实例共享一份，不再
+        // 每实例 UIImage(data:) 重解码 600×600。
+        if let image = CoverCache.shared.decodedImage(
+            for: fingerprint) {
+            return image
+        }
         if let data = CoverCache.shared.pngData(
             for: fingerprint) {
-            return UIImage(data: data)
+            let image = await UIImage(data: data)?
+                .preparingForDisplay()
+            if let image {
+                CoverCache.shared.storeDecodedImage(
+                    image, for: fingerprint)
+            }
+            return image
         }
         let url = cacheURL(fingerprint: fingerprint)
         let generation = CoverCache.shared
@@ -170,7 +183,13 @@ enum MidiCoverArtEngine {
         // 读取期间模板已切换（代次变）：旧图不回填内存
         CoverCache.shared.storePNGData(
             data, for: fingerprint, generation: generation)
-        return UIImage(data: data)
+        let image = await UIImage(data: data)?
+            .preparingForDisplay()
+        if let image {
+            CoverCache.shared.storeDecodedImage(
+                image, for: fingerprint)
+        }
+        return image
     }
 
     private static func makeSignature(fingerprint: String,
@@ -282,22 +301,38 @@ enum MidiCoverArtEngine {
 
     /// ImageRenderer 守则：@MainActor 懒渲染 300×300
     /// scale=2.0 精确 600×600；pngData+落盘回后台。
+    /// 在途渲染去重：同曲多实例/滚动入屏只渲染一次
+    @MainActor private static var renderingInFlight:
+        Set<String> = []
+
     @MainActor
     static func renderAndCache(signature: MidiCoverSignature,
                                template: CoverTemplate) {
-        let url = cacheURL(fingerprint: signature.fingerprint)
+        let fingerprint = signature.fingerprint
+        guard !renderingInFlight.contains(fingerprint)
+        else { return }
+        renderingInFlight.insert(fingerprint)
+        let url = cacheURL(fingerprint: fingerprint)
         // 顺手清旧版渲染图，不留孤儿占缓存
         try? FileManager.default.removeItem(
             at: cacheDirectory.appendingPathComponent(
                 "\(signature.fingerprint)_v1.png"))
         guard !FileManager.default.fileExists(atPath: url.path)
-        else { return }
+        else {
+            renderingInFlight.remove(fingerprint)
+            return
+        }
         let content = CoverArtCanvas(signature: signature,
                                      template: template)
             .frame(width: 300, height: 300)
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2.0
-        guard let image = renderer.uiImage else { return }
+        guard let image = renderer.uiImage else {
+            renderingInFlight.remove(fingerprint)
+            return
+        }
+        CoverCache.shared.storeDecodedImage(
+            image, for: fingerprint)
         let generation = CoverCache.shared
             .pngGeneration(for: signature.fingerprint)
         Task.detached(priority: .utility) {
@@ -309,23 +344,51 @@ enum MidiCoverArtEngine {
                 data, for: signature.fingerprint,
                 generation: generation)
             try? data.write(to: url, options: .atomic)
+            await MainActor.run {
+                renderingInFlight.remove(fingerprint)
+            }
         }
     }
 
     /// 保存相册自定义封面（后台写盘），返回兜底色盘。
     static func saveCustomCover(data: Data, fingerprint: String)
         async -> CoverPalette? {
-        guard let image = UIImage(data: data) else { return nil }
+        // 性能：相册原图可达 48MP，旧版原样落盘 +
+        // 每卡（含融底副本）全尺寸解码，内存/GPU
+        // 双烧。降采样到 900px 再存，封面显示足够。
+        guard let image = downsampledImage(data: data)
+        else { return nil }
         let palette = CoverPalette.fromCustomImage(image)
+        let stored = image.jpegData(compressionQuality: 0.85)
+            ?? data
         let url = customURL(fingerprint: fingerprint)
         let written = await Task.detached(
             priority: .utility) {
-            (try? data.write(to: url, options: .atomic)) != nil
+            (try? stored.write(to: url, options: .atomic)) != nil
                 && FileManager.default
                     .fileExists(atPath: url.path)
         }.value
         // 写盘失败不假装已保存（重启即丢还无提示）
         return written ? palette : nil
+    }
+
+    /// ImageIO 降采样解码：不先全尺寸解码再缩放，
+    /// 存量大图（旧版原样落盘）读时同样受益。
+    static func downsampledImage(data: Data,
+                                 maxPixel: CGFloat = 900)
+        -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let source = CGImageSourceCreateWithData(
+                data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(
+                source, 0, options as CFDictionary)
+        else { return UIImage(data: data) }
+        return UIImage(cgImage: cg)
     }
 }
 
@@ -342,6 +405,25 @@ final class CoverCache: @unchecked Sendable {
     private var pngGenerations: [String: Int] = [:]
     private var inFlight: [String: Task<MidiCoverSignature?,
                                         Never>] = [:]
+    /// 解码后位图缓存（48MB 上限，系统内存紧张自动清）
+    private let decodedImages: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = 96
+        return cache
+    }()
+
+    func decodedImage(for fingerprint: String) -> UIImage? {
+        decodedImages.object(forKey: fingerprint as NSString)
+    }
+
+    func storeDecodedImage(_ image: UIImage,
+                           for fingerprint: String) {
+        let cost = Int(image.size.width * image.scale
+                       * image.size.height * image.scale) * 4
+        decodedImages.setObject(
+            image, forKey: fingerprint as NSString, cost: cost)
+    }
 
     func signature(for key: String) -> MidiCoverSignature? {
         lock.lock(); defer { lock.unlock() }
@@ -392,6 +474,8 @@ final class CoverCache: @unchecked Sendable {
     }
 
     func evictPNG(for fingerprint: String) {
+        decodedImages.removeObject(
+            forKey: fingerprint as NSString)
         lock.lock(); defer { lock.unlock() }
         pngDatas[fingerprint] = nil
         pngGenerations[fingerprint] =
@@ -756,7 +840,8 @@ struct CoverArtView: View, Equatable {
         let custom = MidiCoverArtEngine
             .customURL(fingerprint: sig.fingerprint)
         if let data = try? Data(contentsOf: custom),
-           let image = UIImage(data: data) {
+           let image = MidiCoverArtEngine
+               .downsampledImage(data: data) {
             customImage = image
             cachedImage = nil
             onPalette?(CoverPalette.fromCustomImage(image))
@@ -809,7 +894,7 @@ struct CoverArtView: View, Equatable {
         guard track.id == targetTrackID,
               self.signature?.fingerprint == fingerprint
         else { return }
-        customImage = UIImage(data: data)
+        customImage = MidiCoverArtEngine.downsampledImage(data: data)
         cachedImage = nil
         onPalette?(palette)
     }

@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - 混音台（通道条：Pan / 垂直推子 / 电平 / M·S + Master）
 
 struct MixerView: View {
+    var embedded = false
     @EnvironmentObject private var engine: CorePlayer
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
@@ -18,13 +19,20 @@ struct MixerView: View {
         if let parsed = engine.parsed {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    ModuleHeader(number: "01", title: "混音台",
-                                 pal: pal) {
+                    if embedded {
                         Text("\(parsed.channels.count) 通道")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(pal.faint)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(pal.secondary)
+                            .fixedSize()
+                    } else {
+                        ModuleHeader(number: "01", title: "混音台",
+                                     pal: pal) {
+                            Text("\(parsed.channels.count) 通道")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(pal.faint)
+                        }
+                        .fixedSize()
                     }
-                    .fixedSize()
                     Spacer()
                     Button { engine.clearMuteSolo() } label: {
                         Label("清除 M/S", systemImage: "speaker.slash")

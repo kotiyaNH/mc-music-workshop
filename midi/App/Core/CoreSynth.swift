@@ -43,21 +43,21 @@ enum CoreNBInstrument: Int, CaseIterable {
     }
 
     /// 谐波权重（基频, 2, 3, 4 次）与衰减秒数、持续电平。
-    var recipe: (harmonics: [Double], decay: Double, sustain: Double) {
+    var recipe: (harmonics: (Double, Double, Double, Double), decay: Double, sustain: Double) {
         switch self {
-        case .harp: return ([1, 0.45, 0.18, 0.06], 1.8, 0.0)
-        case .bass: return ([1, 0.25, 0.08, 0.0], 1.6, 0.0)
-        case .bell: return ([1, 0.6, 0.35, 0.2], 2.6, 0.0)
-        case .flute: return ([1, 0.12, 0.03, 0.0], 0.25, 0.75)
-        case .guitar: return ([1, 0.5, 0.25, 0.1], 1.4, 0.0)
-        case .xylophone: return ([1, 0.35, 0.1, 0.0], 0.9, 0.0)
-        case .ironXylophone: return ([1, 0.55, 0.3, 0.12], 1.6, 0.0)
-        case .bit: return ([1, 0.33, 0.2, 0.14], 0.3, 0.6)
-        case .banjo: return ([1, 0.6, 0.3, 0.15], 0.8, 0.0)
-        case .pling: return ([1, 0.2, 0.05, 0.0], 2.2, 0.0)
-        case .didgeridoo: return ([1, 0.7, 0.45, 0.3], 0.4, 0.65)
-        case .cowBell: return ([1, 0.8, 0.5, 0.25], 0.7, 0.0)
-        case .drum, .snare, .hat: return ([1, 0, 0, 0], 0.25, 0.0)
+        case .harp: return ((1, 0.45, 0.18, 0.06), 1.8, 0.0)
+        case .bass: return ((1, 0.25, 0.08, 0.0), 1.6, 0.0)
+        case .bell: return ((1, 0.6, 0.35, 0.2), 2.6, 0.0)
+        case .flute: return ((1, 0.12, 0.03, 0.0), 0.25, 0.75)
+        case .guitar: return ((1, 0.5, 0.25, 0.1), 1.4, 0.0)
+        case .xylophone: return ((1, 0.35, 0.1, 0.0), 0.9, 0.0)
+        case .ironXylophone: return ((1, 0.55, 0.3, 0.12), 1.6, 0.0)
+        case .bit: return ((1, 0.33, 0.2, 0.14), 0.3, 0.6)
+        case .banjo: return ((1, 0.6, 0.3, 0.15), 0.8, 0.0)
+        case .pling: return ((1, 0.2, 0.05, 0.0), 2.2, 0.0)
+        case .didgeridoo: return ((1, 0.7, 0.45, 0.3), 0.4, 0.65)
+        case .cowBell: return ((1, 0.8, 0.5, 0.25), 0.7, 0.0)
+        case .drum, .snare, .hat: return ((1, 0, 0, 0), 0.25, 0.0)
         }
     }
 
@@ -90,6 +90,17 @@ final class CoreNoteBlockSynth {
         var noiseState: UInt64 = 0x2545_f491
         var panLeft = 0.707
         var panRight = 0.707
+        /// 包络衰减递推状态 exp(-t/decay)，逐采样
+        /// 乘系数替代 exp()（64 声部×44.1k 次/秒
+        /// exp 是发热大头）。
+        var decayLevel = 1.0
+        /// 底鼓扫频递推状态 exp(-t/0.04)
+        var sweepLevel = 1.0
+        /// 精确调度延迟（采样）：调度提前 120ms 入队，
+        /// 声部到点才发声，消灭音符提前/和弦散开。
+        var delaySamples = 0
+        /// 延迟释放（采样）：noteOff 同样到点执行。
+        var releaseDelaySamples = -1
     }
 
     private var voices = [Voice](repeating: Voice(), count: 64)
@@ -98,6 +109,60 @@ final class CoreNoteBlockSynth {
     private var channelBend = [Double](repeating: 1, count: 16)
     private var masterGain = 1.0
     private var lock = os_unfair_lock_s()
+
+    // MARK: 混响（Schroeder：4 comb + 2 allpass/声道）
+    /// 干声太干是音质差主因之一。湿声 16%，尾巴约
+    /// 1.2s；无输入且尾巴衰减完自动跳过不烧电。
+    private struct Comb {
+        var buffer: [Float]
+        var index = 0
+        var filterState: Float = 0
+        mutating func process(_ input: Float) -> Float {
+            let out = buffer[index]
+            // 低通反馈（阻尼），高频衰减更快更自然
+            filterState = out * 0.28 + filterState * 0.72
+            buffer[index] = input + filterState * 0.82
+            index = (index + 1) % buffer.count
+            return out
+        }
+    }
+    private struct Allpass {
+        var buffer: [Float]
+        var index = 0
+        mutating func process(_ input: Float) -> Float {
+            let buffered = buffer[index]
+            let out = buffered - input * 0.5
+            buffer[index] = input + buffered * 0.5
+            index = (index + 1) % buffer.count
+            return out
+        }
+    }
+    private var combsL: [Comb] = []
+    private var combsR: [Comb] = []
+    private var allpassL: [Allpass] = []
+    private var allpassR: [Allpass] = []
+    private var reverbTailEnergy: Float = 0
+
+    private func ensureReverb() {
+        guard combsL.isEmpty else { return }
+        let scale = sampleRate / 44_100
+        func len(_ base: Int, _ spread: Int) -> Int {
+            max(16, Int(Double(base + spread) * scale))
+        }
+        let combBase = [1116, 1188, 1277, 1356]
+        combsL = combBase.map {
+            Comb(buffer: [Float](repeating: 0, count: len($0, 0)))
+        }
+        combsR = combBase.map {
+            Comb(buffer: [Float](repeating: 0, count: len($0, 23)))
+        }
+        allpassL = [556, 441].map {
+            Allpass(buffer: [Float](repeating: 0, count: len($0, 0)))
+        }
+        allpassR = [556, 441].map {
+            Allpass(buffer: [Float](repeating: 0, count: len($0, 23)))
+        }
+    }
     private var sampleRate = 44_100.0
 
     init() {
@@ -116,7 +181,8 @@ final class CoreNoteBlockSynth {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default)
-            try session.setPreferredIOBufferDuration(0.01)
+            // 20ms 缓冲：播放非实时演奏，唤醒减半省电
+            try session.setPreferredIOBufferDuration(0.02)
             try session.setActive(true)
         } catch {
             return false
@@ -137,6 +203,7 @@ final class CoreNoteBlockSynth {
             engine.connect(node, to: engine.mainMixerNode, format: format)
             sourceNode = node
         }
+        ensureReverb()
         engine.prepare()
         do {
             try engine.start()
@@ -168,14 +235,15 @@ final class CoreNoteBlockSynth {
     // MARK: 演奏接口（主线程调用）
 
     func noteOn(channel: Int, pitch: Int, velocity: Int,
-                instrument: CoreNBInstrument) {
+                instrument: CoreNBInstrument,
+                delaySeconds: Double = 0) {
         let ch = min(15, max(0, channel))
         let clampedPitch = min(127, max(0, pitch))
         let freq = 440.0 * pow(2.0,
             Double(clampedPitch - 69 + instrument.octaveShift * 12) / 12.0)
         // 力度曲线：低力度不糊、高力度有冲击
         let amp = pow(Double(min(127, max(1, velocity))) / 127.0, 1.35)
-            * 0.5
+            * 0.42
         os_unfair_lock_lock(&lock)
         // 同通道同音高重触发先掐旧声部；满了抢最老/最弱
         var slot = voices.firstIndex {
@@ -199,20 +267,29 @@ final class CoreNoteBlockSynth {
                 amplitude: amp, envelope: 0, age: 0,
                 released: false, releaseAge: 0,
                 noiseState: UInt64(clampedPitch &* 2654435761 &+ ch &+ 1),
-                panLeft: cos(angle), panRight: sin(angle))
+                panLeft: cos(angle), panRight: sin(angle),
+                delaySamples: max(0, Int(
+                    delaySeconds * sampleRate)))
         }
         os_unfair_lock_unlock(&lock)
     }
 
-    func noteOff(channel: Int, pitch: Int) {
+    func noteOff(channel: Int, pitch: Int,
+                 delaySeconds: Double = 0) {
         os_unfair_lock_lock(&lock)
         for index in voices.indices
         where voices[index].active
             && voices[index].channel == channel
             && voices[index].pitch == pitch
-            && !voices[index].released {
-            voices[index].released = true
-            voices[index].releaseAge = 0
+            && !voices[index].released
+            && voices[index].releaseDelaySamples < 0 {
+            if delaySeconds > 0.001 {
+                voices[index].releaseDelaySamples = Int(
+                    delaySeconds * sampleRate)
+            } else {
+                voices[index].released = true
+                voices[index].releaseAge = 0
+            }
         }
         os_unfair_lock_unlock(&lock)
     }
@@ -220,6 +297,22 @@ final class CoreNoteBlockSynth {
     func stopAll() {
         os_unfair_lock_lock(&lock)
         for index in voices.indices { voices[index].active = false }
+        // 暂停/停播清混响尾巴，不残响
+        reverbTailEnergy = 0
+        for i in combsL.indices {
+            combsL[i].buffer = [Float](
+                repeating: 0, count: combsL[i].buffer.count)
+            combsL[i].filterState = 0
+            combsR[i].buffer = [Float](
+                repeating: 0, count: combsR[i].buffer.count)
+            combsR[i].filterState = 0
+        }
+        for i in allpassL.indices {
+            allpassL[i].buffer = [Float](
+                repeating: 0, count: allpassL[i].buffer.count)
+            allpassR[i].buffer = [Float](
+                repeating: 0, count: allpassR[i].buffer.count)
+        }
         os_unfair_lock_unlock(&lock)
     }
 
@@ -278,71 +371,120 @@ final class CoreNoteBlockSynth {
               let rightRaw = buffers[1].mData else { return }
         let left = leftRaw.assumingMemoryBound(to: Float.self)
         let right = rightRaw.assumingMemoryBound(to: Float.self)
+        guard os_unfair_lock_trylock(&lock) else {
+            for frame in 0..<frameCount {
+                left[frame] = 0
+                right[frame] = 0
+            }
+            return
+        }
+        // 零声部且混响尾巴已衰减：整缓冲静音早退，
+        // 暂停/空闲不空转渲染+tanh 烧电。
+        if reverbTailEnergy <= 0.000_05,
+           !voices.contains(where: { $0.active }) {
+            for frame in 0..<frameCount {
+                left[frame] = 0
+                right[frame] = 0
+            }
+            os_unfair_lock_unlock(&lock)
+            return
+        }
         for frame in 0..<frameCount {
             left[frame] = 0
             right[frame] = 0
         }
-        guard os_unfair_lock_trylock(&lock) else { return }
         let dt = 1.0 / sampleRate
         let master = masterGain
+        // 递推系数（每缓冲算一次，替代逐采样 exp）
+        let releaseCoef = exp(-dt / 0.06)
+        let sweepCoef = exp(-dt / 0.04)
         for index in voices.indices where voices[index].active {
             var voice = voices[index]
             let recipe = voice.instrument.recipe
             let gain = channelGain[voice.channel] * master
             let bend = channelBend[voice.channel]
-            for frame in 0..<frameCount {
+            let decayCoef = exp(-dt / max(0.05, recipe.decay))
+            let h = recipe.harmonics
+            let weightSum = h.0 + h.1 + h.2 + h.3
+            let phaseInc = 2 * Double.pi * voice.frequency
+                * bend * dt
+            // 精确调度：未到点的声部整缓冲跳过
+            if voice.delaySamples >= frameCount {
+                voice.delaySamples -= frameCount
+                voices[index] = voice
+                continue
+            }
+            let startFrame = max(0, voice.delaySamples)
+            voice.delaySamples = 0
+            for frame in startFrame..<frameCount {
+                if voice.releaseDelaySamples >= 0 {
+                    if voice.releaseDelaySamples == 0 {
+                        voice.released = true
+                        voice.releaseDelaySamples = -1
+                    } else {
+                        voice.releaseDelaySamples -= 1
+                    }
+                }
                 voice.age += dt
                 // 包络：3ms attack -> 指数衰减到 sustain
-                if voice.age < 0.003 {
-                    voice.envelope = voice.age / 0.003
+                // （递推乘系数，与 exp 公式等价）
+                if voice.age < 0.005 {
+                    voice.envelope = voice.age / 0.005
                 } else if voice.released {
-                    voice.releaseAge += dt
-                    let release = exp(-voice.releaseAge / 0.06)
-                    voice.envelope = max(0, voice.envelope * release)
+                    voice.envelope *= releaseCoef
                     if voice.envelope < 0.0005 {
                         voice.active = false
                         break
                     }
                 } else {
-                    let decayed = exp(-(voice.age - 0.003)
-                                      / max(0.05, recipe.decay))
+                    voice.decayLevel *= decayCoef
                     voice.envelope = recipe.sustain
-                        + (1 - recipe.sustain) * decayed
-                    if recipe.sustain == 0, voice.envelope < 0.0005 {
+                        + (1 - recipe.sustain)
+                        * voice.decayLevel
+                    if recipe.sustain == 0,
+                       voice.envelope < 0.0005 {
                         voice.active = false
                         break
                     }
                 }
                 var sample = 0.0
                 if voice.instrument == .drum {
-                    // 底鼓：正弦扫频 120->45Hz
-                    let sweep = 45 + 75 * exp(-voice.age / 0.04)
+                    // 底鼓：正弦扫频 120->45Hz（递推）
+                    voice.sweepLevel *= sweepCoef
+                    let sweep = 45 + 75 * voice.sweepLevel
                     voice.phase += 2 * Double.pi * sweep * dt
+                    if voice.phase >= 2 * Double.pi {
+                        voice.phase -= 2 * Double.pi
+                    }
                     sample = sin(voice.phase)
                 } else if voice.instrument.isNoise {
                     voice.noiseState ^= voice.noiseState << 13
                     voice.noiseState ^= voice.noiseState >> 7
                     voice.noiseState ^= voice.noiseState << 17
-                    sample = Double(Int64(bitPattern:
-                        voice.noiseState & 0xFFFF_FFFF)) / 2_147_483_648.0
+                    // 有符号噪声 -1...1（旧版 0...2 带直流
+                    // 偏置，鼓声发闷发炸）
+                    sample = Double(Int32(bitPattern:
+                        UInt32(truncatingIfNeeded:
+                            voice.noiseState >> 32)))
+                        / 2_147_483_648.0
                     if voice.instrument == .hat {
                         sample *= 0.5
                     }
                 } else {
-                    voice.phase += 2 * Double.pi * voice.frequency
-                        * bend * dt
-                    if voice.phase > 2 * Double.pi * 4096 {
+                    voice.phase += phaseInc
+                    if voice.phase >= 2 * Double.pi {
                         voice.phase.formTruncatingRemainder(
                             dividingBy: 2 * Double.pi)
                     }
-                    var harmonicSum = 0.0
-                    var weightSum = 0.0
-                    for (order, weight) in recipe.harmonics.enumerated()
-                    where weight > 0 {
-                        harmonicSum += weight
-                            * sin(voice.phase * Double(order + 1))
-                        weightSum += weight
-                    }
+                    // 谐波用三角恒等式：只算 sin/cos 各
+                    // 一次，替代逐谐波 sin（4 次/采样）
+                    let s1 = sin(voice.phase)
+                    let c1 = cos(voice.phase)
+                    let s2 = 2 * s1 * c1
+                    let s3 = s1 * (3 - 4 * s1 * s1)
+                    let s4 = 2 * s2 * (1 - 2 * s1 * s1)
+                    let harmonicSum = h.0 * s1 + h.1 * s2
+                        + h.2 * s3 + h.3 * s4
                     sample = weightSum > 0
                         ? harmonicSum / weightSum : 0
                 }
@@ -353,10 +495,43 @@ final class CoreNoteBlockSynth {
             }
             voices[index] = voice
         }
-        // tanh 软限幅防爆音
+        // 混响：干声入 comb/allpass，湿声 18% 回混。
+        // 静音且尾巴衰减完跳过，不常驻烧电。
+        if !combsL.isEmpty {
+            var peak: Float = 0
+            for frame in 0..<frameCount {
+                peak = max(peak, abs(left[frame]),
+                           abs(right[frame]))
+            }
+            reverbTailEnergy = max(
+                peak, reverbTailEnergy * 0.92)
+            if reverbTailEnergy > 0.000_05 {
+                for frame in 0..<frameCount {
+                    let inL = left[frame] * 0.25
+                    let inR = right[frame] * 0.25
+                    var wetL: Float = 0
+                    var wetR: Float = 0
+                    for i in combsL.indices {
+                        wetL += combsL[i].process(inL)
+                        wetR += combsR[i].process(inR)
+                    }
+                    wetL *= 0.25
+                    wetR *= 0.25
+                    for i in allpassL.indices {
+                        wetL = allpassL[i].process(wetL)
+                        wetR = allpassR[i].process(wetR)
+                    }
+                    left[frame] += wetL * 0.18
+                    right[frame] += wetR * 0.18
+                }
+            }
+        }
+        // tanh 软限幅防爆音（0.85 驱动更柔，少压扁）
         for frame in 0..<frameCount {
-            left[frame] = Float(tanh(Double(left[frame])))
-            right[frame] = Float(tanh(Double(right[frame])))
+            left[frame] = Float(tanh(Double(left[frame]) * 0.85)
+                                / 0.85 * 0.92)
+            right[frame] = Float(tanh(Double(right[frame]) * 0.85)
+                                 / 0.85 * 0.92)
         }
         os_unfair_lock_unlock(&lock)
     }

@@ -108,6 +108,7 @@ struct UI2ExploreView: View {
     @Namespace private var segmentNS
     @State private var filteredCache: [CoreTrack] = []
     @State private var filteredComputed = false
+    @State private var filteredRevision = 0
     /// 标题缓存：与 filtered 同步重算，卡片/列表只查表
     @State private var titleCache: [String: String] = [:]
 
@@ -171,6 +172,7 @@ struct UI2ExploreView: View {
         titleCache = titleSnapshot()
         filteredCache = computeFiltered()
         filteredComputed = true
+        filteredRevision += 1
     }
 
     private func computeFiltered() -> [CoreTrack] {
@@ -297,7 +299,7 @@ struct UI2ExploreView: View {
             syncHero()
             reportAmbient()
         }
-        .onChange(of: library.tracks.map(\.id)) { _, _ in
+        .onChange(of: library.tracksRevision) { _, _ in
             recomputeFiltered()
         }
         .onChange(of: library.aliases) { _, _ in
@@ -324,7 +326,7 @@ struct UI2ExploreView: View {
         .onDisappear {
             UI2AmbientStore.shared.clearExplore()
         }
-        .onChange(of: filtered.map(\.id)) { _, _ in
+        .onChange(of: filteredRevision) { _, _ in
             syncHero()
             reportAmbient()
         }
@@ -610,14 +612,13 @@ extension UI2ExploreView {
                             .scrollTransition(
                                 .interactive, axis: .horizontal
                             ) { content, phase in
+                                // 只留缩放+透明（去旋转/位移，
+                                // 滚动逐帧变换整卡含模糊层）
                                 content
                                     .scaleEffect(
-                                        1 - abs(phase.value) * 0.05)
-                                    .rotationEffect(.degrees(
-                                        phase.value * -3.5))
-                                    .offset(y: abs(phase.value) * 10)
+                                        1 - abs(phase.value) * 0.04)
                                     .opacity(
-                                        1 - abs(phase.value) * 0.45)
+                                        1 - abs(phase.value) * 0.4)
                             }
                     }
                 }
@@ -629,7 +630,7 @@ extension UI2ExploreView {
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.3)),
-                value: filtered.map(\.id))
+                value: filteredRevision)
             .scrollPosition(id: $heroID, anchor: .center)
             .scrollIndicators(.hidden)
         }
@@ -668,7 +669,7 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 24, y: 12)
+        .shadow(color: DesignTokens.shadow, radius: 12, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
             "\(displayTitle(track))，\(formatTime(track.duration))")
@@ -687,8 +688,10 @@ extension UI2ExploreView {
                 CoverArtView(track: track, menuEnabled: false)
                     .equatable()
                     .scaleEffect(1.10)
-                    .blur(radius: 26)
-                    .saturation(1.15)
+                    // 性能：26→14，每卡一份封面副本
+                    // 离屏模糊；14 已化成色雾（下有
+                    // melt 渐变+黑罩兜底，无硬边）。
+                    .blur(radius: 10)
                     .mask(LinearGradient(
                         stops: [
                             .init(color: .clear,
@@ -713,6 +716,9 @@ extension UI2ExploreView {
                 ],
                 startPoint: .top, endPoint: .bottom)
         }
+        // 光栅化缓存：融底静态，滚动时整层平移
+        // 不再逐帧重算模糊/遮罩合成。
+        .drawingGroup()
         .clipped()
         .allowsHitTesting(false)
     }
@@ -879,7 +885,7 @@ extension UI2ExploreView {
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.3)),
-            value: filtered.map(\.id))
+            value: filteredRevision)
     }
 
     private func listRow(_ track: CoreTrack) -> some View {
@@ -1270,7 +1276,7 @@ extension UI2ExploreView {
     /// 放大、名在下、选中项下箭头；映射全部/收藏/最近/歌单。
     private var avatarRow: some View {
         ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 22) {
+            LazyHStack(alignment: .top, spacing: 22) {
                 ForEach(avatarItems) { item in
                     avatarCell(item)
                 }
@@ -1436,7 +1442,7 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
+        .shadow(color: DesignTokens.shadow, radius: 10, y: 5)
         .contentShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
         .onTapGesture { playOrToggle(track) }
@@ -1547,7 +1553,7 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
+        .shadow(color: DesignTokens.shadow, radius: 10, y: 5)
         .contentShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
         .onTapGesture(perform: action)
@@ -1745,7 +1751,7 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 24, y: 12)
+        .shadow(color: DesignTokens.shadow, radius: 12, y: 6)
     }
 
     // MARK: 融底曲目列表 / 随机钮 / 已导出对勾

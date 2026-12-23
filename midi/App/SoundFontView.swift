@@ -126,6 +126,17 @@ final class CoreSoundFontCatalog: ObservableObject {
         return url
     }
 
+    /// 选用前可加载校验统一口径：目录库下载时已验
+    /// 大小+SHA-256，只做 SF2 结构校验（不再同步
+    /// 整库实例化探针，免卡顿与二次加载误报）；
+    /// 自定义库走真探针（结果缓存）。
+    func canLoad(_ item: CoreSoundFontItem) -> Bool {
+        guard let url = url(for: item) else { return false }
+        return item.isCatalog
+            ? CoreSoundFontLocator.isStructurallyValidSF2(url: url)
+            : CoreSoundFontLocator.canLoad(url: url)
+    }
+
     private func catalogLibraryItems() -> [CoreSoundFontItem] {
         func downloadable(coreID: String, legacyID: String,
                           name: String, downloadURL: URL,
@@ -701,8 +712,11 @@ struct SoundFontView: View {
                                     coreID: selectedCoreID),
                                    let item = catalog.item(
                                        forCoreID: selectedCoreID) {
-                                    // 选中库未下载：只触发下载，
-                                    // 不切模式，胶囊自动弹回
+                                    // 选中库未下载：切真实乐器
+                                    // 并触发下载，下载前 locator
+                                    // 回退 TimGM6mb 出声，选中
+                                    // 状态与实际一致不弹回。
+                                    engine.setSoundMode(.soundFont)
                                     catalog.download(item)
                                 } else {
                                     engine.setSoundMode(.soundFont)
@@ -780,6 +794,19 @@ struct SoundFontView: View {
                 guard let engine,
                       CoreSoundFontCatalog.normalizedCoreID(
                           engine.soundFontID) == coreID else { return }
+                // 下载落盘后复核结构：坏文件回退内置
+                // 并明说，不留选中却播不了的状态。
+                if let item = CoreSoundFontCatalog.shared
+                    .item(forCoreID: coreID),
+                   !CoreSoundFontCatalog.shared.canLoad(item) {
+                    engine.setSoundFont(
+                        id: CoreSoundFontLocator.builtinID)
+                    CoreSoundFontCatalog.shared.errorMessage =
+                        "音色库「\(item.shortName)」下载后"
+                        + "无法加载，已回退 TimGM6mb，"
+                        + "可删除后重新下载。"
+                    return
+                }
                 engine.setSoundFont(id: coreID)
             }
         }
@@ -811,17 +838,31 @@ struct SoundFontView: View {
         }
     }
 
-    /// 选用整曲音色库：未下载只触发下载；可加载校验失败
-    /// 不切换并明说（不误选坏库）。
+    /// 选用整曲音色库统一口径：
+    /// - 已选中且真实乐器模式：直接确认，不重复
+    ///   校验、不误报「未选用」（旧版已选再点预设
+    ///   整库探针失败就弹未选用，与对勾矛盾）。
+    /// - 未下载目录库：先落选中+切模式再下载，
+    ///   下载前回退 TimGM6mb，下载完自动生效；
+    ///   旧版只下载不落选中，下载完仍显示没选。
+    /// - 已下载/自定义：校验失败不切换并明说。
     private func apply(_ item: CoreSoundFontItem) {
+        if selectedCoreID == item.id,
+           engine.soundMode == .soundFont,
+           !(item.isDownloadable && !item.isDownloaded) {
+            return
+        }
         if item.isDownloadable && !item.isDownloaded {
+            engine.setSoundFont(id: item.id)
+            engine.setSoundMode(.soundFont)
             catalog.download(item)
             return
         }
-        if let url = catalog.url(for: item),
-           !CoreSoundFontLocator.canLoad(url: url) {
+        if catalog.url(for: item) == nil || !catalog.canLoad(item) {
             catalog.errorMessage =
                 "音色库「\(item.shortName)」无法加载，未选用。"
+                + (item.isDownloadable
+                   ? "文件可能损坏，可删除后重新下载。" : "")
             return
         }
         engine.setSoundFont(id: item.id)
@@ -913,7 +954,13 @@ struct SoundFontView: View {
                     .fixedSize()
                 } else {
                     Button(downloadButtonTitle(item: item, state: state)) {
-                        catalog.download(item)
+                        // 点下载即选用并下载（已选则只续传），
+                        // 下载完自动生效，不再下完显示没选。
+                        if isSelected {
+                            catalog.download(item)
+                        } else {
+                            apply(item)
+                        }
                     }
                     .buttonStyle(ChipButtonStyle(pal: pal))
                     .fixedSize()

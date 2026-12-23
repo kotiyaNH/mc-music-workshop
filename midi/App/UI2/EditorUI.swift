@@ -25,7 +25,6 @@ struct UI2EditorView: View {
     @State private var receipt: String?
     @State private var receiptOK = false
     @State private var showCloseConfirm = false
-    @State private var draftRestoredAt: Date?
     @State private var draftWork: DispatchWorkItem?
 
     init(parsed: CoreParsedMIDI, title: String, songID: String = "",
@@ -33,16 +32,10 @@ struct UI2EditorView: View {
          onClose: (() -> Void)? = nil,
          onRegisterActions:
             ((String, MidiEditorActions?) -> Void)? = nil) {
-        let session = MidiEditorState.fromParsed(parsed, title: title)
-        var restoredAt: Date?
-        if let draft = MidiEditorDraftStore.load(songID: songID),
-           draft.division == session.document.division,
-           draft.notes != session.notes {
-            session.applyDraft(draft.notes)
-            restoredAt = draft.savedAt
-        }
-        _state = StateObject(wrappedValue: session)
-        _draftRestoredAt = State(initialValue: restoredAt)
+        // autoclosure 懒建：父级重绘不重建会话
+        _state = StateObject(wrappedValue:
+            MidiEditorState.makeSession(
+                parsed: parsed, title: title, songID: songID))
         self.title = title
         self.songID = songID
         self.onExport = onExport
@@ -60,9 +53,7 @@ struct UI2EditorView: View {
             ? "未命名曲目" : title
     }
     private var document: MidiEditorDocument { state.document }
-    private var maxEndTick: Int {
-        state.notes.map(\.endTick).max() ?? 0
-    }
+    private var maxEndTick: Int { state.cachedMaxEndTick }
     /// 缩放后窗口变大时把起始页钳回最后一页，
     /// 不停在全空的越界窗口
     private func clampViewStart() {
@@ -78,15 +69,23 @@ struct UI2EditorView: View {
         max(document.ticksPerBar, visibleBars * document.ticksPerBar)
     }
     private var windowNotes: [EditableNote] {
-        state.notesInChannel(channelFilter).filter {
-            $0.endTick > viewStartTick
-                && $0.startTick < viewStartTick + windowTicks
-        }
+        state.notesInWindow(
+            channel: channelFilter, start: viewStartTick,
+            end: viewStartTick + windowTicks)
     }
     private var pitchRange: ClosedRange<Int> {
-        let pitches = state.notes.map(\.pitch) + [cursorPitch, 60]
-        let low = max(0, (pitches.min() ?? 48) - 4)
-        let high = min(127, (pitches.max() ?? 72) + 4)
+        // 纵轴封顶 37 行：全音域时行高塌到 2pt，
+        // 音符挤成线看不清（界面异常）。以光标为中心。
+        var low = max(0, min(state.cachedMinPitch,
+                             cursorPitch) - 4)
+        var high = min(127, max(state.cachedMaxPitch,
+                                cursorPitch) + 4)
+        if high - low > 36 {
+            let center = min(max(cursorPitch, 18), 109)
+            low = max(0, center - 18)
+            high = min(127, low + 36)
+            low = max(0, high - 36)
+        }
         return low...max(low + 11, high)
     }
 
@@ -175,7 +174,7 @@ struct UI2EditorView: View {
                     .accessibilityLabel("关闭编辑器")
                 }
             }
-            if let draftRestoredAt {
+            if let draftRestoredAt = state.draftRestoredAt {
                 Label(draftRestoredText(draftRestoredAt),
                       systemImage: "doc.badge.clock")
                     .font(.system(size: 12, weight: .medium))
@@ -625,7 +624,7 @@ struct UI2EditorView: View {
         if ok {
             state.markExported()
             MidiEditorDraftStore.clear(songID: songID)
-            draftRestoredAt = nil
+            state.draftRestoredAt = nil
             receipt = "已导出 \(name)，已入库"
         } else {
             receipt = "导出失败：文件没落盘，改动与草稿已保留"
@@ -636,7 +635,7 @@ struct UI2EditorView: View {
     private func discardAll() {
         state.discardEdits()
         MidiEditorDraftStore.clear(songID: songID)
-        draftRestoredAt = nil
+        state.draftRestoredAt = nil
         receipt = nil
     }
 

@@ -378,7 +378,12 @@ enum CoreSyncKeys {
 
 @MainActor
 final class CoreLibrary: ObservableObject {
-    @Published private(set) var tracks: [CoreTrack] = []
+    @Published private(set) var tracks: [CoreTrack] = [] {
+        didSet { tracksRevision += 1 }
+    }
+    /// 曲库版本计数：视图 onChange 用它替代
+    /// tracks.map(\.id) 每帧建数组比较。
+    private(set) var tracksRevision = 0
     /// 首扫/重扫中：tracks 为空时区分「还在扫」与
     /// 「真空库」，空态不误报。UI 空态应先看此标记。
     @Published private(set) var isLoading = true

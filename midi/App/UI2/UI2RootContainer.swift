@@ -28,6 +28,7 @@ struct UI2RootContainer: View {
     @State private var tab: UI2Tab = .explore
     @State private var showStudio = false
     @State private var showSettings = false
+    @State private var settingsAnchor: UI2SettingsAnchor = .top
     @State private var editorTrack: CoreTrack?
     @State private var editorParsed: CoreParsedMIDI?
     @State private var editorLoadFailed = false
@@ -54,9 +55,18 @@ struct UI2RootContainer: View {
                     UI2ControlView(
                         onOpenWorkshop: { tab = .workshop },
                         onOpenEditor: { openEditor() },
-                        onOpenTrashSync: { showSettings = true },
-                        onOpenSettings: { showSettings = true },
-                        onOpenDiagnostics: { showSettings = true })
+                        onOpenTrashSync: {
+                            settingsAnchor = .trashSync
+                            showSettings = true
+                        },
+                        onOpenSettings: {
+                            settingsAnchor = .top
+                            showSettings = true
+                        },
+                        onOpenDiagnostics: {
+                            settingsAnchor = .diagnostics
+                            showSettings = true
+                        })
                 },
                 studio: {
                     UI2StudioView(onClose: { showStudio = false })
@@ -83,7 +93,8 @@ struct UI2RootContainer: View {
             UI2SettingsSheet(
                 onOpenWorkshop: { tab = .workshop },
                 onOpenSoundFont: { tab = .searchSound },
-                onOpenHelp: nil)
+                onOpenHelp: nil,
+                anchor: settingsAnchor)
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }

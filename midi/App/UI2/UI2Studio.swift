@@ -24,6 +24,9 @@ struct UI2StudioView: View {
 
     @State private var palette: CoverPalette = .fallback
     @State private var panel: Panel = .none
+    /// 面板半屏/全屏：半屏保留标题+播控+工具栏，
+    /// 全屏面板占满只留进度+播控（轨道区不被挤）。
+    @State private var panelExpanded = false
     @State private var seekDrag: Double?
     @State private var trackSegment = TrackSegment.tracks
     @State private var rollSegment = RollSegment.roll
@@ -67,11 +70,21 @@ struct UI2StudioView: View {
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        .snappy(duration: 0.28)), value: panel)
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .snappy(duration: 0.34)),
+                   value: panelExpanded)
         .onChange(of: showLyrics) { _, show in
-            if !show, panel == .lyrics { panel = .none }
+            if !show, panel == .lyrics {
+                panel = .none
+                panelExpanded = false
+            }
         }
         .onChange(of: desktop.config.hiddenKinds) { _, _ in
-            if !panelVisible(panel) { panel = .none }
+            if !panelVisible(panel) {
+                panel = .none
+                panelExpanded = false
+            }
             // 选中段被隐藏时切到仍可见的段，
             // 防面板内容落到已隐藏的混音台/五线谱
             if trackSegment == .tracks,
@@ -167,7 +180,7 @@ struct UI2StudioView: View {
                 center: UnitPoint(x: 0.88, y: 0.72),
                 startRadius: 20, endRadius: 460)
                 }
-                .blur(radius: desktop.config.blurPercent * 0.9)
+                .blur(radius: min(desktop.config.blurPercent * 0.45, 28))
                 .opacity(min(1, 0.35
                          + desktop.config.blurPercent / 30 * 0.65))
             }
@@ -203,19 +216,28 @@ struct UI2StudioView: View {
 
     private var studioContent: some View {
         VStack(spacing: 14) {
-            header
-            if panel == .none {
-                coverBlock
-                    .transition(.gradientBlurPop)
-            } else {
+            if panel != .none, panelExpanded {
+                // 全屏：面板占满，标题收进面板头一行，
+                // 只留进度+播控，不再三处重复标题挤轨道区
                 panelBlock
+                UI2SeekLeaf(seekDrag: $seekDrag,
+                            accent: DesignTokens.accent)
+                controls
+            } else {
+                header
+                if panel == .none {
+                    coverBlock
+                        .transition(.gradientBlurPop)
+                } else {
+                    panelBlock
+                }
+                titleRow
+                UI2SeekLeaf(seekDrag: $seekDrag,
+                            accent: DesignTokens.accent)
+                controls
+                secondaryControls
+                toolbar
             }
-            titleRow
-            UI2SeekLeaf(seekDrag: $seekDrag,
-                        accent: DesignTokens.accent)
-            controls
-            secondaryControls
-            toolbar
         }
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 10)
@@ -281,8 +303,7 @@ struct UI2StudioView: View {
                                      menuEnabled: false)
                             .equatable()
                             .scaleEffect(1.10)
-                            .blur(radius: 30)
-                            .saturation(1.15)
+                            .blur(radius: 10)
                             .mask(LinearGradient(
                                 stops: [
                                     .init(color: .clear,
@@ -310,9 +331,9 @@ struct UI2StudioView: View {
                             .themed(palette.ambientGlowColor)
                             .opacity(colorScheme == .dark
                                      ? 0.45 : 0.25),
-                        radius: 42, y: 18)
+                        radius: 24, y: 12)
                 .shadow(color: DesignTokens.shadow,
-                        radius: 24, y: 10)
+                        radius: 14, y: 8)
                 .scaleEffect(engine.isPlaying && !reduceMotion
                              ? 1 : 0.97)
                 .animation(UI2Motion.resolve(
@@ -610,6 +631,7 @@ extension UI2StudioView {
             reduceMotion: reduceMotion,
             .snappy(duration: 0.34))) {
             panel = panel == target ? .none : target
+            if panel == .none { panelExpanded = false }
         }
     }
 
@@ -727,8 +749,19 @@ extension UI2StudioView {
     @ViewBuilder
     private var panelHeader: some View {
         HStack(spacing: 10) {
-            Text(panelTitle)
-                .font(DesignTokens.headingFont(17))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(panelTitle)
+                    .font(DesignTokens.headingFont(17))
+                    .lineLimit(1)
+                if panelExpanded, let track {
+                    Text(library.displayTitle(for: track))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
             if let editorStatus, panel == .editor {
                 Text(editorStatus)
                     .font(.system(size: 12))
@@ -746,8 +779,20 @@ extension UI2StudioView {
                     options: rollOptions,
                     selection: $rollSegment)
             }
+            glassRoundButton(
+                panelExpanded
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right",
+                label: panelExpanded ? "收回半屏" : "展开全屏") {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .snappy(duration: 0.34))) {
+                    panelExpanded.toggle()
+                }
+            }
             glassRoundButton("xmark", label: "关闭面板") {
                 panel = .none
+                panelExpanded = false
             }
         }
     }
@@ -806,22 +851,22 @@ extension UI2StudioView {
         case .tracksMixer:
             if trackSegment == .mixer,
                !desktop.isHidden(.mixer) {
-                MixerView()
+                MixerView(embedded: true)
             } else if !desktop.isHidden(.project) {
-                ProjectView()
+                ProjectView(embedded: true)
             } else if !desktop.isHidden(.mixer) {
-                MixerView()
+                MixerView(embedded: true)
             } else {
                 emptyPanelText("音轨与混音台已在设置中隐藏")
             }
         case .rollScore:
             if rollSegment == .score,
                !desktop.isHidden(.score) {
-                ScoreView()
+                ScoreView(embedded: true)
             } else if !desktop.isHidden(.roll) {
-                PianoRollView()
+                PianoRollView(embedded: true)
             } else if !desktop.isHidden(.score) {
-                ScoreView()
+                ScoreView(embedded: true)
             } else {
                 emptyPanelText("卷帘与五线谱已在设置中隐藏")
             }
@@ -841,7 +886,10 @@ extension UI2StudioView {
                 onExport: { data, name in
                     exportEdited(data: data, name: name)
                 },
-                onClose: { panel = .none })
+                onClose: {
+                    panel = .none
+                    panelExpanded = false
+                })
                 .id(track.id)
         } else {
             emptyPanelText("先播放一首曲目再编辑")

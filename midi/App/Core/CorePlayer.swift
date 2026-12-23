@@ -76,13 +76,81 @@ enum CoreSoundFontLocator {
         return ids
     }
 
+    /// SF2 结构校验：RIFF/sfbk 头 + 顶层 LIST 含
+    /// sdta/pdta。目录库下载时已验大小+SHA-256，
+    /// 选用时只做结构校验，不再同步实例化
+    /// AVMIDIPlayer 整库加载（32/79MB 主线程卡顿，
+    /// 且播放中二次加载可能瞬时失败误报「未选用」，
+    /// 与已选中的对勾矛盾）。真加载失败由播放
+    /// prepare 回退内置库并明说、回退选中。
+    static func isStructurallyValidSF2(url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return false }
+        defer { try? handle.close() }
+        func read(_ count: Int) -> Data? {
+            let data = handle.readData(ofLength: count)
+            return data.count == count ? data : nil
+        }
+        func tag(_ data: Data, _ range: Range<Int>) -> String {
+            String(bytes: data[range], encoding: .ascii) ?? ""
+        }
+        guard let head = read(12),
+              tag(head, 0..<4) == "RIFF",
+              tag(head, 8..<12) == "sfbk" else { return false }
+        let riffSize = head[4..<8].enumerated().reduce(UInt64(0)) {
+            $0 | UInt64($1.element) << (8 * $1.offset)
+        }
+        let fileSize = (try? url.resourceValues(
+            forKeys: [.fileSizeKey]).fileSize).map(UInt64.init) ?? 0
+        guard fileSize >= 12, riffSize + 8 <= fileSize
+        else { return false }
+        var seen = Set<String>()
+        var offset: UInt64 = 12
+        while offset + 12 <= riffSize + 8 {
+            guard let chunk = read(12) else { return false }
+            let chunkSize = chunk[4..<8].enumerated()
+                .reduce(UInt64(0)) {
+                    $0 | UInt64($1.element) << (8 * $1.offset)
+                }
+            if tag(chunk, 0..<4) == "LIST" {
+                seen.insert(tag(chunk, 8..<12))
+            }
+            // chunk 数据含已读的 LIST 类型 4 字节，
+            // 奇数长度补 1 字节对齐。
+            let advance = chunkSize + (chunkSize % 2)
+            offset += 8 + advance
+            guard offset <= riffSize + 8 else { return false }
+            try? handle.seek(toOffset: offset)
+        }
+        return seen.contains("sdta") && seen.contains("pdta")
+    }
+
+    /// 自定义库可加载校验（真实例化探针），结果按
+    /// 路径+大小+修改时间缓存，重复点选不再整库重载。
+    private static var canLoadCache: [String: Bool] = [:]
+    private static let canLoadLock = NSLock()
+
     static func canLoad(url: URL) -> Bool {
+        guard isStructurallyValidSF2(url: url) else { return false }
+        let values = try? url.resourceValues(
+            forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let modified = values?.contentModificationDate?
+            .timeIntervalSince1970 ?? -1
+        let key = "\(url.path)|\(values?.fileSize ?? -1)|\(modified)"
+        canLoadLock.lock()
+        let cached = canLoadCache[key]
+        canLoadLock.unlock()
+        if let cached { return cached }
         let probe = Data([0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6,
                           0, 0, 0, 1, 0x01, 0xE0,
                           0x4D, 0x54, 0x72, 0x6B, 0, 0, 0, 4,
                           0, 0xFF, 0x2F, 0])
-        return (try? AVMIDIPlayer(data: probe, soundBankURL: url))
+        let ok = (try? AVMIDIPlayer(data: probe, soundBankURL: url))
             != nil
+        canLoadLock.lock()
+        canLoadCache[key] = ok
+        canLoadLock.unlock()
+        return ok
     }
 }
 
@@ -143,6 +211,11 @@ final class CorePlayer: ObservableObject {
     private var rpnMSB: [Int: Int] = [:]
     private var rpnLSB: [Int: Int] = [:]
     private var lastTickCallback: Double = 0
+    /// position 发布节流：调度仍 40Hz 保发声时机，
+    /// 但 @Published 只 ~15fps 发——全 App 观察者
+    /// （曲库/根容器/工坊…）不再被 40fps 全树重绘
+    /// 烧电发热；播放头/进度环 15fps 肉眼仍顺。
+    private var lastPositionPublish = Date.distantPast
     private var sleepDeadline: Date?
     private var wasPlayingBeforeInterruption = false
     private var remoteCommandsInstalled = false
@@ -792,6 +865,23 @@ final class CorePlayer: ObservableObject {
             let bankURL = CoreSoundFontLocator.url(forID: soundFontID)
             midiPlayer = try? AVMIDIPlayer(data: data,
                                            soundBankURL: bankURL)
+            if midiPlayer == nil,
+               bankURL != CoreSoundFontLocator.builtinURL() {
+                // 选中库真加载失败：回退内置库出声 +
+                // 回退选中并明说，不留「显示已选却
+                // 无声/未选用」的矛盾状态。未下载的
+                // 目录库 locator 本就回退内置，不进此路。
+                let failedID = soundFontID
+                soundFontID = CoreSoundFontLocator.builtinID
+                UserDefaults.standard.set(
+                    soundFontID, forKey: "selectedSoundFont")
+                errorMessage = "音色库「\(failedID)」无法加载，"
+                    + "已回退 TimGM6mb。"
+                midiPlayer = try? AVMIDIPlayer(
+                    data: data,
+                    soundBankURL:
+                        CoreSoundFontLocator.builtinURL())
+            }
             midiPlayer?.prepareToPlay()
         } else {
             midiPlayer = nil
@@ -833,10 +923,13 @@ final class CorePlayer: ObservableObject {
     }
 
     private func applyChannelGain(_ channel: Int) {
+        // GM 增益曲线近似（平方律）：线性映射下
+        // 低音量通道过响、动态被压扁
         let cc7 = Double(liveControllers[channel]?[7] ?? 100) / 127
         let cc11 = Double(liveControllers[channel]?[11] ?? 127) / 127
         let user = Double(channelVolumes[channel] ?? 1)
-        synth.setChannelGain(channel, cc7 * cc11 * user)
+        synth.setChannelGain(
+            channel, pow(cc7, 1.6) * pow(cc11, 1.6) * user)
     }
 
     private func lowerBoundEvent(at time: Double) -> Int {
@@ -877,6 +970,8 @@ final class CorePlayer: ObservableObject {
                 self?.tick()
             }
         }
+        // tolerance 让系统合并唤醒，降 CPU 唤醒次数
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -884,11 +979,24 @@ final class CorePlayer: ObservableObject {
     private func tick() {
         guard isPlaying, let parsed else { return }
         let now = currentPositionNow()
-        position = now
+        // 节流发布（见 lastPositionPublish）；临近曲终
+        // 强制发，进度不差最后一截。
+        let wall = Date()
+        if wall.timeIntervalSince(lastPositionPublish)
+            >= 1.0 / 15.0 || now >= duration - 0.1 {
+            lastPositionPublish = wall
+            position = now
+        }
 
         if let deadline = sleepDeadline {
-            sleepRemaining = max(0, deadline.timeIntervalSinceNow)
-            if sleepRemaining == 0 {
+            let remain = max(0, deadline.timeIntervalSinceNow)
+            // 只在整秒变化时发布，免每 tick 全树重绘
+            if sleepRemaining == nil
+                || Int(remain) != Int(sleepRemaining ?? -1)
+                || remain == 0 {
+                sleepRemaining = remain
+            }
+            if remain == 0 {
                 setSleepTimer(minutes: nil)
                 pause()
                 return
@@ -923,6 +1031,10 @@ final class CorePlayer: ObservableObject {
     /// 吸收，调度窗口随 rate 缩放）。
     private func scheduleEvents(until horizon: Double) {
         guard let parsed else { return }
+        // 精确调度基准：事件提前入队但带延迟到点发声
+        // （旧版提前 120ms 立即发声，节奏糊/和弦散）
+        let now = currentPositionNow()
+        let rateDiv = max(0.25, Double(rate))
         let muted = effectiveMuted
         while eventIndex < parsed.events.count {
             let event = parsed.events[eventIndex]
@@ -940,7 +1052,9 @@ final class CorePlayer: ObservableObject {
                     channel: channel, pitch: pitch,
                     velocity: Int(event.data2),
                     instrument: instrument(channel: channel,
-                                           pitch: Int(event.data1)))
+                                           pitch: Int(event.data1)),
+                    delaySeconds: max(
+                        0, (event.time - now) / rateDiv))
             case 0x80, 0x90:
                 let pitch = channel == 9
                     ? Int(event.data1)
@@ -948,11 +1062,16 @@ final class CorePlayer: ObservableObject {
                 if pedalDown[channel] == true {
                     pedalHeld[channel, default: []].insert(pitch)
                 } else {
-                    synth.noteOff(channel: channel, pitch: pitch)
+                    synth.noteOff(
+                        channel: channel, pitch: pitch,
+                        delaySeconds: max(
+                            0, (event.time - now) / rateDiv))
                 }
             case 0xC0:
                 livePrograms[channel] = Int(event.data1)
-                channelPrograms[channel] = Int(event.data1)
+                if channelPrograms[channel] != Int(event.data1) {
+                    channelPrograms[channel] = Int(event.data1)
+                }
             case 0xE0:
                 let bend = Int(event.data1) | (Int(event.data2) << 7)
                 let range = bendRanges[channel] ?? 2

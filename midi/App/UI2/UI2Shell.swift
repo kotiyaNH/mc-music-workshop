@@ -189,7 +189,11 @@ struct UI2Backdrop: View {
                         start: 0.34,
                         strength: intensity)
                 }
-                .blur(radius: blurPercent * 0.9)
+                // 性能封顶：旧版 100% = 全屏 blur(90)
+                // 离屏采样；柔光渐变本身已散，28 封顶
+                // 视觉等效、GPU 成本大降。滑杆仍单调。
+                .blur(radius: min(blurPercent * 0.25, 12))
+                .drawingGroup()
                 .opacity(min(1, 0.35 + blurPercent / 30 * 0.65))
             }
             // 双态遮罩：深黑 60% 压亮保白字 / 浅白 55%
@@ -203,7 +207,6 @@ struct UI2Backdrop: View {
         .allowsHitTesting(false)
         .animation(transition, value: palette)
         .animation(transition, value: intensity)
-        .animation(transition, value: blurPercent)
     }
 
     private var transition: Animation? {
@@ -473,10 +476,7 @@ struct UI2DockCoverButton: View {
         }
         .frame(width: DesignTokens.dockRoundSize - 2,
                height: DesignTokens.dockRoundSize - 2)
-        .animation(UI2Motion.resolve(
-                       reduceMotion: reduceMotion,
-                       .linear(duration: 0.2)),
-                   value: progress)
+        // 无动画跟随 15fps 发布（旧版动画每帧重启）
         .allowsHitTesting(false)
     }
 

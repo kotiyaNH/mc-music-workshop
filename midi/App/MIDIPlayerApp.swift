@@ -64,6 +64,17 @@ struct MIDIPlayerApp: App {
             guard let engine,
                   CoreSoundFontCatalog.normalizedCoreID(
                       engine.soundFontID) == coreID else { return }
+            if let item = CoreSoundFontCatalog.shared
+                .item(forCoreID: coreID),
+               !CoreSoundFontCatalog.shared.canLoad(item) {
+                engine.setSoundFont(
+                    id: CoreSoundFontLocator.builtinID)
+                CoreSoundFontCatalog.shared.errorMessage =
+                    "音色库「\(item.shortName)」下载后"
+                    + "无法加载，已回退 TimGM6mb，"
+                    + "可删除后重新下载。"
+                return
+            }
             engine.setSoundFont(id: coreID)
         }
         _library = StateObject(wrappedValue: library)

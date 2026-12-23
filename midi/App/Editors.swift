@@ -166,6 +166,8 @@ struct PlayheadOverlay: View {
 // MARK: - 音轨区（左侧音轨头 + 右侧片段 lane）
 
 struct ProjectView: View {
+    /// 播放页内嵌：面板头已有标题，跳过曲名大头防重复挤轨道区
+    var embedded = false
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
     @ObservedObject private var selection = CoreChannelSelection.shared
@@ -215,7 +217,7 @@ struct ProjectView: View {
         if let parsed = engine.parsed {
             let channels = orderedChannels(parsed)
             VStack(spacing: 0) {
-                if sizeClass == .compact {
+                if sizeClass == .compact, !embedded {
                     songHeader(pal: pal, parsed: parsed)
                 }
                 toolbar(pal: pal, parsed: parsed)
@@ -553,7 +555,12 @@ struct ProjectView: View {
                     ModuleHeader(number: "01", title: "音轨", pal: pal)
                         .fixedSize()
                 }
-                if !narrow {
+                if narrow {
+                    Text("\(parsed.channels.count) 轨")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(pal.secondary)
+                        .lineLimit(1).fixedSize()
+                } else {
                     Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
                         .font(.system(size: 11)).foregroundStyle(pal.secondary)
                         .lineLimit(1).fixedSize()
@@ -588,7 +595,8 @@ struct ProjectView: View {
                 Slider(value: $pxPerSecond, in: 6...110)
                     .controlSize(.mini)
                     .tint(pal.controlTint)
-                    .frame(width: narrow ? 56 : 84)
+                    .frame(width: narrow
+                           ? max(64, geo.size.width * 0.20) : 84)
                 if !narrow {
                     Image(systemName: "plus.magnifyingglass")
                         .font(.system(size: 11)).foregroundStyle(pal.secondary)
@@ -895,9 +903,12 @@ struct TrackHeaderRow: View, Equatable {
                         .foregroundStyle(dimmed ? pal.faint : pal.text)
                         .keyText(minScale: 0.75)
                         .layoutPriority(1)
-                    TimbreTag(text: timbreLabel, pal: pal,
-                              assigned: timbreAssigned)
-                        .frame(maxWidth: width >= 260 ? 110 : 76)
+                    if width >= 170 {
+                        TimbreTag(text: timbreLabel, pal: pal,
+                                  assigned: timbreAssigned)
+                            .frame(maxWidth: width >= 260
+                                   ? 110 : 76)
+                    }
                     Spacer(minLength: 2)
                     MSButton(label: "M", active: muted,
                              activeColor: pal.muteRed, pal: pal, action: onMute)
