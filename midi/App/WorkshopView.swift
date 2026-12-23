@@ -1615,9 +1615,15 @@ struct WorkshopView: View {
     // 数据由 store 与估算同批构建，语法跟随选择）
 
     private var simulatorSection: some View {
-        McSimulatorModule(simulation: store.simulation,
-                          resetKey: estimateKey, pal: pal,
-                          entranceIndex: 7)
+        VStack(alignment: .leading, spacing: 12) {
+            McSimulatorModule(simulation: store.simulation,
+                              resetKey: estimateKey, pal: pal,
+                              entranceIndex: 7)
+            // 3D 第一人称漫游（26.4.2）：与模拟器同 simulation
+            McSimulator3DModule(simulation: store.simulation,
+                                resetKey: estimateKey, pal: pal,
+                                entranceIndex: 8)
+        }
     }
 
     // MARK: - 导出（按语法主推一种、其余折叠，同安卓）

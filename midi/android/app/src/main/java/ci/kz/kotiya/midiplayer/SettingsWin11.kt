@@ -88,6 +88,9 @@ internal fun Win11SettingsPanel(
     soundFonts: List<SoundFontEntry>,
     onOpenWindow: (WinId) -> Unit,
     onCloseWindow: (WinId) -> Unit,
+    syncStatus: String = "",
+    onExportSync: () -> Unit = {},
+    onImportSync: () -> Unit = {},
 ) {
     var selected by remember {
         mutableStateOf<SettingsCategory?>(SettingsCategory.APPEARANCE)
@@ -279,6 +282,7 @@ private fun SettingsDetail(
             SettingsCategory.MODULES -> ModuleSettings(onCloseWindow)
             SettingsCategory.FILES -> FileSettings(
                 state, songs, library, soundFonts,
+                syncStatus, onExportSync, onImportSync,
             )
             SettingsCategory.WORKSHOP -> WorkshopSettings(onOpenWindow)
             SettingsCategory.ABOUT -> AboutSettings(songs)
@@ -780,6 +784,9 @@ private fun FileSettings(
     songs: List<Song>,
     library: LibraryStore,
     soundFonts: List<SoundFontEntry>,
+    syncStatus: String = "",
+    onExportSync: () -> Unit = {},
+    onImportSync: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var renameTarget by remember { mutableStateOf<Song?>(null) }
@@ -798,6 +805,15 @@ private fun FileSettings(
         WorkshopRecords.load(context)
     }
 
+    // 曲库同步（26.4.2）：导出走保存选择器落盘分享，
+    // 导入走文件选择器合并；云端未配置置灰不假装可用
+    LibrarySyncCard(
+        statusText = syncStatus,
+        cloudEnabled = false,
+        onExport = onExportSync,
+        onImport = onImportSync,
+        onCloudSync = {},
+    )
     SettingsCard("01", "曲库文件") {
         if (songs.isEmpty()) {
             Text("曲库是空的，导入 MIDI 后在这里管理。",

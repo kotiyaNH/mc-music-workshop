@@ -1060,6 +1060,18 @@ internal fun WorkshopPanel(
             enterIndex = 8,
         )
     }
+    val section3D: @Composable () -> Unit = {
+        McSimulator3DModule(
+            parsed = parsed,
+            options = if (parsed == null) null else optionsFor(side),
+            optionsKey = listOf(
+                song?.id, syntaxName, layoutName, side, layerEnabled,
+                layerSoundName, applyMixer, mutedChannels, soloChannels,
+                channelUserVolumes, transpose, soundOverrides,
+            ).joinToString("|"),
+            enterIndex = 9,
+        )
+    }
     val section06: @Composable () -> Unit = {
         WsSection("08", "导出", 7) {
             val primaryKind = if (syntax == CommandSyntax.NETEASE) {
@@ -1262,6 +1274,7 @@ internal fun WorkshopPanel(
                 ) {
                     sectionPreview()
                     sectionSim()
+                    section3D()
                     section05()
                     section02()
                     section04()
@@ -1274,6 +1287,7 @@ internal fun WorkshopPanel(
                 section06()
                 sectionPreview()
                 sectionSim()
+                section3D()
                 section05()
                 section02()
                 section03()

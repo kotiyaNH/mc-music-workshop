@@ -38,10 +38,13 @@ struct ContentView: View {
         .background {
             // 环境光背景（26.3.0 玻璃胶囊）：左上光晕晕染，
             // chrome 退后、玻璃卡片浮在光上。
-            RadialGradient(colors: [pal.desktopTop, pal.desktopBottom],
-                           center: UnitPoint(x: 0.15, y: 0),
-                           startRadius: 0, endRadius: 900)
-                .ignoresSafeArea()
+            ZStack {
+                RadialGradient(colors: [pal.desktopTop, pal.desktopBottom],
+                               center: UnitPoint(x: 0.15, y: 0),
+                               startRadius: 0, endRadius: 900)
+                GridBackgroundView()
+            }
+            .ignoresSafeArea()
         }
         .foregroundStyle(pal.text)
         .tint(pal.accent)
@@ -117,6 +120,7 @@ struct ContentView: View {
                     ZStack {
                         Rectangle().fill(.ultraThinMaterial)
                         pal.windowGlass
+                        GridBackgroundView()
                     }
                 }
                 .transition(.opacity.combined(
@@ -1250,7 +1254,7 @@ struct WindowContentView: View {
         switch kind {
         case .transport: TransportView()
         case .project: ProjectView()
-        case .roll: PianoRollView()
+        case .roll: RollWindowView()
         case .score: ScoreView()
         case .mixer: MixerView()
         case .library: LibraryView()

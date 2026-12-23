@@ -621,3 +621,80 @@ extension View {
         modifier(ModuleEntrance(index: index))
     }
 }
+
+/// 网格动态背景（26.4.2，用户预览定版）：36pt 网格白 5.5%
+/// 缓慢漂移循环 14s + 右上光晕呼吸 7s + 三颗光点上浮 9s。
+/// TimelineView 单层 Canvas，性能克制；优雅动画关或减弱
+/// 动态效果时静止。黑白灰：深色白线、浅色黑线。
+struct GridBackgroundView: View {
+    @EnvironmentObject private var desktop: DesktopStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let animated = desktop.config.elegantMotion && !reduceMotion
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0,
+                                paused: !animated)) { ctx in
+            Canvas { g, size in
+                let dark = scheme == .dark
+                let t = animated
+                    ? ctx.date.timeIntervalSinceReferenceDate : 0
+                let cell: CGFloat = 36
+                let off = CGFloat(t.truncatingRemainder(dividingBy: 14)
+                                  / 14) * cell
+                let line = (dark ? Color.white : Color.black)
+                    .opacity(dark ? 0.055 : 0.05)
+                var path = Path()
+                var x = -cell + off
+                while x < size.width {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    x += cell
+                }
+                var y = -cell + off
+                while y < size.height {
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    y += cell
+                }
+                g.stroke(path, with: .color(line), lineWidth: 1)
+                // 右上光晕呼吸（7s 正弦）
+                let b = animated
+                    ? 0.5 + 0.5 * sin(t / 7 * 2 * .pi) : 0.5
+                let glowR = size.width * (0.55 + 0.10 * b)
+                let center = CGPoint(x: size.width * 0.92,
+                                     y: -size.height * 0.05)
+                g.fill(Path(ellipseIn: CGRect(
+                        x: center.x - glowR, y: center.y - glowR,
+                        width: glowR * 2, height: glowR * 2)),
+                       with: .radialGradient(
+                        Gradient(colors: [
+                            (dark ? Color.white : Color.black)
+                                .opacity(0.05 + 0.03 * b),
+                            .clear]),
+                        center: center, startRadius: 0,
+                        endRadius: glowR))
+                // 光点上浮（三颗错峰 9s）
+                if animated {
+                    let spots: [(CGFloat, Double)] =
+                        [(0.18, 0), (0.72, 0.33), (0.48, 0.66)]
+                    for (fx, delay) in spots {
+                        let p = (t / 9 + delay)
+                            .truncatingRemainder(dividingBy: 1)
+                        let alpha = p < 0.25
+                            ? p / 0.25 * 0.5 : (1 - p) / 0.75 * 0.5
+                        let r: CGFloat = 2
+                        g.fill(Path(ellipseIn: CGRect(
+                                x: size.width * fx - r,
+                                y: size.height * (1.02 - p * 0.85) - r,
+                                width: r * 2, height: r * 2)),
+                               with: .color(
+                                (dark ? Color.white : Color.black)
+                                    .opacity(alpha)))
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}

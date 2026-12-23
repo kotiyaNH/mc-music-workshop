@@ -1,0 +1,1126 @@
+import Foundation
+import SwiftUI
+
+/// MIDI 编辑器（iOS 版，与安卓 MidiEditor.kt 同规格）。
+///
+/// 分层：
+/// - 纯逻辑：`EditableNote` / `MidiEditorDocument` /
+///   `MidiEditorState`（选中、改音高/时值/位置、删/加/复制、
+///   撤销/重做栈）与 `MidiSMFWriter`（写 Standard MIDI File
+///   字节），不依赖 SwiftUI 视图，可单测；
+/// - UI：`MidiEditorView` 编号模块玻璃黑白灰（01 工具 / 02 卷帘 /
+///   03 检查器 / 04 音符列表），只调用逻辑层 API。
+///
+/// 集成方式（父级负责窗口/导航与落盘，本文件不写文件、不改曲库）：
+/// ```
+/// MidiEditorView(parsed: parsed, title: song.title,
+///                onExport: { data, suggestedName in
+///                    // 存为新文件并入库
+///                },
+///                onClose: { /* 关窗 */ })
+/// ```
+/// 导出的是全新 SMF（format 1：指挥轨 + 每通道一轨，含标题/拍号/
+/// 速度图/每通道 program）。原曲的 CC、弯音、歌词、SysEx 不保留
+/// （编辑器只编辑音符层）；需要保真合并时在集成层另行处理。
+///
+/// iOS `MIDINote` 自带 startTick/endTick、`ParsedMIDI.division`
+/// 公开，故 tick 与原曲逐一保留；速度图在 `ParsedMIDI` 内私有，
+/// `fromParsed` 用 `bpm(atSeconds:)` 探针 + 二分定位变化点重建
+/// （见该函数注释）。SMPTE 分辨率曲目退化为 PPQ 480 按秒换算。
+
+// MARK: - 纯逻辑：模型
+
+/// 可编辑音符（tick 域；id 在编辑会话内稳定，撤销/重做不换号）。
+struct EditableNote: Identifiable, Equatable {
+    let id: Int
+    var startTick: Int
+    var endTick: Int
+    var pitch: Int
+    var channel: Int
+    var velocity: Int
+
+    var durationTicks: Int { max(1, endTick - startTick) }
+}
+
+/// 速度事件：tick 起每四分音符微秒数。
+struct EditorTempo: Equatable {
+    let tick: Int
+    let microsPerQuarter: Int
+    var bpm: Double { 60_000_000.0 / Double(max(1, microsPerQuarter)) }
+}
+
+/// 编辑文档：元信息（标题/分辨率/拍号/速度图/每通道 program）
+/// 编辑期间不变，只有 notes 被增删改。
+struct MidiEditorDocument: Equatable {
+    var title: String?
+    /// PPQ（每四分音符 tick 数），写 SMF 时作 division。
+    var division: Int
+    var beatsPerBar: Int
+    /// 拍号分母（4 = 四分音符一拍）。
+    var beatUnit: Int = 4
+    var notes: [EditableNote]
+    /// 通道 -> GM program（导出时写 program change；缺省 0）。
+    var programs: [Int: Int] = [:]
+    var tempos: [EditorTempo] = [EditorTempo(tick: 0,
+                                              microsPerQuarter: 500_000)]
+
+    var ticksPerBeat: Int { max(1, division * 4 / max(1, beatUnit)) }
+    var ticksPerBar: Int { max(1, ticksPerBeat * max(1, beatsPerBar)) }
+    /// 编辑网格：十六分音符。
+    var gridTicks: Int { max(1, ticksPerBeat / 4) }
+    var endTick: Int { notes.map(\.endTick).max() ?? 0 }
+}
+
+/// 音高名（C4 = 60）与黑键判断，卷帘/列表共用。
+enum MidiPitchNames {
+    private static let names = ["C", "C#", "D", "D#", "E", "F",
+                                "F#", "G", "G#", "A", "A#", "B"]
+
+    static func name(_ pitch: Int) -> String {
+        let p = min(127, max(0, pitch))
+        return names[p % 12] + "\(p / 12 - 1)"
+    }
+
+    static func isBlackKey(_ pitch: Int) -> Bool {
+        [1, 3, 6, 8, 10].contains(((pitch % 12) + 12) % 12)
+    }
+}
+
+// MARK: - 纯逻辑：编辑状态（选中 + 变更 + 撤销栈）
+
+/// 编辑会话状态。所有变更方法返回是否真的改动（无选中/越界钳制后
+/// 无变化时返回 false 且不入撤销栈）。非线程安全：只在主线程用
+/// （与安卓版一致）；`exportData()` 读当前快照，值语义拷贝后写出。
+final class MidiEditorState: ObservableObject {
+    /// 元信息（notes 字段为初始快照，当前音符看 `notes`）。
+    let document: MidiEditorDocument
+
+    @Published private(set) var notes: [EditableNote]
+    @Published private(set) var selectedID: Int?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+
+    private let initialNotes: [EditableNote]
+    private var nextID: Int
+    private var undoStack: [[EditableNote]] = []
+    private var redoStack: [[EditableNote]] = []
+
+    static let maxUndo = 100
+    /// SMPTE 曲目重建 tick 用的固定 PPQ（与安卓 EDITOR_PPQ 一致）。
+    static let editorPPQ = 480
+
+    init(document: MidiEditorDocument) {
+        self.document = document
+        let sorted = Self.sortNotes(document.notes)
+        self.notes = sorted
+        self.initialNotes = sorted
+        self.nextID = (sorted.map(\.id).max() ?? -1) + 1
+    }
+
+    var selectedNote: EditableNote? {
+        guard let selectedID else { return nil }
+        return notes.first { $0.id == selectedID }
+    }
+
+    var undoDepth: Int { undoStack.count }
+
+    /// 与打开时相比是否有未导出改动（撤销回原点自动变干净）。
+    var isDirty: Bool { notes != initialNotes }
+
+    /// 出现过的通道（含只有 program 无音符的通道），升序。
+    var channels: [Int] {
+        Array(Set(document.programs.keys).union(notes.map(\.channel)))
+            .sorted()
+    }
+
+    func notesInChannel(_ channel: Int?) -> [EditableNote] {
+        guard let channel else { return notes }
+        return notes.filter { $0.channel == channel }
+    }
+
+    func select(_ id: Int?) {
+        if let id, notes.contains(where: { $0.id == id }) {
+            selectedID = id
+        } else {
+            selectedID = nil
+        }
+    }
+
+    /// 卷帘点选命中：tick/pitch 处的音符（channel 非 nil 时只查该
+    /// 通道）；同位置多音取最短者（小音符优先被点中）。无命中 nil。
+    func noteAt(tick: Int, pitch: Int, channel: Int? = nil) -> EditableNote? {
+        notes
+            .filter {
+                $0.pitch == pitch
+                    && tick >= $0.startTick && tick < $0.endTick
+                    && (channel == nil || $0.channel == channel)
+            }
+            .min { $0.durationTicks < $1.durationTicks }
+    }
+
+    // MARK: 变更（全部经 commit 入撤销栈）
+
+    /// 改选中音高（半音增量，钳 0...127）。
+    @discardableResult
+    func transposeSelected(_ semitones: Int) -> Bool {
+        guard var note = selectedNote else { return false }
+        let pitch = min(127, max(0, note.pitch + semitones))
+        guard pitch != note.pitch else { return false }
+        note.pitch = pitch
+        return replace(note)
+    }
+
+    @discardableResult
+    func setSelectedPitch(_ pitch: Int) -> Bool {
+        guard var note = selectedNote else { return false }
+        let clamped = min(127, max(0, pitch))
+        guard clamped != note.pitch else { return false }
+        note.pitch = clamped
+        return replace(note)
+    }
+
+    /// 改选中时值（tick 增量，下限见 `minDurationTicks`）。
+    @discardableResult
+    func resizeSelected(deltaTicks: Int) -> Bool {
+        guard let note = selectedNote else { return false }
+        return setSelectedDuration(note.durationTicks + deltaTicks)
+    }
+
+    /// 时值缩放（如 1/2、2/1），结果钳到最短时值。
+    @discardableResult
+    func scaleSelectedDuration(numerator: Int, denominator: Int) -> Bool {
+        guard let note = selectedNote, denominator > 0 else { return false }
+        let scaled = Int((Double(note.durationTicks)
+            * Double(numerator) / Double(denominator)).rounded())
+        return setSelectedDuration(scaled)
+    }
+
+    @discardableResult
+    func setSelectedDuration(_ durationTicks: Int) -> Bool {
+        guard var note = selectedNote else { return false }
+        let duration = max(minDurationTicks, durationTicks)
+        guard duration != note.durationTicks else { return false }
+        note.endTick = note.startTick + duration
+        return replace(note)
+    }
+
+    /// 移动选中音符起始位置（tick 增量，不早于 0）。
+    @discardableResult
+    func moveSelected(deltaTicks: Int) -> Bool {
+        guard var note = selectedNote else { return false }
+        let start = max(0, note.startTick + deltaTicks)
+        guard start != note.startTick else { return false }
+        note.endTick = start + note.durationTicks
+        note.startTick = start
+        return replace(note)
+    }
+
+    @discardableResult
+    func setSelectedVelocity(_ velocity: Int) -> Bool {
+        guard var note = selectedNote else { return false }
+        let clamped = min(127, max(1, velocity))
+        guard clamped != note.velocity else { return false }
+        note.velocity = clamped
+        return replace(note)
+    }
+
+    @discardableResult
+    func deleteSelected() -> Bool {
+        guard let note = selectedNote else { return false }
+        commit(notes.filter { $0.id != note.id })
+        selectedID = nil
+        return true
+    }
+
+    /// 新增音符并选中，返回新 id。入参全部钳制到合法域；
+    /// startTick 建议调用方先按 `document.gridTicks` 对齐。
+    @discardableResult
+    func addNote(startTick: Int, pitch: Int, channel: Int,
+                 velocity: Int = 96,
+                 durationTicks: Int? = nil) -> Int {
+        let start = max(0, startTick)
+        let note = EditableNote(
+            id: nextID,
+            startTick: start,
+            endTick: start + max(minDurationTicks,
+                                 durationTicks ?? document.ticksPerBeat),
+            pitch: min(127, max(0, pitch)),
+            channel: min(15, max(0, channel)),
+            velocity: min(127, max(1, velocity)))
+        nextID += 1
+        commit(notes + [note])
+        selectedID = note.id
+        return note.id
+    }
+
+    /// 复制选中音符到其结束处（紧接一格同音），新音被选中。
+    @discardableResult
+    func duplicateSelected() -> Bool {
+        guard let note = selectedNote else { return false }
+        addNote(startTick: note.endTick, pitch: note.pitch,
+                channel: note.channel, velocity: note.velocity,
+                durationTicks: note.durationTicks)
+        return true
+    }
+
+    // MARK: 撤销 / 重做
+
+    @discardableResult
+    func undo() -> Bool {
+        guard let previous = undoStack.popLast() else { return false }
+        redoStack.append(notes)
+        notes = previous
+        keepSelectionValid()
+        refreshUndoFlags()
+        return true
+    }
+
+    @discardableResult
+    func redo() -> Bool {
+        guard let next = redoStack.popLast() else { return false }
+        undoStack.append(notes)
+        notes = next
+        keepSelectionValid()
+        refreshUndoFlags()
+        return true
+    }
+
+    /// 导出为新 MIDI 数据（SMF format 1）。
+    func exportData() -> Data {
+        var doc = document
+        doc.notes = notes
+        return MidiSMFWriter.write(doc)
+    }
+
+    /// 最短时值：网格（十六分）的一半，避免缩放出零长音。
+    var minDurationTicks: Int { max(1, document.gridTicks / 2) }
+
+    private func replace(_ updated: EditableNote) -> Bool {
+        commit(notes.map { $0.id == updated.id ? updated : $0 })
+        return true
+    }
+
+    private func commit(_ next: [EditableNote]) {
+        undoStack.append(notes)
+        while undoStack.count > Self.maxUndo { undoStack.removeFirst() }
+        redoStack.removeAll()
+        notes = Self.sortNotes(next)
+        keepSelectionValid()
+        refreshUndoFlags()
+    }
+
+    private func keepSelectionValid() {
+        guard let selectedID else { return }
+        if !notes.contains(where: { $0.id == selectedID }) {
+            self.selectedID = nil
+        }
+    }
+
+    private func refreshUndoFlags() {
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
+    private static func sortNotes(_ list: [EditableNote]) -> [EditableNote] {
+        list.sorted {
+            ($0.startTick, $0.channel, $0.pitch, $0.id)
+                < ($1.startTick, $1.channel, $1.pitch, $1.id)
+        }
+    }
+
+    /// 从已解析曲目建编辑会话：tick 原生保留；速度图靠探针重建
+    /// （`ParsedMIDI` 速度段私有）——按步长扫 `bpm(atSeconds:)`，
+    /// 变化处二分定位到毫秒级再换 tick。步长内两次变速会合并
+    /// 为一次（极罕见）；SMPTE 曲目退化 PPQ 480 按秒换算。
+    static func fromParsed(_ parsed: ParsedMIDI,
+                           title: String? = nil) -> MidiEditorState {
+        let programs = Dictionary(uniqueKeysWithValues:
+            parsed.channels.map {
+                ($0.channel, min(127, max(0, $0.program)))
+            })
+        if parsed.division & 0x8000 != 0 || parsed.division <= 0 {
+            // SMPTE：无 PPQ，按起始 BPM 把秒换成 480 PPQ tick
+            let bpm = max(1, parsed.bpm(atSeconds: 0))
+            func tick(_ seconds: Double) -> Int {
+                Int((seconds * Double(editorPPQ) * bpm / 60).rounded())
+            }
+            let notes = parsed.notes.map { note in
+                let start = tick(note.start)
+                return EditableNote(
+                    id: note.id, startTick: start,
+                    endTick: max(start + 1, tick(note.end)),
+                    pitch: min(127, max(0, note.pitch)),
+                    channel: min(15, max(0, note.channel)),
+                    velocity: min(127, max(1, note.velocity)))
+            }
+            return MidiEditorState(document: MidiEditorDocument(
+                title: title ?? parsed.title,
+                division: editorPPQ,
+                beatsPerBar: min(16, max(1, parsed.timeSignatureNumerator)),
+                beatUnit: parsed.timeSignatureDenominator,
+                notes: notes, programs: programs,
+                tempos: [EditorTempo(
+                    tick: 0,
+                    microsPerQuarter: min(0xFF_FFFF, max(1,
+                        Int((60_000_000 / bpm).rounded()))))]))
+        }
+        let notes = parsed.notes.map { note in
+            EditableNote(
+                id: note.id,
+                startTick: max(0, note.startTick),
+                endTick: max(max(0, note.startTick) + 1, note.endTick),
+                pitch: min(127, max(0, note.pitch)),
+                channel: min(15, max(0, note.channel)),
+                velocity: min(127, max(1, note.velocity)))
+        }
+        return MidiEditorState(document: MidiEditorDocument(
+            title: title ?? parsed.title,
+            division: parsed.division,
+            beatsPerBar: min(16, max(1, parsed.timeSignatureNumerator)),
+            beatUnit: parsed.timeSignatureDenominator,
+            notes: notes, programs: programs,
+            tempos: probeTempos(parsed)))
+    }
+
+    /// 探针重建速度图：扫 bpm 变化 + 二分定位变化秒 + 换 tick。
+    private static func probeTempos(_ parsed: ParsedMIDI) -> [EditorTempo] {
+        func tempo(tick: Int, bpm: Double) -> EditorTempo {
+            EditorTempo(tick: tick,
+                        microsPerQuarter: min(0xFF_FFFF, max(1,
+                            Int((60_000_000 / max(1, bpm)).rounded()))))
+        }
+        let duration = max(0, parsed.duration)
+        var result = [tempo(tick: 0, bpm: parsed.bpm(atSeconds: 0))]
+        guard duration > 0 else { return result }
+        // 探针数封顶约 8000，步长至少 50ms
+        let step = max(0.05, duration / 8000)
+        var prevTime = 0.0
+        var prevBpm = parsed.bpm(atSeconds: 0)
+        var t = step
+        while t <= duration + step {
+            let probe = min(t, duration)
+            let bpm = parsed.bpm(atSeconds: probe)
+            if abs(bpm - prevBpm) > 0.01 {
+                // 二分定位 (prevTime, probe] 内 bpm 变化点
+                var lo = prevTime
+                var hi = probe
+                for _ in 0..<40 {
+                    let mid = (lo + hi) / 2
+                    if abs(parsed.bpm(atSeconds: mid) - prevBpm) <= 0.01 {
+                        lo = mid
+                    } else {
+                        hi = mid
+                    }
+                }
+                let tick = max(0, parsed.tick(atSeconds: hi))
+                if tick > (result.last?.tick ?? -1) {
+                    result.append(tempo(tick: tick, bpm: bpm))
+                } else if let last = result.last, last.tick == tick {
+                    result[result.count - 1] = tempo(tick: tick, bpm: bpm)
+                }
+                prevBpm = bpm
+            }
+            prevTime = probe
+            if probe >= duration { break }
+            t += step
+        }
+        return result
+    }
+
+    /// 空白新曲（单通道起步，集成层「新建 MIDI」可用）。
+    static func blank(title: String = "未命名", channel: Int = 0,
+                      program: Int = 0, bpm: Double = 120) -> MidiEditorState {
+        MidiEditorState(document: MidiEditorDocument(
+            title: title, division: editorPPQ, beatsPerBar: 4, beatUnit: 4,
+            notes: [],
+            programs: [min(15, max(0, channel)): min(127, max(0, program))],
+            tempos: [EditorTempo(
+                tick: 0,
+                microsPerQuarter: min(0xFF_FFFF, max(1,
+                    Int((60_000_000 / max(1, bpm)).rounded()))))]))
+    }
+}
+
+// MARK: - 纯逻辑：SMF 写出
+
+/// 写 Standard MIDI File：format 1，轨 0 = 指挥轨（标题/拍号/速度），
+/// 其后每通道一轨（program change + note on/off）。同 tick 事件顺序：
+/// note-off 先于 note-on（同音高紧接重触发不被旧 off 掐掉），
+/// 再按音高升序，输出确定性字节（同文档必同字节，便于去重/测试）。
+enum MidiSMFWriter {
+    static func write(_ document: MidiEditorDocument) -> Data {
+        let division = min(0x7FFF, max(1, document.division))
+        let channels = Array(Set(document.programs.keys)
+            .union(document.notes.map(\.channel))).sorted()
+        var tracks: [[UInt8]] = [conductorTrack(document)]
+        for channel in channels {
+            tracks.append(channelTrack(document, channel: channel))
+        }
+        var out: [UInt8] = []
+        out += Array("MThd".utf8)
+        out += u32(6)
+        out += u16(1)
+        out += u16(tracks.count)
+        out += u16(division)
+        for track in tracks {
+            out += Array("MTrk".utf8)
+            out += u32(track.count)
+            out += track
+        }
+        return Data(out)
+    }
+
+    private struct Event {
+        let tick: Int
+        let order: Int
+        let bytes: [UInt8]
+    }
+
+    private static func conductorTrack(_ document: MidiEditorDocument)
+        -> [UInt8] {
+        var events: [Event] = []
+        if let title = document.title,
+           !title.trimmingCharacters(in: .whitespaces).isEmpty {
+            let payload = Array(title.utf8)
+            events.append(Event(tick: 0, order: 0,
+                                bytes: [0xFF, 0x03] + vlq(payload.count)
+                                    + payload))
+        }
+        let denPow: UInt8
+        switch document.beatUnit {
+        case 1: denPow = 0
+        case 2: denPow = 1
+        case 8: denPow = 3
+        case 16: denPow = 4
+        case 32: denPow = 5
+        default: denPow = 2
+        }
+        events.append(Event(tick: 0, order: 1, bytes: [
+            0xFF, 0x58, 0x04,
+            UInt8(min(255, max(1, document.beatsPerBar))), denPow, 24, 8,
+        ]))
+        var seenTicks = Set<Int>()
+        var tempos: [EditorTempo] = []
+        for tempo in document.tempos.sorted(by: { $0.tick < $1.tick })
+        where seenTicks.insert(tempo.tick).inserted {
+            tempos.append(tempo)
+        }
+        if tempos.isEmpty {
+            tempos = [EditorTempo(tick: 0, microsPerQuarter: 500_000)]
+        }
+        for tempo in tempos {
+            let mpq = min(0xFF_FFFF, max(1, tempo.microsPerQuarter))
+            events.append(Event(tick: max(0, tempo.tick), order: 2, bytes: [
+                0xFF, 0x51, 0x03,
+                UInt8((mpq >> 16) & 0xFF),
+                UInt8((mpq >> 8) & 0xFF),
+                UInt8(mpq & 0xFF),
+            ]))
+        }
+        return encodeTrack(events, endTick: document.endTick)
+    }
+
+    private static func channelTrack(_ document: MidiEditorDocument,
+                                     channel: Int) -> [UInt8] {
+        let ch = UInt8(min(15, max(0, channel)))
+        var events: [Event] = []
+        if let program = document.programs[channel] {
+            events.append(Event(tick: 0, order: 0, bytes: [
+                0xC0 | ch, UInt8(min(127, max(0, program))),
+            ]))
+        }
+        var endTick = 0
+        for note in document.notes where note.channel == channel {
+            let pitch = min(127, max(0, note.pitch))
+            let start = max(0, note.startTick)
+            let end = max(start + 1, note.endTick)
+            endTick = max(endTick, end)
+            events.append(Event(tick: start, order: 10 + pitch, bytes: [
+                0x90 | ch, UInt8(pitch),
+                UInt8(min(127, max(1, note.velocity))),
+            ]))
+            events.append(Event(tick: end, order: pitch, bytes: [
+                0x80 | ch, UInt8(pitch), 0,
+            ]))
+        }
+        return encodeTrack(events, endTick: endTick)
+    }
+
+    private static func encodeTrack(_ events: [Event],
+                                    endTick: Int) -> [UInt8] {
+        let sorted = events.sorted {
+            ($0.tick, $0.order) < ($1.tick, $1.order)
+        }
+        var body: [UInt8] = []
+        var lastTick = 0
+        for event in sorted {
+            body += vlq(max(0, event.tick - lastTick))
+            body += event.bytes
+            lastTick = max(lastTick, event.tick)
+        }
+        body += vlq(max(0, endTick - lastTick))
+        body += [0xFF, 0x2F, 0x00]
+        return body
+    }
+
+    private static func vlq(_ value: Int) -> [UInt8] {
+        var remaining = max(0, value)
+        var bytes: [UInt8] = [UInt8(remaining & 0x7F)]
+        remaining >>= 7
+        while remaining > 0 {
+            bytes.insert(UInt8(remaining & 0x7F) | 0x80, at: 0)
+            remaining >>= 7
+        }
+        return bytes
+    }
+
+    private static func u16(_ value: Int) -> [UInt8] {
+        [UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
+    }
+
+    private static func u32(_ value: Int) -> [UInt8] {
+        [UInt8((value >> 24) & 0xFF), UInt8((value >> 16) & 0xFF),
+         UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
+    }
+}
+
+// MARK: - UI：编号模块玻璃黑白灰（复用 Theme 的 Palette / ModuleCard）
+
+/// 编辑器整屏（整页滚动，窗口/页面内均可放）。
+/// `onExport` 收到新 MIDI 数据与建议文件名，落盘/入库由父级负责；
+/// 本屏不写文件。点卷帘音符选中，点空白设加音光标，长按空白直接加音。
+struct MidiEditorView: View {
+    @StateObject private var state: MidiEditorState
+    let title: String
+    let onExport: (Data, String) -> Void
+    var onClose: (() -> Void)?
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var channelFilter: Int?
+    @State private var visibleBars = 4
+    @State private var viewStartTick = 0
+    /// 加音光标（点空白设定；默认曲首中央 C）
+    @State private var cursorTick = 0
+    @State private var cursorPitch = 60
+    @State private var exportedOnce = false
+
+    init(parsed: ParsedMIDI, title: String,
+         onExport: @escaping (Data, String) -> Void,
+         onClose: (() -> Void)? = nil) {
+        _state = StateObject(wrappedValue:
+            MidiEditorState.fromParsed(parsed, title: title))
+        self.title = title
+        self.onExport = onExport
+        self.onClose = onClose
+    }
+
+    /// 编辑会话由父级持有时用（可预置/续编/单测注入）。
+    init(state: MidiEditorState, title: String,
+         onExport: @escaping (Data, String) -> Void,
+         onClose: (() -> Void)? = nil) {
+        _state = StateObject(wrappedValue: state)
+        self.title = title
+        self.onExport = onExport
+        self.onClose = onClose
+    }
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        let document = state.document
+        let visibleNotes = state.notesInChannel(channelFilter)
+        let selected = state.selectedNote
+        let addChannel = channelFilter ?? selected?.channel
+            ?? state.channels.first ?? 0
+
+        // 整页滚动：音符列表与页面共用一根滚动轴，避免嵌套
+        // ScrollView 在 ModuleCard 内高度塌陷/无限展开
+        ScrollView {
+        VStack(spacing: 10) {
+            // 01 工具
+            ModuleCard(number: "01", title: "MIDI 编辑", pal: pal,
+                       entranceIndex: 0) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(pal.text)
+                        .keyText()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if state.isDirty {
+                        Circle().fill(pal.green)
+                            .frame(width: 6, height: 6)
+                        Text("未保存")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                    }
+                    chip(pal, "撤销", enabled: state.canUndo) {
+                        state.undo()
+                    }
+                    chip(pal, "重做", enabled: state.canRedo) {
+                        state.redo()
+                    }
+                    chip(pal, "导出保存", filled: true) {
+                        onExport(state.exportData(), "\(title)-编辑.mid")
+                        exportedOnce = true
+                    }
+                    if let onClose {
+                        chip(pal, "关闭") { onClose() }
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("\(state.notes.count) 音符 · \(state.channels.count) 通道")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.secondary)
+                            .fixedSize()
+                        chip(pal, "全部通道", filled: channelFilter == nil) {
+                            channelFilter = nil
+                        }
+                        ForEach(state.channels, id: \.self) { channel in
+                            chip(pal, channelLabel(channel),
+                                 filled: channelFilter == channel) {
+                                channelFilter = channelFilter == channel
+                                    ? nil : channel
+                            }
+                        }
+                        if exportedOnce {
+                            Text("已生成新 MIDI")
+                                .font(.system(size: 11))
+                                .foregroundStyle(pal.secondary)
+                                .fixedSize()
+                        }
+                    }
+                }
+            }
+
+            // 02 卷帘
+            ModuleCard(number: "02", title: "钢琴卷帘", pal: pal,
+                       entranceIndex: 1) {
+                HStack(spacing: 6) {
+                    Text("点选音符 · 点空白设光标 · 长按空白加音")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                        .keyText()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    chip(pal, "◀ 小节") {
+                        viewStartTick = max(
+                            0, viewStartTick - document.ticksPerBar)
+                    }
+                    chip(pal, "小节 ▶") {
+                        viewStartTick += document.ticksPerBar
+                    }
+                    chip(pal, "−") { visibleBars = min(16, visibleBars * 2) }
+                    Text("\(visibleBars) 小节")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(pal.secondary)
+                        .fixedSize()
+                    chip(pal, "＋") { visibleBars = max(1, visibleBars / 2) }
+                }
+                MidiEditorPianoRoll(
+                    notes: visibleNotes,
+                    selectedID: state.selectedID,
+                    document: document,
+                    viewStartTick: viewStartTick,
+                    visibleTicks: document.ticksPerBar * visibleBars,
+                    cursorTick: cursorTick,
+                    cursorPitch: cursorPitch,
+                    pal: pal,
+                    onTapNote: { state.select($0.id) },
+                    onTapEmpty: { tick, pitch in
+                        cursorTick = tick
+                        cursorPitch = pitch
+                        state.select(nil)
+                    },
+                    onLongPressEmpty: { tick, pitch in
+                        cursorTick = tick
+                        cursorPitch = pitch
+                        state.addNote(startTick: tick, pitch: pitch,
+                                      channel: addChannel)
+                    })
+            }
+
+            // 03 检查器
+            ModuleCard(number: "03", title: "音符检查器", pal: pal,
+                       entranceIndex: 2) {
+                if let selected {
+                    Text("\(MidiPitchNames.name(selected.pitch))（\(selected.pitch)）· 通道 \(selected.channel + 1) · \(barBeat(document, selected.startTick)) · 时值 \(duration(document, selected.durationTicks)) · 力度 \(selected.velocity)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(pal.text)
+                        .keyText()
+                } else {
+                    Text("未选中 · 光标 \(MidiPitchNames.name(cursorPitch)) @ \(barBeat(document, cursorTick)) · 通道 \(addChannel + 1)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(pal.secondary)
+                        .keyText()
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        let has = selected != nil
+                        chip(pal, "音高 −12", enabled: has) {
+                            state.transposeSelected(-12)
+                        }
+                        chip(pal, "−1", enabled: has) {
+                            state.transposeSelected(-1)
+                        }
+                        chip(pal, "＋1", enabled: has) {
+                            state.transposeSelected(1)
+                        }
+                        chip(pal, "＋12", enabled: has) {
+                            state.transposeSelected(12)
+                        }
+                        chip(pal, "时值 ½", enabled: has) {
+                            state.scaleSelectedDuration(numerator: 1,
+                                                        denominator: 2)
+                        }
+                        chip(pal, "×2", enabled: has) {
+                            state.scaleSelectedDuration(numerator: 2,
+                                                        denominator: 1)
+                        }
+                        chip(pal, "−格", enabled: has) {
+                            state.resizeSelected(
+                                deltaTicks: -document.gridTicks)
+                        }
+                        chip(pal, "＋格", enabled: has) {
+                            state.resizeSelected(
+                                deltaTicks: document.gridTicks)
+                        }
+                        chip(pal, "◀ 移", enabled: has) {
+                            state.moveSelected(
+                                deltaTicks: -document.gridTicks)
+                        }
+                        chip(pal, "移 ▶", enabled: has) {
+                            state.moveSelected(
+                                deltaTicks: document.gridTicks)
+                        }
+                        chip(pal, "复制", enabled: has) {
+                            if state.duplicateSelected(),
+                               let note = state.selectedNote {
+                                ensureVisible(note.startTick, document)
+                            }
+                        }
+                        chip(pal, "删除", enabled: has, danger: true) {
+                            state.deleteSelected()
+                        }
+                        chip(pal, "＋ 加音", filled: true) {
+                            state.addNote(startTick: cursorTick,
+                                          pitch: cursorPitch,
+                                          channel: addChannel)
+                            ensureVisible(cursorTick, document)
+                        }
+                    }
+                }
+            }
+
+            // 04 音符列表
+            ModuleCard(number: "04", title: "音符列表（\(visibleNotes.count)）",
+                       pal: pal, entranceIndex: 3) {
+                if visibleNotes.isEmpty {
+                    Text("暂无音符：在卷帘长按空白，或点「＋ 加音」")
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.secondary)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(visibleNotes.enumerated()),
+                                id: \.element.id) { index, note in
+                            noteRow(pal, document, index, note)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .top)
+        }
+    }
+
+    private func noteRow(_ pal: Palette, _ document: MidiEditorDocument,
+                         _ index: Int, _ note: EditableNote) -> some View {
+        let isSelected = note.id == state.selectedID
+        return Button {
+            state.select(note.id)
+            ensureVisible(note.startTick, document)
+        } label: {
+            HStack(spacing: 8) {
+                if isSelected {
+                    Circle().fill(pal.green).frame(width: 6, height: 6)
+                } else {
+                    Spacer().frame(width: 6)
+                }
+                Text(String(format: "%04d", index + 1))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.faint)
+                Text(MidiPitchNames.name(note.pitch))
+                    .font(.system(size: 13,
+                                  weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(pal.text)
+                    .frame(width: 44, alignment: .leading)
+                Text("通道 \(note.channel + 1)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+                Text(barBeat(document, note.startTick))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+                Spacer(minLength: 4)
+                Text(duration(document, note.durationTicks))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+                Text("力度 \(note.velocity)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.faint)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(isSelected ? pal.greenSoft : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 玻璃胶囊小按钮（filled = accent 主操作，同安卓 EditorChip）。
+    private func chip(_ pal: Palette, _ label: String,
+                      enabled: Bool = true, filled: Bool = false,
+                      danger: Bool = false,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 12,
+                              weight: filled ? .semibold : .medium))
+                .foregroundStyle(
+                    !enabled ? pal.faint
+                        : filled ? pal.onAccent
+                        : danger ? pal.danger : pal.text)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 10)
+                .frame(minHeight: 30)
+                .background(filled ? pal.accent : pal.glassFill,
+                            in: Capsule())
+                .overlay(Capsule().stroke(
+                    LinearGradient(
+                        colors: [pal.glassHighlight, .clear],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.55)
+    }
+
+    private func channelLabel(_ channel: Int) -> String {
+        if channel == 9 { return "10 鼓组" }
+        let program = state.document.programs[channel] ?? 0
+        return "\(channel + 1) \(GMNames.name(forProgram: program))"
+    }
+
+    private func ensureVisible(_ tick: Int, _ document: MidiEditorDocument) {
+        let span = document.ticksPerBar * visibleBars
+        if tick < viewStartTick || tick >= viewStartTick + span {
+            viewStartTick = max(0, tick - document.ticksPerBar)
+        }
+    }
+
+    /// 小节.拍（均从 1 起）显示。
+    private func barBeat(_ document: MidiEditorDocument,
+                         _ tick: Int) -> String {
+        let safe = max(0, tick)
+        let bar = safe / document.ticksPerBar + 1
+        let beat = (safe % document.ticksPerBar) / document.ticksPerBeat + 1
+        return "\(bar).\(beat)"
+    }
+
+    /// 时值以拍为单位显示（整数拍不带小数）。
+    private func duration(_ document: MidiEditorDocument,
+                          _ ticks: Int) -> String {
+        let beats = Double(ticks) / Double(document.ticksPerBeat)
+        if abs(beats - beats.rounded()) < 0.01 {
+            return "\(Int(beats.rounded())) 拍"
+        }
+        return String(format: "%.2f 拍", beats)
+    }
+}
+
+/// 卷帘画布：黑键行底纹 + 小节/拍网格 + 音符块 + 加音光标。
+/// 点按/长按用一个 DragGesture(minimumDistance: 0) 按时长区分，
+/// 避免 Tap/LongPress 两手势互相抢占。
+private struct MidiEditorPianoRoll: View {
+    let notes: [EditableNote]
+    let selectedID: Int?
+    let document: MidiEditorDocument
+    let viewStartTick: Int
+    let visibleTicks: Int
+    let cursorTick: Int
+    let cursorPitch: Int
+    let pal: Palette
+    let onTapNote: (EditableNote) -> Void
+    let onTapEmpty: (Int, Int) -> Void
+    let onLongPressEmpty: (Int, Int) -> Void
+
+    @State private var pressBegan: Date?
+
+    private let gutter: CGFloat = 36
+
+    var body: some View {
+        let (pitchLo, pitchHi) = pitchRange
+        let rows = pitchHi - pitchLo + 1
+        let viewEndTick = viewStartTick + visibleTicks
+
+        GeometryReader { geo in
+            Canvas { context, size in
+                let rollWidth = max(1, size.width - gutter)
+                let rowHeight = size.height / CGFloat(rows)
+                func xOf(_ tick: Int) -> CGFloat {
+                    gutter + CGFloat(tick - viewStartTick)
+                        / CGFloat(visibleTicks) * rollWidth
+                }
+                func yOf(_ pitch: Int) -> CGFloat {
+                    CGFloat(pitchHi - pitch) * rowHeight
+                }
+
+                // 黑键行底纹 + C 行标签
+                for pitch in pitchLo...pitchHi {
+                    let y = yOf(pitch)
+                    if MidiPitchNames.isBlackKey(pitch) {
+                        context.fill(
+                            Path(CGRect(x: gutter, y: y,
+                                        width: rollWidth,
+                                        height: rowHeight)),
+                            with: .color(pal.blackKeyRow))
+                    }
+                    if pitch % 12 == 0 {
+                        context.draw(
+                            Text(MidiPitchNames.name(pitch))
+                                .font(.system(size: 10))
+                                .foregroundColor(pal.keyLabel),
+                            at: CGPoint(x: 4, y: y + rowHeight / 2),
+                            anchor: .leading)
+                        var line = Path()
+                        line.move(to: CGPoint(x: gutter,
+                                              y: y + rowHeight))
+                        line.addLine(to: CGPoint(x: size.width,
+                                                 y: y + rowHeight))
+                        context.stroke(line, with: .color(pal.grid),
+                                       lineWidth: 1)
+                    }
+                }
+                // 纵网格：拍线浅、小节线深
+                var tick = (viewStartTick / document.ticksPerBeat)
+                    * document.ticksPerBeat
+                while tick <= viewEndTick {
+                    if tick >= viewStartTick {
+                        let isBar = tick % document.ticksPerBar == 0
+                        var line = Path()
+                        line.move(to: CGPoint(x: xOf(tick), y: 0))
+                        line.addLine(to: CGPoint(x: xOf(tick),
+                                                 y: size.height))
+                        context.stroke(
+                            line,
+                            with: .color(isBar ? pal.gridBar : pal.grid),
+                            lineWidth: isBar ? 1.5 : 1)
+                    }
+                    tick += document.ticksPerBeat
+                }
+                // 音符块（只画窗口内；灰度随力度，选中 accent 填充）
+                for note in notes
+                where note.endTick > viewStartTick
+                    && note.startTick < viewEndTick
+                    && note.pitch >= pitchLo && note.pitch <= pitchHi {
+                    let x1 = max(gutter, xOf(note.startTick))
+                    let x2 = min(size.width, xOf(note.endTick))
+                    let rect = CGRect(
+                        x: x1, y: yOf(note.pitch) + 1,
+                        width: max(3, x2 - x1 - 1),
+                        height: max(3, rowHeight - 2))
+                    let fill = note.id == selectedID
+                        ? pal.accent
+                        : pal.secondary.opacity(
+                            0.45 + 0.5 * Double(note.velocity) / 127)
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: 3),
+                        with: .color(fill))
+                }
+                // 加音光标：一格宽描边框
+                if cursorTick >= viewStartTick, cursorTick < viewEndTick,
+                   cursorPitch >= pitchLo, cursorPitch <= pitchHi {
+                    let rect = CGRect(
+                        x: xOf(cursorTick), y: yOf(cursorPitch) + 1,
+                        width: max(3, xOf(cursorTick + document.gridTicks)
+                                   - xOf(cursorTick) - 1),
+                        height: max(3, rowHeight - 2))
+                    context.stroke(
+                        Path(roundedRect: rect, cornerRadius: 3),
+                        with: .color(pal.green), lineWidth: 1.5)
+                }
+            }
+            .background(pal.laneBG)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14)
+                .stroke(LinearGradient(
+                    colors: [pal.glassHighlight, .clear],
+                    startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if pressBegan == nil { pressBegan = Date() }
+                    }
+                    .onEnded { value in
+                        let held = pressBegan.map {
+                            Date().timeIntervalSince($0)
+                        } ?? 0
+                        pressBegan = nil
+                        let moved = hypot(value.translation.width,
+                                          value.translation.height)
+                        guard moved < 12,
+                              value.startLocation.x >= gutter else { return }
+                        let size = geo.size
+                        let rollWidth = max(1, size.width - gutter)
+                        let frac = (value.startLocation.x - gutter)
+                            / rollWidth
+                        let tick = viewStartTick
+                            + Int((Double(frac)
+                                   * Double(visibleTicks)).rounded())
+                        let row = min(rows - 1, max(0,
+                            Int(value.startLocation.y
+                                / max(1, size.height) * CGFloat(rows))))
+                        let pitch = pitchHi - row
+                        let hit = notes
+                            .filter {
+                                $0.pitch == pitch
+                                    && tick >= $0.startTick
+                                    && tick < $0.endTick
+                            }
+                            .min { $0.durationTicks < $1.durationTicks }
+                        if let hit {
+                            onTapNote(hit)
+                        } else if held >= 0.45 {
+                            onLongPressEmpty(snap(tick), pitch)
+                        } else {
+                            onTapEmpty(snap(tick), pitch)
+                        }
+                    })
+        }
+        .frame(height: 240)
+    }
+
+    /// 纵轴：音符范围外扩，至少两个八度；无音符时 C3...C5。
+    private var pitchRange: (Int, Int) {
+        guard let minPitch = notes.map(\.pitch).min(),
+              let maxPitch = notes.map(\.pitch).max() else {
+            return (48, 72)
+        }
+        var lo = minPitch - 2
+        var hi = maxPitch + 2
+        while hi - lo < 24 {
+            if lo > 0 { lo -= 1 }
+            if hi < 127 { hi += 1 }
+            if lo == 0 && hi == 127 { break }
+        }
+        return (max(0, lo), min(127, hi))
+    }
+
+    private func snap(_ tick: Int) -> Int {
+        let grid = document.gridTicks
+        return max(0, Int((Double(tick) / Double(grid)).rounded()) * grid)
+    }
+}

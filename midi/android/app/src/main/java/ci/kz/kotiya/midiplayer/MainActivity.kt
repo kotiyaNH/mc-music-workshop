@@ -1640,6 +1640,77 @@ private fun MidiPlayerApp(
     fun importFontPicker() { pickerMode = PickerMode.SOUNDFONT }
     fun exportScorePicker() { pickerMode = PickerMode.SAVE }
 
+    // 曲库同步（26.4.2）：导出生成 JSON 缓存文件后走保存
+    // 选择器落盘（可再分享给另一台设备）；导入走文件选择器
+    // 合并，报告（含未匹配）回显设置页同步卡
+    var syncStatus by remember { mutableStateOf("") }
+    var syncExport by remember {
+        mutableStateOf<Pair<java.io.File, String>?>(null)
+    }
+    fun discardSyncExport() {
+        syncExport?.first?.delete()
+        syncExport = null
+    }
+    fun exportSync() {
+        scope.launch {
+            try {
+                val name = librarySyncFileName()
+                val file = withContext(Dispatchers.IO) {
+                    val json = LibrarySyncStore.exportJson(
+                        context.applicationContext, songs,
+                    )
+                    val f = java.io.File(context.cacheDir, name)
+                    f.writeText(json, Charsets.UTF_8)
+                    f
+                }
+                discardSyncExport()
+                syncExport = file to name
+                pickerMode = PickerMode.SAVE
+            } catch (e: Exception) {
+                syncStatus = "同步包导出失败：" +
+                    (e.message ?: "未知错误")
+            }
+        }
+    }
+    fun importSyncFile(file: java.io.File) {
+        scope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    LibrarySyncStore.importJson(
+                        context.applicationContext,
+                        readLibrarySyncFile(file),
+                        songs,
+                        soundFonts.map { it.id }.toSet(),
+                    )
+                }
+                syncStatus = "导入合并完成：收藏 " +
+                    "${report.favoritesApplied}、播放列表 " +
+                    "${report.playlistsAlive}、每轨音色 " +
+                    "${report.timbresApplied}、播放记忆 " +
+                    "${report.playbackApplied}" +
+                    if (report.unmatchedSongKeys.isNotEmpty()) {
+                        "；本机缺同名曲目 " +
+                            "${report.unmatchedSongKeys.size} 首" +
+                            "（条目已保留，导入同名文件后生效）"
+                    } else {
+                        ""
+                    } +
+                    if (report.warnings.isNotEmpty()) {
+                        "；" + report.warnings.joinToString("；")
+                    } else {
+                        ""
+                    }
+                snackbar.showSnackbar("曲库同步包已导入合并")
+            } catch (e: Exception) {
+                syncStatus = "同步包导入失败：" +
+                    (e.message ?: "未知错误")
+                errorMessage = syncStatus
+            }
+        }
+    }
+    // 卷帘窗三模式（26.4.2）：0 卷帘 / 1 MIDI 编辑 / 2 歌词和弦
+    var rollMode by remember { mutableIntStateOf(0) }
+
     // MC 工坊导出（G 性能流式不常驻）：面板生成的 ByteArray
     // 不进组合状态常驻，收到即分块落缓存临时文件，状态里只
     // 留 File+文件名；选择器落盘时流式拷贝，取消/完成即删。
@@ -1937,22 +2008,111 @@ private fun MidiPlayerApp(
             }
             WinId.ROLL -> {
                 if (parsed == null) {
-                    EmptyWindowHint("打开曲目后显示钢琴卷帘")
-                } else {
-                    PianoRollEditor(
-                        parsed = parsed,
-                        state = state,
-                        view = timelineView,
-                        wide = isWide,
-                        selectedChannel =
-                            selectedChannel,
-                        onSeek = { seekTo(it) },
-                        onClose = {
-                            requestCloseWindow(
-                                WinId.ROLL,
-                            )
-                        },
+                    EmptyWindowHint(
+                        "打开曲目后显示钢琴卷帘 / MIDI 编辑 / 歌词和弦",
                     )
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(Win.MenuBar)
+                                .padding(
+                                    horizontal = 8.dp,
+                                    vertical = 4.dp,
+                                ),
+                        ) {
+                            WinCapsuleTabs(
+                                labels = listOf(
+                                    "钢琴卷帘", "MIDI 编辑", "歌词和弦",
+                                ),
+                                selectedIndex = rollMode,
+                            ) { rollMode = it }
+                        }
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                        ) {
+                            when (rollMode) {
+                                1 -> MidiEditorScreen(
+                                    parsed = parsed,
+                                    title = state.currentSong
+                                        ?.title ?: "未命名",
+                                    onExport = { bytes, name ->
+                                        scope.launch {
+                                            try {
+                                                val song =
+                                                    withContext(
+                                                        Dispatchers.IO,
+                                                    ) {
+                                                        val tmp =
+                                                            java.io.File(
+                                                                context
+                                                                    .cacheDir,
+                                                                name,
+                                                            )
+                                                        tmp.writeBytes(
+                                                            bytes,
+                                                        )
+                                                        try {
+                                                            library
+                                                                .importFromFile(
+                                                                    tmp,
+                                                                )
+                                                        } finally {
+                                                            tmp.delete()
+                                                        }
+                                                    }
+                                                snackbar.showSnackbar(
+                                                    "已保存到曲库：" +
+                                                        song.title,
+                                                )
+                                            } catch (e: Exception) {
+                                                errorMessage =
+                                                    "编辑导出失败：" +
+                                                        (e.message
+                                                            ?: "未知错误")
+                                            }
+                                        }
+                                    },
+                                    onClose = { rollMode = 0 },
+                                )
+                                2 -> {
+                                    val position by PlayerEngine
+                                        .positionFlow
+                                        .collectAsState()
+                                    Column(
+                                        Modifier.fillMaxSize()
+                                            .verticalScroll(
+                                                rememberScrollState(),
+                                            )
+                                            .padding(12.dp),
+                                    ) {
+                                        LyricsChordsPanel(
+                                            parsed = parsed,
+                                            position = position,
+                                            moduleNumber = "01",
+                                            isPlaying =
+                                                state.isPlaying,
+                                            onSeek = { seekTo(it) },
+                                        )
+                                    }
+                                }
+                                else -> PianoRollEditor(
+                                    parsed = parsed,
+                                    state = state,
+                                    view = timelineView,
+                                    wide = isWide,
+                                    selectedChannel =
+                                        selectedChannel,
+                                    onSeek = { seekTo(it) },
+                                    onClose = {
+                                        requestCloseWindow(
+                                            WinId.ROLL,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
             WinId.SCORE -> {
@@ -2032,6 +2192,11 @@ private fun MidiPlayerApp(
                 soundFonts = soundFonts,
                 onOpenWindow = { openWindow(it) },
                 onCloseWindow = { requestCloseWindow(it) },
+                syncStatus = syncStatus,
+                onExportSync = { exportSync() },
+                onImportSync = {
+                    pickerMode = PickerMode.SYNC_IMPORT
+                },
             )
             WinId.ABOUT -> AboutPanel()
             WinId.LICENSE -> LicensePanel()
@@ -2184,6 +2349,7 @@ private fun MidiPlayerApp(
                             Modifier.weight(1f).fillMaxWidth()
                                 .background(Win.LaneOdd),
                         ) {
+                            GridBackground()
                             // 页切换与底部导航选中态同步：同一 phoneWin
                             // 驱动，页面淡入上移、导航绿点/字色同帧过渡
                             key(phoneWin) {
@@ -2557,6 +2723,7 @@ private fun MidiPlayerApp(
                                     drawContent()
                                 },
                             ) {
+                                GridBackground()
                                 DesktopLayer(
                                     onOpenWindow = { openWindow(it) },
                                     // 有最大化窗口盖住桌面时小部件
@@ -2794,10 +2961,13 @@ private fun MidiPlayerApp(
             onDismiss = {
                 pickerMode = null
                 discardWorkshopExport()
+                discardSyncExport()
             },
             suggestedName = workshopExport?.second
+                ?: syncExport?.second
                 ?: ((state.currentSong?.title ?: "乐谱") + "-乐谱.png"),
-            saveExtension = workshopExport?.second
+            saveExtension = (workshopExport?.second
+                ?: syncExport?.second)
                 ?.substringAfterLast('.', "png") ?: "png",
             onPick = { files ->
                 pickerMode = null
@@ -2811,11 +2981,50 @@ private fun MidiPlayerApp(
                                 file to System.currentTimeMillis()
                             openWindow(WinId.WORKSHOP)
                         }
+                    PickerMode.SYNC_IMPORT ->
+                        files.firstOrNull()?.let { importSyncFile(it) }
                     PickerMode.SAVE -> files.firstOrNull()?.let { file ->
-                        if (workshopExport != null) {
-                            exportWorkshopTo(file)
-                        } else {
-                            exportScoreTo(file)
+                        when {
+                            workshopExport != null ->
+                                exportWorkshopTo(file)
+                            syncExport != null -> {
+                                val pending = syncExport
+                                syncExport = null
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            pending?.first
+                                                ?.inputStream()
+                                                ?.use { input ->
+                                                    file.outputStream()
+                                                        .use { out ->
+                                                            input.copyTo(
+                                                                out,
+                                                                64 * 1024,
+                                                            )
+                                                        }
+                                                }
+                                        }
+                                        recordExport(
+                                            "曲库同步", file.name,
+                                        )
+                                        syncStatus =
+                                            "同步包已导出：" + file.name +
+                                                "，传到另一台设备在" +
+                                                "设置「文件与存储」导入"
+                                        snackbar.showSnackbar(
+                                            "同步包已导出：" + file.name,
+                                        )
+                                    } catch (e: Exception) {
+                                        syncStatus =
+                                            "同步包导出失败：" +
+                                                (e.message ?: "未知错误")
+                                    } finally {
+                                        pending?.first?.delete()
+                                    }
+                                }
+                            }
+                            else -> exportScoreTo(file)
                         }
                     }
                 }

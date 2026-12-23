@@ -109,7 +109,7 @@ import java.util.Locale
  * 「申请全部文件访问」按钮可再次跳转。无权限时仍可浏览应用专属目录。
  */
 
-enum class PickerMode { MIDI, SOUNDFONT, SAVE, WORKSHOP_SAVE }
+enum class PickerMode { MIDI, SOUNDFONT, SAVE, WORKSHOP_SAVE, SYNC_IMPORT }
 
 private data class TypeFilter(val label: String, val extensions: Set<String>?)
 
@@ -127,6 +127,10 @@ private fun filtersFor(
     )
     PickerMode.WORKSHOP_SAVE -> listOf(
         TypeFilter("解密存档 (*.zip)", setOf("zip")),
+        TypeFilter("所有文件 (*.*)", null),
+    )
+    PickerMode.SYNC_IMPORT -> listOf(
+        TypeFilter("同步包 (*.json)", setOf("json")),
         TypeFilter("所有文件 (*.*)", null),
     )
     PickerMode.SAVE -> listOf(
@@ -476,6 +480,8 @@ internal fun WinFilePickerDialog(
                                 PickerMode.SAVE -> "另存为 — 保存文件"
                                 PickerMode.WORKSHOP_SAVE ->
                                     "打开 — 选择解密存档 zip"
+                                PickerMode.SYNC_IMPORT ->
+                                    "打开 — 选择曲库同步包"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Win.TextMain,

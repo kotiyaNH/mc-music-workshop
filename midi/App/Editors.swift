@@ -1526,3 +1526,85 @@ struct VelocityCanvas: View, Equatable {
         }
     }
 }
+
+// MARK: - 卷帘窗三模式（26.4.2）：卷帘 / MIDI 编辑 / 歌词和弦
+
+struct RollWindowView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.colorScheme) private var scheme
+    @State private var mode = 0
+    @State private var statusText: String?
+
+    var body: some View {
+        let pal = Palette(isDark: scheme == .dark)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("模式", selection: $mode) {
+                    Text("钢琴卷帘").tag(0)
+                    Text("MIDI 编辑").tag(1)
+                    Text("歌词和弦").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 420)
+                if let statusText {
+                    Text(statusText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(pal.green)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            Divider()
+            if let parsed = engine.parsed {
+                switch mode {
+                case 1:
+                    MidiEditorView(
+                        parsed: parsed,
+                        title: engine.currentSong?.title ?? "未命名",
+                        onExport: { data, suggestedName in
+                            exportEdited(data: data,
+                                         name: suggestedName)
+                        },
+                        onClose: { mode = 0 })
+                case 2:
+                    ScrollView {
+                        LyricsChordsView(
+                            parsed: parsed,
+                            position: engine.position,
+                            pal: pal,
+                            moduleNumber: "01",
+                            isPlaying: engine.isPlaying,
+                            onSeek: { engine.seek(to: $0) })
+                            .padding(12)
+                    }
+                default:
+                    PianoRollView()
+                }
+            } else {
+                EmptySongView()
+            }
+        }
+    }
+
+    /// 编辑导出落盘入库：写临时文件后走曲库导入（校验/去重/
+    /// 重名加序号都在 LibraryStore），成功回显新曲名。
+    private func exportEdited(data: Data, name: String) {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(name)
+        do {
+            try data.write(to: tmp, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            if let song = library.importFile(at: tmp) {
+                statusText = "已保存到曲库：\(song.title)"
+            } else {
+                statusText = library.errorMessage
+                    ?? "编辑导出失败，请重试"
+            }
+        } catch {
+            statusText = "编辑导出失败：\(error.localizedDescription)"
+        }
+    }
+}

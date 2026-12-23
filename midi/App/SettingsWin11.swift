@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 设置（26.3.7 Windows 11 样式）
 //
@@ -591,6 +592,8 @@ private struct FileSettings: View {
     @State private var emptyTrashConfirm = false
     @State private var clearRecordsConfirm = false
     @State private var deleteFontsConfirm = false
+    @State private var syncStatus = ""
+    @State private var syncShareURL: URL?
 
     private var exportRecords: [WorkshopExportRecord] {
         ExportRecordStore.load()
@@ -606,6 +609,15 @@ private struct FileSettings: View {
     }
 
     var body: some View {
+        // 曲库同步（26.4.2）：导出生成 JSON 走系统分享，
+        // 导入走文档选择器合并；云端未配置置灰
+        LibrarySyncCard(
+            pal: pal,
+            statusText: syncStatus,
+            cloudEnabled: false,
+            onExport: exportSync,
+            onImport: importSync,
+            onCloudSync: {})
         SettingsCard(number: "01", title: "曲库文件", pal: pal) {
             if library.songs.isEmpty {
                 Text("曲库是空的，导入 MIDI 后在这里管理。")
@@ -818,6 +830,67 @@ private struct FileSettings: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将删除 \(downloadedFonts.count) 个已下载音色库，之后要用需重新下载。正在用的会先切回随包 TimGM6mb，指定过它们的音轨改回跟随全局。临时文件、曲库与收藏不受影响。")
+        }
+        .sheet(item: Binding(
+            get: { syncShareURL.map { WorkshopShareFile(url: $0) } },
+            set: { if $0 == nil { syncShareURL = nil } })) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    /// 导出同步包：生成 JSON 写临时文件后系统分享
+    /// （存文件/隔空投送/发到另一台设备均可）。
+    private func exportSync() {
+        do {
+            let json = try LibrarySyncStore.exportJSON(
+                songs: library.songs)
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(librarySyncFileName())
+            try json.write(to: url, atomically: true,
+                           encoding: .utf8)
+            syncStatus = "同步包已生成：\(url.lastPathComponent)"
+            syncShareURL = url
+        } catch {
+            syncStatus = "同步包导出失败："
+                + error.localizedDescription
+        }
+    }
+
+    /// 导入同步包：文档选择器选 JSON，合并后报告回显卡片。
+    private func importSync() {
+        DocumentPicker.shared.present(
+            types: [.json, .data], allowsMultiple: false
+        ) { result in
+            switch result {
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled {
+                    syncStatus = "同步包导入失败："
+                        + error.localizedDescription
+                }
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                do {
+                    let report = try LibrarySyncStore.importJSON(
+                        try readLibrarySyncFile(at: url),
+                        songs: library.songs,
+                        localFontIDs: Set(soundFonts.items.map(\.id)))
+                    syncStatus = "导入合并完成：收藏 "
+                        + "\(report.favoritesApplied)、播放列表 "
+                        + "\(report.playlistsAlive)、每轨音色 "
+                        + "\(report.timbresApplied)、播放记忆 "
+                        + "\(report.playbackApplied)"
+                        + (report.unmatchedSongKeys.isEmpty ? ""
+                           : "；本机缺同名曲目 "
+                             + "\(report.unmatchedSongKeys.count) 首"
+                             + "（条目已保留，导入同名文件后生效）")
+                        + (report.warnings.isEmpty ? ""
+                           : "；" + report.warnings
+                               .joined(separator: "；"))
+                } catch {
+                    syncStatus = "同步包导入失败："
+                        + error.localizedDescription
+                }
+            }
         }
     }
 }
