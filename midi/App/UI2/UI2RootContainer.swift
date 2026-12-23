@@ -83,7 +83,7 @@ struct UI2RootContainer: View {
     @ViewBuilder
     private func editorSheet(_ song: Song) -> some View {
         if let data = try? Data(contentsOf: song.url),
-           let parsed = try? MIDIFile.parse(data) {
+           let parsed = try? ParsedMIDI.parse(data) {
             UI2EditorView(
                 parsed: parsed,
                 title: song.displayTitle(in: library.songs),

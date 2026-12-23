@@ -1096,3 +1096,7 @@ final class WorkshopStore: ObservableObject {
     }
 
 }
+
+extension Notification.Name {
+    static let commandStyleDidChange = Notification.Name("commandStyleDidChange")
+}

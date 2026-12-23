@@ -19,7 +19,7 @@ protocol UI2WorkshopEngine: AnyObject {
 }
 
 /// 现有引擎适配器：直连 WorkshopStore.shared（已审计逻辑）。
-final class UI2WorkshopEngineAdapter: UI2WorkshopEngine {
+@MainActor final class UI2WorkshopEngineAdapter: UI2WorkshopEngine {
     static let shared = UI2WorkshopEngineAdapter()
     var store: WorkshopStore { WorkshopStore.shared }
     func load(song: Song?) { store.load(song: song) }
