@@ -2,264 +2,635 @@ import SwiftUI
 
 // MARK: - 曲库
 
+/// 曲库（封面墙版）：标题行右上白色圆形 + 导入（唯一导入入口）、
+/// 继续播放波形卡、全部/收藏/最近筛选胶囊 + 排序菜单、
+/// LazyVGrid 封面墙（可切列表承接滑动收藏/删除）、
+/// 搜索沉底胶囊。统计格与重复的导入/收藏按钮已去掉；
+/// 播放/收藏/删除/断点逻辑沿用 engine/memory/library 原入口。
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var memory: PlaybackMemory
     @State private var search = ""
+    @State private var filter: LibraryFilter = .all
+    @AppStorage("librarySort") private var sortRaw =
+        LibrarySort.added.rawValue
+    @AppStorage("libraryViewMode") private var viewModeRaw =
+        LibraryViewMode.wall.rawValue
+    @State private var aliases: [String: String] =
+        LibraryNaming.loadAliases()
+    @State private var renameTarget: Song?
+    @State private var renameText = ""
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var pal: Palette { Palette(isDark: scheme == .dark) }
 
-    private var filtered: [Song] {
-        var result = library.songs
-        if ui.libraryFavoritesOnly {
-            result = result.filter { memory.isFavorite($0.id) }
+    private var sort: LibrarySort {
+        LibrarySort(rawValue: sortRaw) ?? .added
+    }
+
+    private var viewMode: LibraryViewMode {
+        LibraryViewMode(rawValue: viewModeRaw) ?? .wall
+    }
+
+    private var unnamed: [String: Int] {
+        LibraryNaming.unnamedNumbers(songs: library.songs)
+    }
+
+    private func displayTitle(_ song: Song) -> String {
+        LibraryNaming.displayTitle(song: song, aliases: aliases,
+                                   unnamed: unnamed)
+    }
+
+    /// 筛选后的基础序：全部/收藏为曲库序（文件修改时间降序，
+    /// 即最近添加在前）；最近为最近播放序。
+    private var baseSongs: [Song] {
+        switch filter {
+        case .all:
+            return library.songs
+        case .favorites:
+            return library.songs.filter { memory.isFavorite($0.id) }
+        case .recent:
+            let byID = Dictionary(uniqueKeysWithValues:
+                library.songs.map { ($0.id, $0) })
+            return memory.recentIDs(limit: 50).compactMap { byID[$0] }
         }
+    }
+
+    private var filtered: [Song] {
+        var result = baseSongs
         if !search.isEmpty {
             result = result.filter {
-                $0.title.localizedCaseInsensitiveContains(search)
+                displayTitle($0).localizedCaseInsensitiveContains(search)
+                    || $0.title.localizedCaseInsensitiveContains(search)
             }
+        }
+        switch sort {
+        case .added:
+            break // 基础序即最近添加（最近筛选下为最近播放序）
+        case .name:
+            result.sort {
+                displayTitle($0).localizedStandardCompare(
+                    displayTitle($1)) == .orderedAscending
+            }
+        case .duration:
+            result.sort { $0.duration < $1.duration }
         }
         return result
     }
 
-    private var recentSongs: [Song] {
-        guard search.isEmpty, !ui.libraryFavoritesOnly else { return [] }
+    /// 继续播放：最近播放的第一首（仍在曲库），
+    /// 无记录时退到当前打开的曲目。
+    private var continueSong: Song? {
         let byID = Dictionary(uniqueKeysWithValues:
             library.songs.map { ($0.id, $0) })
-        return memory.recentIDs().compactMap { byID[$0] }
+        if let recent = memory.recentIDs(limit: 50)
+            .compactMap({ byID[$0] }).first {
+            return recent
+        }
+        if let current = engine.currentSong {
+            return byID[current.id]
+        }
+        return nil
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            WindowBigTitle(
-                title: ui.libraryFavoritesOnly ? "收藏" : "曲库",
-                subtitle: "LIBRARY", pal: pal)
+            titleRow
                 .padding(.horizontal, 12).padding(.top, 10)
+                .padding(.bottom, 8)
                 .moduleEntrance(0)
-            StatTiles(tiles: [
-                ("\(library.songs.count)", "曲目"),
-                ("\(library.songs.filter { memory.isFavorite($0.id) }.count)",
-                 "收藏"),
-                ("\(recentSongs.count)", "最近"),
-            ], pal: pal, entranceIndex: 1)
-            .padding(.horizontal, 12).padding(.top, 10)
-            // 窄屏搜索行上下分：搜索框独占一行，收藏/导入一行，
-            // 不把搜索框挤成一条缝（旧版小屏显示不全主因之一）。
-            ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                searchField(pal: pal).frame(minWidth: 180)
-                libraryActions(pal: pal).fixedSize()
+            if library.songs.isEmpty {
+                emptyState(
+                    icon: "music.note.list",
+                    title: "曲库为空",
+                    message: "点右上角 + 导入 MIDI，曲目会出现在这里")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if viewMode == .wall {
+                wallScroll
+            } else {
+                songList
             }
-            VStack(spacing: 8) {
-                searchField(pal: pal)
-                HStack(spacing: 8) {
-                    libraryActions(pal: pal)
-                    Spacer(minLength: 0)
-                }
+        }
+        // 列表与封面墙同底：都不自带底色，透出窗口底，
+        // 行/格子不再有系统黑底断层
+        .background(Color.clear)
+        .safeAreaInset(edge: .bottom) {
+            if !library.songs.isEmpty {
+                LibrarySearchCapsule(text: $search, pal: pal)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6).padding(.bottom, 10)
             }
-            }
-            .padding(Layout.page - 2)
-            .moduleEntrance(1)
-            Divider()
-            List {
-                if !recentSongs.isEmpty {
-                    Section {
-                        ForEach(Array(recentSongs.enumerated()),
-                                id: \.element.id) { index, song in
-                            songRow(song, staggerIndex: index)
-                                .id("recent-\(song.id)")
-                        }
-                    } header: {
-                        ModuleHeader(number: "02", title: "最近播放",
-                                     pal: pal)
-                    }
-                }
-                // 最近播放已单独成区，全部列表去重（26.3.1）
-                let allSongs = filtered.filter { song in
-                    !recentSongs.contains { $0.id == song.id }
-                }
-                if !allSongs.isEmpty {
-                    Section {
-                        ForEach(Array(allSongs.enumerated()),
-                                id: \.element.id) { index, song in
-                            songRow(song, staggerIndex: index)
-                                .id("all-\(song.id)")
-                        }
-                    } header: {
-                        ModuleHeader(number: "03", title: "我的曲目",
-                                     pal: pal) {
-                            Text("\(filtered.count)")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(pal.faint)
-                        }
-                    }
-                }
-                if filtered.isEmpty {
-                    Text(!search.isEmpty
-                         ? "没有匹配「\(search)」的曲目"
-                         : ui.libraryFavoritesOnly
-                            ? "还没有收藏的曲目，点曲目右侧星标收藏"
-                            : "曲库为空，点「导入 MIDI」添加")
-                        .foregroundStyle(.secondary)
+        }
+        .alert("重命名", isPresented: renamePresented) {
+            TextField(renamePlaceholder, text: $renameText)
+                .autocorrectionDisabled()
+            Button("取消", role: .cancel) { renameTarget = nil }
+            if let target = renameTarget, aliases[target.id] != nil {
+                Button("恢复原名", role: .destructive) {
+                    aliases.removeValue(forKey: target.id)
+                    LibraryNaming.saveAliases(aliases)
+                    renameTarget = nil
                 }
             }
-            .listStyle(.inset)
-            .scrollDismissesKeyboard(.interactively)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3),
-                       value: filtered.map(\.id))
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3),
-                       value: ui.libraryFavoritesOnly)
-            .scrollContentBackground(.hidden)
+            Button("保存") { saveRename() }
+        } message: {
+            Text(renameMessage)
         }
         .keyboardDoneBar()
+        .onAppear {
+            // 开始菜单「收藏」磁贴点开时直接落到收藏筛选
+            if ui.libraryFavoritesOnly { filter = .favorites }
+        }
+        .onChange(of: ui.libraryFavoritesOnly) { _, favoritesOnly in
+            if favoritesOnly {
+                filter = .favorites
+            } else if filter == .favorites {
+                filter = .all
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3),
+                   value: filtered.map(\.id))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25),
+                   value: filter)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25),
+                   value: viewModeRaw)
     }
 
-    private func searchField(pal: Palette) -> some View {
+    // MARK: - 标题行（右上白色圆形 + 导入）
+
+    private var titleRow: some View {
+        HStack(alignment: .top, spacing: 10) {
+            WindowBigTitle(title: "曲库", subtitle: "LIBRARY", pal: pal)
+            Spacer(minLength: 0)
+            Button {
+                ui.requestImport(.midi)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 40, height: 40)
+                    .background(Color.white, in: Circle())
+                    .overlay(Circle().stroke(pal.border, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(
+                                pal.isDark ? 0.35 : 0.12),
+                            radius: 6, y: 2)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("导入 MIDI")
+        }
+    }
+
+    // MARK: - 头部（继续播放 + 筛选/排序/视图模式）
+
+    @ViewBuilder
+    private var header: some View {
+        VStack(spacing: 10) {
+            if search.isEmpty, let song = continueSong {
+                continueCard(song)
+            }
+            filterRow
+        }
+    }
+
+    private func continueCard(_ song: Song) -> some View {
+        let isCurrent = engine.currentSong?.id == song.id
+        let resumeAt = memory.resumePosition(id: song.id,
+                                             duration: song.duration)
+        let progress: Double = {
+            if isCurrent, engine.duration > 0 {
+                return engine.position / engine.duration
+            }
+            return song.duration > 0 ? resumeAt / song.duration : 0
+        }()
+        let timeText: String = {
+            if isCurrent {
+                return "\(formatTime(engine.position)) / "
+                    + formatTime(song.duration)
+            }
+            if resumeAt > 0 {
+                return "断点 \(formatTime(resumeAt)) / "
+                    + formatTime(song.duration)
+            }
+            return formatTime(song.duration)
+        }()
+        return ContinuePlayingCard(
+            song: song, displayTitle: displayTitle(song),
+            progress: progress, timeText: timeText,
+            isPlaying: isCurrent && engine.isPlaying, pal: pal) {
+            // 当前曲点按播/暂停切换；非当前曲走原 load，
+            // 断点续播与最近播放记录都在 load 内完成
+            if isCurrent {
+                engine.togglePlay()
+            } else {
+                engine.load(song: song, autoplay: true)
+            }
+        }
+    }
+
+    private var filterRow: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("搜索曲目", text: $search)
-                        .textFieldStyle(.plain)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                    if !search.isEmpty {
-                        Button {
-                            search = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                    ForEach(LibraryFilter.allCases) { item in
+                        LibraryFilterCapsule(
+                            title: item.label,
+                            selected: filter == item, pal: pal) {
+                            filter = item
+                            ui.libraryFavoritesOnly =
+                                item == .favorites
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 10)
-                .frame(minHeight: 36)
-                .background(pal.panelAlt, in: Capsule())
-                .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+            }
+            Spacer(minLength: 0)
+            sortMenu
+            viewModeButton
+        }
     }
 
-    private func libraryActions(pal: Palette) -> some View {
-        HStack(spacing: 8) {
-                Button {
-                    ui.libraryFavoritesOnly.toggle()
-                } label: {
-                    Label("收藏", systemImage: ui.libraryFavoritesOnly
-                          ? "star.fill" : "star")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ui.libraryFavoritesOnly
-                                         ? pal.green : pal.text)
-                        .padding(.horizontal, 12).frame(height: 32)
-                        .background(ui.libraryFavoritesOnly
-                                        ? pal.greenSoft : pal.panelAlt,
-                                    in: Capsule())
-                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
-                        .contentShape(Capsule())
+    private var sortMenu: some View {
+        Menu {
+            Picker("排序", selection: Binding(
+                get: { sort },
+                set: { sortRaw = $0.rawValue })) {
+                ForEach(LibrarySort.allCases) { item in
+                    Text(item.label).tag(item)
                 }
-                .buttonStyle(PressScaleButtonStyle())
-                Button {
-                    ui.requestImport(.midi)
-                } label: {
-                    Label("导入 MIDI", systemImage: "plus")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(pal.onAccent)
-                        .padding(.horizontal, 12).frame(height: 32)
-                        .background(pal.playGreen, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(sort.label)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(pal.text)
+            .padding(.horizontal, 10).frame(height: 32)
+            .background(pal.glassFill, in: Capsule())
+            .overlay(Capsule().stroke(pal.border, lineWidth: 1))
+            .contentShape(Capsule())
         }
+        .accessibilityLabel("排序，当前\(sort.label)")
+    }
+
+    private var viewModeButton: some View {
+        Button {
+            viewModeRaw = (viewMode == .wall
+                           ? LibraryViewMode.list
+                           : LibraryViewMode.wall).rawValue
+        } label: {
+            Image(systemName: viewMode == .wall
+                  ? "list.bullet" : "square.grid.2x2")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(pal.text)
+                .frame(width: 32, height: 32)
+                .background(pal.glassFill, in: Circle())
+                .overlay(Circle().stroke(pal.border, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(viewMode == .wall
+                            ? "切换到列表" : "切换到封面墙")
+    }
+
+    // MARK: - 封面墙
+
+    private var wallScroll: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                header
+                if filtered.isEmpty {
+                    filteredEmptyState
+                        .padding(.top, 24)
+                } else {
+                    LazyVGrid(
+                        columns: [GridItem(
+                            .adaptive(minimum: 104, maximum: 168),
+                            spacing: 12)],
+                        alignment: .leading, spacing: 16) {
+                        ForEach(Array(filtered.enumerated()),
+                                id: \.element.id) { index, song in
+                            coverCell(song, staggerIndex: index)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 2).padding(.bottom, 12)
+        }
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func coverCell(_ song: Song, staggerIndex: Int) -> some View {
+        let isCurrent = engine.currentSong?.id == song.id
+        let resumeAt = memory.resumePosition(id: song.id,
+                                             duration: song.duration)
+        return Button {
+            engine.load(song: song, autoplay: true)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                SongCoverView(songID: song.id, pal: pal)
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay(alignment: .topTrailing) {
+                        if memory.isFavorite(song.id) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 10,
+                                              weight: .semibold))
+                                .foregroundStyle(pal.accent)
+                                .frame(width: 22, height: 22)
+                                .background(pal.barGlass, in: Circle())
+                                .overlay(Circle().stroke(
+                                    pal.border, lineWidth: 1))
+                                .padding(6)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Text(formatTime(song.duration))
+                            .font(.system(size: 10,
+                                          design: .monospaced))
+                            .foregroundStyle(pal.text)
+                            .padding(.horizontal, 6)
+                            .frame(height: 18)
+                            .background(pal.barGlass, in: Capsule())
+                            .overlay(Capsule().stroke(
+                                pal.border, lineWidth: 1))
+                            .padding(6)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if isCurrent {
+                            // 绿只作状态点
+                            Circle().fill(pal.green)
+                                .frame(width: 8, height: 8)
+                                .overlay(Circle().stroke(
+                                    pal.windowBG, lineWidth: 1.5))
+                                .padding(8)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(displayTitle(song))
+                        .font(.system(size: 13,
+                                      weight: isCurrent
+                                          ? .semibold : .medium))
+                        .foregroundStyle(pal.text)
+                        .keyText(minScale: 0.85)
+                    Text(isCurrent
+                         ? (engine.isPlaying ? "播放中" : "已打开")
+                         : resumeAt > 0
+                            ? "断点 \(formatTime(resumeAt))"
+                            : "\(song.channelCount) 通道 · "
+                                + "\(song.noteCount) 音符")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                        .keyText(minScale: 0.85)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .modifier(StaggerIn(index: staggerIndex,
+                            reduceMotion: reduceMotion))
+        .contextMenu { songMenu(song) }
+        .accessibilityLabel(
+            "\(displayTitle(song))，\(formatTime(song.duration))"
+            + (memory.isFavorite(song.id) ? "，已收藏" : ""))
+    }
+
+    // MARK: - 列表（承接滑动收藏/删除，与墙同底）
+
+    private var songList: some View {
+        List {
+            header
+                .listRowInsets(EdgeInsets(top: 2, leading: 12,
+                                          bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            if filtered.isEmpty {
+                filteredEmptyState
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 24)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12,
+                                              bottom: 0, trailing: 12))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            ForEach(Array(filtered.enumerated()),
+                    id: \.element.id) { index, song in
+                songRow(song, staggerIndex: index)
+                    .listRowInsets(EdgeInsets(top: 5, leading: 12,
+                                              bottom: 5, trailing: 12))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparatorTint(pal.border)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func songRow(_ song: Song, staggerIndex: Int = 0) -> some View {
         let isCurrent = engine.currentSong?.id == song.id
+        let resumeAt = memory.resumePosition(id: song.id,
+                                             duration: song.duration)
         return Button {
             engine.load(song: song, autoplay: true)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: isCurrent && engine.isPlaying
-                        ? "speaker.wave.2.fill" : "music.note")
-                    .foregroundStyle(isCurrent ? pal.accent : .secondary)
-                    .frame(width: 22)
+                SongCoverView(songID: song.id, pal: pal,
+                              cornerRadius: 10)
+                    .frame(width: 46, height: 46)
                     .overlay(alignment: .topTrailing) {
                         if isCurrent {
                             Circle().fill(pal.green)
-                                .frame(width: 6, height: 6)
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().stroke(
+                                    pal.windowBG, lineWidth: 1.5))
                                 .offset(x: 2, y: -2)
                         }
                     }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title)
+                    Text(displayTitle(song))
                         .font(.system(size: 14,
-                                      weight: isCurrent ? .semibold : .regular))
-                        .foregroundStyle(.primary)
+                                      weight: isCurrent
+                                          ? .semibold : .regular))
+                        .foregroundStyle(pal.text)
                         .keyText(minScale: 0.85)
                     Text(song.subtitle)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(pal.secondary)
                         .keyText(minScale: 0.85)
-                    let resumeAt = memory.resumePosition(
-                        id: song.id, duration: song.duration)
                     if resumeAt > 0, !isCurrent {
                         Text("断点续播 \(formatTime(resumeAt))")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(pal.accent)
+                            .foregroundStyle(pal.secondary)
                     }
                 }
-                Spacer()
-                Button {
-                    memory.toggleFavorite(song.id)
-                } label: {
-                    Image(systemName: memory.isFavorite(song.id)
-                          ? "star.fill" : "star")
-                        .foregroundStyle(memory.isFavorite(song.id)
-                                         ? pal.green : pal.faint)
-                        .contentTransition(.symbolEffect(.replace))
-                        .symbolEffect(.bounce,
-                                      value: memory.isFavorite(song.id))
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
+                Spacer(minLength: 0)
+                if memory.isFavorite(song.id) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.accent)
+                        .accessibilityLabel("已收藏")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(memory.isFavorite(song.id)
-                                    ? "取消收藏" : "收藏")
                 if isCurrent {
                     Text(engine.isPlaying ? "播放中" : "已打开")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(pal.green)
+                        .foregroundStyle(pal.secondary)
                         .keyText().fixedSize()
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(StaggerIn(index: staggerIndex, reduceMotion: reduceMotion))
+        .modifier(StaggerIn(index: staggerIndex,
+                            reduceMotion: reduceMotion))
+        // 左侧滑出收藏、右侧滑出删除（swipeActions leading/trailing）
+        .swipeActions(edge: .leading) {
+            Button {
+                memory.toggleFavorite(song.id)
+            } label: {
+                Label(memory.isFavorite(song.id)
+                      ? "取消收藏" : "收藏",
+                      systemImage: memory.isFavorite(song.id)
+                          ? "star.slash" : "star.fill")
+            }
+            .tint(Color.gray)
+        }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
-                if isCurrent { engine.stopAndClear() }
-                library.delete(song: song)
+                deleteSong(song)
             } label: {
                 Label("删除", systemImage: "trash")
             }
         }
-        .contextMenu {
-            Button {
-                engine.load(song: song, autoplay: true)
-            } label: { Label("播放", systemImage: "play") }
-            Button {
-                memory.toggleFavorite(song.id)
-            } label: {
-                Label(memory.isFavorite(song.id) ? "取消收藏" : "收藏",
-                      systemImage: "star")
-            }
-            Button(role: .destructive) {
-                if isCurrent { engine.stopAndClear() }
-                library.delete(song: song)
-            } label: { Label("删除", systemImage: "trash") }
+        .contextMenu { songMenu(song) }
+    }
+
+    // MARK: - 长按菜单 / 删除 / 重命名
+
+    @ViewBuilder
+    private func songMenu(_ song: Song) -> some View {
+        Button {
+            engine.load(song: song, autoplay: true)
+        } label: { Label("播放", systemImage: "play") }
+        Button {
+            startRename(song)
+        } label: { Label("重命名", systemImage: "pencil") }
+        Button {
+            memory.toggleFavorite(song.id)
+        } label: {
+            Label(memory.isFavorite(song.id) ? "取消收藏" : "收藏",
+                  systemImage: memory.isFavorite(song.id)
+                      ? "star.slash" : "star")
         }
+        Button(role: .destructive) {
+            deleteSong(song)
+        } label: { Label("删除", systemImage: "trash") }
+    }
+
+    private func deleteSong(_ song: Song) {
+        if engine.currentSong?.id == song.id {
+            engine.stopAndClear()
+        }
+        // 别名保留：曲目进回收站后恢复，别名跟着回来
+        library.delete(song: song)
+    }
+
+    private var renamePresented: Binding<Bool> {
+        Binding(get: { renameTarget != nil },
+                set: { if !$0 { renameTarget = nil } })
+    }
+
+    private var renamePlaceholder: String {
+        guard let target = renameTarget else { return "曲名" }
+        return displayTitle(target)
+    }
+
+    private var renameMessage: String {
+        if let target = renameTarget,
+           LibraryNaming.isHashName(target.title),
+           aliases[target.id] == nil {
+            return "原文件名是哈希名，起个名字方便找。"
+                + "别名只保存在本机，不改动文件。"
+        }
+        return "别名只保存在本机，不改动文件；清空后保存可恢复原名。"
+    }
+
+    private func startRename(_ song: Song) {
+        renameText = aliases[song.id]
+            ?? (LibraryNaming.isHashName(song.title) ? "" : song.title)
+        renameTarget = song
+    }
+
+    private func saveRename() {
+        guard let target = renameTarget else { return }
+        let trimmed = renameText.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == target.title {
+            aliases.removeValue(forKey: target.id)
+        } else {
+            aliases[target.id] = trimmed
+        }
+        LibraryNaming.saveAliases(aliases)
+        renameTarget = nil
+    }
+
+    // MARK: - 空状态
+
+    @ViewBuilder
+    private var filteredEmptyState: some View {
+        if !search.isEmpty {
+            VStack(spacing: 10) {
+                emptyState(icon: "magnifyingglass",
+                           title: "没有匹配的曲目",
+                           message: "没有找到「\(search)」")
+                Button("清除搜索") { search = "" }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.text)
+                    .padding(.horizontal, 14).frame(height: 32)
+                    .background(pal.glassFill, in: Capsule())
+                    .overlay(Capsule().stroke(pal.border,
+                                              lineWidth: 1))
+                    .buttonStyle(PressScaleButtonStyle())
+            }
+        } else if filter == .favorites {
+            emptyState(icon: "star",
+                       title: "还没有收藏",
+                       message: "长按曲目，或在列表里滑动曲目收藏")
+        } else if filter == .recent {
+            emptyState(icon: "clock.arrow.circlepath",
+                       title: "还没有最近播放",
+                       message: "播放一首曲目后会出现在这里")
+        } else {
+            emptyState(icon: "music.note.list",
+                       title: "曲库为空",
+                       message: "点右上角 + 导入 MIDI")
+        }
+    }
+
+    private func emptyState(icon: String, title: String,
+                            message: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(pal.faint)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(pal.text)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(pal.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 24).padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
     }
 }
 

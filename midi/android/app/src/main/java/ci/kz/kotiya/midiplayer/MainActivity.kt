@@ -54,7 +54,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,12 +62,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Piano
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,8 +74,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Slider
@@ -4273,7 +4265,10 @@ private val libraryFavoritesOnlyState = mutableStateOf(false)
 
 // MARK: - 对话框内容（曲库 / 音色 / 设置 / 关于）
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 曲库面板（26.4.2 封面墙）：实现见 LibraryCoverWall.kt，
+ * 签名与旧版一致，调用处零改动；收藏直达开关在此透传。
+ */
 @Composable
 private fun LibraryPanel(
     songs: List<Song>,
@@ -4284,260 +4279,18 @@ private fun LibraryPanel(
     onDeleteSong: (Song) -> Unit,
     onImportMidi: () -> Unit,
 ) {
-    val favorites by PlaybackMemory.favorites.collectAsState()
-    val lastPlayed by PlaybackMemory.lastPlayed.collectAsState()
-    val resumeMap by PlaybackMemory.resume.collectAsState()
     var favoritesOnly by libraryFavoritesOnlyState
-    // 过滤/最近只在输入变化时重算（断点每 5 秒落盘会触发重组，
-    // 此前每次都全量过滤+排序）
-    val filtered = remember(songs, query, favoritesOnly, favorites) {
-        val q = query.trim()
-        songs.filter { song ->
-            (!favoritesOnly || song.id in favorites) &&
-                (q.isEmpty() || song.title.contains(q, ignoreCase = true))
-        }
-    }
-    val recentSongs = remember(songs, query, favoritesOnly, lastPlayed) {
-        if (query.isBlank() && !favoritesOnly) {
-            val byId = songs.associateBy { it.id }
-            lastPlayed.entries.sortedByDescending { it.value }
-                .take(5).mapNotNull { byId[it.key] }
-        } else {
-            emptyList()
-        }
-    }
-    // 行模型带分区标记：同一首歌同时出现在「最近播放」和全部列表时，
-    // key 必须带分区前缀，否则 LazyColumn 重复 key 直接崩
-    val rows: List<Pair<String, Any>> = buildList {
-        if (recentSongs.isNotEmpty()) {
-            add("header" to "最近播放")
-            recentSongs.forEach { add("recent" to it) }
-        }
-        // 最近播放已单独成区，全部列表不再重复同一首（真机截图
-        // 出现两行同曲，26.3.1 去重）
-        val recentIds = recentSongs.map { it.id }.toSet()
-        filtered.filter { it.id !in recentIds }
-            .forEach { add("all" to it) }
-    }
-    Column(
-        Modifier.fillMaxSize().padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        StatTiles(
-            listOf(
-                "${songs.size}" to "曲目",
-                "${favorites.size}" to "收藏",
-                "${recentSongs.size}" to "最近",
-            ),
-            enterIndex = 0,
-        )
-        ModuleCard("01", "搜索与导入", enterIndex = 1) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text("搜索曲目") },
-                leadingIcon = { Icon(Icons.Filled.Search, null) },
-                singleLine = true,
-                shape = WinRadius.Inner,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Win.PanelHigh,
-                    unfocusedContainerColor = Win.PanelHigh,
-                    focusedBorderColor = Win.TextMain,
-                    unfocusedBorderColor = Win.ButtonBorder,
-                    focusedTextColor = Win.TextMain,
-                    unfocusedTextColor = Win.TextMain,
-                ),
-                modifier = Modifier.weight(1f).height(46.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            WinToolButton(
-                label = "收藏",
-                icon = WinIconKind.STAR,
-                selected = favoritesOnly,
-                onClick = { favoritesOnly = !favoritesOnly },
-            )
-            Spacer(Modifier.width(8.dp))
-            WinToolButton(label = "导入 MIDI…", icon = WinIconKind.IMPORT, onClick = onImportMidi)
-        }
-        }
-        ModuleCard(
-            "02", "曲目 · ${songs.size} 首",
-            modifier = Modifier.weight(1f),
-            enterIndex = 2,
-            fillHeight = true,
-        ) {
-        if (rows.isEmpty()) {
-            Box(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (songs.isEmpty()) {
-                        "曲库是空的，点「导入 MIDI…」添加"
-                    } else {
-                        "没有匹配「$query」的曲目"
-                    },
-                    color = Win.TextDim,
-                )
-            }
-        } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth()
-                    .clip(WinRadius.Inner)
-                    .border(1.dp, Win.Border, WinRadius.Inner)
-                    .background(Win.LaneEven)
-            ) {
-                itemsIndexed(
-                    rows,
-                    key = { _, (section, row) ->
-                        when (row) {
-                            is Song -> section + "-" + row.id
-                            else -> section + "-" + row.toString()
-                        }
-                    },
-                ) { index, (_, row) ->
-                    // 逐项入场（v2.0.5）：前 12 行依次淡入上移
-                    val reduceMotion = rememberReduceMotion()
-                    val enter = remember(row) {
-                        Animatable(if (index < 12 && !reduceMotion) 0f else 1f)
-                    }
-                    LaunchedEffect(row) {
-                        if (enter.value < 1f) {
-                            delay(index * 35L)
-                            enter.animateTo(1f, tween(300))
-                        }
-                    }
-                    Column(
-                        Modifier.animateItem().graphicsLayer {
-                            alpha = enter.value
-                            translationY = (1f - enter.value) * 24f
-                        },
-                    ) {
-                    if (row is String) {
-                        Text(
-                            row,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp,
-                            color = Win.TextMain,
-                            modifier = Modifier.padding(
-                                horizontal = 14.dp, vertical = 8.dp,
-                            ),
-                        )
-                        return@Column
-                    }
-                    val song = row as Song
-                    val selected = state.currentSong?.id == song.id
-                    val resumeAt = PlaybackMemory.resumePosition(
-                        song.id, song.duration,
-                    )
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                song.title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (selected) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Normal
-                                },
-                                color = Win.TextMain,
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                song.subtitle + if (resumeAt > 0 &&
-                                    !selected
-                                ) {
-                                    " · 断点续播 " + formatTime(resumeAt)
-                                } else {
-                                    ""
-                                },
-                                color = Win.TextDim,
-                            )
-                        },
-                        leadingContent = {
-                            Box(
-                                Modifier.size(40.dp)
-                                    .background(
-                                        if (selected) {
-                                            Win.SelectedSoft
-                                        } else {
-                                            Win.ButtonBg
-                                        },
-                                        WinRadius.Inner,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    if (selected && state.isPlaying) {
-                                        Icons.Filled.GraphicEq
-                                    } else {
-                                        Icons.Filled.MusicNote
-                                    },
-                                    null,
-                                    tint = if (selected) {
-                                        Win.TextMain
-                                    } else {
-                                        Win.TextMain
-                                    },
-                                )
-                            }
-                        },
-                        trailingContent = {
-                            Row {
-                                IconButton(onClick = {
-                                    PlaybackMemory.toggleFavorite(song.id)
-                                }) {
-                                    Icon(
-                                        if (song.id in favorites) {
-                                            Icons.Filled.Star
-                                        } else {
-                                            Icons.Filled.StarBorder
-                                        },
-                                        if (song.id in favorites) {
-                                            "取消收藏"
-                                        } else {
-                                            "收藏"
-                                        },
-                                        tint = if (song.id in favorites) {
-                                            Win.TextMain
-                                        } else {
-                                            Win.TextDim
-                                        },
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteSong(song) },
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        "删除",
-                                        tint = Win.TextDim,
-                                    )
-                                }
-                            }
-                        },
-                        colors = ListItemDefaults.colors(
-                            containerColor = if (selected) {
-                                Win.SelectedSoft
-                            } else {
-                                Color.Transparent
-                            },
-                        ),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            .clip(WinRadius.Small)
-                            .clickable { onPlaySong(song) },
-                    )
-                    HorizontalDivider(color = Win.Border)
-                    }
-                }
-            }
-        }
-        }
-    }
+    LibraryCoverWallPanel(
+        songs = songs,
+        state = state,
+        query = query,
+        onQueryChange = onQueryChange,
+        onPlaySong = onPlaySong,
+        onDeleteSong = onDeleteSong,
+        onImportMidi = onImportMidi,
+        favoritesOnly = favoritesOnly,
+        onFavoritesOnlyChange = { favoritesOnly = it },
+    )
 }
 
 /** 音色 id -> 短名（内置三套/导入库/音符盒），标签与菜单共用。 */
