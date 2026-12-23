@@ -54,8 +54,8 @@ enum MidiCoverArtEngine {
     static func extractSignature(song: Song) async
         -> MidiCoverSignature? {
         await Task.detached(priority: .utility) {
-            let key = LibrarySync.fingerprintKey(of: song)
-            let fingerprint = LibrarySync.parseSongKey(key)?
+            let key = LibrarySyncKeys.fingerprintKey(of: song)
+            let fingerprint = LibrarySyncKeys.parseSongKey(key)?
                 .fingerprint ?? key
             guard let data = try? Data(contentsOf: song.url),
                   let parsed = try? ParsedMIDI.parse(data)
