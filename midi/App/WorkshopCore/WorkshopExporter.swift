@@ -1,0 +1,931 @@
+import Foundation
+
+/// 导出器：.mcstructure / 网易平坦世界 zip / 国际 .mcworld。
+/// 命令语法一律按 opt.syntax（调用方已按三档解析），
+/// 本层绝不覆盖用户选择。注入在 WorkshopInject.swift。
+enum WCExporter {
+
+    /// mcworld/网易 zip 兜底结构模板的块数上限，超过跳过
+    /// （塔已预生成进区块），降级原因带回回执 warning。
+    static let templateFallbackMaxBlocks = 8000
+    static let localPlayerKey = Data("~local_player".utf8)
+
+    // MARK: - 对外入口（Data 版）
+
+    static func buildStructure(
+        song: WCSong, opt: WCOptions,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> Data {
+        onProgress(0.02, "生成命令链…")
+        let blocks = WCEngine.buildCommandBlocks(song, opt)
+        try cancel?.check()
+        return try buildStructureFromBlocks(
+            blocks, opt: opt, onProgress: onProgress,
+            cancel: cancel, from: 0.05, to: 1)
+    }
+
+    /// 网易平坦世界 zip：塔预生成进区块，level.dat 用网易模板
+    /// 只改名，另带 db/presets.json。语法按 opt.syntax。
+    static func buildFlatWorldZip(
+        song: WCSong, opt: WCOptions,
+        levelDatTemplate: Data? = nil,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (data: Data, warning: String?) {
+        try buildWorldZip(song: song, opt: opt,
+                          levelDatTemplate: levelDatTemplate,
+                          international: false,
+                          onProgress: onProgress, cancel: cancel)
+    }
+
+    /// 国际版 .mcworld：塔预生成进区块，level.dat 清网易字段
+    /// 并开命令开关。语法按 opt.syntax，不强制国际。
+    static func buildMcWorld(
+        song: WCSong, opt: WCOptions,
+        levelDatTemplate: Data? = nil,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (data: Data, warning: String?) {
+        try buildWorldZip(song: song, opt: opt,
+                          levelDatTemplate: levelDatTemplate,
+                          international: true,
+                          onProgress: onProgress, cancel: cancel)
+    }
+
+    // MARK: - 对外入口（落盘真回执版）
+
+    /// 导出到 destination（原子落盘 + 回读校验），返回真回执。
+    /// kind 只接受 flatWorld/structure/mcworld；
+    /// 注入走 WCInjector.inject。fileName 仅作回执展示名，
+    /// 实际落点由 destination 决定（UI 先净化再拼路径）。
+    static func exportToFile(
+        kind: WCExportKind, song: WCSong, opt: WCOptions,
+        destination: URL, fileName: String,
+        levelDatTemplate: Data? = nil,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> WCReceipt {
+        let estimate = WCEngine.estimate(song, opt)
+        if let limitError = estimate.limitError {
+            throw WCError(limitError)
+        }
+        guard estimate.events > 0 else {
+            throw WCError("当前没有可导出的命令：检查声部静音"
+                + "是否把声部全关了。")
+        }
+        let data: Data
+        var warning: String?
+        switch kind {
+        case .structure:
+            data = try buildStructure(song: song, opt: opt,
+                                      onProgress: onProgress,
+                                      cancel: cancel)
+        case .flatWorld:
+            let built = try buildFlatWorldZip(
+                song: song, opt: opt,
+                levelDatTemplate: levelDatTemplate,
+                onProgress: onProgress, cancel: cancel)
+            data = built.data
+            warning = built.warning
+        case .mcworld:
+            let built = try buildMcWorld(
+                song: song, opt: opt,
+                levelDatTemplate: levelDatTemplate,
+                onProgress: onProgress, cancel: cancel)
+            data = built.data
+            warning = built.warning
+        case .injectSave:
+            throw WCError("注入存档请走 WCInjector.inject")
+        }
+        try cancel?.check()
+        try WCAtomicFile.write(data, to: destination)
+        // 回读校验：落盘文件与生成字节一致且格式可解析，
+        // 校验不过删产物并抛错，绝不发假回执。
+        do {
+            try verifyExportedFile(at: destination, kind: kind,
+                                   expectedBytes: data.count,
+                                   expectedBlocks: estimate.blocks,
+                                   expectedSize: [estimate.sizeX,
+                                                  estimate.sizeY,
+                                                  estimate.sizeZ])
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        onProgress(1, "导出完成")
+        return WCReceipt(
+            kind: kind, fileName: fileName, url: destination,
+            byteCount: data.count, syntax: opt.syntax,
+            blocks: estimate.blocks, events: estimate.events,
+            sizeX: estimate.sizeX, sizeY: estimate.sizeY,
+            sizeZ: estimate.sizeZ, warning: warning, verified: true)
+    }
+
+    private static func verifyExportedFile(
+        at url: URL, kind: WCExportKind, expectedBytes: Int,
+        expectedBlocks: Int, expectedSize: [Int]
+    ) throws {
+        let attrs = try FileManager.default
+            .attributesOfItem(atPath: url.path)
+        let size = (attrs[.size] as? NSNumber)?.intValue ?? -1
+        guard size == expectedBytes, size > 0 else {
+            throw WCError("导出回读校验失败：文件大小不一致")
+        }
+        switch kind {
+        case .structure:
+            let data = try Data(contentsOf: url)
+            try verifyStructure(data, expectedBlocks: expectedBlocks,
+                                expectedSize: expectedSize)
+        case .flatWorld, .mcworld, .injectSave:
+            let reader = try WCZipReader(url: url)
+            defer { reader.close() }
+            for required in ["level.dat", "levelname.txt",
+                             "db/CURRENT"] {
+                guard reader.meta(named: required) != nil else {
+                    throw WCError("导出回读校验失败：缺少 \(required)")
+                }
+            }
+            guard reader.entries.contains(where: {
+                $0.name.hasPrefix("db/")
+                    && $0.name.hasSuffix(".ldb")
+            }) else {
+                throw WCError("导出回读校验失败：缺少数据库表")
+            }
+        }
+    }
+
+    // MARK: - 结构 NBT
+
+    static func verifyStructure(_ bytes: Data, expectedBlocks: Int,
+                                expectedSize: [Int]) throws {
+        let scanned = try WCNbtReader(data: bytes).scanStructure()
+        guard scanned.size == expectedSize else {
+            throw WCError("结构 size 回读不一致")
+        }
+        guard scanned.entityCount == expectedBlocks else {
+            throw WCError("方块实体数回读不一致："
+                + "\(scanned.entityCount) != \(expectedBlocks)")
+        }
+    }
+
+    static func writeCommandBlockFields(
+        _ w: WCNbtWriter, block: WCEngine.CommandBlock,
+        x: Int, y: Int, z: Int
+    ) {
+        w.tStr("Command", block.command)
+        w.tStr("CustomName", "")
+        w.tByte("ExecuteOnFirstTick", 0)
+        w.tInt("LPCommandMode", block.lpMode)
+        w.tByte("LPCondionalMode", 0)
+        w.tByte("LPRedstoneMode", block.auto != 0 ? 0 : 1)
+        w.tLong("LastExecution", 0)
+        w.tStr("LastOutput", "")
+        w.tListStr("LastOutputParams", [])
+        w.tInt("SuccessCount", 0)
+        w.tInt("TickDelay", block.delay)
+        w.tByte("TrackOutput", 0)
+        w.tInt("Version", 19)
+        w.tByte("auto", block.auto)
+        w.tByte("conditionMet", 1)
+        w.tByte("conditionalMode", 0)
+        w.tStr("id", "CommandBlock")
+        w.tByte("isMovable", 1)
+        w.tByte("powered", 0)
+        w.tInt("x", x); w.tInt("y", y); w.tInt("z", z)
+    }
+
+    private static func buildStructureFromBlocks(
+        _ blocks: [WCEngine.CommandBlock], opt: WCOptions,
+        onProgress: @escaping WCProgress, cancel: WCCancelToken?,
+        from: Double, to: Double
+    ) throws -> Data {
+        func prog(_ f: Double, _ stage: String) {
+            onProgress(from + (to - from) * f, stage)
+        }
+        prog(0.05, "布局命令方块塔…")
+        let layout = try WCEngine.layout(blocks: blocks.count, opt: opt)
+        let sx = layout.sizeX
+        let sy = layout.sizeY
+        let sz = layout.sizeZ
+        let buttonFacing = opt.layout == .dense ? 2 : 1
+        let blockFacings = WCEngine.facings(
+            positions: layout.positions)
+
+        var palette: [(String, Int)] = []
+        var paletteIndex: [String: Int] = [:]
+        func paletteId(_ blockName: String, _ facing: Int) -> Int {
+            let key = "\(blockName)|\(facing)"
+            if let existing = paletteIndex[key] { return existing }
+            palette.append((blockName, facing))
+            paletteIndex[key] = palette.count - 1
+            return palette.count - 1
+        }
+
+        func idxOf(_ p: WCEngine.Pos) -> Int {
+            p.x * sy * sz + p.y * sz + p.z
+        }
+        let volume = Int(Int64(sx) * Int64(sy) * Int64(sz))
+        var indices = [Int32](repeating: -1, count: volume)
+        let bpd = WCNbtWriter(
+            capacity: min(blocks.count * 320, 1 << 20))
+        for (i, block) in blocks.enumerated() {
+            let p = layout.positions[i]
+            indices[idxOf(p)] = Int32(
+                paletteId(block.blockName, blockFacings[i]))
+            bpd.compoundStart("\(idxOf(p))")
+            bpd.compoundStart("block_entity_data")
+            writeCommandBlockFields(bpd, block: block,
+                                    x: p.x, y: p.y, z: p.z)
+            bpd.compoundEnd()
+            bpd.compoundEnd()
+            if i % 2000 == 1999 {
+                try cancel?.check()
+                prog(0.1 + 0.6 * Double(i + 1) / Double(blocks.count),
+                     "写入方块实体 \(i + 1)/\(blocks.count)…")
+            }
+        }
+        indices[idxOf(layout.button)] = Int32(
+            paletteId("minecraft:stone_button", buttonFacing))
+        prog(0.72, "组装结构 NBT…")
+
+        let w = WCNbtWriter()
+        w.compoundStart("")
+        w.tInt("format_version", 1)
+        w.tListInt("size", [sx, sy, sz])
+        w.compoundStart("structure")
+        w.byte(9); w.name("block_indices"); w.byte(9); w.intLE(2)
+        w.byte(3); w.intLE(indices.count)
+        for v in indices { w.intLE(Int(v)) }
+        w.byte(3); w.intLE(indices.count)
+        for _ in indices { w.intLE(-1) }
+        w.byte(9); w.name("entities"); w.byte(10); w.intLE(0)
+        w.compoundStart("palette")
+        w.compoundStart("default")
+        w.byte(9); w.name("block_palette"); w.byte(10)
+        w.intLE(palette.count)
+        for (blockName, facing) in palette {
+            w.tStr("name", blockName)
+            w.compoundStart("states")
+            if blockName == "minecraft:stone_button" {
+                w.tByte("button_pressed_bit", 0)
+            } else {
+                w.tByte("conditional_bit", 0)
+            }
+            w.tInt("facing_direction", facing)
+            w.compoundEnd()
+            w.tInt("val", 1)
+            w.tInt("version", 17_959_425)
+            w.compoundEnd()
+        }
+        w.compoundStart("block_position_data")
+        w.raw(try bpd.finish())
+        w.compoundEnd()
+        w.compoundEnd()
+        w.compoundEnd()
+        w.compoundEnd()
+        w.tListInt("structure_world_origin", [0, 0, 0])
+        w.compoundEnd()
+        prog(0.9, "回读校验结构…")
+        let bytes = try w.finish()
+        try verifyStructure(bytes, expectedBlocks: blocks.count,
+                            expectedSize: [sx, sy, sz])
+        prog(1, "结构生成完成")
+        return bytes
+    }
+
+    // MARK: - 背包预置（~local_player）
+
+    private static func writeEmptyItem(_ w: WCNbtWriter, slot: Int?) {
+        w.tByte("Count", 0)
+        w.tShort("Damage", 0)
+        w.tStr("Name", "")
+        if let slot { w.tByte("Slot", slot) }
+        w.tByte("WasPickedUp", 0)
+        w.compoundEnd()
+    }
+
+    private static func writePresetItem(
+        _ w: WCNbtWriter, opt: WCOptions,
+        size: (Int, Int, Int), slot: Int
+    ) {
+        let preset = opt.inventoryPreset
+        w.compoundStart("Block")
+        w.tStr("name", preset.blockId)
+        w.compoundStart("states")
+        switch preset.blockId {
+        case "minecraft:structure_block":
+            w.tStr("structure_block_type", "load")
+        case "minecraft:command_block",
+             "minecraft:chain_command_block",
+             "minecraft:repeating_command_block":
+            w.tByte("conditional_bit", 0)
+            w.tInt("facing_direction", 0)
+        case "minecraft:light_block":
+            w.tInt("block_light_level", 15)
+        default:
+            break
+        }
+        w.compoundEnd()
+        w.tShort("val", 0)
+        w.tInt("version", 18_168_865)
+        w.compoundEnd()
+        w.tByte("Count", preset.count)
+        w.tShort("Damage", 0)
+        w.tStr("Name", preset.blockId)
+        w.tByte("Slot", slot)
+        w.tByte("WasPickedUp", 0)
+        if preset.blockId == "minecraft:structure_block" {
+            w.compoundStart("tag")
+            w.tByte("animationMode", 0)
+            w.tFloat("animationSeconds", 0)
+            w.tInt("data", 2)
+            w.tStr("dataField", "")
+            w.tByte("ignoreEntities", 0)
+            w.tFloat("integrity", 100)
+            w.tByte("isPowered", 0)
+            w.tByte("mirror", 0)
+            w.tInt("redstoneSaveMode", 0)
+            w.tByte("removeBlocks", 0)
+            w.tByte("rotation", 0)
+            w.tLong("seed", 0)
+            w.tByte("showBoundingBox", 1)
+            w.tStr("structureName",
+                   WCEngine.effectiveStructureName(opt,
+                                                   presetFirst: true))
+            w.tInt("xStructureOffset", 0)
+            w.tInt("xStructureSize", size.0)
+            w.tInt("yStructureOffset", 0)
+            w.tInt("yStructureSize", size.1)
+            w.tInt("zStructureOffset", 0)
+            w.tInt("zStructureSize", size.2)
+            w.compoundEnd()
+        }
+        w.compoundEnd()
+    }
+
+    static func writeInventoryList(
+        _ w: WCNbtWriter, opt: WCOptions,
+        size: (Int, Int, Int),
+        existingItems: [Int: [UInt8]] = [:]
+    ) {
+        w.listStart("Inventory", elemType: 10, count: 36)
+        for slot in 0..<36 {
+            if slot == opt.inventoryPreset.slot {
+                writePresetItem(w, opt: opt, size: size, slot: slot)
+            } else if let raw = existingItems[slot] {
+                w.raw(raw)
+            } else {
+                writeEmptyItem(w, slot: slot)
+            }
+        }
+    }
+
+    /// 合成默认玩家 NBT（新鲜世界导出用；注入无玩家记录时
+    /// 不合成，见 WCInjector）。
+    static func defaultPlayerNbt(
+        opt: WCOptions, size: (Int, Int, Int)
+    ) throws -> Data {
+        let w = WCNbtWriter()
+        w.compoundStart("")
+        w.tShort("Air", 300)
+        w.listStart("Armor", elemType: 10, count: 5)
+        for _ in 0..<5 { writeEmptyItem(w, slot: nil) }
+        w.listStart("Attributes", elemType: 10, count: 1)
+        w.tFloat("Base", 20)
+        w.tFloat("Current", 20)
+        w.tFloat("DefaultMax", 20)
+        w.tFloat("DefaultMin", 0)
+        w.tFloat("Max", 20)
+        w.tFloat("Min", 0)
+        w.tStr("Name", "minecraft:health")
+        w.compoundEnd()
+        w.tInt("DimensionId", 0)
+        w.listStart("EnderChestInventory", elemType: 10, count: 27)
+        for slot in 0..<27 { writeEmptyItem(w, slot: slot) }
+        w.tFloat("FallDistance", 0)
+        writeInventoryList(w, opt: opt, size: size)
+        w.listStart("Mainhand", elemType: 10, count: 1)
+        writeEmptyItem(w, slot: nil)
+        w.listStart("Offhand", elemType: 10, count: 1)
+        writeEmptyItem(w, slot: nil)
+        w.tByte("OnGround", 1)
+        w.tInt("PlayerGameMode", 1)
+        w.listStart("Pos", elemType: 5, count: 3)
+        w.floatLE(0.5); w.floatLE(10); w.floatLE(0.5)
+        w.listStart("Rotation", elemType: 5, count: 2)
+        w.floatLE(0); w.floatLE(0)
+        let slot = opt.inventoryPreset.slot
+        w.tInt("SelectedInventorySlot", slot < 9 ? slot : 0)
+        w.tInt("SpawnX", 0)
+        w.tInt("SpawnY", 10)
+        w.tInt("SpawnZ", 0)
+        w.tLong("UniqueID", -1)
+        w.compoundStart("abilities")
+        for name in ["attackmobs", "attackplayers", "build",
+                     "doorsandswitches", "instabuild",
+                     "invulnerable", "mayfly", "mine", "op",
+                     "opencontainers", "teleport"] {
+            w.tByte(name, 1)
+        }
+        w.tFloat("flySpeed", 0.05)
+        w.tByte("flying", 0)
+        w.tByte("lightning", 0)
+        w.tFloat("verticalFlySpeed", 1)
+        w.tFloat("walkSpeed", 0.1)
+        w.compoundEnd()
+        w.tListStr("definitions", ["+minecraft:player"])
+        w.tStr("format_version", "1.12.0")
+        w.tStr("identifier", "minecraft:player")
+        w.tInt("permissionsLevel", 2)
+        w.tInt("playerPermissionsLevel", 2)
+        w.compoundEnd()
+        return try w.finish()
+    }
+
+    /// 替换已有玩家 NBT 的 Inventory 指定格，其余字段
+    /// 原始字节原样保留；解析失败返回 nil（放弃预置）。
+    static func patchPlayerInventory(
+        _ data: Data, opt: WCOptions, size: (Int, Int, Int)
+    ) -> Data? {
+        do {
+            return try patchPlayerInventoryOrThrow(
+                data, opt: opt, size: size)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func patchPlayerInventoryOrThrow(
+        _ data: Data, opt: WCOptions, size: (Int, Int, Int)
+    ) throws -> Data {
+        var scanner = WCRawNbtScanner(data: [UInt8](data))
+        guard try scanner.readByte() == 10 else {
+            throw WCRawNbtScanner.Failure()
+        }
+        _ = try scanner.readName()
+        let headerEnd = scanner.pos
+        let fields = try scanner.readCompoundFields(depth: 0)
+        let rootEnd = scanner.pos
+        let inventoryFields = fields.filter { $0.name == "Inventory" }
+        guard inventoryFields.count <= 1 else {
+            throw WCRawNbtScanner.Failure()
+        }
+        var existingItems: [Int: [UInt8]] = [:]
+        if let inventory = inventoryFields.first {
+            guard inventory.type == 9 else {
+                throw WCRawNbtScanner.Failure()
+            }
+            var invScanner = WCRawNbtScanner(data: scanner.data)
+            invScanner.pos = inventory.payloadStart
+            let elemType = try invScanner.readByte()
+            let count = try invScanner.readInt32()
+            guard elemType == 10, count >= 0, count <= 36 else {
+                throw WCRawNbtScanner.Failure()
+            }
+            for _ in 0..<count {
+                let itemStart = invScanner.pos
+                let itemFields = try invScanner
+                    .readCompoundFields(depth: 1)
+                let slotFields = itemFields.filter { $0.name == "Slot" }
+                guard slotFields.count == 1,
+                      slotFields[0].type == 1 else {
+                    throw WCRawNbtScanner.Failure()
+                }
+                let slot = Int(Int8(bitPattern:
+                    scanner.data[slotFields[0].payloadStart]))
+                guard (0...35).contains(slot),
+                      existingItems[slot] == nil else {
+                    throw WCRawNbtScanner.Failure()
+                }
+                existingItems[slot] = Array(
+                    scanner.data[itemStart..<invScanner.pos])
+            }
+            guard invScanner.pos == inventory.end else {
+                throw WCRawNbtScanner.Failure()
+            }
+        }
+        let inventoryWriter = WCNbtWriter()
+        writeInventoryList(inventoryWriter, opt: opt, size: size,
+                           existingItems: existingItems)
+        let inventoryField = try inventoryWriter.finish()
+        var out = Data()
+        out.append(contentsOf: scanner.data[0..<headerEnd])
+        for field in fields {
+            if field.name == "Inventory" {
+                out.append(inventoryField)
+            } else {
+                out.append(contentsOf:
+                    scanner.data[field.start..<field.end])
+            }
+        }
+        if inventoryFields.isEmpty { out.append(inventoryField) }
+        out.append(0)
+        if rootEnd < scanner.data.count {
+            out.append(contentsOf:
+                scanner.data[rootEnd..<scanner.data.count])
+        }
+        return out
+    }
+
+    // MARK: - 世界 zip（网易 / mcworld 共用）
+
+    private struct WorldBlock {
+        var name: String
+        var facing: Int
+        var cmd: WCEngine.CommandBlock?
+    }
+
+    private static func buildWorldZip(
+        song: WCSong, opt: WCOptions, levelDatTemplate: Data?,
+        international: Bool, onProgress: @escaping WCProgress,
+        cancel: WCCancelToken?
+    ) throws -> (data: Data, warning: String?) {
+        onProgress(0.02, "生成命令链…")
+        let blocks = WCEngine.buildCommandBlocks(song, opt)
+        try cancel?.check()
+        onProgress(0.08, "布局命令方块塔…")
+        let layout = try WCEngine.layout(blocks: blocks.count, opt: opt)
+        let originX = -layout.sizeX / 2
+        let originY = 10
+        let originZ = 4
+        let buttonFacing = opt.layout == .dense ? 2 : 1
+        let blockFacings = WCEngine.facings(
+            positions: layout.positions)
+
+        var byChunk: [Int64: [Int: WorldBlock]] = [:]
+        var entitiesByChunk: [Int64: [(Int, Int, Int)]] = [:]
+        func chunkId(_ cx: Int, _ cz: Int) -> Int64 {
+            (Int64(cx) << 32) | Int64(UInt32(bitPattern: Int32(cz)))
+        }
+        func floorDiv(_ a: Int, _ b: Int) -> Int {
+            var q = a / b
+            if a % b != 0, (a < 0) != (b < 0) { q -= 1 }
+            return q
+        }
+        func putWorld(_ wx: Int, _ wy: Int, _ wz: Int,
+                      _ wb: WorldBlock) {
+            let cx = floorDiv(wx, 16)
+            let cz = floorDiv(wz, 16)
+            let subY = floorDiv(wy, 16)
+            let localIdx = (subY << 12) | ((wx - cx * 16) << 8)
+                | ((wz - cz * 16) << 4) | (wy - subY * 16)
+            byChunk[chunkId(cx, cz), default: [:]][localIdx] = wb
+            if wb.cmd != nil {
+                entitiesByChunk[chunkId(cx, cz), default: []]
+                    .append((wx, wy, wz))
+            }
+        }
+        for (i, block) in blocks.enumerated() {
+            let p = layout.positions[i]
+            putWorld(originX + p.x, originY + p.y, originZ + p.z,
+                     WorldBlock(name: block.blockName,
+                                facing: blockFacings[i], cmd: block))
+            if i % 4000 == 3999 {
+                try cancel?.check()
+                onProgress(
+                    0.08 + 0.12 * Double(i + 1) / Double(blocks.count),
+                    "按区块分组 \(i + 1)/\(blocks.count)…")
+            }
+        }
+        putWorld(originX + layout.button.x,
+                 originY + layout.button.y,
+                 originZ + layout.button.z,
+                 WorldBlock(name: "minecraft:stone_button",
+                            facing: buttonFacing, cmd: nil))
+        onProgress(0.22, "生成区块…")
+
+        let minChunkX = floorDiv(originX, 16) - 1
+        let maxChunkX = floorDiv(originX + layout.sizeX - 1, 16) + 1
+        let minChunkZ = -1
+        let maxChunkZ = floorDiv(originZ + layout.sizeZ - 1, 16) + 1
+        let chunkTotal = (maxChunkX - minChunkX + 1)
+            * (maxChunkZ - minChunkZ + 1)
+        var chunkDone = 0
+        var records: [(Data, Data)] = []
+        for chunkX in minChunkX...maxChunkX {
+            for chunkZ in minChunkZ...maxChunkZ {
+                try cancel?.check()
+                let id = chunkId(chunkX, chunkZ)
+                let towerHere = byChunk[id] ?? [:]
+                var subIndices: Set<Int> = [0]
+                for localIdx in towerHere.keys {
+                    subIndices.insert(localIdx >> 12)
+                }
+                for subY in subIndices.sorted() {
+                    let value = try buildSubChunk(
+                        towerHere: towerHere, subY: subY)
+                    records.append((
+                        chunkKey(chunkX, chunkZ, tag: 0x2F, subY: subY),
+                        value))
+                }
+                if var entityPositions = entitiesByChunk[id],
+                   !entityPositions.isEmpty {
+                    entityPositions.sort {
+                        if $0.1 != $1.1 { return $0.1 < $1.1 }
+                        if $0.2 != $1.2 { return $0.2 < $1.2 }
+                        return $0.0 < $1.0
+                    }
+                    let out = WCNbtWriter(capacity: min(
+                        entityPositions.count * 320, 1 << 20))
+                    for (wx, wy, wz) in entityPositions {
+                        let cx = floorDiv(wx, 16)
+                        let cz = floorDiv(wz, 16)
+                        let subY = floorDiv(wy, 16)
+                        let localIdx = (subY << 12)
+                            | ((wx - cx * 16) << 8)
+                            | ((wz - cz * 16) << 4)
+                            | (wy - subY * 16)
+                        if let wb = towerHere[localIdx],
+                           let cmd = wb.cmd {
+                            out.raw(try commandBlockEntityNbt(
+                                x: wx, y: wy, z: wz, block: cmd))
+                        }
+                    }
+                    records.append((
+                        chunkKey(chunkX, chunkZ, tag: 0x31, subY: nil),
+                        try out.finish()))
+                }
+                var data2d = [UInt8](repeating: 0, count: 512 + 256)
+                for i in 0..<256 {
+                    data2d[i * 2] = 10
+                    data2d[512 + i] = 1
+                }
+                records.append((
+                    chunkKey(chunkX, chunkZ, tag: 0x2D, subY: nil),
+                    Data(data2d)))
+                records.append((
+                    chunkKey(chunkX, chunkZ, tag: 0x2C, subY: nil),
+                    Data([40])))
+                records.append((
+                    chunkKey(chunkX, chunkZ, tag: 0x36, subY: nil),
+                    Data([2, 0, 0, 0])))
+                chunkDone += 1
+                onProgress(
+                    0.22 + 0.33 * Double(chunkDone) / Double(chunkTotal),
+                    "生成区块 \(chunkDone)/\(chunkTotal)…")
+            }
+        }
+        var warning: String?
+        if blocks.count <= templateFallbackMaxBlocks {
+            let template = try buildStructureFromBlocks(
+                blocks, opt: opt, onProgress: onProgress,
+                cancel: cancel, from: 0.55, to: 0.72)
+            let templateKey = Data(
+                ("structuretemplate_"
+                    + WCEngine.effectiveStructureName(opt)).utf8)
+            records.append((templateKey, template))
+        } else {
+            warning = "大曲已跳过兜底结构模板，塔已预生成在区块里"
+            onProgress(0.6, "大曲跳过兜底模板（塔已预生成）…")
+        }
+        if opt.inventoryPreset.enabled {
+            records.append((localPlayerKey, try defaultPlayerNbt(
+                opt: opt,
+                size: (layout.sizeX, layout.sizeY, layout.sizeZ))))
+        }
+        try cancel?.check()
+        let worldName = String(
+            ("音乐演示-" + WCEngine.sanitizeCommandTitle(opt.title))
+                .prefix(32))
+        let template = try levelDatTemplate ?? WCLevelDatTemplate.data()
+        let levelDat = international
+            ? try patchLevelDatIntl(template, worldName: worldName)
+            : try patchLevelDat(template, worldName: worldName)
+        onProgress(0.74, "打包数据库…")
+        let table = try WCLevelDb.buildTable(
+            records: records, seqStart: 1
+        ) { f in
+            onProgress(0.74 + 0.14 * f, "打包数据库…")
+        }
+        try cancel?.check()
+        let manifest = WCLevelDb.buildFreshManifest(
+            table, lastSequence: Int64(records.count))
+        onProgress(0.9, "压缩存档 zip…")
+        var entries: [WCZip.Entry] = [
+            .init(name: "level.dat", data: levelDat),
+            .init(name: "level.dat_old", data: levelDat),
+            .init(name: "levelname.txt", data: Data(worldName.utf8)),
+            .init(name: "db/000003.ldb", data: table.bytes),
+            .init(name: "db/MANIFEST-000001", data: manifest),
+            .init(name: "db/CURRENT",
+                  data: Data("MANIFEST-000001\n".utf8)),
+            .init(name: "db/000002.log", data: Data()),
+            .init(name: "db/LOCK", data: Data()),
+        ]
+        if !international {
+            entries.append(.init(name: "db/presets.json",
+                                 data: Data("{}".utf8)))
+        }
+        let zip = try WCZip.write(entries: entries)
+        onProgress(1, warning.map { "导出完成（\($0)）" } ?? "导出完成")
+        return (zip, warning)
+    }
+
+    private static func chunkKey(_ chunkX: Int, _ chunkZ: Int,
+                                 tag: Int, subY: Int?) -> Data {
+        var out = Data()
+        for i in 0..<4 {
+            out.append(UInt8(
+                (UInt32(bitPattern: Int32(chunkX))
+                    >> UInt32(8 * i)) & 0xFF))
+        }
+        for i in 0..<4 {
+            out.append(UInt8(
+                (UInt32(bitPattern: Int32(chunkZ))
+                    >> UInt32(8 * i)) & 0xFF))
+        }
+        out.append(UInt8(tag & 0xFF))
+        if let subY { out.append(UInt8(subY & 0xFF)) }
+        return out
+    }
+
+    /// subchunk value（version 8，单层 palette）。
+    /// 地面：基岩 y=0、泥土 1...8、草 9。
+    private static func buildSubChunk(
+        towerHere: [Int: WorldBlock], subY: Int
+    ) throws -> Data {
+        var palette: [(String, Int)] = []
+        var paletteIndex: [String: Int] = [:]
+        func paletteId(_ name: String, _ facing: Int) -> Int {
+            let key = "\(name)|\(facing)"
+            if let existing = paletteIndex[key] { return existing }
+            palette.append((name, facing))
+            paletteIndex[key] = palette.count - 1
+            return palette.count - 1
+        }
+        _ = paletteId("minecraft:air", 0)
+        var indices = [Int](repeating: 0, count: 4096)
+        let baseY = subY * 16
+        for lx in 0...15 {
+            for lz in 0...15 {
+                for ly in 0...15 {
+                    let wb = towerHere[(subY << 12) | (lx << 8)
+                        | (lz << 4) | ly]
+                    let worldY = baseY + ly
+                    let idx = (lx << 8) | (lz << 4) | ly
+                    if let wb {
+                        indices[idx] = paletteId(wb.name, wb.facing)
+                    } else if worldY == 0 {
+                        indices[idx] = paletteId(
+                            "minecraft:bedrock", 0)
+                    } else if worldY >= 1, worldY <= 8 {
+                        indices[idx] = paletteId("minecraft:dirt", 0)
+                    } else if worldY == 9 {
+                        indices[idx] = paletteId(
+                            "minecraft:grass_block", 0)
+                    }
+                }
+            }
+        }
+        var bits = 1
+        while (1 << bits) < palette.count { bits += 1 }
+        let blocksPerWord = 32 / bits
+        let wordCount = (4096 + blocksPerWord - 1) / blocksPerWord
+        var words = [UInt32](repeating: 0, count: wordCount)
+        for i in indices.indices {
+            words[i / blocksPerWord] |= UInt32(indices[i])
+                << UInt32((i % blocksPerWord) * bits)
+        }
+        let out = WCNbtWriter(capacity: 4096)
+        out.byte(8)
+        out.byte(1)
+        out.byte(bits << 1)
+        for word in words {
+            out.intLE(Int(Int32(bitPattern: word)))
+        }
+        out.intLE(palette.count)
+        for (blockName, facing) in palette {
+            out.compoundStart("")
+            out.tStr("name", blockName)
+            out.compoundStart("states")
+            switch blockName {
+            case "minecraft:command_block",
+                 "minecraft:chain_command_block":
+                out.tByte("conditional_bit", 0)
+                out.tInt("facing_direction", facing)
+            case "minecraft:stone_button":
+                out.tByte("button_pressed_bit", 0)
+                out.tInt("facing_direction", facing)
+            case "minecraft:bedrock":
+                out.tByte("infiniburn_bit", 0)
+            default:
+                break
+            }
+            out.compoundEnd()
+            out.tInt("version", 17_959_425)
+            out.compoundEnd()
+        }
+        return try out.finish()
+    }
+
+    private static func commandBlockEntityNbt(
+        x: Int, y: Int, z: Int, block: WCEngine.CommandBlock
+    ) throws -> Data {
+        let w = WCNbtWriter()
+        w.compoundStart("")
+        writeCommandBlockFields(w, block: block, x: x, y: y, z: z)
+        w.compoundEnd()
+        return try w.finish()
+    }
+
+    // MARK: level.dat patch
+
+    /// 网易版：只改 LevelName，保留网易字段。
+    static func patchLevelDat(_ template: Data,
+                              worldName: String) throws -> Data {
+        let data = [UInt8](template)
+        guard data.count > 8 else {
+            throw WCError("level.dat 模板损坏")
+        }
+        let marker: [UInt8] = [8, 9, 0] + [UInt8]("LevelName".utf8)
+        guard let at = indexOf(data, marker) else {
+            throw WCError("level.dat 模板缺少 LevelName")
+        }
+        let lenAt = at + marker.count
+        guard lenAt + 2 <= data.count else {
+            throw WCError("level.dat 模板损坏（LevelName 截断）")
+        }
+        let oldLen = Int(data[lenAt]) | (Int(data[lenAt + 1]) << 8)
+        guard oldLen <= data.count - (lenAt + 2) else {
+            throw WCError("level.dat 模板损坏（LevelName 长度越界）")
+        }
+        let newName = [UInt8](worldName.utf8)
+        guard newName.count <= 0xFFFF else {
+            throw WCError("世界名过长，无法写入 level.dat")
+        }
+        var out: [UInt8] = []
+        out.append(contentsOf: data[0..<lenAt])
+        out.append(UInt8(newName.count & 0xFF))
+        out.append(UInt8((newName.count >> 8) & 0xFF))
+        out.append(contentsOf: newName)
+        out.append(contentsOf: data[(lenAt + 2 + oldLen)..<data.count])
+        let nbtLen = out.count - 8
+        for i in 0..<4 {
+            out[4 + i] = UInt8((nbtLen >> (8 * i)) & 0xFF)
+        }
+        return Data(out)
+    }
+
+    private static func indexOf(_ haystack: [UInt8],
+                                _ needle: [UInt8]) -> Int? {
+        guard needle.count <= haystack.count else { return nil }
+        for i in 0...(haystack.count - needle.count) {
+            var matched = true
+            for j in needle.indices
+            where haystack[i + j] != needle[j] {
+                matched = false
+                break
+            }
+            if matched { return i }
+        }
+        return nil
+    }
+
+    /// 国际版：改名、清网易字段、草方块新名、出生点/创造/命令开关。
+    static func patchLevelDatIntl(_ template: Data,
+                                  worldName: String) throws -> Data {
+        guard template.count > 8 else {
+            throw WCError("level.dat 模板损坏")
+        }
+        let nbtData = template.subdata(
+            in: (template.startIndex + 8)..<template.endIndex)
+        let root = try WCNbtReader(data: nbtData).readTypedRootFields()
+        var fields = root.filter {
+            !$0.0.hasPrefix("netease") && $0.0 != "prid"
+        }
+        func setField(_ name: String, _ value: WCNbtValue) {
+            if let idx = fields.firstIndex(where: { $0.0 == name }) {
+                fields[idx] = (name, value)
+            } else {
+                fields.append((name, value))
+            }
+        }
+        setField("LevelName", .str(worldName))
+        setField("SpawnX", .intVal(0))
+        setField("SpawnY", .intVal(10))
+        setField("SpawnZ", .intVal(0))
+        setField("GameType", .intVal(1))
+        setField("ForceGameType", .byteVal(1))
+        setField("cheatsEnabled", .byteVal(1))
+        setField("commandsEnabled", .byteVal(1))
+        setField("commandblocksenabled", .byteVal(1))
+        if let idx = fields.firstIndex(
+            where: { $0.0 == "FlatWorldLayers" }),
+           case .str(let flat) = fields[idx].1 {
+            fields[idx] = ("FlatWorldLayers", .str(
+                flat.replacingOccurrences(
+                    of: "minecraft:grass\"",
+                    with: "minecraft:grass_block\"")))
+        }
+        let nbt = try WCNbtTypedWriter.writeCompound(
+            name: "", fields: fields)
+        var out = Data()
+        for i in 0..<4 { out.append(UInt8((10 >> (8 * i)) & 0xFF)) }
+        for i in 0..<4 {
+            out.append(UInt8((nbt.count >> (8 * i)) & 0xFF))
+        }
+        out.append(nbt)
+        return out
+    }
+}

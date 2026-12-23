@@ -49,7 +49,7 @@ struct MIDIPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            UI2RootContainer()
                 .environmentObject(library)
                 .environmentObject(engine)
                 .environmentObject(soundFonts)
@@ -78,11 +78,9 @@ struct MIDIPlayerApp: App {
                                 soundFonts.selectedID, store: soundFonts) {
                                 soundFonts.select(previous)
                             }
-                            ui.phoneTab = .soundFont
                         }
                     } else if let song = library.importFile(at: url) {
                         engine.load(song: song, autoplay: true)
-                        ui.phoneTab = .project
                     }
                 }
         }

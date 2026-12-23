@@ -1,0 +1,575 @@
+import Foundation
+
+/// 工坊核心变换：声部过滤/音色覆盖/移调/变速/音量/叠加 ->
+/// 去重命令链 -> dense/spiral 布局 -> 估算与预览。
+/// 预览与导出共用 buildCommandBlocks + layout，
+/// 保证预览逐块等于导出；渲染层只画表面块。
+enum WCEngine {
+
+    /// 塔高上限（塔底 y=10、顶层不超 y=255 的保守口径，同旧版/安卓）。
+    static let maxTowerHeight = 246
+    static let towerHeightWarn = 220
+    static let maxExportBlocks = 150_000
+    static let maxStructureVolume = 8_000_000
+    static let maxLayoutSide = 2048
+
+    // MARK: - 声部变换
+
+    /// 按静音/音色覆盖/移调/变速/通道音量/叠加变换后的事件。
+    /// 鼓不移调、不叠加；同音色不重复叠加；音量归零不生成命令。
+    static func effectiveNotes(_ song: WCSong,
+                               _ opt: WCOptions) -> [WCNote] {
+        let opt = opt.validated()
+        let speed = opt.speed
+        let transpose = opt.transpose
+        let base: [WCNote] = song.notes.compactMap { ev in
+            guard !opt.mutedChannels.contains(ev.channel),
+                  ev.volume.isFinite, ev.volume > 0 else { return nil }
+            let sound = opt.soundOverrides[ev.channel] ?? ev.sound
+            let isDrums = sound == .drums
+            let shifted = isDrums ? ev.midi
+                : min(127, max(0, ev.midi + transpose))
+            let baseTick = min(100_000_000, max(0, ev.gameTick))
+            let scaled = speed == 1.0 ? Double(baseTick)
+                : 5.0 + (Double(baseTick - 5) / speed).rounded()
+            let tick = Int(min(100_000_000.0, max(0.0, scaled)))
+            let volMul = opt.channelVolumes[ev.channel] ?? 1.0
+            let volume = volMul == 1.0 ? ev.volume
+                : (ev.volume * volMul * 100.0).rounded() / 100.0
+            guard volume > 0 else { return nil }
+            if sound == ev.sound, shifted == ev.midi,
+               tick == ev.gameTick, volume == ev.volume,
+               ev.pitch.isFinite {
+                return ev
+            }
+            return WCNote(gameTick: tick, channel: ev.channel,
+                          midi: shifted, velocity: ev.velocity,
+                          sound: sound, volume: volume,
+                          pitch: sound.pitch(forMidi: shifted))
+        }
+        guard opt.layerEnabled, opt.layerSound != .drums else {
+            return base.sorted { $0.gameTick < $1.gameTick }
+        }
+        var result: [WCNote] = []
+        result.reserveCapacity(base.count * 2)
+        for ev in base {
+            guard ev.sound != .drums, ev.sound != opt.layerSound else {
+                result.append(ev)
+                continue
+            }
+            let shared = (ev.volume / sqrt(2.0) * 100.0).rounded() / 100.0
+            guard shared > 0 else { continue }
+            var main = ev
+            main.volume = shared
+            result.append(main)
+            var layer = ev
+            layer.sound = opt.layerSound
+            layer.volume = shared
+            layer.pitch = opt.layerSound.pitch(forMidi: ev.midi)
+            result.append(layer)
+        }
+        return result.sorted { $0.gameTick < $1.gameTick }
+    }
+
+    // MARK: - 命令生成
+
+    static func soundId(of note: WCNote) -> String {
+        note.sound == .drums
+            ? WCSound.drumSoundId(note.midi) : note.sound.rawValue
+    }
+
+    static func formatVolume(_ v: Double) -> String {
+        let safe = v.isFinite ? min(1.0, max(0.0, v)) : 0.0
+        var s = String(format: "%.2f",
+                       locale: Locale(identifier: "en_US_POSIX"),
+                       (safe * 100.0).rounded() / 100.0)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    static func formatPitch(_ note: WCNote) -> String {
+        let pitch = note.pitch.isFinite
+            ? min(1000.0, max(0.0, note.pitch)) : 1.0
+        if note.sound == .drums {
+            return pitch == Double(Int64(pitch))
+                ? "\(Int64(pitch))" : "\(pitch)"
+        }
+        var s = String(format: "%.3f",
+                       locale: Locale(identifier: "en_US_POSIX"), pitch)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    static func command(for note: WCNote, volume: Double,
+                        syntax: WCCommandSyntax) -> String {
+        // 声源抬到眼睛高度（脚底 +1.62），转向声像不漂移。
+        if syntax == .international {
+            return "execute as @a at @s positioned ~ ~1.62 ~ run playsound "
+                + "note.\(soundId(of: note)) @s ~ ~ ~ "
+                + "\(formatVolume(volume)) \(formatPitch(note))"
+        }
+        // 网易旧语法（真机实测，新 execute as/at/run 静默失败）。
+        return "execute @a ~ ~1.62 ~ playsound note.\(soundId(of: note)) "
+            + "@a ~~~ \(formatVolume(volume)) \(formatPitch(note))"
+    }
+
+    /// 去重后的一条命令及其代表音符。
+    struct DedupedCommand {
+        var tick: Int
+        var command: String
+        var note: WCNote
+    }
+
+    /// 同刻同音色同音高合并，音量按能量 sqrt(Σv²) 封顶 1。
+    static func dedupCommands(_ notes: [WCNote],
+                              syntax: WCCommandSyntax) -> [DedupedCommand] {
+        struct Key: Hashable {
+            var tick: Int
+            var sound: String
+            var pitch: String
+        }
+        var order: [Key] = []
+        var groups: [Key: (WCNote, Double)] = [:]
+        for ev in notes {
+            let key = Key(tick: ev.gameTick, sound: soundId(of: ev),
+                          pitch: formatPitch(ev))
+            if let existing = groups[key] {
+                groups[key] = (existing.0,
+                               existing.1 + ev.volume * ev.volume)
+            } else {
+                groups[key] = (ev, ev.volume * ev.volume)
+                order.append(key)
+            }
+        }
+        return order.compactMap { key in
+            guard let (ev, energy) = groups[key] else { return nil }
+            let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
+            guard vol > 0 else { return nil }
+            var note = ev
+            note.volume = vol
+            return DedupedCommand(
+                tick: ev.gameTick,
+                command: command(for: ev, volume: vol, syntax: syntax),
+                note: note)
+        }
+    }
+
+    /// 导出前命令样例：与实际导出同一条链，首条为 gamerule。
+    static func commandPreview(_ song: WCSong, _ opt: WCOptions,
+                               limit: Int = 5) -> [String] {
+        guard limit > 0 else { return [] }
+        let head = opt.syntax == .international
+            ? "gamerule commandblockoutput false"
+            : "gamerule commandBlockOutput false"
+        let commands = dedupCommands(effectiveNotes(song, opt),
+                                     syntax: opt.syntax)
+        return [head] + commands.prefix(limit).map(\.command)
+    }
+
+    // MARK: - 命令块链（预览与导出同源）
+
+    struct CommandBlock {
+        var blockName: String
+        var command: String
+        var auto: Int
+        var lpMode: Int
+        var delay: Int
+        var note: WCNote?
+    }
+
+    static func buildCommandBlocks(_ song: WCSong,
+                                   _ opt: WCOptions) -> [CommandBlock] {
+        let commands = dedupCommands(effectiveNotes(song, opt),
+                                     syntax: opt.syntax)
+        var blocks: [CommandBlock] = []
+        blocks.reserveCapacity(commands.count + 3)
+        blocks.append(CommandBlock(
+            blockName: "minecraft:command_block",
+            command: opt.syntax == .international
+                ? "gamerule commandblockoutput false"
+                : "gamerule commandBlockOutput false",
+            auto: 0, lpMode: 0, delay: 0, note: nil))
+        blocks.append(CommandBlock(
+            blockName: "minecraft:chain_command_block",
+            command: "title @a title ♪ \(sanitizeCommandTitle(opt.title)) ♪",
+            auto: 1, lpMode: 2, delay: 0, note: nil))
+        var prev = 0
+        for cmd in commands {
+            blocks.append(CommandBlock(
+                blockName: "minecraft:chain_command_block",
+                command: cmd.command, auto: 1, lpMode: 2,
+                delay: max(0, cmd.tick - prev), note: cmd.note))
+            prev = max(prev, cmd.tick)
+        }
+        let end = min(100_000_030, max(0, commands.last?.tick ?? 0) + 30)
+        blocks.append(CommandBlock(
+            blockName: "minecraft:chain_command_block",
+            command: "title @a actionbar ♪ 播放结束 ♪",
+            auto: 1, lpMode: 2, delay: max(0, end - prev), note: nil))
+        return blocks
+    }
+
+    static func sanitizeCommandTitle(_ raw: String) -> String {
+        let cleaned = raw.unicodeScalars.map { scalar -> String in
+            CharacterSet.controlCharacters.contains(scalar)
+                ? " " : String(scalar)
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        let truncated = String(cleaned.prefix(64))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return truncated.isEmpty ? "音乐" : truncated
+    }
+
+    /// 文件名净化：非法/控制字符换下划线，防路径穿越与隐藏文件，
+    /// UTF-8 120 字节截断，空则回落（与旧版/安卓口径一致）。
+    static func sanitizeFileBase(_ raw: String, fallback: String) -> String {
+        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+            .union(.controlCharacters)
+        var cleaned = String(String.UnicodeScalarView(
+            raw.unicodeScalars.map {
+                invalid.contains($0) ? "_" : $0
+            }))
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        var view = Substring(cleaned)
+        while let first = view.first, first == "." || first == " " {
+            view = view.dropFirst()
+        }
+        while let last = view.last, last == "." || last == " " {
+            view = view.dropLast()
+        }
+        cleaned = String(view)
+        let reserved: Set<String> = [
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5",
+            "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+            "LPT6", "LPT7", "LPT8", "LPT9",
+        ]
+        if reserved.contains(cleaned.uppercased()) { cleaned += "_" }
+        cleaned = truncateUtf8(cleaned, maxBytes: 120)
+        var tail = Substring(cleaned)
+        while let last = tail.last, last == "." || last == " " {
+            tail = tail.dropLast()
+        }
+        cleaned = String(tail)
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+
+    private static func truncateUtf8(_ s: String, maxBytes: Int) -> String {
+        if s.utf8.count <= maxBytes { return s }
+        var bytes = 0
+        var end = s.unicodeScalars.startIndex
+        for scalar in s.unicodeScalars {
+            let n = scalar.utf8.count
+            if bytes + n > maxBytes { break }
+            bytes += n
+            end = s.unicodeScalars.index(after: end)
+        }
+        return String(s.unicodeScalars[..<end])
+    }
+
+    /// 结构名净化：模板键与预置结构名共用同一结果才对得上。
+    static func sanitizeStructureName(_ raw: String) -> String {
+        let bad = CharacterSet.controlCharacters
+            .union(.whitespacesAndNewlines)
+            .union(CharacterSet(charactersIn: "/\\"))
+        var cleaned = String(String.UnicodeScalarView(
+            raw.unicodeScalars.map { bad.contains($0) ? "_" : $0 }))
+        cleaned = String(cleaned.prefix(64))
+        while cleaned.hasPrefix(".") || cleaned.hasPrefix("_") {
+            cleaned.removeFirst()
+        }
+        while cleaned.hasSuffix(".") || cleaned.hasSuffix("_") {
+            cleaned.removeLast()
+        }
+        return cleaned.isEmpty ? "mystructure:music" : cleaned
+    }
+
+    static func effectiveStructureName(_ opt: WCOptions,
+                                       presetFirst: Bool = false) -> String {
+        if presetFirst, !opt.inventoryPreset.structureName.isEmpty {
+            return sanitizeStructureName(opt.inventoryPreset.structureName)
+        }
+        return sanitizeStructureName(opt.structureName)
+    }
+
+    // MARK: - 布局
+
+    struct Pos: Hashable {
+        var x: Int
+        var y: Int
+        var z: Int
+    }
+
+    struct LayoutResult {
+        var positions: [Pos]
+        var button: Pos
+        var sizeX: Int
+        var sizeY: Int
+        var sizeZ: Int
+        var side: Int
+    }
+
+    private static func spiralHeight(blocks: Int, side: Int) -> Int {
+        max(2, (max(1, blocks) - 1) / max(1, side) + 1)
+    }
+
+    private static func minSideForTower(blocks: Int,
+                                        layout: WCLayout) -> Int {
+        let b = max(1, blocks)
+        if layout == .spiral {
+            let need = (b - 1) / maxTowerHeight + 1
+            return max(8, need % 2 == 0 ? need : need + 1)
+        }
+        let needArea = (b - 1) / maxTowerHeight + 1
+        var s = Int(Double(needArea).squareRoot().rounded(.up))
+        if s < 2 { s = 2 }
+        if s % 2 != 0 { s += 1 }
+        while Int64(s) * Int64(s) < Int64(needArea) { s += 2 }
+        while s > 2, Int64(s - 2) * Int64(s - 2) >= Int64(needArea) {
+            s -= 2
+        }
+        return s
+    }
+
+    /// 自动边长：紧凑目标高度约 20 层内；螺旋默认 8，长曲放大。
+    static func autoSide(blocks: Int, layout: WCLayout) -> Int {
+        if layout == .spiral {
+            return minSideForTower(blocks: blocks, layout: layout)
+        }
+        for s in [8, 12, 16, 20, 24, 32]
+        where (max(1, blocks) - 1) / (s * s) + 1 <= 20 {
+            return s
+        }
+        return max(32, minSideForTower(blocks: blocks, layout: layout))
+    }
+
+    /// 实际边长：自动档按块数定；手动档尊重选择，
+    /// 但太小会超塔高时自动放大（估算与布局共用）。
+    static func effectiveSide(blocks: Int, opt: WCOptions) -> Int {
+        if opt.autoSide {
+            return autoSide(blocks: blocks, layout: opt.layout)
+        }
+        var chosen = min(max(opt.side, 2), maxLayoutSide)
+        if opt.layout == .dense, chosen % 2 != 0 { chosen += 1 }
+        return max(chosen, minSideForTower(blocks: blocks,
+                                           layout: opt.layout))
+    }
+
+    private static func sizeFor(blocks: Int, side: Int,
+                                layout: WCLayout) -> (Int, Int, Int) {
+        if layout == .dense {
+            return (side, (max(1, blocks) - 1) / (side * side) + 1,
+                    side + 1)
+        }
+        return (side, spiralHeight(blocks: blocks, side: side), side)
+    }
+
+    /// 分配前上限校验：150k 块 / 边长 / 800 万格体积 / 塔高。
+    /// 返回实际边长；超限抛带改法的中文错误。
+    @discardableResult
+    static func checkLayoutLimits(blocks: Int,
+                                  opt: WCOptions) throws -> Int {
+        guard blocks >= 1, blocks <= maxExportBlocks else {
+            throw WCError(
+                "命令块 \(blocks) 个，超过上限 \(maxExportBlocks) 个，"
+                    + "继续导出会内存不足。请删减音符/关叠加，"
+                    + "或拆分曲目后重试。")
+        }
+        if !opt.autoSide, opt.side > maxLayoutSide {
+            throw WCError("布局边长 \(opt.side) 不合理，无法导出")
+        }
+        let side = effectiveSide(blocks: blocks, opt: opt)
+        guard side >= 2, side <= maxLayoutSide else {
+            throw WCError("布局边长 \(side) 不合理，无法导出")
+        }
+        let size = sizeFor(blocks: blocks, side: side, layout: opt.layout)
+        let volume = Int64(size.0) * Int64(size.1) * Int64(size.2)
+        guard volume <= Int64(maxStructureVolume) else {
+            throw WCError(
+                "结构体积 \(size.0)×\(size.1)×\(size.2)=\(volume) 格，"
+                    + "超过上限 \(maxStructureVolume) 格，"
+                    + "继续导出会内存不足。"
+                    + (opt.layout == .spiral
+                        ? "螺旋布局长曲占地随块数平方膨胀，"
+                            + "请换紧凑满铺布局后重试。"
+                        : "请删减音符或拆分曲目后重试。"))
+        }
+        guard size.1 <= maxTowerHeight else {
+            throw WCError(
+                "塔高 \(size.1) 格，超过上限 \(maxTowerHeight) 格"
+                    + "（世界高度限制），继续导出塔顶会被游戏截断、"
+                    + "命令链断裂。请加大占地边长，或换紧凑满铺布局。")
+        }
+        return side
+    }
+
+    static func layoutLimitError(blocks: Int, opt: WCOptions) -> String? {
+        do {
+            _ = try checkLayoutLimits(blocks: blocks, opt: opt)
+            return nil
+        } catch let error as WCError {
+            return error.message
+        } catch {
+            return "布局超过导出上限"
+        }
+    }
+
+    /// 布局坐标：dense 蛇形满铺（按钮北面 z=0），
+    /// spiral 方形螺旋上升（按钮在首块上方）。
+    /// 自检不重叠/相邻/按钮不占位，失败抛错不产出坏塔。
+    static func layout(blocks count: Int,
+                       opt: WCOptions) throws -> LayoutResult {
+        let side = try checkLayoutLimits(blocks: count, opt: opt)
+        var positions: [Pos] = []
+        positions.reserveCapacity(count)
+        let button: Pos
+        let size: (Int, Int, Int)
+        if opt.layout == .dense {
+            var y = 0
+            while positions.count < count {
+                let zOrder: [Int] = y % 2 == 0
+                    ? Array(0..<side) : Array((0..<side).reversed())
+                for (rowIdx, z) in zOrder.enumerated() {
+                    let xOrder: [Int] = rowIdx % 2 == 0
+                        ? Array(0..<side) : Array((0..<side).reversed())
+                    for x in xOrder where positions.count < count {
+                        positions.append(Pos(x: x, y: y, z: z + 1))
+                    }
+                }
+                y += 1
+            }
+            button = Pos(x: 0, y: 0, z: 0)
+            size = (side, (positions.map(\.y).max() ?? 0) + 1, side + 1)
+        } else {
+            var x = 0
+            var y = 0
+            var z = side - 1
+            positions.append(Pos(x: x, y: y, z: z))
+            let dirs = [(1, 0), (0, -1), (-1, 0), (0, 1)]
+            var run = 0
+            while positions.count < count {
+                let (dx, dz) = dirs[run % 4]
+                var step = 0
+                while step < side - 1, positions.count < count {
+                    x += dx
+                    z += dz
+                    positions.append(Pos(x: x, y: y, z: z))
+                    step += 1
+                }
+                if positions.count >= count { break }
+                y += 1
+                positions.append(Pos(x: x, y: y, z: z))
+                run += 1
+            }
+            button = Pos(x: positions[0].x, y: positions[0].y + 1,
+                         z: positions[0].z)
+            size = (side, max(2, (positions.map(\.y).max() ?? 0) + 1), side)
+        }
+        guard button.x >= 0, button.x < size.0,
+              button.y >= 0, button.y < size.1,
+              button.z >= 0, button.z < size.2 else {
+            throw WCError("按钮位置超出结构范围")
+        }
+        guard Set(positions).count == count else {
+            throw WCError("布局位置重叠")
+        }
+        if count > 1 {
+            for i in 0..<(count - 1) {
+                let a = positions[i]
+                let b = positions[i + 1]
+                let dist = abs(b.x - a.x) + abs(b.y - a.y)
+                    + abs(b.z - a.z)
+                guard dist == 1 else { throw WCError("布局路径不相邻") }
+            }
+        }
+        guard !positions.contains(button) else {
+            throw WCError("按钮位置冲突")
+        }
+        return LayoutResult(positions: positions, button: button,
+                            sizeX: size.0, sizeY: size.1, sizeZ: size.2,
+                            side: side)
+    }
+
+    static func facings(positions: [Pos]) -> [Int] {
+        let table: [Pos: Int] = [
+            Pos(x: 0, y: 1, z: 0): 1,
+            Pos(x: 0, y: 0, z: -1): 2,
+            Pos(x: 0, y: 0, z: 1): 3,
+            Pos(x: -1, y: 0, z: 0): 4,
+            Pos(x: 1, y: 0, z: 0): 5,
+        ]
+        return positions.indices.map { i in
+            guard i + 1 < positions.count else { return 5 }
+            let a = positions[i]
+            let b = positions[i + 1]
+            return table[Pos(x: b.x - a.x, y: b.y - a.y,
+                             z: b.z - a.z)] ?? 5
+        }
+    }
+
+    // MARK: - 估算 / 预览
+
+    /// 廉价估算：去重计数 + 尺寸公式，不生成结构。
+    /// 超限不抛错，limitError 带原因，导出入口同口径拦截。
+    static func estimate(_ song: WCSong, _ opt: WCOptions) -> WCEstimate {
+        let events = dedupCommands(effectiveNotes(song, opt),
+                                   syntax: opt.syntax).count
+        let baseEvents: Int
+        if opt.layerEnabled {
+            var baseOpt = opt
+            baseOpt.layerEnabled = false
+            baseEvents = dedupCommands(effectiveNotes(song, baseOpt),
+                                       syntax: opt.syntax).count
+        } else {
+            baseEvents = events
+        }
+        let blocks = events + 3
+        let side = min(effectiveSide(blocks: blocks, opt: opt),
+                       maxLayoutSide)
+        let size = sizeFor(blocks: blocks, side: side, layout: opt.layout)
+        return WCEstimate(
+            blocks: blocks, sizeX: size.0, sizeY: size.1, sizeZ: size.2,
+            events: events, baseEvents: baseEvents, side: side,
+            limitError: layoutLimitError(blocks: blocks, opt: opt))
+    }
+
+    /// 结构预览：与导出同一命令块链 + 同一布局，逐块一一对应。
+    /// surfaceBlocks 为表面子集（渲染只画表面，数字不变）。
+    static func preview(_ song: WCSong,
+                        _ opt: WCOptions) throws -> WCPreview {
+        let blocks = buildCommandBlocks(song, opt)
+        let layout = try layout(blocks: blocks.count, opt: opt)
+        var tick = 0
+        var previewBlocks: [WCPreviewBlock] = []
+        previewBlocks.reserveCapacity(blocks.count)
+        for (i, block) in blocks.enumerated() {
+            tick += block.delay
+            let pos = layout.positions[i]
+            previewBlocks.append(WCPreviewBlock(
+                index: i, x: pos.x, y: pos.y, z: pos.z,
+                blockName: block.blockName, command: block.command,
+                tick: tick, delay: block.delay,
+                notes: block.note.map { [$0] } ?? []))
+        }
+        let occupied = Set(layout.positions)
+        let dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0),
+                    (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+        let surface = previewBlocks.filter { block in
+            dirs.contains { d in
+                !occupied.contains(Pos(x: block.x + d.0,
+                                       y: block.y + d.1,
+                                       z: block.z + d.2))
+            }
+        }
+        return WCPreview(
+            blocks: previewBlocks, surfaceBlocks: surface,
+            buttonX: layout.button.x, buttonY: layout.button.y,
+            buttonZ: layout.button.z,
+            sizeX: layout.sizeX, sizeY: layout.sizeY,
+            sizeZ: layout.sizeZ, totalTicks: tick,
+            syntax: opt.syntax, layout: opt.layout,
+            estimate: estimate(song, opt))
+    }
+}

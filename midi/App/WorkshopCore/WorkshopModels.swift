@@ -1,0 +1,555 @@
+import Foundation
+
+// MC 工坊引擎（全重写，2026-12-23）。
+// 自包含：不依赖旧 MusicExporter/WorkshopStore/MidiEngine 的任何类型，
+// 全部公开类型带 WC 前缀，与旧代码同模块共存不撞符号。
+// UI 只需把曲目转成 WCSong、把设置填进 WCOptions，即可调用
+// WCEngine（估算/预览）与 WCExporter（导出/注入）。
+
+/// 工坊错误：文案可直接显示给用户。
+struct WCError: LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+    init(_ message: String) { self.message = message }
+}
+
+/// 导出进度：fraction 0...1，stage 为阶段文案。
+typealias WCProgress = (Double, String) -> Void
+
+/// 线程安全取消标志（UI 主线程 cancel，后台导出 check）。
+final class WCCancelToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() {
+        lock.lock(); cancelled = true; lock.unlock()
+    }
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
+    func check() throws {
+        if isCancelled { throw CancellationError() }
+    }
+}
+
+// MARK: - 输入模型
+
+/// 音符盒音色。base = playsound 音调 1.0 时的基准 MIDI 音高，
+/// 与旧版/安卓逐项一致（格式兼容的一部分）。
+enum WCSound: String, CaseIterable, Identifiable, Codable, Sendable {
+    case harp, bass, guitar, flute, bell, drums
+
+    var id: String { rawValue }
+
+    var basePitch: Int {
+        switch self {
+        case .harp: return 66
+        case .bass: return 42
+        case .guitar: return 54
+        case .flute: return 78
+        case .bell: return 90
+        case .drums: return 0
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .harp: return "竖琴"
+        case .bass: return "贝斯"
+        case .guitar: return "吉他"
+        case .flute: return "长笛"
+        case .bell: return "铃铛"
+        case .drums: return "鼓组"
+        }
+    }
+
+    /// GM program 分组 -> 音符盒音色（与旧版/安卓 gmSound 一致）。
+    static func forProgram(_ program: Int) -> WCSound {
+        let table: [(Int, WCSound)] = [
+            (8, .harp), (16, .bell), (24, .flute),
+            (32, .guitar), (40, .bass), (48, .harp),
+            (56, .flute), (64, .harp), (72, .flute),
+            (80, .flute), (88, .harp), (96, .flute),
+            (104, .bell), (112, .guitar), (120, .bell),
+            (128, .harp),
+        ]
+        for (limit, sound) in table where program < limit { return sound }
+        return .harp
+    }
+
+    /// 鼓轨音符编号 -> (音色 id, 音调)，与旧版/安卓 drumMap 一致。
+    static func drumSoundId(_ midi: Int) -> String {
+        drumMap[midi]?.0 ?? "hat"
+    }
+
+    static func drumPitch(_ midi: Int) -> Double {
+        drumMap[midi]?.1 ?? 1.0
+    }
+
+    private static let drumMap: [Int: (String, Double)] = [
+        35: ("bd", 1.0), 36: ("bd", 1.0),
+        38: ("snare", 1.0), 40: ("snare", 1.0),
+        42: ("hat", 1.0), 44: ("hat", 0.9), 46: ("hat", 0.8),
+        49: ("hat", 0.6), 51: ("hat", 0.85), 57: ("hat", 0.65),
+        41: ("bd", 0.8), 43: ("bd", 0.9), 45: ("bd", 1.0),
+        47: ("bd", 1.1), 48: ("bd", 1.2), 50: ("bd", 1.3),
+        39: ("snare", 0.8), 37: ("hat", 0.7), 54: ("hat", 1.2),
+    ]
+
+    func pitch(forMidi midi: Int) -> Double {
+        if self == .drums { return Self.drumPitch(midi) }
+        let clamped = min(max(midi, 0), 127)
+        return pow(2.0, Double(clamped - basePitch) / 12.0)
+    }
+}
+
+/// 量化到游戏刻（20/s）后的单个音符事件，工坊的唯一输入粒度。
+/// 约定与旧版一致：gameTick = 5 + round(秒 * 20)，
+/// volume = round(0.35 + 0.65 * velocity / 127, 2)。
+struct WCNote: Equatable, Sendable {
+    var gameTick: Int
+    var channel: Int
+    var midi: Int
+    var velocity: Int
+    var sound: WCSound
+    var volume: Double
+    var pitch: Double
+
+    init(gameTick: Int, channel: Int, midi: Int, velocity: Int,
+         sound: WCSound, volume: Double? = nil, pitch: Double? = nil) {
+        self.gameTick = gameTick
+        self.channel = min(max(channel, 0), 15)
+        self.midi = min(max(midi, 0), 127)
+        self.velocity = min(max(velocity, 0), 127)
+        self.sound = sound
+        self.volume = volume ?? Self.volume(forVelocity: velocity)
+        self.pitch = pitch ?? sound.pitch(forMidi: midi)
+    }
+
+    static func volume(forVelocity velocity: Int) -> Double {
+        let clamped = min(max(velocity, 0), 127)
+        return ((0.35 + 0.65 * Double(clamped) / 127.0) * 100.0)
+            .rounded() / 100.0
+    }
+}
+
+/// 声部（通道）摘要，供 UI 列声部/静音/换音色。
+struct WCChannel: Identifiable, Equatable, Sendable {
+    var channel: Int
+    var program: Int
+    var noteCount: Int
+    var minMidi: Int
+    var maxMidi: Int
+    var defaultSound: WCSound
+    var id: Int { channel }
+    var isDrums: Bool { channel == 9 }
+}
+
+/// 工坊输入曲目。channels 为空时按 notes 自动归纳。
+struct WCSong: Identifiable, Sendable {
+    var id: String
+    var title: String
+    var fileName: String
+    var notes: [WCNote]
+    var channels: [WCChannel]
+    var durationSec: Double
+
+    init(id: String, title: String, fileName: String = "",
+         notes: [WCNote], channels: [WCChannel] = [],
+         durationSec: Double = 0) {
+        self.id = id
+        self.title = title
+        self.fileName = fileName
+        self.notes = notes
+        self.durationSec = durationSec
+        self.channels = channels.isEmpty
+            ? Self.deriveChannels(notes) : channels
+    }
+
+    private static func deriveChannels(_ notes: [WCNote]) -> [WCChannel] {
+        var byChannel: [Int: [WCNote]] = [:]
+        for note in notes { byChannel[note.channel, default: []].append(note) }
+        return byChannel.keys.sorted().map { channel in
+            let list = byChannel[channel] ?? []
+            return WCChannel(
+                channel: channel, program: 0, noteCount: list.count,
+                minMidi: list.map(\.midi).min() ?? 0,
+                maxMidi: list.map(\.midi).max() ?? 0,
+                defaultSound: list.first?.sound ?? .harp)
+        }
+    }
+}
+
+// MARK: - 语法 / 布局 / 导出格式
+
+enum WCLayout: String, CaseIterable, Identifiable, Sendable {
+    case dense
+    case spiral
+    var id: String { rawValue }
+    var label: String { self == .dense ? "紧凑满铺" : "螺旋" }
+}
+
+/// 实际命令语法（生成命令时用的就是它）。
+enum WCCommandSyntax: String, CaseIterable, Identifiable, Sendable {
+    case netease
+    case international
+    var id: String { rawValue }
+    var label: String {
+        self == .netease ? "网易旧语法" : "国际新语法"
+    }
+}
+
+/// 命令样式三档（用户定版：不准强制固定语法）。
+/// 明确选网易/国际永远优先；只有「跟随」自动档才按
+/// 导出格式建议（注入时按存档探测）走。不匹配只警告，
+/// 用户再点一次按所选继续，引擎绝不偷偷改选择。
+enum WCCommandStyle: String, CaseIterable, Identifiable, Sendable {
+    case follow
+    case netease
+    case international
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .follow: return "跟随导出格式"
+        case .netease: return "网易旧语法"
+        case .international: return "国际版新语法"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .follow:
+            return "自动档：网易世界 zip / .mcstructure / 注入存档"
+                + "用网易旧语法（注入时按存档探测），"
+                + ".mcworld 用国际新语法。"
+        case .netease:
+            return "所有格式都按网易旧语法导出"
+                + "（execute @a ~~~ playsound，真机已验证能响），"
+                + "包括 .mcworld；国际新版导入可能无声，"
+                + "导出时会警告、由你决定是否继续。"
+        case .international:
+            return "所有格式都按国际新语法导出，"
+                + "包括网易世界 zip；网易版会语法错误没声音，"
+                + "导出时会警告、由你决定是否继续。"
+        }
+    }
+
+    /// 实际语法：明确选择优先，自动档才用建议/探测值。
+    func resolve(suggested: WCCommandSyntax) -> WCCommandSyntax {
+        switch self {
+        case .follow: return suggested
+        case .netease: return .netease
+        case .international: return .international
+        }
+    }
+
+    /// 与建议不一致时的警告文案（一致/自动档为 nil）。
+    /// 只警告不拦截：UI 第一次点展示、再点放行。
+    func mismatchWarning(suggested: WCCommandSyntax,
+                         targetLabel: String) -> String? {
+        guard self != .follow else { return nil }
+        let chosen = resolve(suggested: suggested)
+        guard chosen != suggested else { return nil }
+        return "警告：你选的是\(chosen.label)，"
+            + "而\(targetLabel)通常用\(suggested.label)，"
+            + "语法不匹配进游戏可能无声。"
+            + "再点一次该导出按钮按\(chosen.label)继续，"
+            + "或切换语法。"
+    }
+}
+
+enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
+    case flatWorld
+    case structure
+    case injectSave
+    case mcworld
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .flatWorld: return "网易版世界 zip（推荐）"
+        case .structure: return "结构文件 .mcstructure"
+        case .injectSave: return "注入存档副本…"
+        case .mcworld: return "国际版世界 .mcworld"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .flatWorld: return "map"
+        case .structure: return "cube.box"
+        case .injectSave: return "archivebox"
+        case .mcworld: return "globe"
+        }
+    }
+
+    /// 格式建议语法（仅自动档采用）。
+    var suggestedSyntax: WCCommandSyntax {
+        self == .mcworld ? .international : .netease
+    }
+
+    func detail(style: WCCommandStyle) -> String {
+        let actual = style.resolve(suggested: suggestedSyntax)
+        var head: String
+        switch self {
+        case .flatWorld: head = "网易版导入存档，塔已预生成按按钮即播；"
+        case .structure: head = "放进已有存档用结构方块加载；"
+        case .injectSave:
+            head = "选解密存档 zip（只读，原存档不动）"
+                + "→ 生成注入副本 → 分享面板另存；"
+        case .mcworld: head = "国际基岩存档，塔已预生成按按钮即播；"
+        }
+        head += "本次按\(actual.label)导出"
+        head += style == .follow ? "（自动档按格式建议）。" : "（按你的语法选择）。"
+        if actual != suggestedSyntax {
+            head += "⚠ 与该格式通常用的\(suggestedSyntax.label)不一致，"
+                + "进游戏可能无声，导出时会再警告确认。"
+        }
+        return head
+    }
+
+    /// 文件名 = 曲名 + 实际语法/格式（与旧版/安卓一致）。
+    func fileName(base: String, syntax: WCCommandSyntax) -> String {
+        switch self {
+        case .flatWorld: return "\(base)-\(syntax.label)-平坦地图.zip"
+        case .structure: return "\(base)-\(syntax.label).mcstructure"
+        case .injectSave: return "\(base)-注入音乐-\(syntax.label).zip"
+        case .mcworld: return "\(base)-\(syntax.label).mcworld"
+        }
+    }
+}
+
+/// 背包预置方块：导出世界/注入存档时把隐藏方块放进玩家背包。
+/// 默认关闭；关闭时导出字节与无此功能时一致。
+struct WCInventoryPreset: Equatable, Sendable {
+    var enabled = false
+    var blockId = "minecraft:structure_block"
+    var slot = 0
+    var count = 1
+    var structureName = ""
+
+    init(enabled: Bool = false,
+         blockId: String = "minecraft:structure_block",
+         slot: Int = 0, count: Int = 1, structureName: String = "") {
+        self.enabled = enabled
+        let trimmed = blockId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.blockId = trimmed.isEmpty
+            ? "minecraft:structure_block" : trimmed
+        self.slot = min(max(slot, 0), 35)
+        self.count = min(max(count, 1), 64)
+        self.structureName = String(structureName.prefix(128))
+    }
+
+    func validated() -> WCInventoryPreset {
+        WCInventoryPreset(enabled: enabled, blockId: blockId,
+                          slot: slot, count: count,
+                          structureName: structureName)
+    }
+
+    struct HiddenBlock: Identifiable, Sendable {
+        var id: String
+        var label: String
+    }
+
+    static let hiddenBlocks: [HiddenBlock] = [
+        HiddenBlock(id: "minecraft:structure_block", label: "结构方块"),
+        HiddenBlock(id: "minecraft:command_block", label: "命令方块"),
+        HiddenBlock(id: "minecraft:chain_command_block", label: "连锁命令方块"),
+        HiddenBlock(id: "minecraft:repeating_command_block", label: "循环命令方块"),
+        HiddenBlock(id: "minecraft:barrier", label: "屏障"),
+        HiddenBlock(id: "minecraft:light_block", label: "光源方块"),
+        HiddenBlock(id: "minecraft:structure_void", label: "结构空位"),
+        HiddenBlock(id: "minecraft:deny", label: "拒绝方块"),
+        HiddenBlock(id: "minecraft:allow", label: "允许方块"),
+        HiddenBlock(id: "minecraft:border_block", label: "边界方块"),
+    ]
+
+    static func label(for blockId: String) -> String {
+        hiddenBlocks.first { $0.id == blockId }?.label ?? blockId
+    }
+}
+
+// MARK: - 导出选项 / 估算 / 预览 / 回执
+
+/// 一次导出的全部设置。syntax 是已解析的实际语法
+/// （UI 用 WCCommandStyle.resolve 或 WCWorkshopSession 解析后填入；
+/// 注入走 WCExporter.inject 时由 commandStyle+探测在引擎内解析）。
+struct WCOptions: Equatable, Sendable {
+    var title: String
+    var structureName: String
+    var layout: WCLayout
+    /// 占地边长；autoSide 为 true 时忽略此值按块数自动定。
+    var side: Int
+    var autoSide: Bool
+    var mutedChannels: Set<Int>
+    var soundOverrides: [Int: WCSound]
+    var transpose: Int
+    var speed: Double
+    var channelVolumes: [Int: Double]
+    var syntax: WCCommandSyntax
+    var inventoryPreset: WCInventoryPreset
+    /// 多音色叠加：非鼓音符额外叠一条 layerSound，
+    /// 两条音量各除以 sqrt(2)，默认关。
+    var layerEnabled: Bool
+    var layerSound: WCSound
+
+    init(title: String,
+         structureName: String = "mystructure:音乐",
+         layout: WCLayout = .spiral,
+         side: Int = 16,
+         autoSide: Bool = true,
+         mutedChannels: Set<Int> = [],
+         soundOverrides: [Int: WCSound] = [:],
+         transpose: Int = 0,
+         speed: Double = 1.0,
+         channelVolumes: [Int: Double] = [:],
+         syntax: WCCommandSyntax = .netease,
+         inventoryPreset: WCInventoryPreset = WCInventoryPreset(),
+         layerEnabled: Bool = false,
+         layerSound: WCSound = .bell) {
+        self.title = String(title.prefix(256))
+        self.structureName = String(structureName.prefix(128))
+        self.layout = layout
+        self.side = min(max(side, 2), 2048)
+        self.autoSide = autoSide
+        self.mutedChannels = mutedChannels.filter { (0...15).contains($0) }
+        self.soundOverrides = soundOverrides.filter {
+            (0...15).contains($0.key)
+        }
+        self.transpose = min(max(transpose, -48), 48)
+        self.speed = speed.isFinite && speed > 0
+            ? min(max(speed, 0.1), 10.0) : 1.0
+        self.channelVolumes = channelVolumes
+            .filter { (0...15).contains($0.key) && $0.value.isFinite }
+            .mapValues { min(max($0, 0.0), 1.0) }
+        self.syntax = syntax
+        self.inventoryPreset = inventoryPreset.validated()
+        self.layerEnabled = layerEnabled
+        self.layerSound = layerSound
+    }
+
+    func validated() -> WCOptions {
+        WCOptions(title: title, structureName: structureName,
+                  layout: layout, side: side, autoSide: autoSide,
+                  mutedChannels: mutedChannels,
+                  soundOverrides: soundOverrides,
+                  transpose: transpose, speed: speed,
+                  channelVolumes: channelVolumes, syntax: syntax,
+                  inventoryPreset: inventoryPreset,
+                  layerEnabled: layerEnabled, layerSound: layerSound)
+    }
+
+    /// 设置指纹：警告确认/上次导出失效判定用。
+    var fingerprint: String {
+        let muted = mutedChannels.sorted().map(String.init)
+            .joined(separator: ",")
+        let volumes = channelVolumes.keys.sorted()
+            .map { "\($0)=\(channelVolumes[$0] ?? 1)" }
+            .joined(separator: ",")
+        let overrides = soundOverrides.keys.sorted()
+            .map { "\($0)=\(soundOverrides[$0]?.rawValue ?? "")" }
+            .joined(separator: ",")
+        let preset = inventoryPreset.enabled
+            ? "\(inventoryPreset.blockId)|\(inventoryPreset.slot)"
+                + "|\(inventoryPreset.count)"
+            : "-"
+        let layer = layerEnabled ? layerSound.rawValue : "-"
+        return [title, structureName, layout.rawValue,
+                autoSide ? "auto" : String(side), muted,
+                String(transpose), String(speed), volumes,
+                overrides, syntax.rawValue, preset, layer]
+            .joined(separator: "|")
+    }
+}
+
+/// 估算结果。limitError 非 nil 即超限（150k 块/体积/塔高），
+/// 导出入口会以同一口径拦截，UI 应禁用导出并展示原因。
+struct WCEstimate: Equatable, Sendable {
+    var blocks: Int
+    var sizeX: Int
+    var sizeY: Int
+    var sizeZ: Int
+    /// 去重后的音符命令数（不含首尾 3 个固定块）。
+    var events: Int
+    /// 未叠加时的命令数（叠加关时等于 events）。
+    var baseEvents: Int
+    var side: Int
+    var limitError: String?
+
+    var isOverLimit: Bool { limitError != nil }
+    var towerHeightWarning: Bool { sizeY >= WCEngine.towerHeightWarn }
+}
+
+/// 预览方块：与导出命令块一一对应（同源同序同坐标）。
+struct WCPreviewBlock: Identifiable, Equatable, Sendable {
+    var index: Int
+    var x: Int
+    var y: Int
+    var z: Int
+    var blockName: String
+    var command: String
+    /// 累计触发游戏刻。
+    var tick: Int
+    var delay: Int
+    /// 该命令对应的去重后音符（固定块为空）。
+    var notes: [WCNote]
+    var id: Int { index }
+}
+
+/// 结构预览：blocks 为全量（与导出逐块一致），
+/// surfaceBlocks 只含表面块（任一六邻为空/出界），
+/// 3D/等距渲染只画 surfaceBlocks 即可，数字口径不变。
+struct WCPreview: Sendable {
+    var blocks: [WCPreviewBlock]
+    var surfaceBlocks: [WCPreviewBlock]
+    var buttonX: Int
+    var buttonY: Int
+    var buttonZ: Int
+    var sizeX: Int
+    var sizeY: Int
+    var sizeZ: Int
+    var totalTicks: Int
+    var syntax: WCCommandSyntax
+    var layout: WCLayout
+    var estimate: WCEstimate
+}
+
+/// 导出/注入真回执：文件已原子落盘且回读校验通过才产生。
+struct WCReceipt: Identifiable, Sendable {
+    var id = UUID()
+    var kind: WCExportKind
+    var fileName: String
+    var url: URL
+    var byteCount: Int
+    var syntax: WCCommandSyntax
+    var blocks: Int
+    var events: Int
+    var sizeX: Int
+    var sizeY: Int
+    var sizeZ: Int
+    /// 降级/警告说明（预置放弃、语法与探测不一致等），nil 为无。
+    var warning: String?
+    var verified: Bool
+    var date = Date()
+}
+
+/// 注入前存档探测结果（不强制：只给建议与警告）。
+struct WCProbeResult: Sendable {
+    var detectedSyntax: WCCommandSyntax?
+    var commandsEnabled: Bool?
+    var dbPrefix: String
+    var manifestName: String
+    var liveTableCount: Int
+    var warning: String?
+}
+
+/// 导出记录（与旧版 UserDefaults JSON 格式兼容，同键同字段）。
+struct WCExportRecord: Codable, Identifiable, Sendable {
+    var id = UUID()
+    let fileName: String
+    let kindLabel: String
+    let date: Date
+}

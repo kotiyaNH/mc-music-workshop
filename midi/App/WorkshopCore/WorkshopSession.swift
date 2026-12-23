@@ -1,0 +1,364 @@
+import Combine
+import Foundation
+
+/// 工坊 UI 会话层：选曲、声部、语法三档、布局、估算/预览、
+/// 警告再点继续、异步导出/注入、导出记录。
+/// 常驻单例，切页不丢状态。底层变换/导出全走
+/// WCEngine / WCExporter / WCInjector，本层只管状态与调度。
+@MainActor
+final class WCWorkshopSession: ObservableObject {
+    static let shared = WCWorkshopSession()
+
+    // MARK: 选曲与声部
+
+    @Published private(set) var song: WCSong? {
+        didSet { refreshDerived() }
+    }
+    @Published var mutedChannels: Set<Int> = [] {
+        didSet { refreshDerived() }
+    }
+    @Published var soundOverrides: [Int: WCSound] = [:] {
+        didSet { refreshDerived() }
+    }
+    @Published var channelVolumes: [Int: Double] = [:] {
+        didSet { refreshDerived() }
+    }
+    @Published var transpose: Int = 0 {
+        didSet { refreshDerived() }
+    }
+    @Published var layerEnabled: Bool = false {
+        didSet { refreshDerived() }
+    }
+    @Published var layerSound: WCSound = .bell {
+        didSet { if layerEnabled { refreshDerived() } }
+    }
+
+    // MARK: 语法 / 布局 / 标题
+
+    /// 三档语法，持久化键与旧版一致（commandStyle）。
+    @Published var commandStyle: WCCommandStyle = {
+        let raw = UserDefaults.standard.string(forKey: "commandStyle")
+        return raw.flatMap(WCCommandStyle.init(rawValue:)) ?? .netease
+    }() {
+        didSet {
+            guard oldValue != commandStyle else { return }
+            UserDefaults.standard.set(commandStyle.rawValue,
+                                      forKey: "commandStyle")
+            confirmedWarningKey = nil
+            refreshDerived()
+        }
+    }
+    @Published var layout: WCLayout = .spiral {
+        didSet { refreshDerived() }
+    }
+    @Published var side: Int = 16 {
+        didSet { if !autoSide { refreshDerived() } }
+    }
+    @Published var autoSide: Bool = true {
+        didSet { refreshDerived() }
+    }
+    @Published var title: String = "" {
+        didSet { refreshDerived() }
+    }
+    @Published var structureName: String = "mystructure:音乐" {
+        didSet { refreshDerived() }
+    }
+    @Published var inventoryPreset = WCInventoryPreset() {
+        didSet { refreshDerived() }
+    }
+
+    // MARK: 派生状态（估算/预览/样例）
+
+    @Published private(set) var estimate: WCEstimate?
+    @Published private(set) var preview: WCPreview?
+    @Published private(set) var previewError: String?
+    @Published private(set) var commandPreview: [String] = []
+
+    // MARK: 导出状态
+
+    enum StatusKind { case info, success, warning, error, cancelled }
+    @Published private(set) var status: String?
+    @Published private(set) var statusKind: StatusKind = .info
+    @Published private(set) var isExporting = false
+    @Published private(set) var exportProgress: Double = 0
+    @Published private(set) var exportStage: String = ""
+    @Published private(set) var lastReceipt: WCReceipt?
+    @Published private(set) var exportRecords: [WCExportRecord] =
+        WCExportRecordStore.load()
+
+    private var cancelToken: WCCancelToken?
+    private var exportTask: Task<Void, Never>?
+    /// 警告确认指纹：同 kind+同设置再点才放行，改设置重警告。
+    private var confirmedWarningKey: String?
+    private var derivedGeneration = 0
+    private var isSelecting = false
+
+    init() {}
+
+    // MARK: 选曲
+
+    /// 选曲（nil 清空）。换曲清声部覆盖与上次回执，
+    /// 标题默认跟随曲名（用户改过则保留由 UI 决定，
+    /// 这里直接跟随新曲，避免导出旧曲名）。
+    func select(song newSong: WCSong?) {
+        cancelExport()
+        isSelecting = true
+        mutedChannels = []
+        soundOverrides = [:]
+        channelVolumes = [:]
+        transpose = 0
+        lastReceipt = nil
+        confirmedWarningKey = nil
+        title = newSong?.title ?? ""
+        isSelecting = false
+        song = newSong
+        setStatus(nil)
+    }
+
+    var channels: [WCChannel] { song?.channels ?? [] }
+
+    func toggleMute(channel: Int) {
+        if mutedChannels.contains(channel) {
+            mutedChannels.remove(channel)
+        } else {
+            mutedChannels.insert(channel)
+        }
+    }
+
+    func setSound(_ sound: WCSound?, channel: Int) {
+        if let sound {
+            soundOverrides[channel] = sound
+        } else {
+            soundOverrides.removeValue(forKey: channel)
+        }
+    }
+
+    func setVolume(_ volume: Double, channel: Int) {
+        channelVolumes[channel] = min(max(volume, 0), 1)
+    }
+
+    // MARK: 选项组装
+
+    /// 按 kind 解析实际语法的选项（注入的最终语法
+    /// 由 WCInjector 按探测再解析，这里给建议口径预览）。
+    func options(for kind: WCExportKind) -> WCOptions {
+        WCOptions(
+            title: title.isEmpty ? (song?.title ?? "音乐") : title,
+            structureName: structureName.isEmpty
+                ? "mystructure:音乐" : structureName,
+            layout: layout, side: side, autoSide: autoSide,
+            mutedChannels: mutedChannels,
+            soundOverrides: soundOverrides,
+            transpose: transpose, speed: 1.0,
+            channelVolumes: channelVolumes,
+            syntax: commandStyle.resolve(
+                suggested: kind.suggestedSyntax),
+            inventoryPreset: inventoryPreset,
+            layerEnabled: layerEnabled, layerSound: layerSound)
+    }
+
+    /// 预览/估算口径选项（结构建议语法，与导出同源）。
+    private var previewOptions: WCOptions { options(for: .structure) }
+
+    private func refreshDerived() {
+        if isSelecting { return }
+        derivedGeneration += 1
+        let generation = derivedGeneration
+        guard let song else {
+            estimate = nil
+            preview = nil
+            previewError = nil
+            commandPreview = []
+            return
+        }
+        let opt = previewOptions
+        // 估算/预览后台算，代际守卫防旧结果写回。
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let estimate = WCEngine.estimate(song, opt)
+            let preview = try? WCEngine.preview(song, opt)
+            let previewError = estimate.limitError
+            let samples = WCEngine.commandPreview(song, opt)
+            await MainActor.run {
+                guard let self,
+                      generation == self.derivedGeneration else {
+                    return
+                }
+                self.estimate = estimate
+                self.preview = preview
+                self.previewError = preview == nil
+                    ? (previewError ?? "预览生成失败") : nil
+                self.commandPreview = samples
+            }
+        }
+    }
+
+    func setStatus(_ text: String?, _ kind: StatusKind = .info) {
+        status = text
+        statusKind = kind
+    }
+
+    // MARK: 警告再点继续
+
+    /// 语法不匹配警告拦截：第一次点返回 true 并展示警告，
+    /// 同 kind+同设置再点返回 false 放行。自动档永不拦。
+    func interceptSyntaxWarning(kind: WCExportKind) -> Bool {
+        guard let warning = commandStyle.mismatchWarning(
+            suggested: kind.suggestedSyntax,
+            targetLabel: kind.label) else { return false }
+        let parts = [kind.rawValue, commandStyle.rawValue,
+                     song?.id ?? "-",
+                     options(for: kind).fingerprint]
+        let key = parts.joined(separator: "|")
+        guard confirmedWarningKey != key else { return false }
+        confirmedWarningKey = key
+        setStatus(warning, .warning)
+        return true
+    }
+
+    // MARK: 导出 / 注入
+
+    /// 导出 flatWorld/structure/mcworld 到 destination。
+    /// 先过警告拦截与估算守卫，再后台执行；
+    /// 成功 lastReceipt 为真回执，UI 据此弹分享。
+    /// 分享真正完成后再调 markShared(receipt) 落记录。
+    func export(kind: WCExportKind, destination: URL) {
+        guard let song else {
+            setStatus("请先选择一首曲目", .warning)
+            return
+        }
+        guard kind != .injectSave else {
+            setStatus("注入存档请先选择存档文件", .warning)
+            return
+        }
+        if isExporting { return }
+        if interceptSyntaxWarning(kind: kind) { return }
+        guard let estimate else {
+            setStatus("正在估算命令数，等估算完成再导出。", .warning)
+            return
+        }
+        if let limitError = estimate.limitError {
+            setStatus(limitError, .error)
+            return
+        }
+        guard estimate.events > 0 else {
+            setStatus("当前没有可导出的命令：检查声部静音"
+                + "是否把声部全关了。", .warning)
+            return
+        }
+        let opt = options(for: kind)
+        let fileName = kind.fileName(
+            base: WCEngine.sanitizeFileBase(opt.title,
+                                            fallback: "音乐"),
+            syntax: opt.syntax)
+        runExport { token, progress in
+            try WCExporter.exportToFile(
+                kind: kind, song: song, opt: opt,
+                destination: destination, fileName: fileName,
+                onProgress: progress, cancel: token)
+        }
+    }
+
+    /// 注入存档副本。saveURL 须已取得 security-scoped 访问权
+    /// （UI 负责 start/stop，或把副本拷进沙盒后传入）。
+    func inject(saveURL: URL, destination: URL) {
+        guard let song else {
+            setStatus("请先选择一首曲目", .warning)
+            return
+        }
+        if isExporting { return }
+        if interceptSyntaxWarning(kind: .injectSave) { return }
+        let opt = options(for: .injectSave)
+        let base = WCEngine.sanitizeFileBase(
+            saveURL.deletingPathExtension().lastPathComponent,
+            fallback: "存档")
+        // 文件名语法以回执实际语法为准，这里先按建议口径，
+        // 注入完成后 UI 用 receipt.fileName 展示。
+        let style = commandStyle
+        runExport { token, progress in
+            let receipt = try WCInjector.inject(
+                saveURL: saveURL, outputURL: destination,
+                song: song, opt: opt, commandStyle: style,
+                fileName: "", onProgress: progress, cancel: token)
+            var named = receipt
+            named.fileName = WCExportKind.injectSave.fileName(
+                base: base, syntax: receipt.syntax)
+            return named
+        }
+    }
+
+    private func runExport(
+        _ work: @escaping @Sendable (
+            WCCancelToken, @escaping WCProgress
+        ) throws -> WCReceipt
+    ) {
+        let token = WCCancelToken()
+        cancelToken = token
+        isExporting = true
+        exportProgress = 0
+        exportStage = "准备导出…"
+        setStatus(nil)
+        exportTask = Task.detached(priority: .userInitiated) {
+            [weak self] in
+            let progress: WCProgress = { fraction, stage in
+                Task { @MainActor in
+                    guard let self, self.isExporting else { return }
+                    self.exportProgress = min(max(fraction, 0), 1)
+                    self.exportStage = stage
+                }
+            }
+            do {
+                let receipt = try work(token, progress)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isExporting = false
+                    self.exportProgress = 1
+                    self.lastReceipt = receipt
+                    if let warning = receipt.warning {
+                        self.setStatus(
+                            "\(receipt.fileName) 已生成（\(warning)）",
+                            .warning)
+                    } else {
+                        self.setStatus(
+                            "\(receipt.fileName) 已生成，"
+                                + "在分享面板里存到「文件」或发给游戏。",
+                            .success)
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isExporting = false
+                    self.setStatus("导出已取消", .cancelled)
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isExporting = false
+                    self.setStatus(
+                        "导出失败：\(error.localizedDescription)",
+                        .error)
+                }
+            }
+        }
+    }
+
+    func cancelExport() {
+        cancelToken?.cancel()
+        exportTask?.cancel()
+    }
+
+    // MARK: 导出记录
+
+    /// 分享面板真正完成后落记录（取消不记，UI 回调）。
+    func markShared(_ receipt: WCReceipt) {
+        exportRecords = WCExportRecordStore.record(
+            fileName: receipt.fileName,
+            kindLabel: "\(receipt.kind.label) · "
+                + receipt.syntax.label)
+    }
+
+    func clearExportRecords() {
+        WCExportRecordStore.clear()
+        exportRecords = []
+    }
+}

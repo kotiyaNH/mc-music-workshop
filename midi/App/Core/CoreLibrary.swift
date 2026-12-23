@@ -1,0 +1,871 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Core 曲库存储（全重写路1）
+// 数据兼容旧版：Documents/MIDIPlayer（trash 子目录）、
+// UserDefaults 键 favSongs/lastPlayedSongs/resumeSongs/
+// librarySongAliases；曲目 id = 文件名；v2 指纹同步键
+// 与安卓逐字一致。
+
+struct CoreTrack: Identifiable, Hashable {
+    let id: String          // 文件名（含扩展名）
+    let title: String       // 文件名去扩展名（原始名）
+    let url: URL
+    let duration: Double
+    let channelCount: Int
+    let noteCount: Int
+
+    var subtitle: String {
+        "\(CoreTimeFormat.string(duration)) · \(channelCount) 通道 · \(noteCount) 音符"
+    }
+}
+
+enum CoreTimeFormat {
+    static func string(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(min(seconds, 359_999_999).rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    static func tenths(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00.0" }
+        let value = Int((min(seconds, 359_999_999) * 10).rounded())
+        return String(format: "%d:%02d.%d",
+                      value / 600, (value / 10) % 60, value % 10)
+    }
+}
+
+// MARK: 统一显示名（消哈希）
+
+enum CoreTitleFormatter {
+    /// 哈希名判定（与安卓 isHashLikeTitle 同口径）。
+    static func isHashName(_ title: String) -> Bool {
+        let text = title.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return true }
+        if text.contains(where: { !$0.isASCII }) { return false }
+        if text.contains(" ") { return false }
+        let parts = text.split(separator: "-",
+                               omittingEmptySubsequences: false)
+        if parts.count == 5,
+           zip(parts, [8, 4, 4, 4, 12]).allSatisfy({
+               $0.count == $1 && $0.allSatisfy(\.isHexDigit)
+           }) {
+            return true
+        }
+        if text.allSatisfy(\.isHexDigit), text.count >= 16,
+           text.contains(where: \.isNumber),
+           text.contains(where: \.isLetter) {
+            return true
+        }
+        if text.allSatisfy(\.isNumber), text.count >= 10 { return true }
+        return text.count >= 24
+            && text.allSatisfy {
+                $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
+            }
+            && text.contains(where: \.isNumber)
+            && text.contains(where: \.isUppercase)
+            && text.contains(where: \.isLowercase)
+    }
+
+    /// 剥「哈希前缀+分隔符」：<64位哈希>_夜曲 -> 夜曲。
+    static func strippingHashPrefix(_ raw: String) -> String? {
+        if raw.count > 37 {
+            let head = String(raw.prefix(36))
+            let parts = head.split(separator: "-",
+                                   omittingEmptySubsequences: false)
+            let sep = raw[raw.index(raw.startIndex, offsetBy: 36)]
+            if parts.count == 5,
+               zip(parts, [8, 4, 4, 4, 12]).allSatisfy({
+                   $0.count == $1 && $0.allSatisfy(\.isHexDigit)
+               }),
+               ["-", "_", " ", "·", "."].contains(sep) {
+                let rest = String(raw.dropFirst(37))
+                    .trimmingCharacters(
+                        in: CharacterSet(charactersIn: "-_ ·."))
+                if !rest.isEmpty, !isHashName(rest) { return rest }
+            }
+        }
+        let separators: Set<Character> = ["-", "_", " ", "·", "."]
+        guard let cut = raw.firstIndex(where: {
+            separators.contains($0)
+        }) else { return nil }
+        let prefix = String(raw[..<cut])
+        let rest = String(raw[raw.index(after: cut)...])
+            .trimmingCharacters(
+                in: CharacterSet(charactersIn: "-_ ·."))
+        guard !rest.isEmpty, !isHashName(rest),
+              isHashPrefix(prefix) else { return nil }
+        return rest
+    }
+
+    private static func isHashPrefix(_ prefix: String) -> Bool {
+        if prefix.count >= 16, prefix.allSatisfy(\.isHexDigit),
+           prefix.contains(where: \.isNumber),
+           prefix.contains(where: \.isLetter) {
+            return true
+        }
+        return prefix.count >= 10 && prefix.allSatisfy(\.isNumber)
+    }
+
+    /// 哈希名编号：按 id 排序赋值，新导入不让已有编号漂移。
+    static func unnamedNumbers(tracks: [CoreTrack]) -> [String: Int] {
+        let hashed = tracks.filter { isHashName($0.title) }
+            .sorted { $0.id < $1.id }
+        var result: [String: Int] = [:]
+        for (index, track) in hashed.enumerated() {
+            result[track.id] = index + 1
+        }
+        return result
+    }
+
+    /// 别名 > 去哈希前缀原名 > 未命名曲目 N > 原名。永不露哈希。
+    static func title(for track: CoreTrack,
+                      aliases: [String: String],
+                      unnamed: [String: Int]) -> String {
+        if let alias = aliases[track.id]?
+            .trimmingCharacters(in: .whitespaces),
+           !alias.isEmpty {
+            return alias
+        }
+        let raw = track.title.trimmingCharacters(in: .whitespaces)
+        if let stripped = strippingHashPrefix(raw) { return stripped }
+        if isHashName(raw) {
+            if let number = unnamed[track.id] {
+                return "未命名曲目 \(number)"
+            }
+            return "未命名曲目"
+        }
+        return raw
+    }
+}
+
+extension CoreTrack {
+    /// 无曲库上下文兜底（纯哈希名无编号）。
+    var displayTitle: String {
+        CoreTitleFormatter.title(for: self, aliases: [:], unnamed: [:])
+    }
+
+    /// 有曲库上下文：编号与曲库完全一致。UI 一律走此入口
+    /// 或 CoreLibrary.displayTitle(for:)。
+    func displayTitle(in tracks: [CoreTrack],
+                      aliases: [String: String]) -> String {
+        CoreTitleFormatter.title(
+            for: self, aliases: aliases,
+            unnamed: CoreTitleFormatter.unnamedNumbers(tracks: tracks))
+    }
+}
+
+// MARK: v2 指纹同步键（与安卓逐字一致）
+
+enum CoreSyncKeys {
+    static let maxNamePartChars = 180
+    private static let maxHashBytes: Int64 = 128 * 1024 * 1024
+
+    struct KeyParts {
+        let fingerprint: String
+        let sizeBytes: Int64
+        let durationMs: Int64
+        let noteCount: Int
+        let channelCount: Int
+        let fileName: String
+        let metaOnly: Bool
+    }
+
+    static func fileName(of track: CoreTrack) -> String {
+        let raw = track.url.lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = raw.isEmpty ? track.id : raw
+        return name.replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+    }
+
+    /// UTF-16 code unit 截 180，不切断代理对（安卓 take 同口径）。
+    static func namePart(of track: CoreTrack) -> String {
+        var units = Array(fileName(of: track).utf16
+            .prefix(maxNamePartChars))
+        if let last = units.last, (0xD800...0xDBFF).contains(last) {
+            units.removeLast()
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static let cacheLock = NSLock()
+    private static var hashCache: [String: String] = [:]
+
+    /// 流式内容哈希（缓存 path|size|mtime）；不可读返回 nil。
+    static func contentHash(of url: URL) -> String? {
+        let values = try? url.resourceValues(forKeys: [
+            .fileSizeKey, .isRegularFileKey,
+            .contentModificationDateKey])
+        let size = Int64(values?.fileSize ?? 0)
+        guard values?.isRegularFile == true,
+              size > 0, size <= maxHashBytes else { return nil }
+        let mtime = values?.contentModificationDate?
+            .timeIntervalSince1970 ?? 0
+        let cacheKey = "\(url.path)|\(size)|\(mtime)"
+        cacheLock.lock()
+        let cached = hashCache[cacheKey]
+        cacheLock.unlock()
+        if let cached { return cached }
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        do {
+            while let chunk = try handle.read(upToCount: 64 * 1024),
+                  !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+        } catch {
+            return nil
+        }
+        let hash = hasher.finalize()
+            .map { String(format: "%02x", $0) }.joined()
+        cacheLock.lock()
+        if hashCache.count > 4096 { hashCache.removeAll() }
+        hashCache[cacheKey] = hash
+        cacheLock.unlock()
+        return hash
+    }
+
+    /// v2:<sha256>:<size>:<durationMs>:<notes>:<channels>:<name>
+    /// 文件不可读退 v2m 元数据指纹。会读文件：后台调用。
+    static func fingerprintKey(of track: CoreTrack) -> String {
+        let name = namePart(of: track)
+        let size = max(Int64((try? track.url.resourceValues(
+            forKeys: [.fileSizeKey]))?.fileSize ?? 0), 0)
+        let durationMs: Int64 = track.duration.isFinite
+            && track.duration > 0
+            ? Int64(min((track.duration * 1000).rounded(), 9.0e18))
+            : 0
+        let notes = max(track.noteCount, 0)
+        let channels = max(track.channelCount, 0)
+        let meta = "\(size):\(durationMs):\(notes):\(channels):\(name)"
+        if let hash = contentHash(of: track.url) {
+            return "v2:\(hash):\(meta)"
+        }
+        let metaHash = sha256Hex(Data(
+            "meta|\(name)|\(size)|\(durationMs)|\(notes)|\(channels)"
+                .utf8))
+        return "v2m:\(metaHash):\(meta)"
+    }
+
+    /// 解析指纹键；旧纯文件名键返回 nil。文件名段可含冒号。
+    static func parseKey(_ key: String) -> KeyParts? {
+        let metaOnly: Bool
+        if key.hasPrefix("v2:") {
+            metaOnly = false
+        } else if key.hasPrefix("v2m:") {
+            metaOnly = true
+        } else {
+            return nil
+        }
+        let parts = key.split(separator: ":", maxSplits: 6,
+                              omittingEmptySubsequences: false)
+            .map(String.init)
+        guard parts.count == 7 else { return nil }
+        let fingerprint = parts[1]
+        guard fingerprint.count == 64,
+              fingerprint.allSatisfy({
+                  ("0"..."9").contains($0) || ("a"..."f").contains($0)
+              }),
+              let size = Int64(parts[2]),
+              let durationMs = Int64(parts[3]),
+              let notes = Int64(parts[4]),
+              notes <= Int64(Int32.max),
+              let channels = Int64(parts[5]),
+              channels <= Int64(Int32.max),
+              size >= 0, durationMs >= 0, notes >= 0,
+              (0...1024).contains(channels)
+        else { return nil }
+        return KeyParts(fingerprint: fingerprint, sizeBytes: size,
+                        durationMs: durationMs, noteCount: Int(notes),
+                        channelCount: Int(channels),
+                        fileName: parts[6], metaOnly: metaOnly)
+    }
+}
+
+// MARK: 曲库
+
+@MainActor
+final class CoreLibrary: ObservableObject {
+    @Published private(set) var tracks: [CoreTrack] = []
+    @Published private(set) var favorites: Set<String> = []
+    @Published private(set) var aliases: [String: String] = [:]
+    @Published private(set) var lastPlayed: [String: Double] = [:]
+    @Published private(set) var trashTracks: [URL] = []
+    @Published var errorMessage: String?
+
+    private var resume: [String: Double] = [:]
+    private let defaults = UserDefaults.standard
+    private var cache: [String: (mtime: Date, size: Int,
+                                  track: CoreTrack)] = [:]
+    private var generation = 0
+    private var saveWork: DispatchWorkItem?
+
+    /// 旧版数据目录（兼容）：Documents/MIDIPlayer
+    nonisolated static var directory: URL {
+        let docs = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("MIDIPlayer",
+                                              isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    nonisolated static var trashDirectory: URL {
+        let dir = directory.appendingPathComponent("trash",
+                                                   isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    init() {
+        favorites = Set(defaults.stringArray(forKey: "favSongs") ?? [])
+        aliases = defaults.dictionary(forKey: "librarySongAliases")
+            as? [String: String] ?? [:]
+        lastPlayed = (defaults.dictionary(forKey: "lastPlayedSongs")
+            as? [String: Double] ?? [:])
+            .filter { $0.value.isFinite && $0.value >= 0
+                && $0.value <= 4_102_444_800 }
+        resume = (defaults.dictionary(forKey: "resumeSongs")
+            as? [String: Double] ?? [:])
+            .filter { $0.value.isFinite && $0.value >= 0
+                && $0.value <= 30 * 24 * 3600 }
+        reload()
+    }
+
+    // MARK: 显示名 / 筛选
+
+    func displayTitle(for track: CoreTrack) -> String {
+        CoreTitleFormatter.title(
+            for: track, aliases: aliases,
+            unnamed: CoreTitleFormatter.unnamedNumbers(tracks: tracks))
+    }
+
+    func isFavorite(_ track: CoreTrack) -> Bool {
+        favorites.contains(track.id)
+    }
+
+    var favoriteTracks: [CoreTrack] {
+        tracks.filter { favorites.contains($0.id) }
+    }
+
+    var recentTracks: [CoreTrack] {
+        let byID = Dictionary(uniqueKeysWithValues:
+            tracks.map { ($0.id, $0) })
+        return lastPlayed.sorted { $0.value > $1.value }
+            .compactMap { byID[$0.key] }
+    }
+
+    func track(id: String) -> CoreTrack? {
+        tracks.first { $0.id == id }
+    }
+
+    // MARK: 扫描
+
+    func reload() {
+        generation += 1
+        let current = generation
+        let snapshot = cache
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let scanned = Self.scan(cache: snapshot)
+            await MainActor.run {
+                guard let self, current == self.generation,
+                      let scanned else { return }
+                self.apply(scanned)
+            }
+        }
+    }
+
+    private func reloadSync() {
+        generation += 1
+        if let scanned = Self.scan(cache: cache) { apply(scanned) }
+    }
+
+    private struct ScanResult {
+        var tracks: [CoreTrack]
+        var cache: [String: (mtime: Date, size: Int, track: CoreTrack)]
+        var knownIDs: Set<String>
+        var trash: [URL]
+        var trashOK: Bool
+    }
+
+    private nonisolated static func scan(
+        cache: [String: (mtime: Date, size: Int, track: CoreTrack)]
+    ) -> ScanResult? {
+        let dir = directory
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey,
+                                         .fileSizeKey])
+        else { return nil }  // 扫描失败不清库
+        let midiFiles = files.filter {
+            ["mid", "midi"].contains($0.pathExtension.lowercased())
+        }
+        var mtimes: [String: Date] = [:]
+        var sizes: [String: Int] = [:]
+        for url in midiFiles {
+            let values = try? url.resourceValues(forKeys: [
+                .contentModificationDateKey, .fileSizeKey])
+            mtimes[url.path] = values?.contentModificationDate
+                ?? .distantPast
+            sizes[url.path] = values?.fileSize ?? -1
+        }
+        let sorted = midiFiles.sorted {
+            (mtimes[$0.path] ?? .distantPast)
+                > (mtimes[$1.path] ?? .distantPast)
+        }
+        var result: [CoreTrack] = []
+        var newCache: [String: (mtime: Date, size: Int,
+                                 track: CoreTrack)] = [:]
+        for url in sorted {
+            let mtime = mtimes[url.path] ?? .distantPast
+            let size = sizes[url.path] ?? -1
+            if let cached = cache[url.lastPathComponent],
+               cached.mtime == mtime, cached.size == size {
+                result.append(cached.track)
+                newCache[url.lastPathComponent] = cached
+            } else if let track = makeTrack(url: url) {
+                newCache[url.lastPathComponent] = (mtime, size, track)
+                result.append(track)
+            }
+        }
+        var known = Set(result.map(\.id))
+        var trash: [URL] = []
+        var trashOK = true
+        let trashDir = trashDirectory
+        if FileManager.default.fileExists(atPath: trashDir.path) {
+            if let trashed = try? FileManager.default
+                .contentsOfDirectory(
+                    at: trashDir,
+                    includingPropertiesForKeys:
+                        [.contentModificationDateKey]) {
+                trash = trashed.filter {
+                    ["mid", "midi"].contains(
+                        $0.pathExtension.lowercased())
+                }
+                for file in trash {
+                    known.insert(trashOriginalName(file))
+                }
+            } else {
+                trashOK = false
+            }
+        }
+        trash.sort {
+            let lhs = (try? $0.resourceValues(
+                forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+            let rhs = (try? $1.resourceValues(
+                forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+            return lhs > rhs
+        }
+        return ScanResult(tracks: result, cache: newCache,
+                          knownIDs: known, trash: trash,
+                          trashOK: trashOK)
+    }
+
+    private func apply(_ scanned: ScanResult) {
+        cache = scanned.cache
+        tracks = scanned.tracks
+        trashTracks = scanned.trash
+        guard scanned.trashOK else { return }
+        migrateLegacyIDs(validIDs: scanned.knownIDs)
+        pruneUnknown(validIDs: scanned.knownIDs)
+    }
+
+    private nonisolated static func makeTrack(url: URL) -> CoreTrack? {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))
+            .flatMap { $0.fileSize } ?? -1
+        guard size >= 0, size <= CoreParsedMIDI.maxFileBytes,
+              let data = try? Data(contentsOf: url),
+              let parsed = try? CoreParsedMIDI.parse(data)
+        else { return nil }
+        return CoreTrack(
+            id: url.lastPathComponent,
+            title: url.deletingPathExtension().lastPathComponent,
+            url: url, duration: parsed.duration,
+            channelCount: parsed.channels.count,
+            noteCount: parsed.notes.count)
+    }
+
+    /// 解析单曲（播放/工坊用，后台调用）。
+    nonisolated static func parse(track: CoreTrack) throws
+        -> CoreParsedMIDI {
+        let size = (try? track.url.resourceValues(
+            forKeys: [.fileSizeKey]))?.fileSize ?? -1
+        guard size >= 0, size <= CoreParsedMIDI.maxFileBytes else {
+            throw CoreMIDIParseError.tooLarge
+        }
+        return try CoreParsedMIDI.parse(Data(contentsOf: track.url))
+    }
+
+    // MARK: 导入（去重 + 原子落盘）
+
+    @discardableResult
+    func importFiles(at sources: [URL]) -> [CoreTrack] {
+        var imported: [CoreTrack] = []
+        var failures: [String] = []
+        var duplicates: [String] = []
+        // 内容哈希去重（先按大小过滤，免全库读）
+        let sourceSizes = Set(sources.compactMap {
+            (try? FileManager.default.attributesOfItem(
+                atPath: $0.path))?[.size] as? Int
+        })
+        var hashToTrack: [String: CoreTrack] = [:]
+        for track in tracks {
+            if !sourceSizes.isEmpty {
+                let size = (try? track.url.resourceValues(
+                    forKeys: [.fileSizeKey]))?.fileSize
+                if let size, !sourceSizes.contains(size) { continue }
+            }
+            if let hash = CoreSyncKeys.contentHash(of: track.url) {
+                hashToTrack[hash] = track
+            }
+        }
+        for source in sources {
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer {
+                if scoped {
+                    source.stopAccessingSecurityScopedResource()
+                }
+            }
+            do {
+                let sourceSize = (try? FileManager.default
+                    .attributesOfItem(atPath: source.path))?[.size]
+                    as? Int ?? -1
+                guard sourceSize >= 0,
+                      sourceSize <= CoreParsedMIDI.maxFileBytes else {
+                    failures.append(
+                        "\(source.lastPathComponent)：文件过大（上限 64MB）")
+                    continue
+                }
+                let data = try Data(contentsOf: source)
+                let hash = SHA256.hash(data: data)
+                    .map { String(format: "%02x", $0) }.joined()
+                if let existing = hashToTrack[hash] {
+                    duplicates.append(displayTitle(for: existing))
+                    if !imported.contains(where: {
+                        $0.id == existing.id
+                    }) {
+                        imported.append(existing)
+                    }
+                    continue
+                }
+                guard data.count >= 14,
+                      data.prefix(4) == Data("MThd".utf8) else {
+                    failures.append(
+                        "\(source.lastPathComponent)：不是 MIDI 文件")
+                    continue
+                }
+                let parsed = try CoreParsedMIDI.parse(data)
+                var name = Self.sanitizedFileName(
+                    source.lastPathComponent)
+                if !["mid", "midi"].contains(
+                    (name as NSString).pathExtension.lowercased()) {
+                    name += ".mid"
+                }
+                let dest = Self.uniqueDestination(
+                    in: Self.directory, name: name)
+                try data.write(to: dest, options: .atomic)
+                let track = CoreTrack(
+                    id: dest.lastPathComponent,
+                    title: dest.deletingPathExtension()
+                        .lastPathComponent,
+                    url: dest, duration: parsed.duration,
+                    channelCount: parsed.channels.count,
+                    noteCount: parsed.notes.count)
+                imported.append(track)
+                hashToTrack[hash] = track
+            } catch {
+                failures.append(
+                    "\(source.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        reloadSync()
+        let ids = Set(imported.map(\.id))
+        let result = tracks.filter { ids.contains($0.id) }
+        if !failures.isEmpty {
+            errorMessage = "导入失败 \(failures.count) 个：\n"
+                + failures.joined(separator: "\n")
+        } else if !duplicates.isEmpty {
+            errorMessage = "已在曲库中，未重复导入：\n"
+                + duplicates.joined(separator: "\n")
+        }
+        return result
+    }
+
+    @discardableResult
+    func importFile(at source: URL) -> CoreTrack? {
+        importFiles(at: [source]).first
+    }
+
+    private nonisolated static func sanitizedFileName(
+        _ raw: String) -> String {
+        let cleaned = raw
+            .components(separatedBy: CharacterSet(
+                charactersIn: "/\\:*?\"<>|"))
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? "未命名.mid" : cleaned
+    }
+
+    private nonisolated static func uniqueDestination(
+        in dir: URL, name: String) -> URL {
+        var dest = dir.appendingPathComponent(name)
+        var counter = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            let base = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            dest = dir.appendingPathComponent(
+                "\(base) \(counter).\(ext.isEmpty ? "mid" : ext)")
+            counter += 1
+        }
+        return dest
+    }
+
+    // MARK: 回收站 / 重命名 / 别名
+
+    private nonisolated static func trashOriginalName(
+        _ trashed: URL) -> String {
+        trashed.lastPathComponent.replacingOccurrences(
+            of: "^\\d+_", with: "", options: .regularExpression)
+    }
+
+    func trashTitle(_ trashed: URL) -> String {
+        (Self.trashOriginalName(trashed) as NSString)
+            .deletingPathExtension
+    }
+
+    func delete(track: CoreTrack) {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let dest = Self.uniqueDestination(
+            in: Self.trashDirectory,
+            name: "\(stamp)_\(track.url.lastPathComponent)")
+        do {
+            try FileManager.default.moveItem(at: track.url, to: dest)
+        } catch {
+            do {
+                try FileManager.default.copyItem(
+                    at: track.url, to: dest)
+                try FileManager.default.removeItem(at: track.url)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                errorMessage = "删除失败，文件保留在曲库"
+                return
+            }
+        }
+        cache.removeValue(forKey: track.id)
+        reloadSync()
+    }
+
+    @discardableResult
+    func restoreTrash(_ trashed: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: trashed.path)
+        else { return false }
+        let original = Self.trashOriginalName(trashed)
+        let dest = Self.uniqueDestination(in: Self.directory,
+                                          name: original)
+        do {
+            try FileManager.default.moveItem(at: trashed, to: dest)
+        } catch {
+            do {
+                try FileManager.default.copyItem(
+                    at: trashed, to: dest)
+                try FileManager.default.removeItem(at: trashed)
+            } catch {
+                return false
+            }
+        }
+        if dest.lastPathComponent != original {
+            migrateMemory(from: original, to: dest.lastPathComponent)
+        }
+        reloadSync()
+        return true
+    }
+
+    @discardableResult
+    func emptyTrash() -> Int {
+        var removed = 0
+        for file in trashTracks
+        where (try? FileManager.default.removeItem(at: file)) != nil {
+            removed += 1
+        }
+        if removed > 0 { reloadSync() }
+        return removed
+    }
+
+    /// 改显示名（别名，不动文件；空串清除别名）。
+    func setAlias(_ alias: String?, for track: CoreTrack) {
+        let cleaned = alias?.trimmingCharacters(in: .whitespaces)
+        if let cleaned, !cleaned.isEmpty {
+            aliases[track.id] = cleaned
+        } else {
+            aliases.removeValue(forKey: track.id)
+        }
+        saveMemory(immediate: true)
+    }
+
+    /// 重命名文件（记忆随 id 迁移）；失败不动原文件。
+    @discardableResult
+    func renameFile(track: CoreTrack, newTitle: String) -> CoreTrack? {
+        let cleaned = newTitle
+            .components(separatedBy: CharacterSet(
+                charactersIn: "/\\:*?\"<>|"))
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard !cleaned.isEmpty, cleaned != track.title else {
+            return track
+        }
+        let ext = track.url.pathExtension.isEmpty
+            ? "mid" : track.url.pathExtension
+        let dest = Self.uniqueDestination(
+            in: Self.directory, name: "\(cleaned).\(ext)")
+        do {
+            try FileManager.default.moveItem(at: track.url, to: dest)
+        } catch {
+            return nil
+        }
+        migrateMemory(from: track.id, to: dest.lastPathComponent)
+        cache.removeValue(forKey: track.id)
+        reloadSync()
+        return self.track(id: dest.lastPathComponent)
+    }
+
+    // MARK: 收藏 / 最近 / 断点
+
+    func toggleFavorite(_ track: CoreTrack) {
+        if favorites.contains(track.id) {
+            favorites.remove(track.id)
+        } else if favorites.count < 1000 {
+            favorites.insert(track.id)
+        }
+        saveMemory(immediate: true)
+    }
+
+    func recordPlayed(_ track: CoreTrack) {
+        lastPlayed[track.id] = Date().timeIntervalSince1970
+        if lastPlayed.count > 50 {
+            lastPlayed = Dictionary(uniqueKeysWithValues:
+                lastPlayed.sorted { $0.value > $1.value }
+                    .prefix(50).map { ($0.key, $0.value) })
+        }
+        saveMemory()
+    }
+
+    func saveResume(track: CoreTrack, position: Double) {
+        if !position.isFinite || position < 3
+            || (track.duration > 0
+                && position > track.duration - 3) {
+            guard resume[track.id] != nil else { return }
+            resume.removeValue(forKey: track.id)
+        } else {
+            guard resume[track.id] != position else { return }
+            resume[track.id] = position
+        }
+        saveMemory()
+    }
+
+    func resumePosition(for track: CoreTrack) -> Double {
+        guard let pos = resume[track.id], pos >= 3,
+              track.duration <= 0 || pos < track.duration - 3
+        else { return 0 }
+        return pos
+    }
+
+    private func migrateMemory(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        if favorites.remove(oldID) != nil { favorites.insert(newID) }
+        if let value = aliases.removeValue(forKey: oldID),
+           aliases[newID] == nil {
+            aliases[newID] = value
+        }
+        if let value = lastPlayed.removeValue(forKey: oldID),
+           lastPlayed[newID] == nil {
+            lastPlayed[newID] = value
+        }
+        if let value = resume.removeValue(forKey: oldID),
+           resume[newID] == nil {
+            resume[newID] = value
+        }
+        saveMemory(immediate: true)
+    }
+
+    /// 旧绝对路径 id 按文件名迁移。
+    private func migrateLegacyIDs(validIDs: Set<String>) {
+        let legacy = Set(favorites)
+            .union(lastPlayed.keys).union(resume.keys)
+            .union(aliases.keys)
+            .filter { $0.contains("/") }
+        for old in legacy {
+            let name = (old as NSString).lastPathComponent
+            if validIDs.contains(name) {
+                migrateMemory(from: old, to: name)
+            }
+        }
+    }
+
+    /// 未知 id 7 天宽限后 prune，删前备份。
+    private func pruneUnknown(validIDs: Set<String>) {
+        let graceKey = "playbackMemoryPruneGrace"
+        var grace = defaults.dictionary(forKey: graceKey)
+            as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        let unknown = Set(favorites)
+            .union(lastPlayed.keys).union(resume.keys)
+            .subtracting(validIDs)
+        var expired: Set<String> = []
+        for id in unknown {
+            if let first = grace[id] {
+                if now - first > 7 * 24 * 3600 { expired.insert(id) }
+            } else {
+                grace[id] = now
+            }
+        }
+        grace = grace.filter {
+            unknown.contains($0.key) && !expired.contains($0.key)
+        }
+        defaults.set(grace, forKey: graceKey)
+        guard !expired.isEmpty else { return }
+        defaults.set(
+            ["favorites": Array(favorites),
+             "lastPlayed": lastPlayed, "resume": resume] as [String: Any],
+            forKey: "playbackMemoryPruneBackup")
+        favorites.subtract(expired)
+        for id in expired {
+            lastPlayed.removeValue(forKey: id)
+            resume.removeValue(forKey: id)
+        }
+        saveMemory(immediate: true)
+    }
+
+    private func saveMemory(immediate: Bool = false) {
+        saveWork?.cancel()
+        let write = { [weak self] in
+            guard let self else { return }
+            self.defaults.set(Array(self.favorites),
+                              forKey: "favSongs")
+            self.defaults.set(self.aliases,
+                              forKey: "librarySongAliases")
+            self.defaults.set(self.lastPlayed,
+                              forKey: "lastPlayedSongs")
+            self.defaults.set(self.resume, forKey: "resumeSongs")
+        }
+        if immediate {
+            write()
+        } else {
+            let work = DispatchWorkItem(block: write)
+            saveWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5,
+                                          execute: work)
+        }
+    }
+}
