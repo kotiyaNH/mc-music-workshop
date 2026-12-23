@@ -31,8 +31,8 @@ android {
         applicationId = "ci.kz.kotiya.midiplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 49
-        versionName = "27.1.0"
+        versionCode = 50
+        versionName = "27.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -97,6 +97,7 @@ dependencies {
     implementation(bom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")

@@ -74,10 +74,37 @@ fun Win2Frame(
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val rect = if (state.maximized) {
-        Win2Rect(0.01f, 0.01f, 0.98f, 0.86f)
+    // 缩放抓取环在玻璃外 14dp：八向手柄是外层 Box 的子级、
+    // 主要落在窗口外，不压内容。最大化视觉边距 14dp、底边贴
+    // Dock 安全线，矮屏/竖屏不再按固定 0.86 高浪费或被 Dock 遮。
+    val ringDp = 14f
+    val bottomLimit = Win2Manager.bottomLimit(desktopHeightDp)
+    val minWFrac = if (desktopWidthDp > 0f) {
+        (kind.minWidthDp / desktopWidthDp).coerceAtMost(1f)
     } else {
-        state.rect
+        0.3f
+    }
+    val minHFrac = if (desktopHeightDp > 0f) {
+        (kind.minHeightDp / desktopHeightDp).coerceAtMost(bottomLimit)
+    } else {
+        0.3f
+    }
+    val rect = if (state.maximized) {
+        if (desktopWidthDp > 0f && desktopHeightDp > 0f) {
+            Win2Rect(
+                ringDp / desktopWidthDp,
+                ringDp / desktopHeightDp,
+                (desktopWidthDp - ringDp * 2f) / desktopWidthDp,
+                bottomLimit - ringDp / desktopHeightDp,
+            )
+        } else {
+            Win2Rect(0.01f, 0.01f, 0.98f, 0.86f)
+        }
+    } else {
+        // 显示层归一：恢复的旧布局/旋转后的相对坐标即使小于最小
+        // 尺寸或压进 Dock 区，画面也守最小尺寸与安全线（不改存档，
+        // 用户一拖动 move() 才把归一结果写回）。
+        state.rect.clamped(minWFrac, minHFrac, bottomLimit)
     }
     var dragging by remember(kind) { mutableStateOf(false) }
     var resizing by remember(kind) { mutableStateOf(false) }
@@ -111,23 +138,26 @@ fun Win2Frame(
         animationSpec = spring(),
         label = "winElevation",
     )
-    val minWFrac = if (desktopWidthDp > 0f) kind.minWidthDp / desktopWidthDp else 0.3f
-    val minHFrac = if (desktopHeightDp > 0f) kind.minHeightDp / desktopHeightDp else 0.3f
-
     AnimatedVisibility(
         visible = state.open && !state.minimized,
         enter = fadeIn() + scaleIn(initialScale = 0.92f),
         exit = fadeOut() + scaleOut(targetScale = 0.92f),
         modifier = Modifier.offset {
             IntOffset(
-                (displayRect.x * desktopWidthDp * density.density).roundToInt(),
-                (displayRect.y * desktopHeightDp * density.density).roundToInt(),
+                ((displayRect.x * desktopWidthDp - ringDp) * density.density)
+                    .roundToInt(),
+                ((displayRect.y * desktopHeightDp - ringDp) * density.density)
+                    .roundToInt(),
             )
         },
     ) {
         Box(
+            Modifier.size(widthDp + (ringDp * 2f).dp, heightDp + (ringDp * 2f).dp),
+        ) {
+        Box(
             Modifier
-                .size(widthDp, heightDp)
+                .padding(ringDp.dp)
+                .fillMaxSize()
                 .shadow(elevation.dp, RoundedCornerShape(ShellTokens.WindowCorner))
                 .clip(RoundedCornerShape(ShellTokens.WindowCorner))
                 .windowGlassBlur(ambient, ShellTokens.WindowCorner.value) { dragging }
@@ -167,6 +197,7 @@ fun Win2Frame(
                                 },
                                 onDragEnd = {
                                     dragging = false
+                                    manager.snapWindow(kind)
                                     manager.commitLayout()
                                 },
                                 onDragCancel = {
@@ -181,14 +212,14 @@ fun Win2Frame(
                                 manager.move(
                                     kind,
                                     cur.copy(x = cur.x + dx, y = cur.y + dy)
-                                        .clamped(minWFrac, minHFrac),
+                                        .clamped(minWFrac, minHFrac, bottomLimit),
                                 )
                             }
                         }
                         .pointerInput(kind) {
                             detectTapGestures(onDoubleTap = { manager.toggleMaximize(kind) })
                         }
-                        .padding(horizontal = 14.dp),
+                        .padding(start = 4.dp, end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TrafficLights(
@@ -198,7 +229,7 @@ fun Win2Frame(
                         onMinimize = { manager.minimize(kind) },
                         onMaximize = { manager.toggleMaximize(kind) },
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         kind.title,
                         color = if (focused) ShellTokens.TextPrimary else ShellTokens.TextSecondary,
@@ -217,7 +248,8 @@ fun Win2Frame(
                 )
                 Box(Modifier.fillMaxSize()) { content() }
             }
-            // 四边+四角缩放：可见细边/角标 + 大抓取区，吸附与最小尺寸。
+        }
+            // 四边+四角缩放：细边指示 + 玻璃外抓取环，吸附与最小尺寸。
             if (!state.maximized) {
                 val onResize: (ResizeEdge, Float, Float, Boolean) -> Unit =
                     { edge, totalXPx, totalYPx, finished ->
@@ -239,6 +271,7 @@ fun Win2Frame(
                                     minH = minHFrac,
                                     desktopWidthDp = desktopWidthDp,
                                     desktopHeightDp = desktopHeightDp,
+                                    bottomLimit = bottomLimit,
                                 ),
                             )
                         }
@@ -250,7 +283,7 @@ fun Win2Frame(
                         onStart = {
                             resizing = true
                             dragging = true
-                            resizeStartRect = manager.state(kind).rect
+                            resizeStartRect = rect
                             resizeTotalX = 0f
                             resizeTotalY = 0f
                             manager.focus(kind)
@@ -280,7 +313,7 @@ private fun TrafficLights(
     val hovered by groupInteraction.collectIsHoveredAsState()
     Row(
         Modifier.hoverable(groupInteraction),
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TrafficLight(
@@ -323,9 +356,10 @@ private fun TrafficLight(
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
         label = "trafficScale",
     )
+    // 触控区 40x40（标题栏高 48 内），可见圆点仍 13dp
     Box(
         Modifier
-            .size(22.dp)
+            .size(40.dp)
             .hoverable(interaction)
             .semantics { contentDescription = description }
             .clickable(interactionSource = interaction, indication = null) { onClick() },
@@ -365,26 +399,29 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     onEnd: () -> Unit,
 ) {
     val modifier = when (edge) {
+        // 手柄宽 22dp，其中 14dp 在玻璃外的抓取环、仅 8dp 压窗边；
+        // 边手柄让开四角 34dp，角手柄 30dp 只压玻璃角 16dp，
+        // 不再盖住红绿灯与内容区边缘控件。
         ResizeEdge.LEFT -> Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
-            .width(16.dp)
-            .padding(vertical = 28.dp)
+            .width(22.dp)
+            .padding(vertical = 34.dp)
         ResizeEdge.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
-            .width(16.dp)
-            .padding(vertical = 28.dp)
+            .width(22.dp)
+            .padding(vertical = 34.dp)
         ResizeEdge.TOP -> Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(14.dp)
-            .padding(horizontal = 28.dp)
+            .height(22.dp)
+            .padding(horizontal = 34.dp)
         ResizeEdge.BOTTOM -> Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .height(16.dp)
-            .padding(horizontal = 28.dp)
+            .height(22.dp)
+            .padding(horizontal = 34.dp)
         ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(30.dp)
         ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(30.dp)
         ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(30.dp)
@@ -416,11 +453,8 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
                 Modifier.size(width = 44.dp, height = 2.dp)
                     .background(lineColor, RoundedCornerShape(1.dp)),
             )
-            else -> Box(
-                Modifier
-                    .size(12.dp)
-                    .border(2.dp, lineColor, RoundedCornerShape(3.dp)),
-            )
+            // 四角不画方块角标：只留不可见抓取区，八向缩放照常
+            else -> Unit
         }
     }
 }
@@ -434,6 +468,7 @@ private fun resizedRect(
     minH: Float,
     desktopWidthDp: Float,
     desktopHeightDp: Float,
+    bottomLimit: Float = 1f,
 ): Win2Rect {
     var left = start.x
     var top = start.y
@@ -451,25 +486,41 @@ private fun resizedRect(
     val movesBottom = edge in setOf(
         ResizeEdge.BOTTOM, ResizeEdge.BOTTOM_LEFT, ResizeEdge.BOTTOM_RIGHT,
     )
-    if (movesLeft) left = (start.x + dx).coerceIn(0f, right - minW)
-    if (movesRight) right = (start.x + start.w + dx).coerceIn(left + minW, 1f)
-    if (movesTop) top = (start.y + dy).coerceIn(0f, bottom - minH)
-    if (movesBottom) bottom = (start.y + start.h + dy).coerceIn(top + minH, 1f)
+    // 窄屏最小宽可超过屏宽：先把 min 夹到桌面内，coerce 区间永不为空
+    val mw = minW.coerceIn(0.05f, 1f)
+    val mh = minH.coerceIn(0.05f, bottomLimit.coerceIn(0.2f, 1f))
+    if (movesLeft) left = (start.x + dx).coerceIn(0f, (right - mw).coerceAtLeast(0f))
+    if (movesRight) right = (start.x + start.w + dx)
+        .coerceIn((left + mw).coerceAtMost(1f), 1f)
+    if (movesTop) top = (start.y + dy).coerceIn(0f, (bottom - mh).coerceAtLeast(0f))
+    if (movesBottom) bottom = (start.y + start.h + dy)
+        .coerceIn((top + mh).coerceAtMost(bottomLimit), bottomLimit)
 
-    // 吸附：距屏幕边/中线 12dp 内吸住，真机拖拽有明确落点。
-    val snapX = if (desktopWidthDp > 0f) 12f / desktopWidthDp else 0.01f
-    val snapY = if (desktopHeightDp > 0f) 12f / desktopHeightDp else 0.01f
+    // 吸附：屏幕边距（与默认平铺同口径）、1/3·1/2·2/3 分栏线、
+    // Dock 安全线，14dp 内吸住，缩放后能与邻窗严丝合缝平铺。
+    val snapX = if (desktopWidthDp > 0f) 14f / desktopWidthDp else 0.01f
+    val snapY = if (desktopHeightDp > 0f) 14f / desktopHeightDp else 0.01f
+    val marginX = if (desktopWidthDp > 0f) {
+        (if (desktopWidthDp < ShellTokens.TabletMinWidthDp) 12f else 18f) /
+            desktopWidthDp
+    } else {
+        0.018f
+    }
+    val marginY = if (desktopHeightDp > 0f) 16f / desktopHeightDp else 0.03f
     fun snap(value: Float, targets: List<Float>, threshold: Float): Float =
-        targets.firstOrNull { kotlin.math.abs(value - it) <= threshold } ?: value
-    if (movesLeft) left = snap(left, listOf(0.018f, 0.5f), snapX)
-        .coerceIn(0f, right - minW)
-    if (movesRight) right = snap(right, listOf(0.5f, 0.982f), snapX)
-        .coerceIn(left + minW, 1f)
-    if (movesTop) top = snap(top, listOf(0.030f, 0.5f), snapY)
-        .coerceIn(0f, bottom - minH)
-    if (movesBottom) bottom = snap(bottom, listOf(0.5f, 0.875f), snapY)
-        .coerceIn(top + minH, 1f)
-    return Win2Rect(left, top, right - left, bottom - top).clamped(minW, minH)
+        targets.minByOrNull { kotlin.math.abs(value - it) }
+            ?.takeIf { kotlin.math.abs(value - it) <= threshold } ?: value
+    if (movesLeft) left = snap(left, listOf(marginX, 1f / 3f, 0.5f, 2f / 3f), snapX)
+        .coerceIn(0f, (right - mw).coerceAtLeast(0f))
+    if (movesRight) right = snap(
+        right, listOf(1f / 3f, 0.5f, 2f / 3f, 1f - marginX), snapX,
+    ).coerceIn((left + mw).coerceAtMost(1f), 1f)
+    if (movesTop) top = snap(top, listOf(marginY, 0.5f), snapY)
+        .coerceIn(0f, (bottom - mh).coerceAtLeast(0f))
+    if (movesBottom) bottom = snap(bottom, listOf(0.5f, bottomLimit), snapY)
+        .coerceIn((top + mh).coerceAtMost(bottomLimit), bottomLimit)
+    return Win2Rect(left, top, right - left, bottom - top)
+        .clamped(mw, mh, bottomLimit)
 }
 
 /** 通用按压缩放（Dock/开始菜单/胶囊共用动画口径）。 */

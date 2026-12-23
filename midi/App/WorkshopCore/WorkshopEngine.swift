@@ -22,10 +22,28 @@ enum WCEngine {
         let opt = opt.validated()
         let speed = opt.speed
         let transpose = opt.transpose
-        let base: [WCNote] = song.notes.compactMap { ev in
-            guard !opt.mutedChannels.contains(ev.channel),
-                  ev.volume.isFinite, ev.volume > 0 else { return nil }
-            let sound = opt.soundOverrides[ev.channel] ?? ev.sound
+        // 通道设置预展开成定长数组：逐音查 Set/Dict 在
+        // 十万级音符上是纯开销。通道越界（模型外写入）
+        // 回落原查表口径，不改变语义。
+        var muted = [Bool](repeating: false, count: 16)
+        var overrides = [WCSound?](repeating: nil, count: 16)
+        var volMuls = [Double](repeating: 1.0, count: 16)
+        for ch in opt.mutedChannels where (0...15).contains(ch) {
+            muted[ch] = true
+        }
+        for (ch, snd) in opt.soundOverrides
+        where (0...15).contains(ch) { overrides[ch] = snd }
+        for (ch, v) in opt.channelVolumes
+        where (0...15).contains(ch) { volMuls[ch] = v }
+        var base: [WCNote] = []
+        base.reserveCapacity(song.notes.count)
+        for ev in song.notes {
+            let inRange = (0...15).contains(ev.channel)
+            guard !(inRange ? muted[ev.channel]
+                      : opt.mutedChannels.contains(ev.channel)),
+                  ev.volume.isFinite, ev.volume > 0 else { continue }
+            let sound = (inRange ? overrides[ev.channel]
+                         : opt.soundOverrides[ev.channel]) ?? ev.sound
             let isDrums = sound == .drums
             let shifted = isDrums ? ev.midi
                 : min(127, max(0, ev.midi + transpose))
@@ -33,22 +51,25 @@ enum WCEngine {
             let scaled = speed == 1.0 ? Double(baseTick)
                 : 5.0 + (Double(baseTick - 5) / speed).rounded()
             let tick = Int(min(100_000_000.0, max(0.0, scaled)))
-            let volMul = opt.channelVolumes[ev.channel] ?? 1.0
+            let volMul = inRange ? volMuls[ev.channel]
+                : (opt.channelVolumes[ev.channel] ?? 1.0)
             let volume = volMul == 1.0 ? ev.volume
                 : (ev.volume * volMul * 100.0).rounded() / 100.0
-            guard volume > 0 else { return nil }
+            guard volume > 0 else { continue }
             if sound == ev.sound, shifted == ev.midi,
                tick == ev.gameTick, volume == ev.volume,
                ev.pitch.isFinite {
-                return ev
+                base.append(ev)
+                continue
             }
-            return WCNote(gameTick: tick, channel: ev.channel,
-                          midi: shifted, velocity: ev.velocity,
-                          sound: sound, volume: volume,
-                          pitch: sound.pitch(forMidi: shifted))
+            base.append(WCNote(
+                gameTick: tick, channel: ev.channel,
+                midi: shifted, velocity: ev.velocity,
+                sound: sound, volume: volume,
+                pitch: sound.pitch(forMidi: shifted)))
         }
         guard opt.layerEnabled, opt.layerSound != .drums else {
-            return base.sorted { $0.gameTick < $1.gameTick }
+            return sortedByTick(base)
         }
         var result: [WCNote] = []
         result.reserveCapacity(base.count * 2)
@@ -68,7 +89,18 @@ enum WCEngine {
             layer.pitch = opt.layerSound.pitch(forMidi: ev.midi)
             result.append(layer)
         }
-        return result.sorted { $0.gameTick < $1.gameTick }
+        return sortedByTick(result)
+    }
+
+    /// 已按 tick 有序（解析产物常态、变换单调）时免排序：
+    /// O(n) 检查换掉每遍 O(n log n)；乱序才真排序，
+    /// 稳定性与 sorted 一致。
+    private static func sortedByTick(_ notes: [WCNote]) -> [WCNote] {
+        for i in notes.indices.dropFirst()
+        where notes[i].gameTick < notes[i - 1].gameTick {
+            return notes.sorted { $0.gameTick < $1.gameTick }
+        }
+        return notes
     }
 
     // MARK: - 命令生成
@@ -78,13 +110,29 @@ enum WCEngine {
             ? WCSound.drumSoundId(note.midi) : note.sound.rawValue
     }
 
+    // 格式化缓存：音量/音高取值域极小（量化后至多千级），
+    // String(format:) 逐音调用是去重主开销。锁保护并发
+    // （预览与导出可在不同后台任务同时跑）；封顶防任意
+    // pitch 值把缓存撑爆，超限只算不存，字节口径不变。
+    private static let formatLock = NSLock()
+    private static var volumeCache: [UInt64: String] = [:]
+    private static var pitchCache: [UInt64: String] = [:]
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     static func formatVolume(_ v: Double) -> String {
         let safe = v.isFinite ? min(1.0, max(0.0, v)) : 0.0
-        var s = String(format: "%.2f",
-                       locale: Locale(identifier: "en_US_POSIX"),
-                       (safe * 100.0).rounded() / 100.0)
+        let quantized = (safe * 100.0).rounded() / 100.0
+        let key = quantized.bitPattern
+        formatLock.lock()
+        let hit = volumeCache[key]
+        formatLock.unlock()
+        if let hit { return hit }
+        var s = String(format: "%.2f", locale: posixLocale, quantized)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
+        formatLock.lock()
+        if volumeCache.count < 4096 { volumeCache[key] = s }
+        formatLock.unlock()
         return s
     }
 
@@ -95,10 +143,17 @@ enum WCEngine {
             return pitch == Double(Int64(pitch))
                 ? "\(Int64(pitch))" : "\(pitch)"
         }
-        var s = String(format: "%.3f",
-                       locale: Locale(identifier: "en_US_POSIX"), pitch)
+        let key = pitch.bitPattern
+        formatLock.lock()
+        let hit = pitchCache[key]
+        formatLock.unlock()
+        if let hit { return hit }
+        var s = String(format: "%.3f", locale: posixLocale, pitch)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
+        formatLock.lock()
+        if pitchCache.count < 8192 { pitchCache[key] = s }
+        formatLock.unlock()
         return s
     }
 
@@ -131,7 +186,9 @@ enum WCEngine {
             var pitch: String
         }
         var order: [Key] = []
+        order.reserveCapacity(min(notes.count, maxExportBlocks))
         var groups: [Key: (WCNote, Double)] = [:]
+        groups.reserveCapacity(min(notes.count, maxExportBlocks))
         for ev in notes {
             let key = Key(tick: ev.gameTick, sound: soundId(of: ev),
                           pitch: formatPitch(ev))
@@ -156,16 +213,90 @@ enum WCEngine {
         }
     }
 
+    /// 计数型去重（估算专用）：与 dedupCommands 同键同
+    /// 能量口径（合并音量取整归零的不计），但不拼命令串、
+    /// 不存代表音符；有效组数超 150k 立即早停封顶返回，
+    /// 超限曲估算不再全曲扫描。返回值 >上限 时为封顶值
+    /// （maxExportBlocks+1），只用于超限拦截口径。
+    static func countDeduped(_ notes: [WCNote]) -> Int {
+        struct Key: Hashable {
+            var tick: Int
+            var sound: String
+            var pitch: String
+        }
+        var energy: [Key: Double] = [:]
+        energy.reserveCapacity(min(notes.count, maxExportBlocks))
+        var live = 0
+        // 有效判定与 dedupCommands 逐字同式（sqrt 后取整），
+        // 不用 Σv²>=0.005² 近似——浮点边缘会差 1 组，
+        // 估算块数与真导出对不上（自测实测抓到）
+        func isLive(_ e: Double) -> Bool {
+            min(1.0, (sqrt(e) * 100.0).rounded() / 100.0) > 0
+        }
+        for ev in notes {
+            let key = Key(tick: ev.gameTick, sound: soundId(of: ev),
+                          pitch: formatPitch(ev))
+            let before = energy[key] ?? 0
+            let after = before + ev.volume * ev.volume
+            energy[key] = after
+            if !isLive(before), isLive(after) {
+                live += 1
+                if live > maxExportBlocks { return live }
+            }
+        }
+        return live
+    }
+
     /// 导出前命令样例：与实际导出同一条链，首条为 gamerule。
+    /// 只需前 limit 条：音符已按 tick 有序，攒够 limit 个
+    /// 已定稿（后续音符 tick 更大、不再并入）的有效组即停，
+    /// 长曲样例不再全曲去重。
     static func commandPreview(_ song: WCSong, _ opt: WCOptions,
                                limit: Int = 5) -> [String] {
         guard limit > 0 else { return [] }
         let head = opt.syntax == .international
             ? "gamerule commandblockoutput false"
             : "gamerule commandBlockOutput false"
-        let commands = dedupCommands(effectiveNotes(song, opt),
-                                     syntax: opt.syntax)
-        return [head] + commands.prefix(limit).map(\.command)
+        let notes = effectiveNotes(song, opt)
+        struct Key: Hashable {
+            var tick: Int
+            var sound: String
+            var pitch: String
+        }
+        var order: [Key] = []
+        var groups: [Key: (WCNote, Double)] = [:]
+        var finalizedLive = 0
+        var finalizeIndex = 0
+        for ev in notes {
+            // tick 推进：order 按 tick 非降，指针前各组
+            // 能量定稿（后续音符不再并入），增量数有效组
+            while finalizeIndex < order.count,
+                  order[finalizeIndex].tick < ev.gameTick {
+                if let (_, e) = groups[order[finalizeIndex]] {
+                    let vol = min(1.0,
+                                  (sqrt(e) * 100.0).rounded() / 100.0)
+                    if vol > 0 { finalizedLive += 1 }
+                }
+                finalizeIndex += 1
+            }
+            if finalizedLive >= limit { break }
+            let key = Key(tick: ev.gameTick, sound: soundId(of: ev),
+                          pitch: formatPitch(ev))
+            if let existing = groups[key] {
+                groups[key] = (existing.0,
+                               existing.1 + ev.volume * ev.volume)
+            } else {
+                groups[key] = (ev, ev.volume * ev.volume)
+                order.append(key)
+            }
+        }
+        let commands = order.compactMap { key -> String? in
+            guard let (ev, energy) = groups[key] else { return nil }
+            let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
+            guard vol > 0 else { return nil }
+            return command(for: ev, volume: vol, syntax: opt.syntax)
+        }
+        return [head] + Array(commands.prefix(limit))
     }
 
     // MARK: - 命令块链（预览与导出同源）
@@ -223,9 +354,19 @@ enum WCEngine {
 
     /// 文件名净化：非法/控制字符换下划线，防路径穿越与隐藏文件，
     /// UTF-8 120 字节截断，空则回落（与旧版/安卓口径一致）。
-    static func sanitizeFileBase(_ raw: String, fallback: String) -> String {
-        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+    private static let fileBaseInvalid =
+        CharacterSet(charactersIn: "\\/:*?\"<>|")
             .union(.controlCharacters)
+    private static let reservedFileNames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5",
+        "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+        "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
+
+    static func sanitizeFileBase(_ raw: String, fallback: String) -> String {
+        let invalid = fileBaseInvalid
         var cleaned = String(String.UnicodeScalarView(
             raw.unicodeScalars.map {
                 invalid.contains($0) ? "_" : $0
@@ -239,14 +380,9 @@ enum WCEngine {
             view = view.dropLast()
         }
         cleaned = String(view)
-        let reserved: Set<String> = [
-            "CON", "PRN", "AUX", "NUL",
-            "COM1", "COM2", "COM3", "COM4", "COM5",
-            "COM6", "COM7", "COM8", "COM9",
-            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-            "LPT6", "LPT7", "LPT8", "LPT9",
-        ]
-        if reserved.contains(cleaned.uppercased()) { cleaned += "_" }
+        if reservedFileNames.contains(cleaned.uppercased()) {
+            cleaned += "_"
+        }
         cleaned = truncateUtf8(cleaned, maxBytes: 120)
         var tail = Substring(cleaned)
         while let last = tail.last, last == "." || last == " " {
@@ -270,10 +406,13 @@ enum WCEngine {
     }
 
     /// 结构名净化：模板键与预置结构名共用同一结果才对得上。
-    static func sanitizeStructureName(_ raw: String) -> String {
-        let bad = CharacterSet.controlCharacters
+    private static let structureNameBad =
+        CharacterSet.controlCharacters
             .union(.whitespacesAndNewlines)
             .union(CharacterSet(charactersIn: "/\\"))
+
+    static func sanitizeStructureName(_ raw: String) -> String {
+        let bad = structureNameBad
         var cleaned = String(String.UnicodeScalarView(
             raw.unicodeScalars.map { bad.contains($0) ? "_" : $0 }))
         cleaned = String(cleaned.prefix(64))
@@ -427,21 +566,21 @@ enum WCEngine {
         let button: Pos
         let size: (Int, Int, Int)
         if opt.layout == .dense {
-            var y = 0
-            while positions.count < count {
-                let zOrder: [Int] = y % 2 == 0
-                    ? Array(0..<side) : Array((0..<side).reversed())
-                for (rowIdx, z) in zOrder.enumerated() {
-                    let xOrder: [Int] = rowIdx % 2 == 0
-                        ? Array(0..<side) : Array((0..<side).reversed())
-                    for x in xOrder where positions.count < count {
-                        positions.append(Pos(x: x, y: y, z: z + 1))
-                    }
-                }
-                y += 1
+            // 蛇形满铺纯下标推导，不逐层/逐行分配顺序数组
+            var index = 0
+            let perLayer = side * side
+            while index < count {
+                let y = index / perLayer
+                let inLayer = index % perLayer
+                let rowIdx = inLayer / side
+                let colIdx = inLayer % side
+                let z = y % 2 == 0 ? rowIdx : side - 1 - rowIdx
+                let x = rowIdx % 2 == 0 ? colIdx : side - 1 - colIdx
+                positions.append(Pos(x: x, y: y, z: z + 1))
+                index += 1
             }
             button = Pos(x: 0, y: 0, z: 0)
-            size = (side, (positions.map(\.y).max() ?? 0) + 1, side + 1)
+            size = (side, (count - 1) / perLayer + 1, side + 1)
         } else {
             var x = 0
             var y = 0
@@ -465,7 +604,8 @@ enum WCEngine {
             }
             button = Pos(x: positions[0].x, y: positions[0].y + 1,
                          z: positions[0].z)
-            size = (side, max(2, (positions.map(\.y).max() ?? 0) + 1), side)
+            // 螺旋 y 单调上升，末块即最高，免全量 map/max
+            size = (side, max(2, (positions.last?.y ?? 0) + 1), side)
         }
         guard button.x >= 0, button.x < size.0,
               button.y >= 0, button.y < size.1,
@@ -493,19 +633,17 @@ enum WCEngine {
     }
 
     static func facings(positions: [Pos]) -> [Int] {
-        let table: [Pos: Int] = [
-            Pos(x: 0, y: 1, z: 0): 1,
-            Pos(x: 0, y: 0, z: -1): 2,
-            Pos(x: 0, y: 0, z: 1): 3,
-            Pos(x: -1, y: 0, z: 0): 4,
-            Pos(x: 1, y: 0, z: 0): 5,
-        ]
-        return positions.indices.map { i in
+        positions.indices.map { i in
             guard i + 1 < positions.count else { return 5 }
             let a = positions[i]
             let b = positions[i + 1]
-            return table[Pos(x: b.x - a.x, y: b.y - a.y,
-                             z: b.z - a.z)] ?? 5
+            switch (b.x - a.x, b.y - a.y, b.z - a.z) {
+            case (0, 1, 0): return 1
+            case (0, 0, -1): return 2
+            case (0, 0, 1): return 3
+            case (-1, 0, 0): return 4
+            default: return 5
+            }
         }
     }
 
@@ -514,14 +652,13 @@ enum WCEngine {
     /// 廉价估算：去重计数 + 尺寸公式，不生成结构。
     /// 超限不抛错，limitError 带原因，导出入口同口径拦截。
     static func estimate(_ song: WCSong, _ opt: WCOptions) -> WCEstimate {
-        let events = dedupCommands(effectiveNotes(song, opt),
-                                   syntax: opt.syntax).count
+        // 计数型去重：不拼十万条命令串，超 150k 早停
+        let events = countDeduped(effectiveNotes(song, opt))
         let baseEvents: Int
         if opt.layerEnabled {
             var baseOpt = opt
             baseOpt.layerEnabled = false
-            baseEvents = dedupCommands(effectiveNotes(song, baseOpt),
-                                       syntax: opt.syntax).count
+            baseEvents = countDeduped(effectiveNotes(song, baseOpt))
         } else {
             baseEvents = events
         }
@@ -538,7 +675,9 @@ enum WCEngine {
     /// 结构预览：与导出同一命令块链 + 同一布局，逐块一一对应。
     /// surfaceBlocks 为表面子集（渲染只画表面，数字不变）。
     static func preview(_ song: WCSong,
-                        _ opt: WCOptions) throws -> WCPreview {
+                        _ opt: WCOptions,
+                        estimate precomputed: WCEstimate? = nil
+    ) throws -> WCPreview {
         let blocks = buildCommandBlocks(song, opt)
         let layout = try layout(blocks: blocks.count, opt: opt)
         var tick = 0
@@ -570,6 +709,7 @@ enum WCEngine {
             sizeX: layout.sizeX, sizeY: layout.sizeY,
             sizeZ: layout.sizeZ, totalTicks: tick,
             syntax: opt.syntax, layout: opt.layout,
-            estimate: estimate(song, opt))
+            // 调用方已有同口径估算时复用，不再全曲重数一遍
+            estimate: precomputed ?? estimate(song, opt))
     }
 }

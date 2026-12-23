@@ -468,7 +468,7 @@ private fun Ui2SettingsDetail(
                     }
                     Ui2SliderRow(
                         "模糊强度", "${blurLocal.toInt()}%",
-                        blurLocal, 0f..30f,
+                        blurLocal, 0f..100f,
                         onValueChange = { blurLocal = it },
                         onValueChangeFinished = {
                             DesktopStore.setBlurPercent(blurLocal)
@@ -513,6 +513,9 @@ private fun Ui2SettingsDetail(
                     Spacer(Modifier.height(8.dp))
                     Ui2GhostButton("重置窗口布局") { onResetLayout() }
                 }
+                // 桌面壁纸（相册选图/模糊/压暗/恢复默认，
+                // 实现见 Ui2Wallpaper.kt）
+                Ui2WallpaperSettingsCard(cardMod.ui2Enter(3))
             }
             Ui2SettingsCat.PLAYBACK -> {
                 Ui2Card(cardMod.ui2Enter(0)) {
@@ -973,7 +976,7 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
         val h = size.height
         val radius = CornerRadius(14f, 14f)
         fun window(x0: Float, x1: Float, dark: Boolean) {
-            val bg = if (dark) Color(0xFF14293E) else Color(0xFFF2F6FB)
+            val bg = if (dark) Color(0xFF262626) else Color(0xFFF2F6FB)
             val bar = if (dark) Color(0xFFC7D6E6) else Color(0xFF334155)
             drawRect(bg, Offset(x0, 0f), Size(x1 - x0, h))
             // 标题栏圆点
@@ -1047,7 +1050,7 @@ private fun Ui2SetThemeGrid(
 /** 极光底 + 磨砂罩：模糊越大罩越厚、下层线条越淡。 */
 @Composable
 private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
-    val t = (percent / 30f).coerceIn(0f, 1f)
+    val t = (percent / 100f).coerceIn(0f, 1f)
     Canvas(modifier) {
         val w = size.width
         val h = size.height
@@ -1070,14 +1073,14 @@ private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
             )
         }
         // 磨砂罩
-        val frost = if (Win.isDark) Color(0xFF0C1E2E) else Color.White
+        val frost = if (Win.isDark) Color(0xFF1A1A1A) else Color.White
         drawRect(frost.copy(alpha = 0.06f + t * 0.62f))
         drawRoundRect(Color.Black.copy(alpha = 0.15f), Offset.Zero, size,
             CornerRadius(14f, 14f), style = Stroke(2f))
     }
 }
 
-/** 模糊强度预览条：实时磨砂预览 + 0–30 渐变刻度条带标记。 */
+/** 模糊强度预览条：实时磨砂预览 + 0–100 渐变刻度条带标记。 */
 @Composable
 private fun Ui2SetBlurPreview(percent: Float) {
     Column {
@@ -1100,7 +1103,7 @@ private fun Ui2SetBlurPreview(percent: Float) {
                 ),
                 Offset(0f, top), Size(w, barH), CornerRadius(4f, 4f),
             )
-            val t = (percent / 30f).coerceIn(0f, 1f)
+            val t = (percent / 100f).coerceIn(0f, 1f)
             val cx = (t * w).coerceIn(9f, w - 9f)
             drawCircle(Color.White, 9f, Offset(cx, size.height / 2))
             drawCircle(Ui2.Accent, 9f, Offset(cx, size.height / 2),
@@ -1109,9 +1112,9 @@ private fun Ui2SetBlurPreview(percent: Float) {
         Row(Modifier.fillMaxWidth()) {
             Text("0% 清透", color = Win.TextDim, fontSize = 10.sp,
                 modifier = Modifier.weight(1f))
-            Text("15%", color = Win.TextDim, fontSize = 10.sp,
+            Text("50%", color = Win.TextDim, fontSize = 10.sp,
                 modifier = Modifier.weight(1f))
-            Text("30% 磨砂", color = Win.TextDim, fontSize = 10.sp)
+            Text("100% 磨砂", color = Win.TextDim, fontSize = 10.sp)
         }
     }
 }

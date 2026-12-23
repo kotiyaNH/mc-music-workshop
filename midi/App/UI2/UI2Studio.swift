@@ -152,6 +152,7 @@ struct UI2StudioView: View {
         let glowAccent = DesignTokens.themed(palette.accentColor)
         return ZStack {
             DesignTokens.canvas
+            UI2WallpaperBackdropLayer()
             if desktop.config.blurPercent > 0.5 {
                 Group {
             RadialGradient(
@@ -167,8 +168,8 @@ struct UI2StudioView: View {
                 startRadius: 20, endRadius: 460)
                 }
                 .blur(radius: desktop.config.blurPercent * 0.9)
-                .opacity(0.35
-                         + desktop.config.blurPercent / 30 * 0.65)
+                .opacity(min(1, 0.35
+                         + desktop.config.blurPercent / 30 * 0.65))
             }
             LinearGradient(
                 colors: [DesignTokens.ambientVeil.opacity(0.3),

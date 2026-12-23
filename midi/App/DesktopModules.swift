@@ -10,8 +10,9 @@ import SwiftUI
 struct DesktopConfig: Codable {
     /// 被隐藏的内置模块 kind rawValue 集合
     var hiddenKinds: [String] = []
-    /// 背景模糊强度（%），默认 12（用户定）；0 = 静态深底
-    var blurPercent: Double = 12
+    /// 窗口模糊强度（%）0~100，默认 25（用户定版）；
+    /// 0 = 静态深底无环境光
+    var blurPercent: Double = 25
     /// 优雅动画开关（关 = 极光背景静止）
     var elegantMotion: Bool = true
 }
@@ -25,7 +26,7 @@ extension DesktopConfig {
         hiddenKinds = ((try? c.decodeIfPresent(
             [String].self, forKey: .hiddenKinds)) ?? nil) ?? []
         blurPercent = ((try? c.decodeIfPresent(Double.self,
-                        forKey: .blurPercent)) ?? nil) ?? 12
+                        forKey: .blurPercent)) ?? nil) ?? 25
         elegantMotion = ((try? c.decodeIfPresent(Bool.self,
                           forKey: .elegantMotion)) ?? nil) ?? true
     }
@@ -61,8 +62,8 @@ final class DesktopStore: ObservableObject {
             $0 != WindowKind.settings.rawValue
                 && WindowKind(rawValue: $0) != nil
         })).sorted()
-        c.blurPercent = min(30, max(0,
-            c.blurPercent.isFinite ? c.blurPercent : 12))
+        c.blurPercent = min(100, max(0,
+            c.blurPercent.isFinite ? c.blurPercent : 25))
         return c
     }
 
@@ -91,7 +92,7 @@ final class DesktopStore: ObservableObject {
     func setBlurPercent(_ v: Double) {
         // NaN 入 config 会毒化整份持久化
         guard v.isFinite else { return }
-        config.blurPercent = min(30, max(0, v))
+        config.blurPercent = min(100, max(0, v))
     }
     func setElegantMotion(_ v: Bool) { config.elegantMotion = v }
 }

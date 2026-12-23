@@ -42,17 +42,31 @@ class CorePlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        synchronized(stateLock) {
+            running = true
+            stopRequested = false
+        }
         CorePlayer.init(this)
         createChannel()
         mediaSession = MediaSession(this, "MIDIPlayerSession").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = CorePlayer.play()
+                // STOP 闩锁后（服务销毁前）锁屏/耳机回调不许复活播放。
+                override fun onPlay() {
+                    if (!stopRequested) CorePlayer.play()
+                }
                 override fun onPause() = CorePlayer.pause()
-                override fun onSkipToNext() = CorePlayer.next()
-                override fun onSkipToPrevious() = CorePlayer.previous()
-                override fun onSeekTo(pos: Long) =
-                    CorePlayer.seekTo(pos.toDouble() / 1000.0)
-                override fun onStop() = CorePlayer.pause()
+                override fun onSkipToNext() {
+                    if (!stopRequested) CorePlayer.next()
+                }
+                override fun onSkipToPrevious() {
+                    if (!stopRequested) CorePlayer.previous()
+                }
+                override fun onSeekTo(pos: Long) {
+                    if (!stopRequested) {
+                        CorePlayer.seekTo(pos.toDouble() / 1000.0)
+                    }
+                }
+                override fun onStop() = requestStop()
             })
             isActive = true
         }
@@ -78,18 +92,40 @@ class CorePlaybackService : Service() {
         startId: Int,
     ): Int {
         when (intent?.action) {
-            ACTION_PLAY -> CorePlayer.play()
-            ACTION_PAUSE -> CorePlayer.pause()
-            ACTION_NEXT -> CorePlayer.next()
-            ACTION_PREVIOUS -> CorePlayer.previous()
             ACTION_STOP -> {
-                CorePlayer.pause()
-                stopSelf()
+                requestStop()
+                // STOP 后不许 sticky 复活。
+                return START_NOT_STICKY
             }
-            ACTION_REFRESH -> syncSystem(CorePlayer.state.value, force = true)
-            // null action：START_STICKY 被系统重启后恢复，
-            // 按当前状态同步（无曲目时 syncSystem 会自停）。
-            null -> syncSystem(CorePlayer.state.value, force = true)
+            // null action：开播时 startForegroundService 显式拉起，
+            // 或 START_STICKY 被系统重启后恢复。只有这条路径
+            // 解除 STOP 闩锁；ACTION_REFRESH 永远不解除、不复活。
+            null -> {
+                synchronized(stateLock) { stopRequested = false }
+                val state = CorePlayer.state.value
+                if (state.currentTrack == null) {
+                    syncSystem(state, force = true)
+                    return START_NOT_STICKY
+                }
+                // stopSelf 后同实例被重新拉起时前台状态可能已撤，
+                // 重新 startForeground 满足 startForegroundService 约束。
+                startForegroundCompat(buildNotification(state))
+                syncSystem(state, force = true)
+            }
+            else -> {
+                // STOP 后排队的 PLAY/NEXT/REFRESH 等一律丢弃，
+                // 不被迟到的 refresh/通知动作复活。
+                if (stopRequested) return START_NOT_STICKY
+                when (intent?.action) {
+                    ACTION_PLAY -> CorePlayer.play()
+                    ACTION_PAUSE -> CorePlayer.pause()
+                    ACTION_NEXT -> CorePlayer.next()
+                    ACTION_PREVIOUS -> CorePlayer.previous()
+                    ACTION_REFRESH -> syncSystem(
+                        CorePlayer.state.value, force = true,
+                    )
+                }
+            }
         }
         return START_STICKY
     }
@@ -97,6 +133,12 @@ class CorePlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        synchronized(stateLock) {
+            running = false
+            // 销毁后 refresh 不许 startService 把服务拉回来；
+            // 下次开播经 onCreate/null action 解除闩锁。
+            stopRequested = true
+        }
         observeJob?.cancel()
         scope.cancel()
         noisyReceiver?.let {
@@ -110,9 +152,20 @@ class CorePlaybackService : Service() {
         super.onDestroy()
     }
 
+    /** STOP：上闩锁、暂停、自停；之后 refresh/回调都不复活。 */
+    private fun requestStop() {
+        synchronized(stateLock) { stopRequested = true }
+        CorePlayer.pause()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     private fun syncSystem(state: CorePlayerState, force: Boolean = false) {
+        // STOP 后观察者迟到的状态投递不许再刷通知复活。
+        if (stopRequested) return
         val track = state.currentTrack
         if (track == null) {
+            synchronized(stateLock) { stopRequested = true }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -278,21 +331,35 @@ class CorePlaybackService : Service() {
         private const val ACTION_REFRESH =
             "ci.kz.kotiya.midiplayer.REFRESH"
 
-        /** 状态变化后请服务刷新通知/MediaSession；服务没在跑就忽略。 */
+        // 运行闩锁：refresh 只向运行中的服务投递。检查与
+        // startService 同锁，避免与 onDestroy/STOP 竞态复活。
+        private val stateLock = Any()
+        @Volatile private var running = false
+        @Volatile private var stopRequested = false
+
+        /**
+         * 状态变化后请服务刷新通知/MediaSession。
+         * 服务没在跑或已 STOP 就忽略，绝不 startService 复活它；
+         * 重新拉起只走开播的 startForegroundService。
+         */
         fun refresh(context: Context) {
             if (!CorePlayer.isInitialized) return
             if (CorePlayer.state.value.currentTrack == null) return
-            try {
-                context.startService(
-                    Intent(context, CorePlaybackService::class.java)
-                        .setAction(ACTION_REFRESH),
-                )
-            } catch (_: Exception) {
-                // 后台启动限制等情况下忽略，服务观察者会自己同步
+            synchronized(stateLock) {
+                if (!running || stopRequested) return
+                try {
+                    context.startService(
+                        Intent(context, CorePlaybackService::class.java)
+                            .setAction(ACTION_REFRESH),
+                    )
+                } catch (_: Exception) {
+                    // 后台启动限制等情况下忽略，服务观察者会自己同步
+                }
             }
         }
 
         fun stop(context: Context) {
+            synchronized(stateLock) { stopRequested = true }
             try {
                 context.stopService(
                     Intent(context, CorePlaybackService::class.java),

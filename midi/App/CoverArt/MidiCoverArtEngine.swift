@@ -28,8 +28,14 @@ struct MidiCoverSignature: Codable {
                             trackCount: trackCount, hash: hash)
     }
     var template: CoverTemplate {
-        CoverTemplate.allCases[Int(hash >> 8)
-            % CoverTemplate.allCases.count]
+        // splitmix64 雪崩后再取模：相邻指纹模板分散，
+        // 不再多首撞同一模板（旧 hash>>8 低位相关性强）
+        var z = hash &+ 0x9E3779B97F4A7C15
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        z = z ^ (z >> 31)
+        return CoverTemplate.allCases[
+            Int(z % UInt64(CoverTemplate.allCases.count))]
     }
 }
 
@@ -238,9 +244,14 @@ enum MidiCoverArtEngine {
         return dir
     }
 
+    /// 封面渲染版本：模板画法变更必须涨版，
+    /// 旧版 PNG 不再被读（v1 密排方格灯板图
+    /// 曾盖住新柔弥散模板——真机截图实证）。
+    static let coverArtVersion = 2
+
     static func cacheURL(fingerprint: String) -> URL {
         cacheDirectory.appendingPathComponent(
-            "\(fingerprint)_v1.png")
+            "\(fingerprint)_v\(coverArtVersion).png")
     }
 
     static func customURL(fingerprint: String) -> URL {
@@ -275,6 +286,10 @@ enum MidiCoverArtEngine {
     static func renderAndCache(signature: MidiCoverSignature,
                                template: CoverTemplate) {
         let url = cacheURL(fingerprint: signature.fingerprint)
+        // 顺手清旧版渲染图，不留孤儿占缓存
+        try? FileManager.default.removeItem(
+            at: cacheDirectory.appendingPathComponent(
+                "\(signature.fingerprint)_v1.png"))
         guard !FileManager.default.fileExists(atPath: url.path)
         else { return }
         let content = CoverArtCanvas(signature: signature,
@@ -519,13 +534,13 @@ struct CoverArtCanvas: View {
         }
     }
 
-    /// 音符块浮雕（柔弥散版）：5×5 大留白，低能量格只留
-    /// 极淡小点，高能量格柔光晕染（模糊层+淡实层），
-    /// 不再密排灯板。
+    /// 音符块浮雕（柔弥散版）：4×4 大留白，低能量格只留
+    /// 极淡小点，高能量格柔光晕染（模糊层+淡实层，
+    /// 透明度封顶 0.20），不再密排灯板。
     private var noteblockMosaic: some View {
         Canvas { context, size in
-            let grid = 5
-            let area = min(size.width, size.height) * 0.64
+            let grid = 4
+            let area = min(size.width, size.height) * 0.58
             let cell = area / Double(grid)
             let originX = (size.width - area) / 2
             let originY = size.height * 0.10
@@ -535,7 +550,7 @@ struct CoverArtCanvas: View {
                     % max(signature.energyTimeline.count, 1)
                 let energy = signature.energyTimeline.isEmpty
                     ? 0.3 : signature.energyTimeline[idx]
-                let inset = cell * (0.34 - energy * 0.16)
+                let inset = cell * (0.40 - energy * 0.18)
                 return (CGRect(
                     x: originX + Double(col) * cell + inset,
                     y: originY + Double(row) * cell + inset,
@@ -544,7 +559,7 @@ struct CoverArtCanvas: View {
             }
             // 柔光层：整层模糊晕染
             var glow = context
-            glow.addFilter(.blur(radius: cell * 0.22))
+            glow.addFilter(.blur(radius: cell * 0.30))
             for row in 0..<grid {
                 for col in 0..<grid {
                     let t = tile(row: row, col: col)
@@ -553,7 +568,7 @@ struct CoverArtCanvas: View {
                         Path(roundedRect: t.rect,
                              cornerRadius: cell * 0.26),
                         with: .color(palette.accentColor
-                            .opacity(0.10 + t.energy * 0.30)))
+                            .opacity(0.06 + t.energy * 0.18)))
                 }
             }
             // 淡实层：低能量小点留白，高能量淡白块
@@ -574,7 +589,7 @@ struct CoverArtCanvas: View {
                             Path(roundedRect: t.rect,
                                  cornerRadius: cell * 0.26),
                             with: .color(.white
-                                .opacity(0.06 + t.energy * 0.30)))
+                                .opacity(0.03 + t.energy * 0.17)))
                     }
                 }
             }

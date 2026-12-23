@@ -22,6 +22,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CorePlaylist
+import ci.kz.kotiya.midiplayer.core2.CorePlaylistStore
 import ci.kz.kotiya.midiplayer.core2.CoreSyncKeys
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import java.io.ByteArrayOutputStream
@@ -42,9 +44,17 @@ import org.json.JSONObject
 /**
  * 曲库云同步（无账号方案，双端同协议，iOS 见 LibrarySync.swift）。
  *
- * 01 协议模型：同步包 JSON，收藏 / 播放列表 / 每轨音色 / 播放记忆。
- * 02 本地状态：墓碑与播放列表只存本文件的状态键，不改现有 Store。
- * 03 导出对账：把 PlaybackMemory / ChannelTimbreStore 现状并入状态。
+ * 01 协议模型：同步包 JSON，收藏 / 播放列表 / 每轨音色 / 播放记忆 /
+ *    显示名别名（aliases 为新增可选字段，与 iOS 同名同构：旧包
+ *    缺字段按空处理、旧端忽略未知字段，version 仍为 1）。
+ * 02 本地状态：墓碑只存本文件的状态键；歌单本体在
+ *    CorePlaylistStore、别名在 library_aliases，本文件只存
+ *    同步条目（指纹键 + 时间戳 + 墓碑）。
+ * 03 导出对账：把 PlaybackMemory / ChannelTimbreStore /
+ *    CorePlaylistStore / 别名表现状并入状态（歌单曲目 id
+ *    转指纹键、别名按指纹键）。导入合并前先做同一套对账，
+ *    本地取消收藏/清空音色/删歌单/删别名的墓碑先落状态
+ *    再 merge，旧包活条目压不过墓碑、不会复活。
  * 04 导入合并：逐条「时间戳新者胜」，删除靠墓碑传播，不靠缺席推断。
  * 05 落盘应用：合并结果写回现有 Store（匹配到本地曲目的部分）。
  * 06 Supabase 骨架：可选 REST 同步，无配置（无密钥）绝不启用、不联网。
@@ -129,6 +139,20 @@ data class SyncPlayback(
     val originDeviceId: String = "",
 )
 
+/**
+ * 显示名别名（新增可选字段，字段名与 iOS SyncAlias 逐字一致）：
+ * songKey 指纹键 + alias + updatedAtMs + deleted 墓碑 +
+ * originDeviceId，逐键 LWW。旧包无 aliases 字段按空处理；
+ * 旧端解码本包忽略未知字段，别名只是不同步、不崩不串。
+ */
+data class SyncAlias(
+    val songKey: String,
+    val alias: String,
+    val updatedAtMs: Long,
+    val deleted: Boolean = false,
+    val originDeviceId: String = "",
+)
+
 data class LibrarySyncPackage(
     val exportedAtMs: Long,
     val deviceId: String,
@@ -136,6 +160,7 @@ data class LibrarySyncPackage(
     val playlists: List<SyncPlaylist> = emptyList(),
     val channelTimbres: List<SyncChannelTimbres> = emptyList(),
     val playback: List<SyncPlayback> = emptyList(),
+    val aliases: List<SyncAlias> = emptyList(),
 )
 
 /** 导入/合并结果报告：UI 必须把未匹配与警告如实给用户看。 */
@@ -144,6 +169,7 @@ data class LibrarySyncReport(
     val playlistsAlive: Int = 0,
     val timbresApplied: Int = 0,
     val playbackApplied: Int = 0,
+    val aliasesApplied: Int = 0,
     /**
      * 未能自动应用到本机曲目的条目标签（文件名+指纹短码；含同名
      * 歧义/同名异曲冲突，细节见 warnings；条目已保留，未丢弃）。
@@ -255,9 +281,12 @@ object LibrarySyncKeys {
         CoreSyncKeys.displayLabel(key)
 
     /**
-     * 元数据回退匹配判定：文件名已相同的前提下，音符数/通道数
-     * 相等且时长差 ≤1s 才认作同一首（重编码/改元数据）。
-     * 空曲（无音符无通道）额外要求字节数相等，防同名空文件串认。
+     * 元数据回退匹配判定：文件名已相同的前提下，字节数相等、
+     * 音符数/通道数相等且时长差 ≤1s 才认作同一首。字节数
+     * 一律要求相等（不只空曲）：同名不同曲靠时长/音符/通道
+     * 撞齐的概率不低，字节数不等即拒绝回退、条目保留待
+     * 确认，绝不串认到同名异曲。代价：文件真被重编码
+     * （字节数变）时回退不再命中，走未匹配保留而非误认。
      */
     internal fun metaCompatible(parts: SongKeyParts, song: Song): Boolean {
         if (parts.noteCount != song.noteCount.coerceAtLeast(0)) return false
@@ -265,17 +294,15 @@ object LibrarySyncKeys {
             return false
         }
         if (abs(parts.durationMs - durationMsOf(song)) > 1000L) return false
-        if (parts.noteCount == 0 && parts.channelCount == 0) {
-            val localSize = song.file?.let {
-                try {
-                    it.length()
-                } catch (_: Exception) {
-                    0L
-                }
-            } ?: 0L
-            if (parts.sizeBytes <= 0L || localSize != parts.sizeBytes) {
-                return false
+        val localSize = song.file?.let {
+            try {
+                it.length()
+            } catch (_: Exception) {
+                0L
             }
+        } ?: 0L
+        if (parts.sizeBytes <= 0L || localSize != parts.sizeBytes) {
+            return false
         }
         return true
     }
@@ -386,6 +413,16 @@ object LibrarySyncCodec {
                     .put("updatedAtMs", p.updatedAtMs)
                     .put("deleted", p.deleted)
                     .put("originDeviceId", p.originDeviceId))
+            }
+        })
+        root.put("aliases", JSONArray().apply {
+            pkg.aliases.sortedBy { it.songKey }.forEach { a ->
+                put(JSONObject()
+                    .put("songKey", a.songKey)
+                    .put("alias", a.alias)
+                    .put("updatedAtMs", a.updatedAtMs)
+                    .put("deleted", a.deleted)
+                    .put("originDeviceId", a.originDeviceId))
             }
         })
         return root.toString(2)
@@ -576,6 +613,34 @@ object LibrarySyncCodec {
                 originDeviceId = cappedName(obj.optString("originDeviceId")),
             )
         }
+        val aliases = mutableListOf<SyncAlias>()
+        // 旧包无 aliases 字段：optJSONArray 为 null，按空处理不崩
+        val aliasArray = root.optJSONArray("aliases")
+        for (i in 0 until cappedLength(
+            aliasArray, LibrarySyncProtocol.MAX_ENTRIES,
+        )) {
+            val obj = aliasArray?.optJSONObject(i)
+            val key = obj?.optString("songKey").orEmpty()
+            if (obj == null || !LibrarySyncKeys.isValidSongKey(key)) {
+                invalidSkipped++
+                continue
+            }
+            val deleted = obj.optBoolean("deleted")
+            val alias = cappedName(obj.optString("alias").trim())
+            // 非墓碑空别名拒绝（同 iOS 口径）：正常导出永不
+            // 产生，留着会在 apply 时清掉本地别名。
+            if (!deleted && alias.isEmpty()) {
+                invalidSkipped++
+                continue
+            }
+            aliases += SyncAlias(
+                songKey = key,
+                alias = if (deleted) "" else alias,
+                updatedAtMs = clampTs(obj.optLong("updatedAtMs")),
+                deleted = deleted,
+                originDeviceId = cappedName(obj.optString("originDeviceId")),
+            )
+        }
         val raw = LibrarySyncPackage(
             exportedAtMs = clampTs(root.optLong("exportedAtMs")),
             deviceId = cappedName(root.optString("deviceId")),
@@ -583,6 +648,7 @@ object LibrarySyncCodec {
             playlists = playlists,
             channelTimbres = timbres,
             playback = playback,
+            aliases = aliases,
         )
         // 重复键去重：与空包合并即按 pick 规则逐键收敛（与数组顺序无关）
         val deduped = LibrarySyncMerge.merge(
@@ -592,7 +658,8 @@ object LibrarySyncCodec {
         val duplicates = (favorites.size - deduped.favorites.size) +
             (playlists.size - deduped.playlists.size) +
             (timbres.size - deduped.channelTimbres.size) +
-            (playback.size - deduped.playback.size)
+            (playback.size - deduped.playback.size) +
+            (aliases.size - deduped.aliases.size)
         val warnings = mutableListOf<String>()
         if (truncatedEntries > 0) {
             warnings += "同步包条目超上限，已截断 $truncatedEntries 条" +
@@ -709,6 +776,15 @@ object LibrarySyncMerge {
                 { "${it.lastPlayedAtMs}:${it.resumeSec}" },
             )
         }
+        val aliases = local.aliases.associateBy { it.songKey }
+            .toMutableMap()
+        remote.aliases.forEach { entry ->
+            aliases[entry.songKey] = pick(
+                aliases[entry.songKey], entry,
+                { it.updatedAtMs }, { it.deleted }, { it.originDeviceId },
+                { it.alias },
+            )
+        }
         return LibrarySyncPackage(
             exportedAtMs = maxOf(local.exportedAtMs, remote.exportedAtMs),
             deviceId = local.deviceId,
@@ -738,6 +814,11 @@ object LibrarySyncMerge {
                 LibrarySyncProtocol.MAX_ENTRIES,
                 { it.updatedAtMs }, { it.songKey },
             ).sortedBy { it.songKey },
+            aliases = capNewest(
+                aliases.values.toList(),
+                LibrarySyncProtocol.MAX_ENTRIES,
+                { it.updatedAtMs }, { it.songKey },
+            ).sortedBy { it.songKey },
         )
     }
 
@@ -756,6 +837,9 @@ object LibrarySyncMerge {
             !it.deleted || it.updatedAtMs >= beforeMs
         },
         playback = pkg.playback.filter {
+            !it.deleted || it.updatedAtMs >= beforeMs
+        },
+        aliases = pkg.aliases.filter {
             !it.deleted || it.updatedAtMs >= beforeMs
         },
     )
@@ -849,6 +933,13 @@ object LibrarySyncStore {
         pkg.channelTimbres.forEach {
             register("tim", it.songKey, it.updatedAtMs)
         }
+        pkg.aliases.forEach {
+            register("alias", it.songKey, it.updatedAtMs)
+        }
+        // 歌单标记 key 用歌单 id：区分「已回写 Core 后用户
+        // 本地删歌单」与「远端歌单从未回写」，前者导出对账
+        // 才写墓碑，后者绝不靠缺席误删远端歌单。
+        pkg.playlists.forEach { register("pl", it.id, it.updatedAtMs) }
         val normalized = markers.mapNotNull { marker ->
             when {
                 marker in valid -> marker
@@ -972,6 +1063,10 @@ object LibrarySyncStore {
                 pkg.playback, { it.deleted },
                 { it.updatedAtMs }, { it.originDeviceId },
             ),
+            aliases = prune(
+                pkg.aliases, { it.deleted },
+                { it.updatedAtMs }, { it.originDeviceId },
+            ),
         )
     }
 
@@ -1002,19 +1097,32 @@ object LibrarySyncStore {
             CoreLibrary.normalizeId(song.id)
                 .ifBlank { LibrarySyncKeys.fileNameOf(song) }
 
-        val keyByLocalId: Map<String, String> = songs.associate {
-            localIdOf(it) to LibrarySyncKeys.fingerprintKey(it)
-        }
-        val songById: Map<String, Song> =
-            songs.associateBy { localIdOf(it) }
-        private val byKey: Map<String, List<Song>> = songs.groupBy {
-            keyByLocalId[it.id]!!
-        }
-        private val byFingerprint: Map<String, List<Song>> =
-            songs.groupBy {
-                LibrarySyncKeys.parseSongKey(keyByLocalId[it.id]!!)!!
-                    .fingerprint
+        // (曲目, 本机 id, 指纹键) 三元组一次算齐：groupBy
+        // 一律走 localIdOf 归一化口径，绝不拿原始 song.id
+        // （可能是绝对路径）查 keyByLocalId 再 !! 强解——
+        // 传路径 id 时查不到直接 NPE 崩导出/导入。
+        private val indexed: List<Triple<Song, String, String>> =
+            songs.map { song ->
+                Triple(
+                    song,
+                    localIdOf(song),
+                    LibrarySyncKeys.fingerprintKey(song),
+                )
             }
+        val keyByLocalId: Map<String, String> =
+            indexed.associate { it.second to it.third }
+        val songById: Map<String, Song> =
+            indexed.associate { it.second to it.first }
+        private val byKey: Map<String, List<Song>> =
+            indexed.groupBy({ it.third }, { it.first })
+        private val byFingerprint: Map<String, List<Song>> =
+            indexed.groupBy(
+                {
+                    LibrarySyncKeys.parseSongKey(it.third)
+                        ?.fingerprint ?: it.third
+                },
+                { it.first },
+            )
         private val byExactName: Map<String, List<Song>> =
             songs.groupBy { LibrarySyncKeys.fileNameOf(it) }
         private val byNamePart: Map<String, List<Song>> =
@@ -1151,6 +1259,9 @@ object LibrarySyncStore {
             playback = pkg.playback.map {
                 it.copy(songKey = mapKey(it.songKey, false))
             },
+            aliases = pkg.aliases.map {
+                it.copy(songKey = mapKey(it.songKey, false))
+            },
         )
         // 迁移后可能与既有指纹条目撞键：按合并规则收敛去重
         val deduped = LibrarySyncMerge.merge(
@@ -1180,21 +1291,42 @@ object LibrarySyncStore {
         original.channelTimbres.forEach {
             translate("tim", it.songKey, it.updatedAtMs)
         }
+        original.aliases.forEach {
+            translate("alias", it.songKey, it.updatedAtMs)
+        }
         return result
     }
 
     /**
-     * 对账推断出的变化（取消收藏/清空音色/改音色）事件时刻未知，
-     * 只知在条目时间之后。盖导出时刻 now 会误杀对方在此期间的
-     * 重新收藏/修改；盖条目时间+1 则对方期间的新变化胜出，
-     * 本机变化仍压过条目本身得以传播。代价：本机变化若确实晚于
-     * 对方变化，可能被对方覆盖（保数据优先于保删除）。
-     * UI 接线 markFavorite 后事件时刻精确，此推断只作兜底。
+     * 对账推断出的变化（取消收藏/清空音色/删歌单/删别名等）
+     * 事件时刻未知，只知在条目时间之后、发现时刻 [nowMs] 之前。
+     * 盖章公式：max(条目+1, min(now, 条目+保留期))。
+     *  - 下限条目+1：保证压过条目本身，删除/变化能传播，
+     *    旧包活条目合并时压不过墓碑、不复活；
+     *  - 取 now：墓碑时刻贴近真实删除的发现时刻，保留期
+     *    按应用/发现时刻起算，pruneExpiredTombstones 不会
+     *    因条目时间太旧把刚写的墓碑当过期清掉（旧 +1 盖章
+     *    靠本机 origin 豁免才没被清，换机传播后即过期）；
+     *  - 上限条目+保留期：条目时间异常久远时不把墓碑盖到
+     *    远未来压死对方此后一切新变化，封顶后对方保留期
+     *    之后的变化仍能胜出。
      */
-    private fun nextStamp(existingTs: Long): Long =
-        if (existingTs >= Long.MAX_VALUE - 1) existingTs else existingTs + 1
+    private fun nextStamp(existingTs: Long, nowMs: Long): Long {
+        if (existingTs >= Long.MAX_VALUE - 1) return existingTs
+        val floor = existingTs + 1
+        val cap = if (existingTs >
+            Long.MAX_VALUE - LibrarySyncProtocol.TOMBSTONE_RETENTION_MS
+        ) {
+            Long.MAX_VALUE
+        } else {
+            existingTs + LibrarySyncProtocol.TOMBSTONE_RETENTION_MS
+        }
+        return maxOf(floor, minOf(nowMs, cap))
+    }
 
-    // -- 播放列表 CRUD（现有模型无播放列表，列表只活在同步状态里） --
+    // -- 播放列表 CRUD（本体在 CorePlaylistStore，同步状态
+    //    存指纹键条目；此处写状态并同步回写 Core 表，
+    //    否则导出对账会以 Core 现状为准把改动冲掉） --
 
     @Synchronized
     fun playlists(context: Context): List<SyncPlaylist> =
@@ -1235,6 +1367,28 @@ object LibrarySyncStore {
                     entry,
             ),
         )
+        // 回写 Core 表（指纹键 -> 文件名，未匹配保留文件名）
+        val store = CorePlaylistStore.getInstance(context)
+        store.reload()
+        val core = CorePlaylist(
+            id = entry.id,
+            name = entry.name.take(CorePlaylistStore.MAX_NAME),
+            trackIds = entry.songKeys.map {
+                LibrarySyncKeys.parseSongKey(it)?.fileName ?: it
+            }.distinct().take(CorePlaylistStore.MAX_TRACKS),
+            createdAt = entry.createdAtMs / 1000.0,
+        )
+        val nextCore = store.playlists.value
+            .filter { it.id != entry.id } + core
+        if (!store.replaceAll(nextCore)) {
+            throw LibrarySyncException("歌单回写落盘失败，请重试。")
+        }
+        val applied = loadApplied(context)
+        applied += appliedMarker("pl", entry.id, entry.updatedAtMs)
+        saveApplied(
+            context, applied,
+            loadState(context),
+        )
         return entry
     }
 
@@ -1269,6 +1423,9 @@ object LibrarySyncStore {
                     tombstone,
             ),
         )
+        // Core 表同步删除：只写墓碑不删本体，导出对账会
+        // 以 Core 现状为准把歌单复活。
+        CorePlaylistStore.getInstance(context).delete(id)
     }
 
     /**
@@ -1308,8 +1465,13 @@ object LibrarySyncStore {
 
     /**
      * 导出：先迁移旧键、再与现有 Store 对账、最后编码。
-     * 对账规则（防误判删除）：只有「本机曲库里有这首歌」时，
-     * 缺席才算取消收藏/清空音色并写墓碑；孤儿/歧义条目原样保留。
+     * 对账范围：收藏/每轨音色/播放记忆（PlaybackMemory、
+     * ChannelTimbreStore）、歌单（CorePlaylistStore 曲目 id
+     * 转指纹键并入）、别名（library_aliases 按指纹键并入）。
+     * 对账规则（防误判删除）：只有「本机曲库里有这首歌」且
+     * 条目已应用过时，缺席才算取消收藏/清空音色/删别名
+     * 并写墓碑；歌单同理（已回写过且 Core 缺席才算删）；
+     * 孤儿/歧义/未匹配条目原样保留。
      * [songs] 为本机曲库快照（算指纹键读文件，须 IO 线程）。
      */
     @Synchronized
@@ -1343,7 +1505,7 @@ object LibrarySyncStore {
                 existing == null -> favorites[key] =
                     SyncFavorite(key, now, false, device)
                 existing.deleted -> favorites[key] = existing.copy(
-                    updatedAtMs = nextStamp(existing.updatedAtMs),
+                    updatedAtMs = nextStamp(existing.updatedAtMs, now),
                     deleted = false,
                     originDeviceId = device,
                 )
@@ -1360,7 +1522,7 @@ object LibrarySyncStore {
                 isApplied(applied, "fav", key, entry.updatedAtMs)
             ) {
                 favorites[key] = entry.copy(
-                    updatedAtMs = nextStamp(entry.updatedAtMs),
+                    updatedAtMs = nextStamp(entry.updatedAtMs, now),
                     deleted = true,
                     originDeviceId = device,
                 )
@@ -1393,7 +1555,7 @@ object LibrarySyncStore {
                 timbres[key] = SyncChannelTimbres(
                     key,
                     channels,
-                    existing?.let { nextStamp(it.updatedAtMs) } ?: now,
+                    existing?.let { nextStamp(it.updatedAtMs, now) } ?: now,
                     false,
                     device,
                 )
@@ -1411,7 +1573,7 @@ object LibrarySyncStore {
             ) {
                 timbres[key] = entry.copy(
                     channels = emptyMap(),
-                    updatedAtMs = nextStamp(entry.updatedAtMs),
+                    updatedAtMs = nextStamp(entry.updatedAtMs, now),
                     deleted = true,
                     originDeviceId = device,
                 )
@@ -1462,7 +1624,7 @@ object LibrarySyncStore {
                     resumeChanged && lastMs <= 0L -> now
                     resumeChanged && existing != null &&
                         lastMs <= existing.updatedAtMs ->
-                        nextStamp(existing.updatedAtMs)
+                        nextStamp(existing.updatedAtMs, now)
                     else -> maxOf(lastMs, existing?.updatedAtMs ?: lastMs)
                 }
                 playback[key] = SyncPlayback(
@@ -1476,14 +1638,212 @@ object LibrarySyncStore {
             }
         }
 
+        // 歌单对账：CorePlaylistStore 本体转指纹键并入状态。
+        // 曲目 id 本机有曲 -> 指纹键；本机缺曲（已删/未导入）
+        // -> 优先沿用状态条目里同文件名的既有键，没有则退
+        // 旧纯文件名键，条目保留不丢（对方同名唯一可认，
+        // 本机回写时文件名原样保留、文件回来即恢复）。
+        val playlistStore = CorePlaylistStore.getInstance(context)
+        playlistStore.reload()
+        val corePlaylists = playlistStore.playlists.value
+        val playlists = state.playlists.associateBy { it.id }
+            .toMutableMap()
+        val corePlaylistIds = corePlaylists.map { it.id }.toSet()
+        for (core in corePlaylists) {
+            val existing = playlists[core.id]
+            val convertedKeys = mutableListOf<String>()
+            for (trackIdRaw in core.trackIds) {
+                val trackId = CoreLibrary.normalizeId(trackIdRaw)
+                if (trackId.isBlank()) continue
+                val key = index.keyByLocalId[trackId]
+                    ?: existing?.songKeys?.firstOrNull { candidate ->
+                        (LibrarySyncKeys.parseSongKey(candidate)
+                            ?.fileName ?: candidate) == trackId
+                    }
+                    ?: trackId.takeIf {
+                        LibrarySyncKeys.isValidSongKey(it)
+                    }
+                    ?: continue
+                if (key !in convertedKeys) convertedKeys += key
+            }
+            // 保留无法在本机 Core 表表示的既有键：未匹配/
+            // 歧义/同名异曲（回写时未进 Core 表或只剩文件
+            // 名），或超 Core 曲目上限被截断的部分。Core 表
+            // 里没有它不等于用户删了它，导出绝不静默丢弃；
+            // 已匹配到本机曲却不在 Core 表的键是用户真移除，
+            // 不保留、删除正常传播。
+            if (existing != null && !existing.deleted) {
+                val overCoreCap = existing.songKeys.size >
+                    CorePlaylistStore.MAX_TRACKS
+                for (key in existing.songKeys) {
+                    if (key in convertedKeys) continue
+                    val kind = index.resolve(key).kind
+                    if (overCoreCap ||
+                        kind == ResolutionKind.AMBIGUOUS ||
+                        kind == ResolutionKind.NAME_CONFLICT ||
+                        kind == ResolutionKind.UNMATCHED
+                    ) {
+                        convertedKeys += key
+                    }
+                }
+            }
+            val createdAtMs = (core.createdAt * 1000.0)
+                .let {
+                    if (it.isFinite()) {
+                        it.coerceIn(0.0, 9.0e15)
+                    } else {
+                        0.0
+                    }
+                }.roundToLong()
+            // Core 歌单名上限 60、协议 512：未改名时沿用
+            // 状态里的完整名，不因回写截断把长名改短扩散。
+            val name = if (existing != null && !existing.deleted &&
+                existing.name.length > core.name.length &&
+                existing.name.take(CorePlaylistStore.MAX_NAME) ==
+                core.name
+            ) {
+                existing.name
+            } else {
+                core.name
+            }
+            val unchanged = existing != null && !existing.deleted &&
+                existing.name == name &&
+                existing.songKeys == convertedKeys &&
+                existing.createdAtMs == createdAtMs
+            if (!unchanged) {
+                playlists[core.id] = SyncPlaylist(
+                    id = core.id,
+                    name = name,
+                    songKeys = convertedKeys,
+                    createdAtMs = existing?.createdAtMs
+                        ?.takeIf { it > 0 } ?: createdAtMs,
+                    updatedAtMs = existing?.let {
+                        nextStamp(it.updatedAtMs, now)
+                    } ?: now,
+                    deleted = false,
+                    originDeviceId = device,
+                )
+            }
+            playlists[core.id]?.let {
+                applied += appliedMarker("pl", core.id, it.updatedAtMs)
+            }
+        }
+        // 本地删歌单写墓碑：只有已回写/已对账过的歌单在
+        // Core 缺席才算删除；从未回写的远端歌单（旧状态/
+        // 超上限未回写）原样保留，绝不靠缺席误删。
+        for ((id, entry) in playlists.toMap()) {
+            if (!entry.deleted && id !in corePlaylistIds &&
+                isApplied(applied, "pl", id, entry.updatedAtMs)
+            ) {
+                playlists[id] = entry.copy(
+                    songKeys = emptyList(),
+                    updatedAtMs = nextStamp(entry.updatedAtMs, now),
+                    deleted = true,
+                    originDeviceId = device,
+                )
+            }
+        }
+
+        // 别名对账：library_aliases 现状按指纹键并入，墓碑
+        // 规则同收藏（已应用过 + 本机有曲 + 本地缺席才算
+        // 删除）。别名表损坏读不出（null）整段跳过、状态
+        // 条目原样保留，绝不误判删光写墓碑。
+        val aliases = state.aliases.associateBy { it.songKey }
+            .toMutableMap()
+        val localAliases = loadLibraryAliasesOrNull(context)
+        if (localAliases != null) {
+            val localAliasByKey = mutableMapOf<String, String>()
+            for ((localId, aliasRaw) in localAliases.entries
+                .sortedBy { it.key }
+            ) {
+                val key = index.keyByLocalId[
+                    CoreLibrary.normalizeId(localId),
+                ] ?: continue
+                val alias = aliasRaw.trim()
+                    .take(LibrarySyncProtocol.MAX_NAME_CHARS)
+                if (alias.isNotEmpty() && key !in localAliasByKey) {
+                    localAliasByKey[key] = alias
+                }
+            }
+            for ((key, alias) in localAliasByKey) {
+                val existing = aliases[key]
+                if (existing == null || existing.deleted ||
+                    existing.alias != alias
+                ) {
+                    aliases[key] = SyncAlias(
+                        songKey = key,
+                        alias = alias,
+                        updatedAtMs = existing?.let {
+                            nextStamp(it.updatedAtMs, now)
+                        } ?: now,
+                        deleted = false,
+                        originDeviceId = device,
+                    )
+                }
+                aliases[key]?.let {
+                    applied += appliedMarker(
+                        "alias", key, it.updatedAtMs,
+                    )
+                }
+            }
+            for ((key, entry) in aliases.toMap()) {
+                if (!entry.deleted && key in knownKeys &&
+                    key !in localAliasByKey &&
+                    isApplied(applied, "alias", key, entry.updatedAtMs)
+                ) {
+                    aliases[key] = entry.copy(
+                        alias = "",
+                        updatedAtMs = nextStamp(entry.updatedAtMs, now),
+                        deleted = true,
+                        originDeviceId = device,
+                    )
+                }
+            }
+        }
+
+        // 条目封顶（与 merge 同口径保留最新）：状态落盘后
+        // loadState 解码也会截断，提前按时间戳截、不用
+        // 数组顺序误截新条目。
+        fun <T> capEntries(
+            entries: List<T>,
+            cap: Int,
+            updatedAt: (T) -> Long,
+        ): List<T> = if (entries.size <= cap) {
+            entries
+        } else {
+            entries.sortedByDescending(updatedAt).take(cap)
+        }
+
         val pkg = pruneExpiredTombstones(
             LibrarySyncPackage(
                 exportedAtMs = now,
                 deviceId = device,
                 favorites = favorites.values.sortedBy { it.songKey },
-                playlists = state.playlists.sortedBy { it.id },
+                // 歌单封顶优先保留本机 Core 歌单：被截掉的
+                // 本机歌单会在导入回写时被当已删抹掉。
+                playlists = run {
+                    val all = playlists.values.toList()
+                    if (all.size <= LibrarySyncProtocol.MAX_PLAYLISTS) {
+                        all
+                    } else {
+                        val coreEntries = all.filter {
+                            it.id in corePlaylistIds
+                        }
+                        val others = all
+                            .filter { it.id !in corePlaylistIds }
+                            .sortedByDescending { it.updatedAtMs }
+                        coreEntries + others.take(
+                            (LibrarySyncProtocol.MAX_PLAYLISTS -
+                                coreEntries.size).coerceAtLeast(0),
+                        )
+                    }
+                }.sortedBy { it.id },
                 channelTimbres = timbres.values.sortedBy { it.songKey },
                 playback = playback.values.sortedBy { it.songKey },
+                aliases = capEntries(
+                    aliases.values.toList(),
+                    LibrarySyncProtocol.MAX_ENTRIES,
+                ) { it.updatedAtMs }.sortedBy { it.songKey },
             ),
             now,
             device,
@@ -1512,8 +1872,10 @@ object LibrarySyncStore {
     }
 
     /**
-     * 导入：解码 -> 合并 -> 键迁移/消歧 -> 先应用到 Store ->
-     * 再落状态（commit）。先应用后落状态使崩溃窗口可自愈：
+     * 导入：解码 -> 本地导出式对账（墓碑先行）-> 合并 ->
+     * 键迁移/消歧 -> 先应用到 Store（收藏/音色/播放记忆/
+     * 别名/歌单回写 CorePlaylistStore）-> 再落状态（commit）。
+     * 先应用后落状态使崩溃窗口可自愈：
      * 状态未推进时重导同一包幂等补齐，导出对账也能从 Store
      * 现状重建条目；反之先落状态崩溃会让状态与 Store 分叉。
      * 应用只动消歧匹配到本机曲目的条目；歧义/冲突/未匹配保留
@@ -1548,12 +1910,18 @@ object LibrarySyncStore {
         localFontIds: Set<String>,
         decodeWarnings: List<String>,
     ): LibrarySyncReport {
-        PlaybackMemory.reload(context)
         val now = System.currentTimeMillis()
         val device = deviceId(context)
         val index = SongIndex(songs)
-        val rawState = loadState(context)
-        val mergedRaw = LibrarySyncMerge.merge(rawState, remote)
+        // 导入合并前先导出式对账本地现状（含取消收藏/
+        // 清空音色/删歌单/删别名墓碑）再 merge：本地删除
+        // 若只活在 Store 现状里、还没导出过，直接拿旧状态
+        // 与远端旧包合并，旧包活条目会把已删内容复活并
+        // 回写 Store。对账后墓碑盖章贴近发现时刻，旧包
+        // 条目时间更早、压不过墓碑。对账失败抛错中止导入，
+        // 绝不在未对账的本地状态上合并。
+        val local = exportPackage(context, songs)
+        val mergedRaw = LibrarySyncMerge.merge(local, remote)
         val canonical = canonicalize(mergedRaw, index)
         val merged = canonical.pkg
         val applied = translateApplied(
@@ -1569,6 +1937,7 @@ object LibrarySyncStore {
         if (merged.favorites.size >= LibrarySyncProtocol.MAX_ENTRIES ||
             merged.channelTimbres.size >= LibrarySyncProtocol.MAX_ENTRIES ||
             merged.playback.size >= LibrarySyncProtocol.MAX_ENTRIES ||
+            merged.aliases.size >= LibrarySyncProtocol.MAX_ENTRIES ||
             merged.playlists.size >= LibrarySyncProtocol.MAX_PLAYLISTS
         ) {
             extraWarnings += "同步条目数已达上限，最旧条目可能已被截断"
@@ -1816,12 +2185,138 @@ object LibrarySyncStore {
             if (changed) playbackApplied++
         }
 
+        // 别名：批量写 library_aliases（墓碑 = 清除别名）；
+        // 非墓碑空别名绝不清本地别名（decode 已拒绝，
+        // 此处防绕过 decode 的构造包）。落盘失败抛错、
+        // 状态不推进，重导同一包幂等补齐。
+        var aliasesApplied = 0
+        val currentAliases = loadLibraryAliases(context)
+        val aliasUpdates = mutableMapOf<String, String?>()
+        val aliasAppliedEntries = mutableListOf<SyncAlias>()
+        for (entry in pkg.aliases) {
+            val localIds = resolveOrReport(entry.songKey, entry.deleted)
+                ?: continue
+            val cleaned = entry.alias.trim()
+                .take(LibrarySyncProtocol.MAX_NAME_CHARS)
+            if (!entry.deleted && cleaned.isEmpty()) continue
+            var changed = false
+            for (localId in localIds) {
+                val target = if (entry.deleted) null else cleaned
+                if (currentAliases[localId] != target) changed = true
+                aliasUpdates[localId] = target
+            }
+            if (changed) aliasesApplied++
+            aliasAppliedEntries += entry
+        }
+        if (!applyLibraryAliases(context, aliasUpdates)) {
+            throw LibrarySyncException("别名落盘失败，请重试导入。")
+        }
+        for (entry in aliasAppliedEntries) {
+            applied += appliedMarker(
+                "alias", entry.songKey, entry.updatedAtMs,
+            )
+        }
+
+        // 歌单回写 CorePlaylistStore：指纹键 -> 本地文件名；
+        // 未匹配/歧义保留文件名条目（文件回来即恢复，展示
+        // 层明示缺失）；同名异曲冲突不进 Core 表（文件名会
+        // 串认到本地错曲），条目保留在同步状态、导出对账
+        // 时原样保留不丢。墓碑歌单不回写 = 本地删除。
+        val playlistStore = CorePlaylistStore.getInstance(context)
+        playlistStore.reload()
+        val alivePlaylists = pkg.playlists.filter { !it.deleted }
+            .sortedWith(
+                compareBy<SyncPlaylist> { it.createdAtMs }
+                    .thenBy { it.id },
+            )
+        val syncedCorePlaylists = mutableListOf<CorePlaylist>()
+        var playlistOverflow = 0
+        for (entry in alivePlaylists) {
+            val trackIds = mutableListOf<String>()
+            for (key in entry.songKeys) {
+                val resolution = index.resolve(key)
+                val localId = when (resolution.kind) {
+                    ResolutionKind.MATCHED,
+                    ResolutionKind.FALLBACK ->
+                        resolution.localIds.firstOrNull()
+                    ResolutionKind.AMBIGUOUS,
+                    ResolutionKind.UNMATCHED -> {
+                        if (resolution.kind ==
+                            ResolutionKind.UNMATCHED
+                        ) {
+                            unmatchedSongs +=
+                                LibrarySyncKeys.displayLabelOf(key)
+                        }
+                        LibrarySyncKeys.parseSongKey(key)?.fileName
+                            ?: key
+                    }
+                    ResolutionKind.NAME_CONFLICT -> {
+                        unmatchedSongs +=
+                            LibrarySyncKeys.displayLabelOf(key)
+                        null
+                    }
+                }
+                val normalized = localId
+                    ?.let { CoreLibrary.normalizeId(it) }
+                    ?.takeIf { it.isNotBlank() }
+                if (normalized != null && normalized !in trackIds) {
+                    trackIds.add(normalized)
+                }
+            }
+            if (trackIds.size > CorePlaylistStore.MAX_TRACKS) {
+                warnings += "歌单「${entry.name.take(30)}」曲目超过" +
+                    "本机上限 ${CorePlaylistStore.MAX_TRACKS} 首，" +
+                    "超出部分保留在同步状态、未回写本机"
+            }
+            syncedCorePlaylists += CorePlaylist(
+                id = entry.id,
+                name = entry.name.trim()
+                    .take(CorePlaylistStore.MAX_NAME)
+                    .ifBlank { "未命名歌单" },
+                trackIds = trackIds.take(CorePlaylistStore.MAX_TRACKS),
+                createdAt = entry.createdAtMs / 1000.0,
+            )
+        }
+        // 本机现有但合并包里没有的歌单（封顶截断/导入期间
+        // 新建）保留不抹：下次导出对账会重新并入同步。
+        val pkgPlaylistIds = pkg.playlists.map { it.id }.toSet()
+        val preservedLocal = playlistStore.playlists.value
+            .filter { it.id !in pkgPlaylistIds }
+        val finalCorePlaylists = (preservedLocal +
+            syncedCorePlaylists)
+            .distinctBy { it.id }
+            .take(CorePlaylistStore.MAX_PLAYLISTS)
+        playlistOverflow = preservedLocal.size +
+            syncedCorePlaylists.size - finalCorePlaylists.size
+        if (playlistOverflow > 0) {
+            warnings += "歌单数超过本机上限 " +
+                "${CorePlaylistStore.MAX_PLAYLISTS} 个，" +
+                "$playlistOverflow 个未回写本机" +
+                "（条目已保留在同步状态）"
+        }
+        if (!playlistStore.replaceAll(finalCorePlaylists)) {
+            throw LibrarySyncException("歌单回写落盘失败，请重试导入。")
+        }
+        // 只给真正回写进 Core 的歌单（及墓碑）记已应用：
+        // 超上限未回写的若记标记，导出对账会误判本地
+        // 删除写墓碑、把远端歌单删掉。
+        val writtenPlaylistIds = finalCorePlaylists
+            .map { it.id }.toSet()
+        for (entry in pkg.playlists) {
+            if (entry.deleted || entry.id in writtenPlaylistIds) {
+                applied += appliedMarker(
+                    "pl", entry.id, entry.updatedAtMs,
+                )
+            }
+        }
+
         saveApplied(context, applied, pkg)
         return LibrarySyncReport(
             favoritesApplied = favoritesApplied,
             playlistsAlive = pkg.playlists.count { !it.deleted },
             timbresApplied = timbresApplied,
             playbackApplied = playbackApplied,
+            aliasesApplied = aliasesApplied,
             unmatchedSongKeys = unmatchedSongs.toList(),
             unmatchedTimbreIds = unmatchedTimbres.toList(),
             warnings = warnings.distinct(),

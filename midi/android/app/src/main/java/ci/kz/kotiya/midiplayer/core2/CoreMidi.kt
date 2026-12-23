@@ -1,8 +1,10 @@
 package ci.kz.kotiya.midiplayer.core2
 
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
 
 /**
  * core2 全新 MIDI 解析（Standard MIDI File format 0/1/2）。
@@ -249,7 +251,8 @@ class CoreParsed(
         val controls = Array(16) { LinkedHashMap<Int, Int>() }
         val bends = IntArray(16) { 8192 }
         val channelAt = arrayOfNulls<Int>(16)
-        val polyAt = Array(16) { LinkedHashMap<Int, Int>() }
+        // 复音触后罕见：按需建 map，seek 热路径少 16 个空 map。
+        val polyAt = arrayOfNulls<LinkedHashMap<Int, Int>>(16)
         val bendRanges = DoubleArray(16) { 2.0 }
         // RPN 选择状态（仅扫描期）：-1 未选；NRPN 选择后置 -2 失效
         val rpnMsb = IntArray(16) { -1 }
@@ -266,9 +269,13 @@ class CoreParsed(
                 CoreEvent.POLY_AFTERTOUCH -> {
                     // 压力 0 视为释放，不留在快照里
                     if (event.data2 == 0) {
-                        polyAt[ch].remove(event.data1)
+                        polyAt[ch]?.remove(event.data1)
                     } else {
-                        polyAt[ch][event.data1] = event.data2
+                        val map = polyAt[ch]
+                            ?: LinkedHashMap<Int, Int>().also {
+                                polyAt[ch] = it
+                            }
+                        map[event.data1] = event.data2
                     }
                 }
                 CoreEvent.CONTROL_CHANGE -> {
@@ -281,7 +288,7 @@ class CoreParsed(
                             controls[ch].clear()
                             bends[ch] = 8192
                             channelAt[ch] = null
-                            polyAt[ch].clear()
+                            polyAt[ch]?.clear()
                             bendRanges[ch] = 2.0
                             rpnMsb[ch] = -1
                             rpnLsb[ch] = -1
@@ -321,10 +328,11 @@ class CoreParsed(
             result[ch] = CoreChannelState(
                 channel = ch,
                 program = programs[ch],
-                controls = LinkedHashMap(controls[ch]),
+                // 扫描期 map 扫描后不再改，直接移交免 32 次拷贝。
+                controls = controls[ch],
                 pitchBend = bends[ch],
                 channelAftertouch = channelAt[ch],
-                polyAftertouch = LinkedHashMap(polyAt[ch]),
+                polyAftertouch = polyAt[ch] ?: emptyMap(),
                 bendRangeSemitones = bendRanges[ch],
             )
         }
@@ -344,7 +352,7 @@ object CoreMidi {
     private const val MAX_TICK = 1_000_000_000
     private const val MAX_VLQ = 0x0FFFFFFF
 
-    private data class RawNote(
+    private class RawNote(
         val startTick: Int,
         val endTick: Int,
         val pitch: Int,
@@ -352,13 +360,236 @@ object CoreMidi {
         val velocity: Int,
     )
 
-    private data class RawEvent(
+    private class RawEvent(
         val tick: Int,
         val kind: Int,
         val channel: Int,
         val data1: Int,
         val data2: Int,
     )
+
+    // MARK: - 解析结果缓存
+    //
+    // 曲库扫描为拿时长/通道数全量解析后丢弃、点播再读盘重解析，
+    // 导入解析完 reload 又解析一遍，是切歌/导入卡顿的主因之一。
+    // 缓存键：文件路径|大小|mtime（命中免读盘），或内容 SHA-256
+    // （导入字节与落盘文件互认）。LRU 上限按估算字节封顶，超大
+    // 单曲（估算超上限）不入缓存。解析在锁外做，锁只护 map，
+    // 并发同文件最多各解析一次、后到覆盖，不串行阻塞。
+    // [CoreParsed] 按不可变使用（列表只读、lazy 线程安全），
+    // 命中返回同一实例，调用方不得改其列表。
+    private const val MAX_CACHE_BYTES = 48L * 1024 * 1024
+    private const val MAX_CACHE_ENTRIES = 12
+
+    private class CachedParsed(
+        val parsed: CoreParsed,
+        val estBytes: Long,
+    )
+
+    private val cacheLock = Any()
+    // 主键 -> 条目（access-order LRU）；别名键 -> 主键。
+    private val parseCache =
+        LinkedHashMap<String, CachedParsed>(16, 0.75f, true)
+    private val parseCacheAliases = HashMap<String, String>()
+    private var parseCacheBytes = 0L
+
+    private fun fileKey(file: File): String =
+        "f:" + file.absolutePath + "|" + file.length() + "|" +
+            file.lastModified()
+
+    private fun hashKey(sha256Hex: String): String = "h:$sha256Hex"
+
+    /** 锁内调用：别名解析 + LRU 触摸，失效别名顺手清。 */
+    private fun lookupLocked(key: String): CachedParsed? {
+        val primary = parseCacheAliases[key] ?: key
+        val entry = parseCache[primary]
+        if (entry == null && primary != key) {
+            parseCacheAliases.remove(key)
+        }
+        return entry
+    }
+
+    private fun estimateBytes(parsed: CoreParsed): Long {
+        var total = 4096L +
+            parsed.notes.size * 64L +
+            parsed.events.size * 64L +
+            parsed.beatTimes.size * 32L +
+            parsed.tempoSegments.size * 48L +
+            parsed.channels.size * 48L
+        for (line in parsed.lyrics) {
+            total += 48L + line.text.length * 2L
+        }
+        return total
+    }
+
+    /** 锁内调用：入缓存并按估算字节/条数淘汰最旧。返回是否入。 */
+    private fun storeLocked(key: String, parsed: CoreParsed): Boolean {
+        val estBytes = estimateBytes(parsed)
+        if (estBytes > MAX_CACHE_BYTES) return false
+        val primary = parseCacheAliases[key] ?: key
+        parseCache.remove(primary)?.let {
+            parseCacheBytes -= it.estBytes
+        }
+        parseCache[primary] = CachedParsed(parsed, estBytes)
+        parseCacheBytes += estBytes
+        val iterator = parseCache.entries.iterator()
+        while ((parseCacheBytes > MAX_CACHE_BYTES ||
+                parseCache.size > MAX_CACHE_ENTRIES) &&
+            iterator.hasNext()
+        ) {
+            val eldest = iterator.next()
+            // 刚入的条目估算不超上限，淘汰到它之前必已达标。
+            if (eldest.key == primary) break
+            iterator.remove()
+            parseCacheBytes -= eldest.value.estBytes
+            parseCacheAliases.values.removeAll { it == eldest.key }
+        }
+        return true
+    }
+
+    /**
+     * 带缓存解析文件：路径|大小|mtime 命中免读盘免解析。
+     * 文件在读盘期间被换（大小/mtime 变）则不入缓存。
+     */
+    fun parseCached(file: File): CoreParsed {
+        val length = file.length()
+        if (length > MAX_INPUT_BYTES) {
+            throw CoreMidiParseException(
+                "文件太大了（超过 64MB），不是正常的 MIDI",
+            )
+        }
+        val key = fileKey(file)
+        synchronized(cacheLock) {
+            lookupLocked(key)?.let { return it.parsed }
+        }
+        val data = file.readBytes()
+        val parsed = parse(data)
+        if (data.size.toLong() == length &&
+            file.length() == length && fileKey(file) == key
+        ) {
+            synchronized(cacheLock) { storeLocked(key, parsed) }
+        }
+        return parsed
+    }
+
+    /**
+     * 带缓存解析字节：内容 SHA-256 命中免解析（哈希远便宜于
+     * 全量解析+百万对象分配）。[knownSha256Hex] 为调用方已算
+     * 好的同一 [data] 的 SHA-256（小写 hex），免重复哈希；
+     * 传错会毒化缓存，只许传真值。
+     */
+    fun parseCached(
+        data: ByteArray,
+        knownSha256Hex: String? = null,
+    ): CoreParsed {
+        if (data.size > MAX_INPUT_BYTES) return parse(data)
+        val hex = knownSha256Hex ?: MessageDigest
+            .getInstance("SHA-256").digest(data)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        val key = hashKey(hex)
+        synchronized(cacheLock) {
+            lookupLocked(key)?.let { return it.parsed }
+        }
+        val parsed = parse(data)
+        synchronized(cacheLock) { storeLocked(key, parsed) }
+        return parsed
+    }
+
+    /**
+     * 把已解析结果登记到落盘文件键（导入落盘后调用，紧随的
+     * reload 扫描与点播直接命中）。[data] 非空时同时登记内容
+     * 哈希别名，文件键与哈希键互认同一条目。
+     */
+    fun cacheParsed(
+        file: File,
+        parsed: CoreParsed,
+        data: ByteArray?,
+        knownSha256Hex: String? = null,
+    ) {
+        val key = fileKey(file)
+        // 哈希在锁外算：大文件哈希不堵其他线程的缓存查询。
+        val alias = when {
+            knownSha256Hex != null -> hashKey(knownSha256Hex)
+            data != null -> hashKey(
+                MessageDigest.getInstance("SHA-256").digest(data)
+                    .joinToString("") { byte ->
+                        "%02x".format(byte.toInt() and 0xFF)
+                    },
+            )
+            else -> null
+        }
+        synchronized(cacheLock) {
+            // 同一 parsed 已按哈希键入缓存（parseCached 字节版）：
+            // 文件键只登记别名，不重复存一份双倍计账。
+            val existing = alias?.let { lookupLocked(it) }
+            if (alias != null && existing != null &&
+                existing.parsed === parsed
+            ) {
+                parseCacheAliases[key] =
+                    parseCacheAliases[alias] ?: alias
+            } else if (storeLocked(key, parsed) &&
+                alias != null && alias != key
+            ) {
+                parseCacheAliases[alias] = key
+            }
+        }
+    }
+
+    /**
+     * 文件改名/移入移出回收站后把缓存条目迁到新路径键，
+     * 内容未变不重解析。旧路径无条目时无操作。
+     */
+    fun retargetCached(from: File, to: File) {
+        val prefix = "f:" + from.absolutePath + "|"
+        synchronized(cacheLock) {
+            val primary = parseCache.keys.firstOrNull {
+                it.startsWith(prefix)
+            } ?: parseCacheAliases.entries.firstOrNull {
+                it.key.startsWith(prefix)
+            }?.value ?: return
+            val entry = parseCache.remove(primary) ?: return
+            parseCacheBytes -= entry.estBytes
+            val newKey = fileKey(to)
+            // 别名改指新主键；旧文件键别名清掉。
+            val aliasKeys = parseCacheAliases.entries
+                .filter { it.value == primary }
+                .map { it.key }
+            for (alias in aliasKeys) {
+                if (alias.startsWith(prefix)) {
+                    parseCacheAliases.remove(alias)
+                } else {
+                    parseCacheAliases[alias] = newKey
+                }
+            }
+            parseCacheAliases.remove(newKey)
+            storeLocked(newKey, entry.parsed)
+        }
+    }
+
+    /**
+     * 失效某路径的缓存条目（含别名指向的条目）。按路径前缀
+     * 扫（条目上限 12，极便宜），文件已删/已改名后调用也
+     * 有效，不依赖当前大小/mtime。
+     */
+    fun invalidateCached(file: File) {
+        val prefix = "f:" + file.absolutePath + "|"
+        synchronized(cacheLock) {
+            val primaries = parseCache.keys.filter {
+                it.startsWith(prefix)
+            } + parseCacheAliases.entries
+                .filter { it.key.startsWith(prefix) }
+                .map { it.value }
+            for (primary in primaries) {
+                parseCache.remove(primary)?.let {
+                    parseCacheBytes -= it.estBytes
+                }
+                parseCacheAliases.values.removeAll { it == primary }
+            }
+            parseCacheAliases.keys.removeAll {
+                it.startsWith(prefix)
+            }
+        }
+    }
 
     /**
      * 解析 SMF 字节。损坏/超预算抛 [CoreMidiParseException]；
@@ -413,12 +644,52 @@ object CoreMidi {
         var keyFifths = 0
         var keyMinor = false
         var keySeen = false
-        val firstProgramByChannel = mutableMapOf<Int, Int>()
-        val noteCountByChannel = mutableMapOf<Int, Int>()
-        // (channel<<8|pitch) -> FIFO 队列 (startTick, velocity)
-        val active = mutableMapOf<Int, ArrayDeque<Pair<Int, Int>>>()
-        val rawNotes = mutableListOf<RawNote>()
-        val rawEvents = mutableListOf<RawEvent>()
+        val firstProgramByChannel = IntArray(16) { -1 }
+        val noteCountByChannel = IntArray(16)
+        // 活跃音符 FIFO：(channel*128+pitch) 头尾下标 + 节点池
+        // 三个 IntArray，音符密集曲免每音 Pair/Deque/Map 装箱。
+        val activeHead = IntArray(16 * 128) { -1 }
+        val activeTail = IntArray(16 * 128) { -1 }
+        var poolStart = IntArray(1024)
+        var poolVelocity = IntArray(1024)
+        var poolNext = IntArray(1024)
+        var poolSize = 0
+        fun pushActive(key: Int, startTick: Int, velocity: Int) {
+            if (poolSize == poolStart.size) {
+                val grown = poolStart.size * 2
+                poolStart = poolStart.copyOf(grown)
+                poolVelocity = poolVelocity.copyOf(grown)
+                poolNext = poolNext.copyOf(grown)
+            }
+            val node = poolSize
+            poolSize += 1
+            poolStart[node] = startTick
+            poolVelocity[node] = velocity
+            poolNext[node] = -1
+            val tail = activeTail[key]
+            if (tail == -1) {
+                activeHead[key] = node
+            } else {
+                poolNext[tail] = node
+            }
+            activeTail[key] = node
+        }
+        // 弹出队首节点下标，无活跃音符返回 -1。
+        fun popActive(key: Int): Int {
+            val head = activeHead[key]
+            if (head == -1) return -1
+            val next = poolNext[head]
+            activeHead[key] = next
+            if (next == -1) activeTail[key] = -1
+            return head
+        }
+        // 按文件大小预估容量，免列表反复扩容拷贝（封顶防虚胖）。
+        val rawNotes = ArrayList<RawNote>(
+            (b.size / 8).coerceIn(16, 524_288),
+        )
+        val rawEvents = ArrayList<RawEvent>(
+            (b.size / 4).coerceIn(16, 1_048_576),
+        )
         var maxTick = 0
 
         var eventBudget = MAX_EVENTS
@@ -495,13 +766,14 @@ object CoreMidi {
                         ) {
                             trackBroken = true
                         } else {
-                            val payload = b.copyOfRange(p, p + len)
+                            // 直接读原字节不拷贝 payload（meta 密集
+                            // 的歌词曲每行省一次数组拷贝）。
                             when (type) {
                                 0x51 -> if (len == 3) {
                                     val mpq =
-                                        ((payload[0].toInt() and 0xFF) shl 16) or
-                                            ((payload[1].toInt() and 0xFF) shl 8) or
-                                            (payload[2].toInt() and 0xFF)
+                                        (byteAt(p) shl 16) or
+                                            (byteAt(p + 1) shl 8) or
+                                            byteAt(p + 2)
                                     if (mpq > 0 &&
                                         tempoEvents.size < MAX_TEMPO_EVENTS
                                     ) {
@@ -510,20 +782,19 @@ object CoreMidi {
                                 }
                                 0x59 -> if (len >= 2 && !keySeen) {
                                     keyFifths =
-                                        payload[0].toInt().coerceIn(-7, 7)
-                                    keyMinor = payload[1].toInt() != 0
+                                        b[p].toInt().coerceIn(-7, 7)
+                                    keyMinor = b[p + 1].toInt() != 0
                                     keySeen = true
                                 }
                                 0x58 -> if (len >= 1 && !beatsPerBarSeen) {
-                                    val numerator =
-                                        payload[0].toInt() and 0xFF
+                                    val numerator = byteAt(p)
                                     if (numerator in 1..32) {
                                         beatsPerBar = numerator
                                         beatsPerBarSeen = true
                                     }
                                 }
                                 0x05, 0x01 -> {
-                                    val text = decodeMetaText(payload)
+                                    val text = decodeMetaText(b, p, len)
                                     if (text.isNotEmpty()) {
                                         if (type == 0x05) {
                                             rawLyrics.add(Pair(tick, text))
@@ -533,7 +804,7 @@ object CoreMidi {
                                     }
                                 }
                                 0x03 -> if (title == null) {
-                                    val text = decodeMetaText(payload)
+                                    val text = decodeMetaText(b, p, len)
                                     if (text.isNotEmpty()) title = text
                                 }
                             }
@@ -576,32 +847,35 @@ object CoreMidi {
                                             "MIDI 音符太多，文件可能已损坏"
                                         )
                                     }
-                                    val key = (channel shl 8) or d1
-                                    active.getOrPut(key) { ArrayDeque() }
-                                        .addLast(Pair(tick, d2))
-                                    noteCountByChannel[channel] =
-                                        (noteCountByChannel[channel] ?: 0) + 1
+                                    pushActive(
+                                        channel * 128 + d1, tick, d2,
+                                    )
+                                    noteCountByChannel[channel] += 1
                                 }
                                 kind == 0x80 || kind == 0x90 -> {
-                                    val key = (channel shl 8) or d1
-                                    val queue = active[key]
-                                    if (queue != null && queue.isNotEmpty()) {
-                                        val start = queue.removeFirst()
+                                    val node = popActive(
+                                        channel * 128 + d1,
+                                    )
+                                    if (node != -1) {
+                                        val startTick = poolStart[node]
                                         rawNotes.add(
                                             RawNote(
-                                                startTick = start.first,
+                                                startTick = startTick,
                                                 endTick = maxOf(
-                                                    tick, start.first + 1
+                                                    tick, startTick + 1
                                                 ),
                                                 pitch = d1,
                                                 channel = channel,
-                                                velocity = start.second,
+                                                velocity =
+                                                    poolVelocity[node],
                                             )
                                         )
                                     }
                                 }
                                 kind == 0xC0 -> {
-                                    if (channel !in firstProgramByChannel) {
+                                    if (firstProgramByChannel[channel] <
+                                        0
+                                    ) {
                                         firstProgramByChannel[channel] = d1
                                     }
                                 }
@@ -619,23 +893,26 @@ object CoreMidi {
         }
 
         // 未闭合音符延到曲尾
-        for ((key, queue) in active) {
-            for (start in queue) {
+        for (key in activeHead.indices) {
+            var node = activeHead[key]
+            while (node != -1) {
+                val startTick = poolStart[node]
                 rawNotes.add(
                     RawNote(
-                        startTick = start.first,
-                        endTick = maxOf(maxTick, start.first + 1),
-                        pitch = key and 0xFF,
-                        channel = key shr 8,
-                        velocity = start.second,
+                        startTick = startTick,
+                        endTick = maxOf(maxTick, startTick + 1),
+                        pitch = key % 128,
+                        channel = key / 128,
+                        velocity = poolVelocity[node],
                     )
                 )
+                node = poolNext[node]
             }
         }
 
         // 同 tick 多条 tempo 只留最后一条（文件序）
+        tempoEvents.sortBy { it.first }
         val tempos = tempoEvents
-            .sortedBy { it.first }
             .fold(mutableListOf<Pair<Int, Int>>()) { acc, tempo ->
                 if (acc.lastOrNull()?.first == tempo.first) {
                     acc[acc.lastIndex] = tempo
@@ -646,8 +923,8 @@ object CoreMidi {
             }
         val tickToSeconds = makeTickConverter(division, tempos)
 
+        rawNotes.sortBy { it.startTick }
         val notes = rawNotes
-            .sortedBy { it.startTick }
             .mapIndexed { index, note ->
                 val startSec = tickToSeconds(note.startTick)
                 CoreNote(
@@ -659,15 +936,17 @@ object CoreMidi {
                     velocity = note.velocity,
                 )
             }
-        val channels = noteCountByChannel.keys.sorted().map { channel ->
-            CoreChannelInfo(
-                channel = channel,
-                program = firstProgramByChannel[channel] ?: 0,
-                noteCount = noteCountByChannel[channel] ?: 0,
-            )
-        }
+        val channels = (0 until 16)
+            .filter { noteCountByChannel[it] > 0 }
+            .map { channel ->
+                CoreChannelInfo(
+                    channel = channel,
+                    program = maxOf(0, firstProgramByChannel[channel]),
+                    noteCount = noteCountByChannel[channel],
+                )
+            }
+        rawEvents.sortBy { it.tick }
         val events = rawEvents
-            .sortedBy { it.tick }
             .map { event ->
                 CoreEvent(
                     time = tickToSeconds(event.tick),
@@ -686,7 +965,7 @@ object CoreMidi {
             channels = channels,
             events = events,
             lyrics = (if (rawLyrics.isNotEmpty()) rawLyrics else rawTexts)
-                .sortedBy { it.first }
+                .apply { sortBy { it.first } }
                 .map { CoreLyricLine(tickToSeconds(it.first), it.second) }
                 .fold(mutableListOf<CoreLyricLine>()) { acc, line ->
                     if (acc.lastOrNull()?.text != line.text) acc.add(line)
@@ -725,20 +1004,27 @@ object CoreMidi {
     }
 
     /** meta 文本解码：严格 UTF-8，失败回退 GBK，再回退 Latin-1。 */
-    private fun decodeMetaText(payload: ByteArray): String {
-        val trimmed =
-            payload.dropLastWhile { it == 0.toByte() }.toByteArray()
-        if (trimmed.isEmpty()) return ""
+    private fun decodeMetaText(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+    ): String {
+        // 去尾随 NUL（不拷贝、不装箱逐字节）。
+        var end = offset + length
+        while (end > offset && data[end - 1] == 0.toByte()) end -= 1
+        val len = end - offset
+        if (len <= 0) return ""
         return try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(trimmed)).toString().trim()
+                .decode(ByteBuffer.wrap(data, offset, len))
+                .toString().trim()
         } catch (_: Exception) {
             try {
-                String(trimmed, Charset.forName("GBK")).trim()
+                String(data, offset, len, Charset.forName("GBK")).trim()
             } catch (_: Exception) {
-                String(trimmed, Charsets.ISO_8859_1).trim()
+                String(data, offset, len, Charsets.ISO_8859_1).trim()
             }
         }
     }

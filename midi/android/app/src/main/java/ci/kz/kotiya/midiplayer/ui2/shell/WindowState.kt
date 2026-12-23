@@ -33,12 +33,18 @@ enum class Win2Kind(val title: String, val minWidthDp: Float, val minHeightDp: F
 
 /** 窗口几何：桌面占比 0..1，旋转/分屏自适应不丢位置。 */
 data class Win2Rect(val x: Float, val y: Float, val w: Float, val h: Float) {
-    fun clamped(minW: Float, minH: Float): Win2Rect {
-        val cw = w.coerceIn(minW.coerceAtMost(1f), 1f)
-        val ch = h.coerceIn(minH.coerceAtMost(1f), 1f)
+    /**
+     * 夹到桌面内：宽高不小于最小尺寸（窄屏最小尺寸超过屏宽时
+     * 以屏宽为准，不抛 coerce 区间为空），底边不越过 [maxBottom]
+     * （Dock 上方安全线），避免窗口被拖/缩到 Dock 后面找不回。
+     */
+    fun clamped(minW: Float, minH: Float, maxBottom: Float = 1f): Win2Rect {
+        val bottom = maxBottom.coerceIn(0.2f, 1f)
+        val cw = w.coerceIn(minW.coerceIn(0.05f, 1f), 1f)
+        val ch = h.coerceIn(minH.coerceIn(0.05f, bottom), bottom)
         return Win2Rect(
             x.coerceIn(0f, (1f - cw).coerceAtLeast(0f)),
-            y.coerceIn(0f, (1f - ch).coerceAtLeast(0f)),
+            y.coerceIn(0f, (bottom - ch).coerceAtLeast(0f)),
             cw, ch,
         )
     }
@@ -63,6 +69,7 @@ class Win2Manager(context: Context) {
     private var zTop = 0
     private var desktopWidthDp = 1280f
     private var desktopHeightDp = 800f
+    private var hasDesktopSize = false
 
     val windows = mutableStateMapOf<Win2Kind, Win2State>()
     var focused by mutableStateOf<Win2Kind?>(null)
@@ -75,19 +82,71 @@ class Win2Manager(context: Context) {
         }
     }
 
+    /**
+     * 桌面尺寸变化（旋转/分屏/折叠展开）：仍停留在旧档默认位置的
+     * 窗口换到新档默认平铺位，用户手动拖过的窗口原样保留相对坐标。
+     * 首次上报只记录不迁移（恢复的布局朝向未知，不能误判）。
+     */
     fun updateDesktopSize(widthDp: Float, heightDp: Float) {
-        if (widthDp > 0f) desktopWidthDp = widthDp
-        if (heightDp > 0f) desktopHeightDp = heightDp
+        if (widthDp <= 0f || heightDp <= 0f) return
+        if (hasDesktopSize && (
+                (widthDp >= heightDp) != (desktopWidthDp >= desktopHeightDp) ||
+                    widthTier(widthDp) != widthTier(desktopWidthDp)
+                )
+        ) {
+            val oldLandscape = desktopWidthDp >= desktopHeightDp
+            val newLandscape = widthDp >= heightDp
+            for ((kind, s) in windows.toMap()) {
+                if (s.maximized) continue
+                val oldDefault = defaultRect(
+                    kind, oldLandscape, desktopWidthDp, desktopHeightDp,
+                )
+                val nearDefault = listOf(
+                    s.rect.x - oldDefault.x, s.rect.y - oldDefault.y,
+                    s.rect.w - oldDefault.w, s.rect.h - oldDefault.h,
+                ).all { kotlin.math.abs(it) < 0.006f }
+                if (nearDefault) {
+                    windows[kind] = s.copy(
+                        rect = defaultRect(kind, newLandscape, widthDp, heightDp),
+                    )
+                }
+            }
+        }
+        desktopWidthDp = widthDp
+        desktopHeightDp = heightDp
+        hasDesktopSize = true
     }
+
+    private fun widthTier(widthDp: Float): Int = when {
+        widthDp < ShellTokens.TabletMinWidthDp -> 0
+        widthDp < ShellTokens.TabletLandscapeWidthDp -> 1
+        widthDp < ShellTokens.LargeTabletWidthDp -> 2
+        else -> 3
+    }
+
+    /** 按当前桌面把 rect 夹到最小尺寸与 Dock 安全线内。 */
+    fun clampForDesktop(kind: Win2Kind, rect: Win2Rect): Win2Rect =
+        rect.clamped(
+            minW = kind.minWidthDp / desktopWidthDp,
+            minH = kind.minHeightDp / desktopHeightDp,
+            maxBottom = bottomLimit(desktopHeightDp),
+        )
 
     fun state(kind: Win2Kind): Win2State =
         windows[kind] ?: Win2State(
-            defaultRect(kind, desktopWidthDp >= desktopHeightDp, desktopWidthDp),
+            defaultRect(
+                kind, desktopWidthDp >= desktopHeightDp,
+                desktopWidthDp, desktopHeightDp,
+            ),
         )
 
     fun open(kind: Win2Kind) {
         val s = state(kind)
-        windows[kind] = s.copy(open = true, minimized = false, z = ++zTop)
+        // 旧布局/异朝向默认位可能小于最小尺寸或压进 Dock 区，开窗先归一
+        windows[kind] = s.copy(
+            rect = clampForDesktop(kind, s.rect),
+            open = true, minimized = false, z = ++zTop,
+        )
         focused = kind
         persist()
     }
@@ -145,7 +204,37 @@ class Win2Manager(context: Context) {
 
     fun move(kind: Win2Kind, rect: Win2Rect) {
         val s = state(kind)
-        windows[kind] = s.copy(rect = rect)
+        windows[kind] = s.copy(rect = clampForDesktop(kind, rect))
+    }
+
+    /**
+     * 拖动结束吸附：左/右/居中/中线对齐与贴顶/贴 Dock 安全线，
+     * 14dp 内吸住。拖动中不吸（不粘手），松手落到明确排布位。
+     */
+    fun snapWindow(kind: Win2Kind) {
+        val s = state(kind)
+        if (s.maximized) return
+        val r = clampForDesktop(kind, s.rect)
+        val marginX = (if (desktopWidthDp < ShellTokens.TabletMinWidthDp) 12f else 18f) /
+            desktopWidthDp
+        val marginY = 16f / desktopHeightDp
+        val bottom = bottomLimit(desktopHeightDp)
+        val snapX = 14f / desktopWidthDp
+        val snapY = 14f / desktopHeightDp
+        fun nearest(value: Float, targets: List<Float>, threshold: Float): Float =
+            targets.minByOrNull { kotlin.math.abs(value - it) }
+                ?.takeIf { kotlin.math.abs(value - it) <= threshold } ?: value
+        val x = nearest(
+            r.x,
+            listOf(marginX, 0.5f - r.w, 0.5f - r.w / 2f, 0.5f, 1f - marginX - r.w),
+            snapX,
+        )
+        val y = nearest(
+            r.y,
+            listOf(marginY, (bottom - r.h) / 2f, bottom - r.h),
+            snapY,
+        )
+        windows[kind] = s.copy(rect = clampForDesktop(kind, r.copy(x = x, y = y)))
     }
 
     fun commitLayout() = persist()
@@ -153,7 +242,10 @@ class Win2Manager(context: Context) {
     fun resetLayout(landscape: Boolean) {
         for (kind in Win2Kind.entries) {
             val s = state(kind)
-            windows[kind] = s.copy(rect = defaultRect(kind, landscape, desktopWidthDp), maximized = false)
+            windows[kind] = s.copy(
+                rect = defaultRect(kind, landscape, desktopWidthDp, desktopHeightDp),
+                maximized = false,
+            )
         }
         persist()
     }
@@ -192,7 +284,7 @@ class Win2Manager(context: Context) {
                     o.optDouble("y", 0.1).toFloat(),
                     o.optDouble("w", 0.6).toFloat(),
                     o.optDouble("h", 0.7).toFloat(),
-                ).clamped(0.2f, 0.2f)
+                ).clamped(0.2f, 0.2f, bottomLimit(desktopHeightDp))
                 val z = o.optInt("z", 0)
                 zTop = maxOf(zTop, z)
                 windows[kind] = Win2State(
@@ -210,57 +302,93 @@ class Win2Manager(context: Context) {
     }
 
     companion object {
+        /** 窗口底边安全线（相对坐标）：Dock 高 + 边距 + 呼吸，矮屏同样成立。 */
+        fun bottomLimit(desktopHeightDp: Float): Float =
+            if (desktopHeightDp > 0f) {
+                (1f - (ShellTokens.BottomSafeInset.value + 8f) / desktopHeightDp)
+                    .coerceIn(0.5f, 1f)
+            } else {
+                0.875f
+            }
+
         /**
-         * 默认布局按平板优先：横屏大平板左右/上下平铺，窗口默认
-         * 就能双栏/三栏看内容；竖屏平板双列错落；窄屏才近全宽。
-         * 相对坐标保证旋转后仍成比例，不把手机单列硬拉大。
+         * 默认布局按屏宽分档、dp 定宽（不按比例硬拉）：
+         * - 横屏 >=840 / 竖屏 >=780：曲库·音轨左栏 + 工坊·混音右栏
+         *   真平铺（两栏加间隙恰好铺满，互不重叠），大屏两栏封顶
+         *   后整对居中，桌面两侧留白给图标/小部件；
+         * - 竖屏 600..779 与横屏 <840：单窗居中近全宽，不假装双栏
+         *   （两窗最小宽之和已超过可用宽，硬排必然重叠）；
+         * - 手机 <600：近全宽错落叠放；
+         * - 对话型窗口（搜索/设置/关于等）封顶宽高居中，工作窗
+         *   （卷帘/五线谱/编辑器）吃满可用区；走带贴 Dock 上方
+         *   居中，高 196dp 不小于其最小高 180dp。
+         * 高度一律到 Dock 安全线为止，矮屏不被 Dock 遮挡。
          */
         fun defaultRect(
             kind: Win2Kind,
             landscape: Boolean,
             desktopWidthDp: Float = if (landscape) 1280f else 800f,
+            desktopHeightDp: Float = if (landscape) 800f else 1100f,
         ): Win2Rect {
-            if (!landscape) {
-                if (desktopWidthDp < ShellTokens.TabletMinWidthDp) {
-                    val i = kind.ordinal % 4
-                    return Win2Rect(0.03f + i * 0.015f, 0.03f + i * 0.025f, 0.94f, 0.84f)
+            val wDp = if (desktopWidthDp > 0f) desktopWidthDp else 1280f
+            val hDp = if (desktopHeightDp > 0f) desktopHeightDp else 800f
+            val margin = if (wDp < ShellTokens.TabletMinWidthDp) 12f else 18f
+            val top = 16f
+            val bottomY = hDp - ShellTokens.BottomSafeInset.value - 8f
+            val availH = (bottomY - top).coerceAtLeast(200f)
+            val availW = (wDp - margin * 2f).coerceAtLeast(200f)
+            fun rect(x: Float, y: Float, w: Float, h: Float) =
+                Win2Rect(x / wDp, y / hDp, w / wDp, h / hDp)
+            fun centered(widthDp: Float, heightDp: Float, stagger: Boolean = false): Win2Rect {
+                val w = widthDp.coerceAtMost(availW)
+                val h = heightDp.coerceAtMost(availH)
+                val offset = if (stagger) (kind.ordinal % 3 - 1) * 8f else 0f
+                val x = ((wDp - w) / 2f + offset)
+                    .coerceIn(margin, (wDp - margin - w).coerceAtLeast(margin))
+                return rect(x, top + (availH - h) / 2f, w, h)
+            }
+
+            if (kind == Win2Kind.TRANSPORT) {
+                val w = minOf(640f, availW)
+                val h = minOf(196f, availH)
+                return rect((wDp - w) / 2f, bottomY - h, w, h)
+            }
+
+            val tiled = (landscape && wDp >= ShellTokens.TabletLandscapeWidthDp) ||
+                (!landscape && wDp >= 780f)
+            if (tiled && kind in setOf(
+                    Win2Kind.LIBRARY, Win2Kind.PROJECT,
+                    Win2Kind.WORKSHOP, Win2Kind.MIXER,
+                )
+            ) {
+                val gap = 18f
+                val leftW = if (landscape) {
+                    (wDp * 0.40f).coerceIn(360f, 470f)
+                } else {
+                    (wDp * 0.46f).coerceIn(340f, 470f)
                 }
-                // 竖屏平板：主窗占左/右约 58%，辅窗可并排露出。
-                return when (kind) {
-                    Win2Kind.LIBRARY -> Win2Rect(0.025f, 0.025f, 0.60f, 0.80f)
-                    Win2Kind.WORKSHOP -> Win2Rect(0.36f, 0.025f, 0.615f, 0.84f)
-                    Win2Kind.SEARCH, Win2Kind.CONTROL ->
-                        Win2Rect(0.20f, 0.04f, 0.60f, 0.80f)
-                    Win2Kind.TRANSPORT -> Win2Rect(0.08f, 0.70f, 0.84f, 0.18f)
-                    Win2Kind.PROJECT, Win2Kind.MIXER ->
-                        Win2Rect(0.08f, 0.06f, 0.84f, 0.76f)
-                    Win2Kind.ROLL, Win2Kind.SCORE, Win2Kind.EDITOR ->
-                        Win2Rect(0.035f, 0.04f, 0.93f, 0.82f)
-                    Win2Kind.SOUND, Win2Kind.SETTINGS ->
-                        Win2Rect(0.22f, 0.05f, 0.56f, 0.80f)
-                    Win2Kind.ABOUT, Win2Kind.LICENSE, Win2Kind.HELP ->
-                        Win2Rect(0.24f, 0.08f, 0.52f, 0.74f)
+                val rightW = (availW - gap - leftW).coerceAtMost(760f)
+                val startX = (wDp - leftW - gap - rightW) / 2f
+                return if (kind == Win2Kind.LIBRARY || kind == Win2Kind.PROJECT) {
+                    rect(startX, top, leftW, availH)
+                } else {
+                    rect(startX + leftW + gap, top, rightW, availH)
                 }
             }
-            if (desktopWidthDp < ShellTokens.TabletLandscapeWidthDp) {
-                val i = kind.ordinal % 3
-                return Win2Rect(0.03f + i * 0.04f, 0.04f + i * 0.03f, 0.88f, 0.82f)
-            }
-            // 横屏平板：曲库左栏 + 工坊/工作区右栏，播放条底部居中。
+
             return when (kind) {
-                Win2Kind.LIBRARY -> Win2Rect(0.018f, 0.030f, 0.405f, 0.845f)
-                Win2Kind.WORKSHOP -> Win2Rect(0.438f, 0.030f, 0.544f, 0.845f)
-                Win2Kind.SEARCH -> Win2Rect(0.235f, 0.035f, 0.53f, 0.835f)
-                Win2Kind.CONTROL -> Win2Rect(0.270f, 0.035f, 0.46f, 0.835f)
-                Win2Kind.TRANSPORT -> Win2Rect(0.255f, 0.700f, 0.49f, 0.175f)
-                Win2Kind.PROJECT -> Win2Rect(0.035f, 0.045f, 0.455f, 0.825f)
-                Win2Kind.MIXER -> Win2Rect(0.510f, 0.045f, 0.455f, 0.825f)
+                Win2Kind.LIBRARY, Win2Kind.WORKSHOP,
+                Win2Kind.PROJECT, Win2Kind.MIXER ->
+                    centered(minOf(availW, 760f), availH, stagger = wDp < 840f)
                 Win2Kind.ROLL, Win2Kind.SCORE, Win2Kind.EDITOR ->
-                    Win2Rect(0.055f, 0.035f, 0.89f, 0.84f)
-                Win2Kind.SOUND -> Win2Rect(0.285f, 0.040f, 0.43f, 0.83f)
-                Win2Kind.SETTINGS -> Win2Rect(0.255f, 0.035f, 0.49f, 0.84f)
+                    centered(minOf(availW, if (landscape) 1240f else 920f), availH)
+                Win2Kind.SEARCH -> centered(640f, minOf(availH, 820f))
+                Win2Kind.CONTROL, Win2Kind.SOUND ->
+                    centered(560f, minOf(availH, 820f))
+                Win2Kind.SETTINGS -> centered(620f, minOf(availH, 840f))
                 Win2Kind.ABOUT, Win2Kind.LICENSE, Win2Kind.HELP ->
-                    Win2Rect(0.315f, 0.060f, 0.37f, 0.78f)
+                    centered(480f, minOf(availH, 640f))
+                Win2Kind.TRANSPORT -> centered(640f, 196f) // 上已处理，保 when 穷尽
             }
         }
     }

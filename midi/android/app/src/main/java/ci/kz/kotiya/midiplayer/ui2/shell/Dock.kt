@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -159,7 +161,17 @@ fun ShellDock(
     onToggleStartMenu: () -> Unit,
     onCoverClick: () -> Unit,
     modifier: Modifier = Modifier,
+    desktopWidthDp: Float = 1280f,
 ) {
+    // 图标槽随屏宽分档（手机 44 / 竖屏平板 48 / 横屏 50 / 大平板 52），
+    // 触控区始终 >=44dp；窗口开多了图标行横向滚动，开始钮与封面钮
+    // 固定两端不被挤出屏外（原固定 48 槽开满 15 窗需约 900dp 必溢出）。
+    val slotDp = when {
+        desktopWidthDp >= ShellTokens.LargeTabletWidthDp -> 52.dp
+        desktopWidthDp >= ShellTokens.TabletLandscapeWidthDp -> 50.dp
+        desktopWidthDp >= ShellTokens.TabletMinWidthDp -> 48.dp
+        else -> 44.dp
+    }
     // 隐藏模块即时从 Dock 消失（固定位与运行位都不列）
     val pinned = listOf(
         Win2Kind.LIBRARY, Win2Kind.WORKSHOP, Win2Kind.SEARCH, Win2Kind.CONTROL,
@@ -170,6 +182,7 @@ fun ShellDock(
     Row(
         modifier
             .padding(bottom = ShellTokens.DockBottomMargin)
+            .widthIn(max = (desktopWidthDp - 16f).coerceAtLeast(280f).dp)
             .shadow(18.dp, RoundedCornerShape(ShellTokens.DockCorner))
             .height(ShellTokens.DockHeight)
             .clip(RoundedCornerShape(ShellTokens.DockCorner))
@@ -182,7 +195,7 @@ fun ShellDock(
         val startInteraction = remember { MutableInteractionSource() }
         Box(
             Modifier
-                .size(48.dp)
+                .size(slotDp)
                 .pressScale(startInteraction)
                 .clip(RoundedCornerShape(14.dp))
                 .background(if (startMenuOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f))
@@ -195,13 +208,23 @@ fun ShellDock(
             WindowsMark(color = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary)
         }
         DockDivider()
-        for (kind in pinned + running) {
-            DockIcon(
-                kind = kind,
-                running = manager.state(kind).open,
-                focused = manager.focused == kind && !manager.state(kind).minimized,
-                onClick = { manager.dockTap(kind) },
-            )
+        Row(
+            Modifier
+                .weight(1f, fill = false)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (kind in pinned + running) {
+                DockIcon(
+                    kind = kind,
+                    slotDp = slotDp,
+                    running = manager.state(kind).open,
+                    focused = manager.focused == kind &&
+                        !manager.state(kind).minimized,
+                    onClick = { manager.dockTap(kind) },
+                )
+            }
         }
         DockDivider()
         val coverInteraction = remember { MutableInteractionSource() }
@@ -211,7 +234,7 @@ fun ShellDock(
         )
         Box(
             Modifier
-                .size(48.dp)
+                .size(slotDp)
                 .pressScale(coverInteraction)
                 .semantics { contentDescription = "当前曲目 ${cover.title}" }
                 .clickable(interactionSource = coverInteraction, indication = null) {
@@ -221,7 +244,7 @@ fun ShellDock(
         ) {
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(slotDp - 8.dp)
                     .clip(CircleShape)
                     .background(cover.accent.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center,
@@ -233,7 +256,7 @@ fun ShellDock(
                     modifier = Modifier.size(19.dp),
                 )
             }
-            Canvas(Modifier.size(46.dp)) {
+            Canvas(Modifier.size(slotDp - 2.dp)) {
                 drawArc(
                     color = ShellTokens.TextPrimary.copy(alpha = 0.25f),
                     startAngle = -90f,
@@ -287,6 +310,7 @@ private fun DockDivider() {
 @Composable
 private fun DockIcon(
     kind: Win2Kind,
+    slotDp: androidx.compose.ui.unit.Dp,
     running: Boolean,
     focused: Boolean,
     onClick: () -> Unit,
@@ -295,13 +319,13 @@ private fun DockIcon(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .size(width = 48.dp, height = 52.dp)
+            .size(width = slotDp, height = slotDp + 4.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .background(if (focused) ShellTokens.TextPrimary.copy(alpha = 0.20f) else Color.Transparent)
             .semantics { contentDescription = kind.title }
             .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(top = 7.dp),
+            .padding(top = 6.dp),
     ) {
         Icon(
             kind.icon(),
@@ -333,6 +357,8 @@ fun StartMenu(
     ambient: AmbientLayer,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    desktopWidthDp: Float = 1280f,
+    desktopHeightDp: Float = 800f,
 ) {
     val context = LocalContext.current
     val library = remember { CoreLibrary(context.applicationContext) }
@@ -354,8 +380,8 @@ fun StartMenu(
         title.lowercase(Locale.ROOT).contains(q) ||
             track.id.lowercase(Locale.ROOT).contains(q)
     }.take(8)
-    val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(4) }
-    val recentExports = exports.take(4)
+    val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(3) }
+    val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {
         if (CorePlayer.state.value.currentTrack?.id == track.id) {
@@ -385,7 +411,13 @@ fun StartMenu(
         BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 780.dp)
+                // 高度随屏高封顶：矮屏（横屏手机）搜索框不被顶出屏外
+                .heightIn(
+                    max = minOf(
+                        780f,
+                        desktopHeightDp - ShellTokens.BottomSafeInset.value - 32f,
+                    ).coerceAtLeast(280f).dp,
+                )
                 .shadow(28.dp, RoundedCornerShape(ShellTokens.StartMenuCorner))
                 .clip(RoundedCornerShape(ShellTokens.StartMenuCorner))
                 .windowGlassBlur(ambient, ShellTokens.StartMenuCorner.value) { false }
@@ -397,18 +429,21 @@ fun StartMenu(
                 ),
         ) {
             val panelWidth = maxWidth
+            // 固定网格列数按屏宽分档，不随面板连续宽度漂移：
+            // 小手机 3 / 手机 4 / 平板竖与小横屏 5 / 大横屏 6
             val columns = when {
-                panelWidth >= 680.dp -> 6
-                panelWidth >= 540.dp -> 5
-                panelWidth >= 420.dp -> 4
+                desktopWidthDp >= 1024f -> 6
+                desktopWidthDp >= ShellTokens.TabletMinWidthDp -> 5
+                desktopWidthDp >= 400f -> 4
                 else -> 3
             }
+            val panelPaddingH = if (panelWidth < 480.dp) 20.dp else 28.dp
             val twoColumnRecommend = panelWidth >= 600.dp
             Column(
                 Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                    .padding(horizontal = panelPaddingH, vertical = 20.dp),
             ) {
                 StartSearchField(
                     query = query,
@@ -421,7 +456,7 @@ fun StartMenu(
                         } ?: filteredTracks.firstOrNull()?.let { play(it) }
                     },
                 )
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(18.dp))
 
                 if (q.isNotEmpty()) {
                     SectionHeader("搜索结果", "${filteredKinds.size + filteredTracks.size} 项")
@@ -458,9 +493,9 @@ fun StartMenu(
                             onDismiss()
                         },
                     )
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(16.dp))
                     SectionHeader("推荐", "最近使用")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     if (twoColumnRecommend) {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -522,6 +557,15 @@ fun StartMenu(
                         RecommendGroupTitle("最近曲目")
                         if (recentTracks.isEmpty()) {
                             EmptyLine("暂无最近曲目")
+                            RecommendRow(
+                                Icons.Filled.UploadFile,
+                                "导入 MIDI",
+                                "导入后会出现在这里",
+                                Color(0xFF2E7D5B),
+                            ) {
+                                importActions.onImportMidi()
+                                onDismiss()
+                            }
                         } else {
                             for (track in recentTracks) {
                                 RecommendRow(
@@ -536,6 +580,15 @@ fun StartMenu(
                         RecommendGroupTitle("最近导出")
                         if (recentExports.isEmpty()) {
                             EmptyLine("暂无导出记录")
+                            RecommendRow(
+                                Icons.Filled.ViewInAr,
+                                "打开 MC 工坊",
+                                "导出后会出现在这里",
+                                Color(0xFF8A4B2A),
+                            ) {
+                                manager.open(Win2Kind.WORKSHOP)
+                                onDismiss()
+                            }
                         } else {
                             for (record in recentExports) {
                                 RecommendRow(
@@ -550,7 +603,7 @@ fun StartMenu(
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -582,7 +635,7 @@ fun StartMenu(
                     }
                 }
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -671,7 +724,7 @@ fun StartMenu(
                     val powerInteraction = remember { MutableInteractionSource() }
                     Box(
                         Modifier
-                            .size(42.dp)
+                            .size(44.dp)
                             .pressScale(powerInteraction)
                             .clip(CircleShape)
                             .background(
@@ -707,7 +760,7 @@ private fun StartSearchField(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(23.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.10f))
             .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(23.dp))
@@ -744,7 +797,7 @@ private fun StartSearchField(
             val interaction = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .size(32.dp)
+                    .size(40.dp)
                     .pressScale(interaction)
                     .clip(CircleShape)
                     .clickable(interactionSource = interaction, indication = null) { onClear() },
@@ -814,7 +867,7 @@ private fun PinnedTile(
     val interaction = remember(kind) { MutableInteractionSource() }
     Column(
         modifier
-            .height(92.dp)
+            .height(84.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(16.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
@@ -825,8 +878,8 @@ private fun PinnedTile(
         Box(contentAlignment = Alignment.BottomCenter) {
             Box(
                 Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(13.dp))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(kind.tileColor()),
                 contentAlignment = Alignment.Center,
             ) {
@@ -834,7 +887,7 @@ private fun PinnedTile(
                     kind.icon(),
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(25.dp),
+                    modifier = Modifier.size(23.dp),
                 )
             }
             if (running) {
@@ -846,7 +899,7 @@ private fun PinnedTile(
                 )
             }
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             kind.title,
             color = ShellTokens.TextPrimary,
@@ -892,12 +945,12 @@ private fun RecommendRow(
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(40.dp)
+                .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(accent),
             contentAlignment = Alignment.Center,
@@ -934,7 +987,7 @@ private fun ImportChip(
     val interaction = remember(title) { MutableInteractionSource() }
     Row(
         modifier
-            .height(42.dp)
+            .height(44.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))

@@ -82,6 +82,14 @@ data class ExportOptions(
     val layerEnabled: Boolean = false,
     /** 叠加音色（默认铃铛）；原音色与它相同的不重复叠。 */
     val layerSound: Sound = Sound.BELL,
+    /**
+     * 世界包/注入副本的 db 加密状态，默认解密（明文）保持
+     * 现行导出字节不变；ENCRYPTED 时 db 直接子文件
+     * CURRENT、MANIFEST-数字、.ldb、.sst 加网易魔数头 XOR
+     * （注入沿用原存档密钥，新世界用默认密钥）。
+     * 结构 .mcstructure 无 db，不受此项影响。
+     */
+    val saveEncryption: SaveEncryption = SaveEncryption.DECRYPTED,
 ) {
     init {
         // 模型层全字段校验：坏值不许直达导出器（无声/坏档/命令注入）
@@ -114,6 +122,15 @@ data class Estimate(
     val events: Int,
     /** 未叠加（layerEnabled=false 口径）的命令数，界面显示叠加涨幅。 */
     val baseEvents: Int = events,
+    /**
+     * 超限标记：块数 >150k 或结构体积 >8M 时为 true。
+     * estimate 超限不抛错、照常返回真数字 + 此标记，界面
+     * 据此拦截/提示换布局，不再把超限误报成估算失败；
+     * 真导出仍由布局上限硬拦。
+     */
+    val overLimit: Boolean = false,
+    /** 超限原因（界面直接显示），未超限为 null。 */
+    val overLimitReason: String? = null,
 )
 
 
@@ -150,4 +167,10 @@ data class InjectResult(
     val tableFileNum: Long,
     val sequence: Long,
     val warning: String?,
+    /** 原存档 db 加密状态（自动识别）。 */
+    val inputEncryption: SaveEncryption = SaveEncryption.DECRYPTED,
+    /** 注入副本 db 加密状态（按导出选项）。 */
+    val outputEncryption: SaveEncryption = SaveEncryption.DECRYPTED,
+    /** 加密处理明示（识别/密钥来源/混杂情况），UI 直接显示。 */
+    val encryptionNote: String = "存档明文，副本明文",
 )

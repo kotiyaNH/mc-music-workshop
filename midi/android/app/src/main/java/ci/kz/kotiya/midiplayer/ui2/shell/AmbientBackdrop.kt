@@ -16,6 +16,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -33,6 +37,7 @@ import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 
 /**
  * 环境光底布：OLED 黑底 + 当前封面主色低明度大半径柔光，
@@ -60,6 +65,16 @@ fun AmbientBackdrop(
     )
     val layer = rememberGraphicsLayer()
     ambient.layer = layer
+    // 自定义壁纸：读 store 状态参与重组，换图/调模糊压暗
+    // 即时重录底布；壁纸录进同一层，窗口 backdrop 采样
+    // 到的就是壁纸（见 Ui2Wallpaper.kt）。
+    val context = LocalContext.current
+    remember { Ui2WallpaperStore.ensureInit(context) }
+    val wallpaperState = Ui2WallpaperStore.state
+    val wallpaperBitmap = Ui2WallpaperStore.displayBitmap
+    val wallpaperImage = remember(wallpaperBitmap) {
+        wallpaperBitmap?.asImageBitmap()
+    }
     Box(
         modifier
             .fillMaxSize()
@@ -74,6 +89,40 @@ fun AmbientBackdrop(
             // 录制底布：窗口模糊采样源。录制内容与屏幕所见一致。
             layer.record(size = IntSize(size.width.roundToInt(), size.height.roundToInt())) {
                 drawRect(ShellTokens.OledBase)
+                // 自定义壁纸铺满裁剪（crop）：展示位图已按
+                // 壁纸模糊降采样，放大双线性即真模糊；压暗
+                // 叠罩在环境光之下，柔光仍可见。
+                if (wallpaperImage != null && wallpaperState.hasImage) {
+                    val dstW = size.width.roundToInt().coerceAtLeast(1)
+                    val dstH = size.height.roundToInt().coerceAtLeast(1)
+                    val srcW = wallpaperImage.width
+                    val srcH = wallpaperImage.height
+                    val scale = maxOf(
+                        dstW.toFloat() / srcW, dstH.toFloat() / srcH,
+                    )
+                    val cropW = (dstW / scale).roundToInt()
+                        .coerceIn(1, srcW)
+                    val cropH = (dstH / scale).roundToInt()
+                        .coerceIn(1, srcH)
+                    drawImage(
+                        image = wallpaperImage,
+                        srcOffset = IntOffset(
+                            (srcW - cropW) / 2, (srcH - cropH) / 2,
+                        ),
+                        srcSize = IntSize(cropW, cropH),
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(dstW, dstH),
+                        filterQuality = FilterQuality.High,
+                    )
+                    if (wallpaperState.dimPercent > 0f) {
+                        drawRect(
+                            Color.Black.copy(
+                                alpha = wallpaperState.dimPercent /
+                                    100f * 0.85f,
+                            ),
+                        )
+                    }
+                }
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(

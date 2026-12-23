@@ -14,9 +14,9 @@ object ShellTokens {
     // 深色 OLED 黑底白字；浅色近白桌面黑字，玻璃改白 tint+黑描边，
     // 否则浅色下黑桌面+深玻璃窗+浅卡片割裂、状态栏黑图标压黑底不可见。
     val OledBase: Color
-        get() = if (Win.isDark) Color(0xFF08090C) else Color(0xFFEEF1F6)
+        get() = if (Win.isDark) Color(0xFF0A0A0A) else Color(0xFFEEF1F6)
     val GlassTint: Color
-        get() = if (Win.isDark) Color(0xFF10141C) else Color.White
+        get() = if (Win.isDark) Color(0xFF1A1A1A) else Color.White
     val GlassBorder: Color
         get() = if (Win.isDark) {
             Color.White.copy(alpha = 0.18f)

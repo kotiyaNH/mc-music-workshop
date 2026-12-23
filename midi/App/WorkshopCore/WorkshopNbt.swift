@@ -9,7 +9,17 @@ final class WCNbtWriter {
     init(capacity: Int = 8192) { buf.reserveCapacity(capacity) }
 
     func raw(_ bytes: [UInt8]) { buf.append(contentsOf: bytes) }
-    func raw(_ data: Data) { buf.append(contentsOf: data) }
+    func raw(_ data: Data) {
+        // Data 逐字节 Sequence 追加在大块 raw 时明显慢，
+        // 走连续内存整段拷贝
+        data.withUnsafeBytes { rawBuf in
+            if let base = rawBuf.baseAddress, rawBuf.count > 0 {
+                buf.append(contentsOf: UnsafeBufferPointer(
+                    start: base.assumingMemoryBound(to: UInt8.self),
+                    count: rawBuf.count))
+            }
+        }
+    }
     func byte(_ v: Int) { buf.append(UInt8(v & 0xFF)) }
 
     func shortLE(_ v: Int) {
@@ -28,12 +38,14 @@ final class WCNbtWriter {
     }
 
     func name(_ s: String) {
-        let b = [UInt8](s.utf8)
-        if b.count > 0xFFFF, oversizedStringBytes == nil {
-            oversizedStringBytes = b.count
+        // 字段名逐块重复写十几万次：不分配 [UInt8] 副本，
+        // 直接追加 utf8 视图
+        let count = s.utf8.count
+        if count > 0xFFFF, oversizedStringBytes == nil {
+            oversizedStringBytes = count
         }
-        shortLE(b.count)
-        raw(b)
+        shortLE(count)
+        buf.append(contentsOf: s.utf8)
     }
 
     func floatLE(_ v: Float) {

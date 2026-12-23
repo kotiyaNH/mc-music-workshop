@@ -306,20 +306,27 @@ object MidiEngine {
         )
         val durationSec = if (rawNotes.isEmpty()) 0.0 else tickToSec(rawNotes.last().tick)
 
-        // 每通道 program 时间线：音符取其 tick 时刻的乐器
-        val programsByChannel = programChanges
+        // 每通道 program 时间线：音符取其 tick 时刻的乐器。
+        // 二分查找（旧版逐音线性扫整条时间线，换乐器密集
+        // 的长曲是 O(音符×变更)）；firstPrograms 取时间上
+        // 最早的变更（旧版按文件交错顺序，跨轨不确定）。
+        val sortedProgramChanges = programChanges
             .sortedWith(compareBy({ it.first }, { it.second }))
+        val programsByChannel = sortedProgramChanges
             .groupBy { it.second }
         fun programAt(channel: Int, tick: Long): Int {
             val list = programsByChannel[channel] ?: return 0
-            var result = 0
-            for ((t, _, program) in list) {
-                if (t <= tick) result = program else break
+            var lo = 0
+            var hi = list.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (list[mid].first <= tick) lo = mid + 1
+                else hi = mid
             }
-            return result
+            return if (lo > 0) list[lo - 1].third else 0
         }
         val firstPrograms = HashMap<Int, Int>()
-        for ((_, ch, program) in programChanges) {
+        for ((_, ch, program) in sortedProgramChanges) {
             if (ch !in firstPrograms) firstPrograms[ch] = program
         }
 
@@ -343,15 +350,29 @@ object MidiEngine {
                 volume = volumeFor(raw.velocity),
                 pitch = if (isDrums) drumPitch(raw.midi) else pitchFor(sound, raw.midi),
             )
-        }.sortedBy { it.gameTick } // 稳定排序，与 Python 参考版同刻顺序一致
+        }
+        // rawNotes 已按 tick 排序、tick->秒单调、取整单调，
+        // gameTick 天然非降，免二次排序（同刻保文件序不变）
 
-        val channels = notes.groupBy { it.channel }.entries.sortedBy { it.key }.map { (ch, list) ->
+        // 通道摘要单遍数组统计，不 groupBy 建 16 份音符表
+        val counts = IntArray(16)
+        val minMidis = IntArray(16) { Int.MAX_VALUE }
+        val maxMidis = IntArray(16) { Int.MIN_VALUE }
+        for (note in notes) {
+            val ch = note.channel
+            if (ch in 0..15) {
+                counts[ch]++
+                if (note.midi < minMidis[ch]) minMidis[ch] = note.midi
+                if (note.midi > maxMidis[ch]) maxMidis[ch] = note.midi
+            }
+        }
+        val channels = (0..15).filter { counts[it] > 0 }.map { ch ->
             ChannelInfo(
                 channel = ch,
                 program = firstPrograms[ch] ?: 0,
-                noteCount = list.size,
-                minMidi = list.minOf { it.midi },
-                maxMidi = list.maxOf { it.midi },
+                noteCount = counts[ch],
+                minMidi = minMidis[ch],
+                maxMidi = maxMidis[ch],
                 defaultSound = if (ch == 9) Sound.DRUMS else soundForProgram(firstPrograms[ch] ?: 0),
                 isDrums = ch == 9,
             )

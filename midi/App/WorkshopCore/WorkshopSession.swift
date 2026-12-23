@@ -58,6 +58,21 @@ final class WCWorkshopSession: ObservableObject {
             refreshDerived()
         }
     }
+    /// 输出存档加密状态，持久化（saveEncryption）；
+    /// 默认解密明文保持现行字节，结构文件不适用。
+    @Published var saveEncryption: WCSaveEncryption = {
+        let raw = UserDefaults.standard
+            .string(forKey: "saveEncryption")
+        return raw.flatMap(WCSaveEncryption.init(rawValue:))
+            ?? .decrypted
+    }() {
+        didSet {
+            guard oldValue != saveEncryption else { return }
+            UserDefaults.standard.set(saveEncryption.rawValue,
+                                      forKey: "saveEncryption")
+            confirmedWarningKey = nil
+        }
+    }
     @Published var layout: WCLayout = .spiral {
         didSet { refreshDerived() }
     }
@@ -108,6 +123,7 @@ final class WCWorkshopSession: ObservableObject {
     /// 警告确认指纹：同 kind+同设置再点才放行，改设置重警告。
     private var confirmedWarningKey: String?
     private var derivedGeneration = 0
+    private var derivedTask: Task<Void, Never>?
     private var isSelecting = false
 
     init() {}
@@ -172,7 +188,8 @@ final class WCWorkshopSession: ObservableObject {
             syntax: commandStyle.resolve(
                 suggested: kind.suggestedSyntax),
             inventoryPreset: inventoryPreset,
-            layerEnabled: layerEnabled, layerSound: layerSound)
+            layerEnabled: layerEnabled, layerSound: layerSound,
+            saveEncryption: saveEncryption)
     }
 
     /// 预览/估算口径选项（结构建议语法，与导出同源）。
@@ -183,6 +200,7 @@ final class WCWorkshopSession: ObservableObject {
         derivedGeneration += 1
         let generation = derivedGeneration
         guard let song else {
+            derivedTask?.cancel()
             estimate = nil
             preview = nil
             previewError = nil
@@ -196,27 +214,37 @@ final class WCWorkshopSession: ObservableObject {
         preview = nil
         previewError = nil
         commandPreview = []
-        // 估算/预览后台算，代际守卫防旧结果写回。
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let estimate = WCEngine.estimate(song, opt)
-            // 超限（150k/体积/塔高）不建预览：buildCommandBlocks
-            // 会先把全部命令字符串建出来才在 layout 抛错，
-            // 正是上限要防的内存峰值。估算数字已足够提示。
-            let preview = estimate.limitError == nil
-                ? try? WCEngine.preview(song, opt) : nil
-            let previewError = estimate.limitError
-            let samples = WCEngine.commandPreview(song, opt)
-            await MainActor.run {
-                guard let self,
-                      generation == self.derivedGeneration else {
-                    return
-                }
-                self.estimate = estimate
-                self.preview = preview
-                self.previewError = preview == nil
-                    ? (previewError ?? "预览生成失败") : nil
-                self.commandPreview = samples
+        // 防抖 200ms：标题逐字输入/音量滑杆拖动曾每步触发
+        // 一整轮估算+预览+样例全曲计算，后台任务叠排队烧
+        // CPU 与内存。取消未启动的旧任务，只算最后一次；
+        // 代际守卫仍防已启动的旧结果写回。
+        derivedTask?.cancel()
+        derivedTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(
+                priority: .userInitiated
+            ) { () -> (WCEstimate, WCPreview?, [String]) in
+                let estimate = WCEngine.estimate(song, opt)
+                // 超限（150k/体积/塔高）不建预览：
+                // buildCommandBlocks 会先把全部命令字符串
+                // 建出来才在 layout 抛错，正是上限要防的
+                // 内存峰值。估算数字已足够提示。
+                let preview = estimate.limitError == nil
+                    ? try? WCEngine.preview(
+                        song, opt, estimate: estimate) : nil
+                let samples = WCEngine.commandPreview(song, opt)
+                return (estimate, preview, samples)
+            }.value
+            guard let self,
+                  generation == self.derivedGeneration else {
+                return
             }
+            self.estimate = result.0
+            self.preview = result.1
+            self.previewError = result.1 == nil
+                ? (result.0.limitError ?? "预览生成失败") : nil
+            self.commandPreview = result.2
         }
     }
 
@@ -295,6 +323,22 @@ final class WCWorkshopSession: ObservableObject {
         }
         if isExporting { return }
         if interceptSyntaxWarning(kind: .injectSave) { return }
+        // 与 export 同守卫：旧版注入不查估算，超 150k/体积
+        // 也直冲注入器先建全量命令串才拦截，内存峰值正是
+        // 上限要防的。估算未就绪同样先等，不假放行。
+        guard let estimate else {
+            setStatus("正在估算命令数，等估算完成再注入。", .warning)
+            return
+        }
+        if let limitError = estimate.limitError {
+            setStatus(limitError, .error)
+            return
+        }
+        guard estimate.events > 0 else {
+            setStatus("当前没有可导出的命令：检查声部静音"
+                + "是否把声部全关了。", .warning)
+            return
+        }
         let opt = options(for: .injectSave)
         let base = WCEngine.sanitizeFileBase(
             saveURL.deletingPathExtension().lastPathComponent,

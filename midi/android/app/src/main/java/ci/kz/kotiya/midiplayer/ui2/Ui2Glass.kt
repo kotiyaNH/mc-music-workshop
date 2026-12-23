@@ -65,16 +65,16 @@ internal object Ui2 {
     val SmallRadius = RoundedCornerShape(12.dp)
     val Capsule = RoundedCornerShape(50)
 
-    /** 卡片实色填充：深色深蓝青、浅色近白，均 ≥92% 不透明。 */
+    /** 卡片实色填充：深色中性深灰、浅色近白，均 ≥92% 不透明。 */
     val CardFill: Color
         get() = if (Win.isDark) {
-            Color(0xFF14293E).copy(alpha = 0.94f)
+            Color(0xFF262626).copy(alpha = 0.94f)
         } else {
             Color.White.copy(alpha = 0.94f)
         }
     val CardFillSoft: Color
         get() = if (Win.isDark) {
-            Color(0xFF1B344D).copy(alpha = 0.92f)
+            Color(0xFF2E2E2E).copy(alpha = 0.92f)
         } else {
             Color(0xFFF2F6FB).copy(alpha = 0.94f)
         }

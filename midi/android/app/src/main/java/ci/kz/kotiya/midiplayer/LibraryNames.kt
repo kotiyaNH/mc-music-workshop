@@ -19,37 +19,13 @@ import org.json.JSONObject
 private const val ALIAS_PREFS = "library_aliases"
 private const val ALIAS_KEY = "aliases"
 
-private val UUID_REGEX = Regex(
-    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
-        "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-)
-
 /**
  * 文件名是否像机器哈希（导入时源文件无名/被改成哈希的曲目）：
- * 长十六进制、UUID、纯数字时间戳、长 base64 式令牌。含中文或
- * 空格的一律视为真名，不误伤正常曲名。
+ * 直接委托 [CoreLibrary.isHashLikeTitle] 单一口径（含纯字母
+ * hex 判定），两处各写一份必然漂移漏哈希。
  */
-internal fun isHashLikeTitle(title: String): Boolean {
-    val t = title.trim()
-    if (t.isEmpty()) return true
-    if (t.any { it.code > 127 }) return false
-    if (t.contains(' ')) return false
-    if (UUID_REGEX.matches(t)) return true
-    val hex = t.all {
-        it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
-    }
-    if (hex && t.length >= 16 &&
-        t.any { it.isDigit() } && t.any { it.isLetter() }
-    ) {
-        return true
-    }
-    if (t.all { it.isDigit() } && t.length >= 10) return true
-    return t.length >= 24 &&
-        t.all { it.isLetterOrDigit() || it == '-' || it == '_' } &&
-        t.any { it.isDigit() } &&
-        t.any { it.isUpperCase() } &&
-        t.any { it.isLowerCase() }
-}
+internal fun isHashLikeTitle(title: String): Boolean =
+    CoreLibrary.isHashLikeTitle(title)
 
 /**
  * 每首曲的显示名，与曲库/走带/搜索/中控同一口径：直接委托
@@ -88,6 +64,33 @@ internal fun loadLibraryAliases(context: Context): Map<String, String> =
         loadLibraryAliasesLocked(context).entries
             .associate { CoreLibrary.normalizeId(it.key) to it.value }
     }
+
+/**
+ * 同步对账专用读：落盘原文损坏时返回 null（且不备份/不清空），
+ * 调用方据此跳过别名对账、保留同步状态条目——绝不能把
+ * 「读不出」当「用户删光了别名」写墓碑扩散到另一台。
+ * 无数据返回空表；键归一化为文件名 id。
+ */
+internal fun loadLibraryAliasesOrNull(
+    context: Context,
+): Map<String, String>? = synchronized(aliasLock) {
+    val prefs = context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
+    val raw = prefs.getString(ALIAS_KEY, null)
+    if (raw.isNullOrBlank()) return@synchronized emptyMap()
+    try {
+        val obj = JSONObject(raw)
+        val result = mutableMapOf<String, String>()
+        for (key in obj.keys()) {
+            val value = obj.optString(key, "")
+            if (value.isNotBlank()) {
+                result[CoreLibrary.normalizeId(key)] = value
+            }
+        }
+        result
+    } catch (_: Exception) {
+        null
+    }
+}
 
 private fun loadLibraryAliasesLocked(
     context: Context,
@@ -134,7 +137,11 @@ internal fun updateLibraryAlias(
             java.io.File(context.filesDir, "MIDIPlayer"), songId,
         ).absolutePath
     }
-    current.remove(CoreLibrary.normalizeId(songId))
+    // 同曲的全部旧键变体（文件名键/不同目录的绝对路径键）
+    // 一并清：只清当前两种键，旧路径键读入归一化后会把
+    // 已删/已改的别名复活。
+    val normalized = CoreLibrary.normalizeId(songId)
+    current.keys.removeAll { CoreLibrary.normalizeId(it) == normalized }
     val value = alias?.trim().orEmpty()
     if (value.isEmpty()) {
         current.remove(persistedKey)
@@ -149,6 +156,40 @@ internal fun updateLibraryAlias(
     current.entries.associate {
         CoreLibrary.normalizeId(it.key) to it.value
     }
+}
+
+/**
+ * 同步导入批量应用别名：[updates] 键为文件名 id（或旧路径，
+ * 内部归一化），值 null/空白 = 清除别名。锁内重读整表、
+ * 只改涉及的键（同曲旧键变体一并清，防复活）、commit
+ * 同步落盘一次；返回是否落盘成功，失败调用方不得推进
+ * 同步状态（重导同一包幂等补齐）。落盘键口径同
+ * [updateLibraryAlias]（旧绝对路径，与 CoreLibrary 互读）。
+ */
+internal fun applyLibraryAliases(
+    context: Context,
+    updates: Map<String, String?>,
+): Boolean = synchronized(aliasLock) {
+    if (updates.isEmpty()) return@synchronized true
+    val current = loadLibraryAliasesLocked(context).toMutableMap()
+    for ((songId, alias) in updates) {
+        val normalized = CoreLibrary.normalizeId(songId)
+        if (normalized.isBlank()) continue
+        current.keys.removeAll {
+            CoreLibrary.normalizeId(it) == normalized
+        }
+        val value = alias?.trim().orEmpty()
+        if (value.isNotEmpty()) {
+            val persistedKey = java.io.File(
+                java.io.File(context.filesDir, "MIDIPlayer"), normalized,
+            ).absolutePath
+            current[persistedKey] = value
+        }
+    }
+    context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putString(ALIAS_KEY, JSONObject(current).toString())
+        .commit()
 }
 
 /** 旧 Song 模型：工坊/同步/LibraryNames 仍用，字段与旧版一致。 */

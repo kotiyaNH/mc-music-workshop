@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
  * （小节/拍刻度，按曲目 beatTimes/拍号推导，无拍点时按 BPM 推导），
  * 播放头贯通标尺与轨道区全高随 position 移动；横向缩放（工具栏按钮 +
  * 双指捏合）与横向滚动（原生滚动/惯性）真接线，点按时间轴/拖动标尺跳转。
- * 平板横屏密度：轨道头 236-256dp、行高紧凑。五线谱保持可读可导出。
+ * 平板横屏密度：轨道头随窗宽分档（≤窗宽 46%）、行高随窗高/通道数分档。五线谱保持可读可导出。
  * 无曲空态单行 + 去曲库。窗内一层玻璃：面板实色，模糊只在窗口层。
  */
 
@@ -113,16 +113,32 @@ internal fun Ui2EmptyPanel(
     title: String,
     onGoLibrary: () -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "$title · 先在曲库打开一首，这里实时跟随播放",
-                color = Win.TextDim, fontSize = 14.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(14.dp))
-            Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().padding(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 窄窗（分屏/竖屏）上下排，避免按钮把提示挤成省略号
+        if (maxWidth < 520.dp) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "$title · 先在曲库打开一首，这里实时跟随播放",
+                    color = Win.TextDim, fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "$title · 先在曲库打开一首，这里实时跟随播放",
+                    color = Win.TextDim, fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(14.dp))
+                Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
+            }
         }
     }
 }
@@ -341,7 +357,7 @@ private fun ui2PanText(pan: Float): String = when {
 
 /**
  * 左侧固定轨道头：名称 / M / S / 试听 / 音量 / 声像，全部直连 CorePlayer。
- * 宽头（平板 236-256dp）三行紧凑排布；窄头（手机）控件另起一行保名称可读。
+ * 宽头（≥208dp）三行紧凑排布；窄头（手机）控件另起一行保名称可读。
  */
 @Composable
 private fun Ui2TrackHeader(
@@ -624,21 +640,23 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
         Ui2DawKind.MIXER -> "混音台"
         Ui2DawKind.ROLL -> "钢琴卷帘"
     }
-    val barPx = (beatGrid.firstBarSeconds(parsed.bpmAt(0.0)) *
-        effectivePx * densityPx).toFloat()
-    val beatPx = barPx / beatGrid.beatsPerBar
-    val drawBeats = beatPx >= 9f
+    // 标尺密度按 dp 算（effectivePx 本就是 dp/秒）：旧版乘 densityPx
+    // 后拿 px 阈值比，高密度屏刻度/小节号密约 3 倍互相压字。
+    val barDp = (beatGrid.firstBarSeconds(parsed.bpmAt(0.0)) *
+        effectivePx).toFloat()
+    val beatDp = barDp / beatGrid.beatsPerBar
+    val drawBeats = beatDp >= 8f
     val barStep = when {
-        barPx >= 30f -> 1
-        barPx >= 15f -> 2
-        barPx >= 8f -> 4
+        barDp >= 28f -> 1
+        barDp >= 14f -> 2
+        barDp >= 7f -> 4
         else -> 8
     }
     val labelStep = when {
-        barPx >= 64f -> 1
-        barPx >= 32f -> 2
-        barPx >= 16f -> 4
-        barPx >= 8f -> 8
+        barDp >= 56f -> 1
+        barDp >= 28f -> 2
+        barDp >= 14f -> 4
+        barDp >= 7f -> 8
         else -> 16
     }
     val bpmNow = parsed.bpmAt(position).roundToInt()
@@ -648,9 +666,19 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val outerWide = maxWidth >= 820.dp
+        // 混音单行要塞主音量+5 速度+移调+清除，820dp 时滑杆被压到
+        // 不可拖；960dp 起才单行，中间档走两行版式。
+        val mixerWide = maxWidth >= 960.dp
         Column(
             Modifier.fillMaxSize()
-                .padding(if (outerWide) 16.dp else 10.dp),
+                .padding(
+                    when {
+                        maxWidth >= 1200.dp -> 20.dp
+                        outerWide -> 16.dp
+                        maxWidth >= 600.dp -> 14.dp
+                        else -> 10.dp
+                    },
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // 标题行：面板名 + 播放时间 + 播放/回开头
@@ -748,7 +776,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                         .border(0.5.dp, Ui2.Highlight, Ui2.SmallRadius)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    if (outerWide) {
+                    if (mixerWide) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1.2f)) {
                                 Ui2MiniSlider(
@@ -883,24 +911,46 @@ private fun DawFrame(
             .background(Ui2.CardFill)
             .border(0.5.dp, Ui2.Highlight, frameShape),
     ) {
-        // 平板横屏密度：轨道头 236-256dp；手机窄头保时间轴可视宽
-        val headerW = when {
-            maxWidth >= 1080.dp -> 256.dp
-            maxWidth >= 720.dp -> 236.dp
+        // 轨道头随窗宽分档且不超窗宽 46%：旧版手机写死 184dp，
+        // 360dp 窗时间轴只剩 176dp；超宽屏又封顶 256dp 名称常省略。
+        val headerTier = when {
+            maxWidth >= 1400.dp -> 288.dp
+            maxWidth >= 1080.dp -> 264.dp
+            maxWidth >= 900.dp -> 248.dp
+            maxWidth >= 720.dp -> 228.dp
             maxWidth >= 600.dp -> 208.dp
             else -> 184.dp
         }
-        val wideHeader = maxWidth >= 600.dp
-        val rulerH = 32.dp
+        val headerW = minOf(headerTier, maxWidth * 0.46f)
+            .coerceAtLeast(148.dp)
+        // M/S/试听与名称同行只看轨道头实际宽度，不看窗宽
+        val wideHeader = headerW >= 208.dp
+        val rulerH = if (maxWidth >= 1080.dp) 36.dp else 32.dp
+        // 行高密度：矮窗（横屏分屏）紧凑、高窗舒展；
+        // 通道少时撑满轨道区（封顶防单行过高），通道多时
+        // 压到内容下限多露几行，再多才纵滚。
+        val heightAdj = when {
+            maxHeight < 520.dp -> (-8).dp
+            maxHeight >= 900.dp -> 8.dp
+            else -> 0.dp
+        }
         val baseRowH = when (kind) {
             Ui2DawKind.TRACKS -> if (wideHeader) 68.dp else 92.dp
             Ui2DawKind.MIXER -> if (wideHeader) 76.dp else 96.dp
             Ui2DawKind.ROLL -> if (wideHeader) 76.dp else 96.dp
+        } + heightAdj
+        val minRowH = when (kind) {
+            Ui2DawKind.TRACKS -> if (wideHeader) 64.dp else 88.dp
+            Ui2DawKind.MIXER, Ui2DawKind.ROLL ->
+                if (wideHeader) 68.dp else 92.dp
         }
-        val lanesH = (maxHeight - rulerH).coerceAtLeast(baseRowH)
+        val maxRowH = maxOf(
+            baseRowH * 1.5f,
+            if (kind == Ui2DawKind.TRACKS) 132.dp else 148.dp,
+        )
+        val lanesH = (maxHeight - rulerH).coerceAtLeast(minRowH)
         val rowH = if (parsed.channels.isNotEmpty()) {
-            (lanesH / parsed.channels.size)
-                .coerceIn(baseRowH, baseRowH * 1.6f)
+            (lanesH / parsed.channels.size).coerceIn(minRowH, maxRowH)
         } else {
             baseRowH
         }
@@ -1624,14 +1674,22 @@ internal fun Ui2ScorePanel(
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 820.dp
-        Column(Modifier.fillMaxSize().padding(if (wide) 20.dp else 14.dp)) {
+        val wide = maxWidth >= 760.dp
+        val sidebarW = when {
+            maxWidth >= 1400.dp -> 260.dp
+            maxWidth >= 1080.dp -> 232.dp
+            else -> 196.dp
+        }
+        Column(
+            Modifier.fillMaxSize()
+                .padding(if (maxWidth >= 1080.dp) 20.dp else 14.dp),
+        ) {
             Ui2SectionHeader("01", "五线谱", displayTitle)
             Spacer(Modifier.height(if (wide) 14.dp else 10.dp))
             if (wide) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
-                        Modifier.width(216.dp).fillMaxHeight()
+                        Modifier.width(sidebarW).fillMaxHeight()
                             .verticalScroll(rememberScrollState()),
                     ) { channelPicker(true) }
                     Spacer(Modifier.width(16.dp))

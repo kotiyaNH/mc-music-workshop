@@ -415,7 +415,7 @@ struct UI2SettingsSheet: View {
                       isOn: $themeStore.monoCoverGray)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("背景模糊")
+                    Text("窗口模糊")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(DesignTokens.ink)
                     Spacer()
@@ -426,12 +426,15 @@ struct UI2SettingsSheet: View {
                 Slider(value: Binding(
                     get: { desktop.config.blurPercent },
                     set: { desktop.setBlurPercent($0) }),
-                       in: 0...30, step: 1)
+                       in: 0...100, step: 1)
                     .tint(DesignTokens.accent)
-                Text("0% 关闭环境光为静态底色；越大柔光越散，默认 12%")
+                Text("0% 关闭环境光为静态底色；越大柔光越散，默认 25%")
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
+            // 桌面壁纸（相册选图/模糊/压暗/恢复默认，
+            // 实现见 UI2Wallpaper.swift）
+            UI2WallpaperSettingsSection()
             toggleRow("优雅动画",
                       subtitle: "环境光过渡、页签滑块与展开动画；关为瞬时",
                       isOn: Binding(

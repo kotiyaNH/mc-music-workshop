@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -58,6 +61,7 @@ import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlaylist
 import ci.kz.kotiya.midiplayer.core2.CorePlaylistStore
+import ci.kz.kotiya.midiplayer.core2.CoreMidi
 import ci.kz.kotiya.midiplayer.core2.CoreSmartList
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
@@ -65,7 +69,6 @@ import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
 import ci.kz.kotiya.midiplayer.workshop.LayoutKind
-import ci.kz.kotiya.midiplayer.workshop.MidiEngine
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -126,23 +129,30 @@ internal fun Ui2FeaturesEntryButton(
             onDismissRequest = { open = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(0.94f)
-                    .fillMaxHeight(0.92f)
-                    .clip(Ui2.CardRadius)
-                    .background(Ui2.CardFill)
-                    .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                    .padding(18.dp),
+            // 超宽屏限宽 1240dp 居中，曲目行不再拉成一条；
+            // 平板/手机仍占 94% 宽
+            BoxWithConstraints(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
             ) {
-                Ui2FeaturesPanel(
+                Box(
+                    Modifier
+                        .width(minOf(maxWidth * 0.94f, 1240.dp))
+                        .height(maxHeight * 0.92f)
+                        .clip(Ui2.CardRadius)
+                        .background(Ui2.CardFill)
+                        .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
+                        .padding(if (maxWidth >= 820.dp) 22.dp else 16.dp),
+                ) {
+                    Ui2FeaturesPanel(
                     library = library,
                     onExportFile = { file, name ->
                         open = false
                         onExportFile(file, name)
                     },
-                    onClose = { open = false },
-                )
+                        onClose = { open = false },
+                    )
+                }
             }
         }
     }
@@ -155,7 +165,7 @@ internal fun Ui2FeaturesPanel(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember { CorePlaylistStore(context) }
+    val store = remember { CorePlaylistStore.getInstance(context) }
     val tracks by library.tracks.collectAsState()
     val displayTitles by library.displayTitles.collectAsState()
     var tab by remember { mutableStateOf(FeatureTab.PLAYLISTS) }
@@ -170,7 +180,16 @@ internal fun Ui2FeaturesPanel(
         library.recordPlayed(start.id)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    // 多栏密度：<640 单列，640-1023 双列，>=1024 三列；
+    // 工具页 >=860 节拍器/调音器左右双栏
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = when {
+            maxWidth >= 1024.dp -> 3
+            maxWidth >= 640.dp -> 2
+            else -> 1
+        }
+        val toolsWide = maxWidth >= 860.dp
+        Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "歌单与工具",
@@ -194,24 +213,28 @@ internal fun Ui2FeaturesPanel(
         Box(Modifier.weight(1f)) {
             when (tab) {
                 FeatureTab.PLAYLISTS -> PlaylistsTab(
+                    cols = cols,
                     store = store,
                     tracks = tracks,
                     titleOf = ::titleOf,
                     onPlay = ::playQueue,
                 )
                 FeatureTab.SMART -> SmartTab(
+                    cols = cols,
                     library = library,
                     tracks = tracks,
                     titleOf = ::titleOf,
                     onPlay = ::playQueue,
                 )
                 FeatureTab.BATCH -> BatchTab(
+                    cols = cols,
                     tracks = tracks,
                     titleOf = ::titleOf,
                     onExportFile = onExportFile,
                 )
-                FeatureTab.TOOLS -> ToolsTab()
+                FeatureTab.TOOLS -> ToolsTab(wide = toolsWide)
             }
+        }
         }
     }
 }
@@ -281,10 +304,34 @@ private fun TrackRow(
     }
 }
 
+/** 等宽多列网格（chunked 行）：窄窗 cols=1 即单列不挤。 */
+@Composable
+private fun <T> FeatureGrid(
+    items: List<T>,
+    cols: Int,
+    spacing: Dp = 6.dp,
+    content: @Composable (T) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+        for (row in items.chunked(cols.coerceAtLeast(1))) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                for (item in row) {
+                    Box(Modifier.weight(1f)) { content(item) }
+                }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
 // MARK: 歌单
 
 @Composable
 private fun PlaylistsTab(
+    cols: Int,
     store: CorePlaylistStore,
     tracks: List<CoreTrack>,
     titleOf: (CoreTrack) -> String,
@@ -324,7 +371,7 @@ private fun PlaylistsTab(
         if (playlists.isEmpty()) {
             Ui2StatusLine("还没有歌单。新建一个，把曲库里的曲加进来整单播放。")
         }
-        playlists.forEach { playlist ->
+        val playlistCard: @Composable (CorePlaylist) -> Unit = { playlist ->
             val (resolved, missing) = store.resolve(playlist, tracks)
             val expanded = expandedId == playlist.id
             Ui2Card(Modifier.fillMaxWidth()) {
@@ -416,11 +463,7 @@ private fun PlaylistsTab(
                             fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Column(
-                            verticalArrangement =
-                                Arrangement.spacedBy(6.dp),
-                        ) {
-                            tracks.forEach { track ->
+                        FeatureGrid(tracks, cols) { track ->
                                 val inside =
                                     track.id in playlist.trackIds
                                 TrackRow(
@@ -447,20 +490,20 @@ private fun PlaylistsTab(
                                         "「${titleOf(track)}」已在歌单内"
                                     }
                                 }
-                            }
-                            if (tracks.isEmpty()) {
-                                Ui2StatusLine("曲库是空的，先导入 MIDI。")
-                            }
+                        }
+                        if (tracks.isEmpty()) {
+                            Ui2StatusLine("曲库是空的，先导入 MIDI。")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (resolved.isEmpty()) {
                         Ui2StatusLine("歌单是空的，点「添加曲目」选曲。")
                     }
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        resolved.forEachIndexed { index, track ->
+                    // 已入单行带 ↑↓移除三钮，最多双列保标题可读
+                    FeatureGrid(
+                        resolved.withIndex().toList(),
+                        minOf(cols, 2),
+                    ) { (index, track) ->
                             TrackRow(
                                 track, titleOf(track),
                                 trailing = {
@@ -473,8 +516,8 @@ private fun PlaylistsTab(
                                             enabled = index > 0,
                                         ) {
                                             store.moveTrack(
-                                                playlist.id,
-                                                index, index - 1,
+                                                playlist.id, track.id,
+                                                resolved.map { it.id }, -1,
                                             )
                                         }
                                         Ui2GhostButton(
@@ -483,8 +526,8 @@ private fun PlaylistsTab(
                                                 index < resolved.lastIndex,
                                         ) {
                                             store.moveTrack(
-                                                playlist.id,
-                                                index, index + 1,
+                                                playlist.id, track.id,
+                                                resolved.map { it.id }, 1,
                                             )
                                         }
                                         Ui2GhostButton(
@@ -497,10 +540,17 @@ private fun PlaylistsTab(
                                     }
                                 },
                             ) { onPlay(resolved, track) }
-                        }
                     }
                 }
             }
+        }
+        // 未展开时歌单卡多列铺开；展开一张则整宽详情（内含曲目网格）
+        if (expandedId == null && cols > 1) {
+            FeatureGrid(playlists, cols, spacing = 10.dp) { playlist ->
+                playlistCard(playlist)
+            }
+        } else {
+            playlists.forEach { playlist -> playlistCard(playlist) }
         }
     }
 }
@@ -509,6 +559,7 @@ private fun PlaylistsTab(
 
 @Composable
 private fun SmartTab(
+    cols: Int,
     library: CoreLibrary,
     tracks: List<CoreTrack>,
     titleOf: (CoreTrack) -> String,
@@ -547,9 +598,8 @@ private fun SmartTab(
         }
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            list.forEach { track ->
+            FeatureGrid(list, cols) { track ->
                 val fav = track.id in favorites
                 TrackRow(
                     track, titleOf(track),
@@ -580,6 +630,7 @@ private data class BatchReceipt(
 
 @Composable
 private fun BatchTab(
+    cols: Int,
     tracks: List<CoreTrack>,
     titleOf: (CoreTrack) -> String,
     onExportFile: (File, String) -> Unit,
@@ -613,8 +664,28 @@ private fun BatchTab(
                 syntax == CommandSyntax.INTERNATIONAL)
         )
 
+    // 选择集与曲库取交集：删曲/改名后 selected 里的旧 id
+    // 不再虚报已选数、导出按钮不指向不存在的曲。任何选择
+    // 变化都重置语法警告确认——确认只对当时那批选择有效，
+    // 换了选择必须重新警告再确认。
+    val trackIds = remember(tracks) { tracks.map { it.id }.toSet() }
+    val effectiveSelected = selected intersect trackIds
+    fun updateSelected(next: Set<String>) {
+        val pruned = next intersect trackIds
+        if (pruned != selected) {
+            selected = pruned
+            confirmMismatch = false
+        }
+    }
+    LaunchedEffect(trackIds) {
+        if (selected != effectiveSelected) {
+            selected = effectiveSelected
+            confirmMismatch = false
+        }
+    }
+
     fun startExport() {
-        val chosen = tracks.filter { it.id in selected }
+        val chosen = tracks.filter { it.id in effectiveSelected }
         if (chosen.isEmpty() || exporting) return
         if (mismatch && !confirmMismatch) {
             confirmMismatch = true
@@ -633,9 +704,9 @@ private fun BatchTab(
                         kind = kind,
                         syntax = syntax,
                         titleOf = titleOf,
-                        onProgress = { text ->
-                            scope.launch { progressText = text }
-                        },
+                        // 直接写状态：旧版逐条 launch 排队，取消后
+                        // 积压的进度还会覆盖「已取消」
+                        onProgress = { text -> progressText = text },
                     )
                 }
                 receipts = result.second
@@ -652,7 +723,7 @@ private fun BatchTab(
                     onExportFile(zipFile, zipFile.name)
                 }
             } catch (e: CancellationException) {
-                progressText = "批量导出已取消。"
+                progressText = "批量导出已取消，未打包文件已删除。"
                 throw e
             } catch (e: Exception) {
                 progressText = "批量导出失败：${e.message ?: "未知错误"}"
@@ -677,7 +748,7 @@ private fun BatchTab(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "语法跟随工坊设置：$syntaxLabel · 已选 ${selected.size} 首 · " +
+            "语法跟随工坊设置：$syntaxLabel · 已选 ${effectiveSelected.size} 首 · " +
                 "逐首真导出打包成一个 zip，超 150k 块的单首失败不拖累整批",
             color = Win.TextDim,
             fontSize = 12.sp,
@@ -688,18 +759,18 @@ private fun BatchTab(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Ui2GhostButton("全选", enabled = !exporting) {
-                selected = tracks.map { it.id }.toSet()
+                updateSelected(trackIds)
             }
             Ui2GhostButton("清空", enabled = !exporting) {
-                selected = emptySet()
+                updateSelected(emptySet())
             }
             if (exporting) {
                 Ui2GhostButton("取消导出", danger = true) { job?.cancel() }
             } else {
                 Ui2PrimaryButton(
                     if (confirmMismatch) "确认按${syntaxLabel}导出"
-                    else "批量导出 ${selected.size} 首",
-                    enabled = selected.isNotEmpty(),
+                    else "批量导出 ${effectiveSelected.size} 首",
+                    enabled = effectiveSelected.isNotEmpty(),
                 ) { startExport() }
             }
         }
@@ -709,8 +780,7 @@ private fun BatchTab(
         }
         if (receipts.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                receipts.forEach { receipt ->
+            FeatureGrid(receipts, if (cols > 1) 2 else 1, spacing = 4.dp) { receipt ->
                     Text(
                         (if (receipt.ok) "✓ " else "✗ ") +
                             "${receipt.title}：${receipt.detail}",
@@ -721,7 +791,6 @@ private fun BatchTab(
                         },
                         fontSize = 12.sp,
                     )
-                }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -730,10 +799,9 @@ private fun BatchTab(
         }
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            tracks.forEach { track ->
-                val checked = track.id in selected
+            FeatureGrid(tracks, cols) { track ->
+                val checked = track.id in effectiveSelected
                 TrackRow(
                     track, titleOf(track),
                     trailing = {
@@ -750,11 +818,13 @@ private fun BatchTab(
                     },
                 ) {
                     if (!exporting) {
-                        selected = if (checked) {
-                            selected - track.id
-                        } else {
-                            selected + track.id
-                        }
+                        updateSelected(
+                            if (checked) {
+                                effectiveSelected - track.id
+                            } else {
+                                effectiveSelected + track.id
+                            },
+                        )
                     }
                 }
             }
@@ -763,7 +833,9 @@ private fun BatchTab(
 }
 
 /**
- * 批量导出真引擎：逐首 MidiEngine.parse + MusicExporter 生成，
+ * 批量导出真引擎：逐首 core2 解析（与工坊 parseWorkshopSong
+ * 同口径，能播的 format 2/截断挽救文件批量不再误报损坏；
+ * 部分解析 warning 进回执明示）+ MusicExporter 生成，
  * 字节校验后写入 zip；单首失败记回执继续下一首。
  * 返回 zip 文件（全失败为 null）+ 逐首回执。
  */
@@ -777,12 +849,31 @@ private suspend fun runBatchExport(
 ): Pair<File?, List<BatchReceipt>> {
     val receipts = mutableListOf<BatchReceipt>()
     val usedNames = mutableSetOf<String>()
+    val expectedEntries = mutableListOf<Pair<String, Int>>()
     val cacheDir = File(context.cacheDir, "exports").apply { mkdirs() }
     val stamp = System.currentTimeMillis()
-    val zipFile = File(cacheDir, "批量导出-$stamp.zip")
+    var zipFile = File(cacheDir, "批量导出-$stamp.zip")
+    var collision = 2
+    while (zipFile.exists()) {
+        zipFile = File(cacheDir, "批量导出-$stamp-${collision++}.zip")
+    }
+    // 先写同目录临时件，整包回读校验通过才原子发布；
+    // 取消/失败只删临时件，不留半成品 zip 冒充成功
+    val tempZip = File.createTempFile(".batch-", ".tmp", cacheDir)
     var written = 0
+    // level.dat 模板整批只读+解码一次（旧版逐首重读
+    // assets 并 Base64 解码，平坦/mcworld 批量纯浪费）
+    val levelDatBytes: ByteArray? =
+        if (kind == BatchKind.STRUCTURE) {
+            null
+        } else {
+            val b64 = context.assets.open("level.dat.b64")
+                .use { it.readBytes() }
+                .toString(Charsets.UTF_8)
+            Base64.decode(b64, Base64.DEFAULT)
+        }
     try {
-        ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
+        ZipOutputStream(tempZip.outputStream().buffered()).use { zip ->
             chosen.forEachIndexed { index, track ->
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException("批量导出已取消")
@@ -790,9 +881,18 @@ private suspend fun runBatchExport(
                 val title = titleOf(track)
                 onProgress("正在导出 ${index + 1}/${chosen.size}：$title")
                 try {
-                    val song = MidiEngine.parse(
+                    require(
+                        track.file.isFile &&
+                            track.file.length() in
+                            1..CoreMidi.MAX_INPUT_BYTES.toLong(),
+                    ) { "MIDI 文件不存在或超过大小上限" }
+                    val parsed = parseWorkshopSong(
                         track.file.readBytes(), track.file.name,
                     )
+                    val song = parsed.song
+                    if (!currentCoroutineContext().isActive) {
+                        throw CancellationException("批量导出已取消")
+                    }
                     val baseOptions = ExportOptions(
                         title = title.filter {
                             it.code >= 0x20 && it.code != 0x7F
@@ -804,33 +904,65 @@ private suspend fun runBatchExport(
                         soundOverrides = emptyMap(),
                         syntax = syntax,
                     )
-                    val rough = MusicExporter.estimate(song, baseOptions)
-                    require(rough.blocks <= 150_000) {
-                        "命令块 ${rough.blocks} 超过 150k 上限"
+                    // 螺旋长曲结构体积平方膨胀（约 44k 块起超限），
+                    // 批量无布局选择器：estimate 超限标记触发
+                    // 自动切紧凑满铺，别整首必失败（不再靠抛错
+                    // 文案匹配「结构体积」）
+                    var layoutKind = LayoutKind.SPIRAL
+                    var rough = MusicExporter.estimate(song, baseOptions)
+                    if (rough.overLimit && rough.blocks <= 150_000) {
+                        layoutKind = LayoutKind.DENSE
+                        rough = MusicExporter.estimate(
+                            song, baseOptions.copy(layout = layoutKind),
+                        )
+                    }
+                    require(!rough.overLimit) {
+                        "导出超限：${rough.overLimitReason}"
                     }
                     require(rough.events > 0) { "没有可导出的命令" }
                     val side = MusicExporter.autoSide(
-                        rough.blocks, LayoutKind.SPIRAL,
+                        rough.blocks, layoutKind,
                     )
-                    val options = baseOptions.copy(side = side)
-                    fun levelDat(): ByteArray {
-                        val b64 = context.assets.open("level.dat.b64")
-                            .use { it.readBytes() }
-                            .toString(Charsets.UTF_8)
-                        return Base64.decode(b64, Base64.DEFAULT)
+                    val options = baseOptions.copy(
+                        side = side, layout = layoutKind,
+                    )
+                    // 逐首进度+取消透传进引擎（旧版传空回调，
+                    // 长曲导出中取消要等整首做完、进度也不动）
+                    val job = currentCoroutineContext()[Job]
+                    val checkCancelled: () -> Unit = {
+                        if (job?.isCancelled == true) {
+                            throw CancellationException("批量导出已取消")
+                        }
                     }
+                    var lastPct = -1
+                    val songProgress: (Float, String) -> Unit =
+                        { fraction, stage ->
+                            val pct = (fraction * 100).toInt()
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(
+                                    "正在导出 ${index + 1}/${chosen.size}" +
+                                        "：$title · $stage $pct%",
+                                )
+                            }
+                        }
                     val bytes = when (kind) {
                         BatchKind.STRUCTURE ->
-                            MusicExporter.buildStructure(song, options, { _, _ -> })
+                            MusicExporter.buildStructure(
+                                song, options, songProgress, checkCancelled,
+                            )
                         BatchKind.FLAT_ZIP ->
                             MusicExporter.buildFlatWorldZip(
-                                song, options, levelDat(), { _, _ -> },
+                                song, options, levelDatBytes!!,
+                                songProgress, checkCancelled,
                             )
                         BatchKind.MCWORLD ->
                             MusicExporter.buildMcWorld(
-                                song, options, levelDat(), { _, _ -> },
+                                song, options, levelDatBytes!!,
+                                songProgress, checkCancelled,
                             )
                     }
+                    checkCancelled()
                     require(bytes.isNotEmpty()) { "导出字节为空" }
                     val tag =
                         if (syntax == CommandSyntax.INTERNATIONAL) {
@@ -841,25 +973,53 @@ private suspend fun runBatchExport(
                     val base = MusicExporter.sanitizeFileBase(
                         title.ifBlank { "音乐" }, "音乐",
                     )
-                    var entryName = when (kind) {
+                    val rawEntryName = when (kind) {
                         BatchKind.STRUCTURE -> "$base-$tag.mcstructure"
                         BatchKind.FLAT_ZIP -> "$base-$tag-平坦地图.zip"
                         BatchKind.MCWORLD -> "$base-$tag.mcworld"
                     }
+                    val dot = rawEntryName.lastIndexOf('.')
+                    val stem = rawEntryName.substring(0, dot)
+                    val ext = rawEntryName.substring(dot)
+                    var entryName = rawEntryName
                     var suffix = 2
-                    while (!usedNames.add(entryName)) {
-                        entryName = entryName.replace(
-                            Regex("(\\.[^.]+)$"), "-${suffix++}$1",
-                        )
+                    // 大小写不敏感去重；后缀拼原 stem，
+                    // 不叠成 -2-3（旧版逐次 replace 已改名）
+                    while (!usedNames.add(entryName.lowercase())) {
+                        entryName = "$stem-${suffix++}$ext"
                     }
-                    zip.putNextEntry(ZipEntry(entryName))
+                    val zipEntry = ZipEntry(entryName)
+                    if (kind != BatchKind.STRUCTURE) {
+                        // 内层已是 zip 容器（条目已 deflate），
+                        // 外层 stored 不重压，省 CPU 不涨体积
+                        val crc = java.util.zip.CRC32()
+                        crc.update(bytes)
+                        zipEntry.method = ZipEntry.STORED
+                        zipEntry.size = bytes.size.toLong()
+                        zipEntry.compressedSize = bytes.size.toLong()
+                        zipEntry.crc = crc.value
+                    }
+                    zip.putNextEntry(zipEntry)
                     zip.write(bytes)
                     zip.closeEntry()
                     written++
+                    expectedEntries += entryName to bytes.size
                     receipts += BatchReceipt(
                         title, true,
                         "$entryName · ${rough.blocks} 块 · " +
-                            "${bytes.size / 1024} KB",
+                            "${String.format(java.util.Locale.US, "%.1f", bytes.size / 1024.0)} KB" +
+                            (if (layoutKind == LayoutKind.DENSE) {
+                                " · 紧凑布局"
+                            } else {
+                                ""
+                            }) +
+                            (parsed.warning?.let {
+                                " · ⚠ 部分解析：$it"
+                            } ?: ""),
+                    )
+                    onProgress(
+                        "已完成 ${index + 1}/${chosen.size}：$title" +
+                            "（成功 $written 首）",
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -870,16 +1030,55 @@ private suspend fun runBatchExport(
                 }
             }
         }
-    } catch (e: CancellationException) {
-        zipFile.delete()
+    } catch (e: Throwable) {
+        tempZip.delete()
         throw e
     }
     if (written == 0) {
-        zipFile.delete()
+        tempZip.delete()
         return null to receipts
     }
-    require(zipFile.isFile && zipFile.length() > 0) {
-        "批量导出 zip 写入不完整，请重试"
+    try {
+        // 打包回读校验：条目名/大小与逐首回执逐项一致，
+        // 逐条目读到底触发 CRC 校验，坏包不发布
+        onProgress("回读校验批量 zip（$written 首）…")
+        java.util.zip.ZipFile(tempZip).use { verify ->
+            val actual = mutableListOf<Pair<String, Int>>()
+            val enumeration = verify.entries()
+            while (enumeration.hasMoreElements()) {
+                val entry = enumeration.nextElement()
+                if (entry.isDirectory) continue
+                var total = 0L
+                verify.getInputStream(entry).use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (!currentCoroutineContext().isActive) {
+                            throw CancellationException("批量导出已取消")
+                        }
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                    }
+                }
+                actual += entry.name to total.toInt()
+            }
+            require(actual == expectedEntries) {
+                "批量 zip 回校验不一致，请重试"
+            }
+        }
+        val publishJob = currentCoroutineContext()[Job]
+        val receipt = MusicExporter.publishAtomically(tempZip, zipFile) {
+            if (publishJob?.isCancelled == true) {
+                throw CancellationException("批量导出已取消")
+            }
+        }
+        onProgress(
+            "批量 zip 已回读校验：${receipt.sizeBytes / 1024} KB" +
+                " · SHA ${receipt.shortSha}",
+        )
+    } catch (e: Throwable) {
+        tempZip.delete()
+        throw e
     }
     return zipFile to receipts
 }
@@ -892,8 +1091,13 @@ private object FeatureTone {
     @Volatile private var referenceTrack: AudioTrack? = null
     @Volatile private var referenceThread: Thread? = null
 
-    private fun newTrack(): AudioTrack =
-        AudioTrack.Builder()
+    /**
+     * 建轨失败返回 null 不抛：AudioTrack.Builder.build 在
+     * 音频服务异常/资源耗尽时会抛，旧版在 try 外调用，
+     * 点击线程直接死、参考音在 UI 线程崩界面。
+     */
+    private fun newTrack(): AudioTrack? = try {
+        val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -910,12 +1114,21 @@ private object FeatureTone {
             .setBufferSizeInBytes(SAMPLE_RATE / 5 * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            track.release()
+            null
+        } else {
+            track
+        }
+    } catch (_: Exception) {
+        null
+    }
 
     /** 节拍点击：60ms 正弦衰减，强拍 1568Hz 弱拍 1046Hz。 */
     fun click(accent: Boolean) {
         val freq = if (accent) 1568.0 else 1046.0
         Thread {
-            val track = newTrack()
+            val track = newTrack() ?: return@Thread
             try {
                 val frames = SAMPLE_RATE * 60 / 1000
                 val pcm = ShortArray(frames)
@@ -932,7 +1145,7 @@ private object FeatureTone {
                 // 发声失败不崩界面
             } finally {
                 runCatching { track.stop() }
-                track.release()
+                runCatching { track.release() }
             }
         }.start()
     }
@@ -941,7 +1154,7 @@ private object FeatureTone {
     @Synchronized
     fun playReference(freq: Double) {
         stopReference()
-        val track = newTrack()
+        val track = newTrack() ?: return
         referenceTrack = track
         referenceThread = Thread {
             try {
@@ -964,17 +1177,29 @@ private object FeatureTone {
                 }
             } catch (_: Exception) {
             } finally {
+                // 引用由发声线程自己清：仍指向本轨才清，
+                // 已换新音时不清新轨的引用
+                synchronized(this@FeatureTone) {
+                    if (referenceTrack === track) {
+                        referenceTrack = null
+                        referenceThread = null
+                    }
+                }
                 runCatching { track.stop() }
-                track.release()
+                runCatching { track.release() }
             }
         }.apply { start() }
     }
 
+    /**
+     * 停参考音：中断线程 + stop 解阻塞中的 write，但保留
+     * 引用不清——旧版立即置 null，write 阻塞的线程再也
+     * 没人能停它，声音拖尾且轨泄漏。引用由线程 finally 清。
+     */
     @Synchronized
     fun stopReference() {
         referenceThread?.interrupt()
-        referenceThread = null
-        referenceTrack = null
+        runCatching { referenceTrack?.stop() }
     }
 }
 
@@ -983,7 +1208,7 @@ private data class ReferenceNote(val name: String, val midi: Int) {
 }
 
 @Composable
-private fun ToolsTab() {
+private fun ToolsTab(wide: Boolean) {
     val scope = rememberCoroutineScope()
     var bpm by remember { mutableIntStateOf(100) }
     var beatsPerBar by remember { mutableIntStateOf(4) }
@@ -1019,19 +1244,23 @@ private fun ToolsTab() {
                 FeatureTone.click(accent = current == 0)
                 val intervalNs = 60_000_000_000L / bpm.coerceIn(30, 240)
                 nextAt += intervalNs
-                val waitMs =
-                    ((nextAt - System.nanoTime()) / 1_000_000)
-                        .coerceAtLeast(1)
-                delay(waitMs)
                 current = (current + 1) % beatsPerBar.coerceIn(2, 6)
+                // 跳过欠拍：delay 超时/GC/切后台回来时 nextAt
+                // 已落后多拍，旧版 wait 钳到 1ms 连珠炮补打。
+                // 落后的拍直接跳过（拍号照常推进），只等下一
+                // 个未来拍点。
+                val now = System.nanoTime()
+                while (nextAt <= now) {
+                    nextAt += intervalNs
+                    current =
+                        (current + 1) % beatsPerBar.coerceIn(2, 6)
+                }
+                delay((nextAt - now) / 1_000_000)
             }
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val metronomeCard: @Composable () -> Unit = {
         Ui2Card(Modifier.fillMaxWidth()) {
             Text(
                 "节拍器",
@@ -1086,9 +1315,9 @@ private fun ToolsTab() {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("每小节", color = Win.TextDim, fontSize = 13.sp)
                 (2..6).forEach { count ->
@@ -1128,7 +1357,8 @@ private fun ToolsTab() {
                 fontSize = 12.sp,
             )
         }
-
+    }
+    val tunerCard: @Composable () -> Unit = {
         Ui2Card(Modifier.fillMaxWidth()) {
             Text(
                 "调音器 · 参考音",
@@ -1201,6 +1431,23 @@ private fun ToolsTab() {
                     playingNote = null
                 }
             }
+        }
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+    ) {
+        if (wide) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.weight(1f)) { metronomeCard() }
+                Box(Modifier.weight(1f)) { tunerCard() }
+            }
+        } else {
+            metronomeCard()
+            Spacer(Modifier.height(12.dp))
+            tunerCard()
         }
     }
 }

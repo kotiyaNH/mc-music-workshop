@@ -322,7 +322,7 @@ private fun TrackRow(
     metrics: PanelMetrics = NarrowMetrics,
 ) {
     val fill = when {
-        isCurrent && Win.isDark -> Color(0xFF0E3A4A).copy(alpha = 0.96f)
+        isCurrent && Win.isDark -> Color(0xFF2A2A2A).copy(alpha = 0.96f)
         isCurrent -> Color(0xFFD8EEF5).copy(alpha = 0.96f)
         else -> Ui2.CardFill
     }
@@ -919,7 +919,7 @@ private fun SoundFontList(
                 Modifier.fillMaxWidth(),
                 fill = if (inUse) {
                     if (Win.isDark) {
-                        Color(0xFF0E3A4A).copy(alpha = 0.96f)
+                        Color(0xFF2A2A2A).copy(alpha = 0.96f)
                     } else {
                         Color(0xFFD8EEF5).copy(alpha = 0.96f)
                     }

@@ -104,6 +104,7 @@ enum WCExporter {
         // 校验不过删产物并抛错，绝不发假回执。
         do {
             try verifyExportedFile(at: destination, kind: kind,
+                                   saveEncryption: opt.saveEncryption,
                                    expectedBytes: data.count,
                                    expectedBlocks: estimate.blocks,
                                    expectedSize: [estimate.sizeX,
@@ -123,7 +124,8 @@ enum WCExporter {
     }
 
     private static func verifyExportedFile(
-        at url: URL, kind: WCExportKind, expectedBytes: Int,
+        at url: URL, kind: WCExportKind,
+        saveEncryption: WCSaveEncryption, expectedBytes: Int,
         expectedBlocks: Int, expectedSize: [Int]
     ) throws {
         let attrs = try FileManager.default
@@ -146,11 +148,29 @@ enum WCExporter {
                     throw WCError("导出回读校验失败：缺少 \(required)")
                 }
             }
-            guard reader.entries.contains(where: {
+            guard let tableMeta = reader.entries.first(where: {
                 $0.name.hasPrefix("db/")
                     && $0.name.hasSuffix(".ldb")
             }) else {
                 throw WCError("导出回读校验失败：缺少数据库表")
+            }
+            // 加密状态回校验：加密时 CURRENT 与表文件都须
+            // 带魔数头；明文时只验 CURRENT（内容确定为
+            // MANIFEST 名，表文件首字节偶然撞魔数不能误报）。
+            let checkMetas = saveEncryption == .encrypted
+                ? [reader.meta(named: "db/CURRENT"), tableMeta]
+                    .compactMap({ $0 })
+                : [reader.meta(named: "db/CURRENT")]
+                    .compactMap({ $0 })
+            for meta in checkMetas {
+                let head = try reader.entryData(
+                    meta, maxBytes: max(meta.rawSize, 1))
+                guard WCSaveCrypto.isEncrypted(head)
+                        == (saveEncryption == .encrypted),
+                      !WCSaveCrypto.isOldEncrypted(head) else {
+                    throw WCError("导出回读校验失败："
+                        + "\(meta.name) 加密状态与选择不一致")
+                }
             }
         }
     }
@@ -717,6 +737,29 @@ enum WCExporter {
             entries.append(.init(name: "db/presets.json",
                                  data: Data("{}".utf8)))
         }
+        // 网易加密：仅 db 直接子文件 CURRENT/MANIFEST-*/
+        // *.ldb/*.sst 加魔数头+XOR（默认密钥），
+        // LOCK/.log/presets.json 原样；解密明文保持现行字节。
+        if opt.saveEncryption == .encrypted {
+            entries = entries.map { entry in
+                guard WCSaveCrypto.isTransformableEntry(
+                    entry.name, dbPrefix: "db/") else {
+                    return entry
+                }
+                return .init(
+                    name: entry.name,
+                    data: WCSaveCrypto.encrypt(
+                        entry.data, key: WCSaveCrypto.defaultKey))
+            }
+        }
+        var stateNote = WCSaveCrypto.stateNote(
+            input: nil, output: opt.saveEncryption)
+        if international, opt.saveEncryption == .encrypted {
+            stateNote += "；⚠ .mcworld 为国际版格式，"
+                + "加密后国际版无法直接打开"
+        }
+        warning = warning.map { "\($0)；\(stateNote)" }
+            ?? stateNote
         let zip = try WCZip.write(entries: entries)
         onProgress(1, warning.map { "导出完成（\($0)）" } ?? "导出完成")
         return (zip, warning)

@@ -72,7 +72,7 @@ import ci.kz.kotiya.midiplayer.ui2.shell.ShellImportActions
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellRoot
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Manager
-import ci.kz.kotiya.midiplayer.ui2.ui2EnsureBlur25
+import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -95,7 +95,9 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         DesktopStore.init(applicationContext)
-        ui2EnsureBlur25()
+        // 窗口模糊默认 25 在 DesktopConfig，启动不再强制
+        // 写回（否则设置滑杆 0~100 重启即被冲掉）
+        Ui2WallpaperStore.ensureInit(applicationContext)
         CorePlayer.init(this)
         pendingExternalUri = extractMidiUri(intent)
         setContent {
@@ -176,8 +178,8 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
     val scheme = if (dark) {
         darkColorScheme(
             primary = Color(0xFFF2F2F2), onPrimary = Color(0xFF0A0A0A),
-            background = Color(0xFF08090C), onBackground = Color(0xFFF2F2F2),
-            surface = Color(0xFF16161A).copy(alpha = 0.92f),
+            background = Color(0xFF0A0A0A), onBackground = Color(0xFFF2F2F2),
+            surface = Color(0xFF1A1A1A).copy(alpha = 0.92f),
             onSurface = Color(0xFFF2F2F2),
         )
     } else {
@@ -311,10 +313,17 @@ private fun McApp(
     fun importMidiUri(uri: Uri) {
         scope.launch {
             try {
-                val track = withContext(Dispatchers.IO) { library.importFromUri(uri) }
-                playTrack(track)
+                val result = withContext(Dispatchers.IO) {
+                    library.importFromUriWithResult(uri)
+                }
+                playTrack(result.track)
                 snackbar.showSnackbar(
-                    "已导入「${library.displayTitle(track)}」",
+                    if (result.duplicate) {
+                        "已在曲库，未重复导入「" +
+                            library.displayTitle(result.track) + "」"
+                    } else {
+                        "已导入「${library.displayTitle(result.track)}」"
+                    },
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -332,27 +341,47 @@ private fun McApp(
         scope.launch {
             var first: CoreTrack? = null
             var imported = 0
-            val failures = mutableListOf<String>()
+            var duplicates = 0
+            // 逐个回执：新增/重复跳过/失败各一行，不只报总数
+            val receipts = mutableListOf<String>()
             for (file in files) {
                 try {
-                    val track = withContext(Dispatchers.IO) {
-                        library.importFromFile(file)
+                    val result = withContext(Dispatchers.IO) {
+                        library.importFromFileWithResult(file)
                     }
-                    if (first == null) first = track
-                    imported += 1
+                    if (first == null) first = result.track
+                    if (result.duplicate) {
+                        duplicates += 1
+                        receipts.add(
+                            "已存在跳过：${file.name}（曲库中为「" +
+                                library.displayTitle(result.track) + "」）",
+                        )
+                    } else {
+                        imported += 1
+                        receipts.add("已导入：${file.name}")
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    failures.add("${file.name}：${e.message ?: "未知错误"}")
+                    receipts.add(
+                        "失败：${file.name}（${e.message ?: "未知错误"}）",
+                    )
                 }
             }
             if (first != null) playTrack(first)
-            when {
-                failures.isEmpty() ->
-                    snackbar.showSnackbar("已导入 $imported 首 MIDI")
-                imported > 0 -> errorMessage =
-                    "已导入 $imported 首，部分失败：\n" + failures.joinToString("\n")
-                else -> errorMessage = "导入失败：\n" + failures.joinToString("\n")
+            val failed = files.size - imported - duplicates
+            if (failed == 0 && duplicates == 0) {
+                snackbar.showSnackbar("已导入 $imported 首 MIDI")
+            } else {
+                val shown = receipts.take(50)
+                errorMessage = "导入完成：新增 $imported 首、" +
+                    "重复跳过 $duplicates 首、失败 $failed 首\n" +
+                    shown.joinToString("\n") +
+                    if (receipts.size > shown.size) {
+                        "\n…还有 ${receipts.size - shown.size} 个未列出"
+                    } else {
+                        ""
+                    }
             }
         }
     }
@@ -409,28 +438,41 @@ private fun McApp(
         scope.launch {
             try {
                 val report = withContext(Dispatchers.IO) {
-                    LibrarySyncStore.importJson(
+                    // 用导入当刻的曲库/音色快照，不用组合期捕获的旧值
+                    val merged = LibrarySyncStore.importJson(
                         context.applicationContext,
                         readLibrarySyncFile(file),
-                        tracks.map { it.toSong() },
-                        soundFonts.map { it.id }.toSet(),
+                        library.tracks.value.map { it.toSong() },
+                        soundFontStore.entries.value.map { it.id }.toSet(),
                     )
+                    // 同步刷新曲目+收藏/最近/别名内存态后再报回执，
+                    // 不用 reloadAsync 让 UI 先报完成、后刷新
+                    library.reload()
+                    merged
                 }
-                library.reloadAsync()
-                syncStatus = "导入合并完成：收藏 ${report.favoritesApplied}、" +
-                    "播放列表 ${report.playlistsAlive}、每轨音色 " +
-                    "${report.timbresApplied}、播放记忆 ${report.playbackApplied}" +
+                // buildString 逐段拼：旧写法 "a" + if..else.. + if..
+                // 会把 warnings 吞进 else 分支，未匹配非空时警告丢失
+                syncStatus = buildString {
+                    append("导入合并完成：收藏 ${report.favoritesApplied}、")
+                    append("播放列表（合并后）${report.playlistsAlive}、")
+                    append("每轨音色 ${report.timbresApplied}、")
+                    append("播放记忆 ${report.playbackApplied}")
                     if (report.unmatchedSongKeys.isNotEmpty()) {
-                        "；本机缺同名曲目 ${report.unmatchedSongKeys.size} 首" +
-                            "（条目已保留，导入同名文件后生效）"
-                    } else {
-                        ""
-                    } +
-                    if (report.warnings.isNotEmpty()) {
-                        "；" + report.warnings.joinToString("；")
-                    } else {
-                        ""
+                        append(
+                            "；未能自动应用 ${report.unmatchedSongKeys.size} 首" +
+                                "（条目已保留，导入对应文件后生效）",
+                        )
                     }
+                    if (report.unmatchedTimbreIds.isNotEmpty()) {
+                        append(
+                            "；本机缺音色库 ${report.unmatchedTimbreIds.size} 个" +
+                                "（条目已保留）",
+                        )
+                    }
+                    if (report.warnings.isNotEmpty()) {
+                        append("；" + report.warnings.joinToString("；"))
+                    }
+                }
                 snackbar.showSnackbar("曲库同步包已导入合并")
             } catch (e: CancellationException) {
                 throw e
@@ -647,14 +689,22 @@ private fun McApp(
                             onExportWithResult = { data, name, done ->
                                 scope.launch {
                                     try {
-                                        val track = withContext(Dispatchers.IO) {
-                                            library.importBytes(data, name)
+                                        val result = withContext(Dispatchers.IO) {
+                                            library.importBytesWithResult(data, name)
                                         }
                                         done(true)
                                         snackbar.showSnackbar(
-                                            "已导出到曲库「" +
-                                                library.displayTitle(track) +
-                                                "」",
+                                            if (result.duplicate) {
+                                                "内容已在曲库，未重复导出「" +
+                                                    library.displayTitle(
+                                                        result.track,
+                                                    ) + "」"
+                                            } else {
+                                                "已导出到曲库「" +
+                                                    library.displayTitle(
+                                                        result.track,
+                                                    ) + "」"
+                                            },
                                         )
                                     } catch (e: CancellationException) {
                                         throw e

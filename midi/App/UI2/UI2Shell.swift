@@ -153,6 +153,7 @@ struct UI2Backdrop: View {
     @ObservedObject private var desktop = DesktopStore.shared
     /// 观察主题中枢：单色/强调色切换即时重绘柔光
     @ObservedObject private var theme = UI2ThemeStore.shared
+    @ObservedObject private var wallpaper = UI2WallpaperStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -164,7 +165,7 @@ struct UI2Backdrop: View {
             * (colorScheme == .light ? 0.72 : 1)
     }
 
-    /// 背景模糊设置（0...30%）：0 = 静态画布无环境光，
+    /// 窗口模糊设置（0...100%，默认 25）：0 = 静态画布无环境光，
     /// 越大柔光越散越亮，滑杆实时生效。
     private var blurPercent: Double {
         desktop.config.blurPercent
@@ -173,17 +174,23 @@ struct UI2Backdrop: View {
     var body: some View {
         ZStack {
             DesignTokens.canvas
+            // 自定义壁纸层（无壁纸为空）：在环境光之下、
+            // 画布之上，玻璃/Dock 采样到的就是壁纸
+            UI2WallpaperBackdropLayer()
             if blurPercent > 0.5 {
                 Group {
                     mainGlow
                     accentGlow
                 }
                 .blur(radius: blurPercent * 0.9)
-                .opacity(0.35 + blurPercent / 30 * 0.65)
+                .opacity(min(1, 0.35 + blurPercent / 30 * 0.65))
             }
             // 双态遮罩：深黑 60% 压亮保白字 / 浅白 55%
             // 提亮保黑字，均 ≥4.5:1，柔光色相仍可见。
+            // 有壁纸时降至 35%（压暗改由壁纸滑杆控制，
+            // 否则壁纸被遮罩埋掉）。
             DesignTokens.ambientVeil
+                .opacity(wallpaper.hasImage ? 0.35 : 1)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

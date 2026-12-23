@@ -307,7 +307,7 @@ struct UI2WorkshopView: View {
                 recordsList
             }
         }
-        .background(DesignTokens.canvas)
+        // 不铺不透明画布：根 Backdrop 环境光/壁纸透出
         .onAppear {
             loadEffective()
             // 离开期间混音台改动不触发本页 onChange，
@@ -482,9 +482,9 @@ struct UI2WorkshopView: View {
                 Text("MC 工坊")
                     .font(DesignTokens.titleFont(24))
                     .foregroundStyle(DesignTokens.ink)
-                Text(effectiveTrack.map {
-                    library.displayTitle(for: $0)
-                } ?? "未选曲目")
+                Text(tab == 0
+                     ? "流水线 · 6 步"
+                     : "共 \(session.exportRecords.count) 条记录")
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
@@ -493,12 +493,24 @@ struct UI2WorkshopView: View {
             GlassSegmented(
                 options: [(0, "工坊流水线"), (1, "导出记录")],
                 selection: $tab)
-            WhiteCircleButton(systemImage: "square.and.arrow.up",
-                              size: 44) {
-                tab = 0
-                stepRaw = UI2WorkshopStep.export.rawValue
+            Button {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .snappy(duration: 0.3))) {
+                    tab = 0
+                    stepRaw = UI2WorkshopStep.export.rawValue
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .frame(width: 44, height: 44)
+                    .liquidGlassSurface(in: Circle(),
+                                        interactive: true)
+                    .contentShape(Circle())
             }
-            .accessibilityLabel("快速导出")
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("跳到导出步骤")
         }
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 10)
@@ -508,8 +520,8 @@ struct UI2WorkshopView: View {
     // MARK: Wallet 层叠步骤卡
 
     private var pipeline: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: -14) {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(spacing: -8) {
                 ForEach(UI2WorkshopStep.allCases) { step in
                     stepCard(step)
                         .zIndex(step == expanded ? 10
@@ -520,7 +532,8 @@ struct UI2WorkshopView: View {
                     .padding(.top, 26)
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, DesignTokens.dockClearance)
+            .padding(.top, 6)
+            .padding(.bottom, DesignTokens.dockClearance + 28)
         }
     }
 
@@ -539,20 +552,34 @@ struct UI2WorkshopView: View {
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(step.number) · \(step.title)")
-                            .font(DesignTokens.headingFont(17))
-                            .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 7) {
+                            Text(step.number)
+                                .font(.system(size: 11,
+                                              weight: .bold,
+                                              design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.16),
+                                            in: Capsule())
+                            Text(step.title)
+                                .font(DesignTokens.headingFont(17))
+                                .foregroundStyle(.white)
+                        }
                         Text(stepSummary(step))
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.white.opacity(0.72))
                             .lineLimit(1)
                     }
                     Spacer()
-                    Image(systemName: isOpen
-                          ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.7))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.14),
+                                    in: Circle())
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
                 }
                 .padding(.horizontal, 18)
                 .frame(height: 74)
@@ -564,18 +591,25 @@ struct UI2WorkshopView: View {
 
             if isOpen {
                 VStack(alignment: .leading, spacing: 14) {
-                    stepContent(step)
-                    Button {
-                        helpStep = step
-                    } label: {
-                        Label("这一步说明", systemImage: "info.circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.75))
+                    HStack {
+                        Spacer()
+                        Button {
+                            helpStep = step
+                        } label: {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.white.opacity(0.7))
+                                .frame(width: 30, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                        .accessibilityLabel("\(step.title)说明")
                     }
-                    .buttonStyle(PressScaleButtonStyle())
+                    .padding(.bottom, -6)
+                    stepContent(step)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 30)
+                .padding(.bottom, 24)
                 .transition(.opacity)
             }
         }
@@ -585,27 +619,47 @@ struct UI2WorkshopView: View {
             // （渐变至底部 16%）：最浅琥珀卡顶白 62%
             // 次级字由 3.3:1 提到 4.75:1，标题 >7:1；
             // 罩更重会把彩卡压成近黑，故不用 54%。
-            RoundedRectangle(cornerRadius: DesignTokens.largeCardRadius,
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                              style: .continuous)
-                .fill(LinearGradient(colors: step.colors,
+                .fill(LinearGradient(colors: cardColors(step),
                                      startPoint: .topLeading,
                                      endPoint: .bottomTrailing))
                 .overlay(RoundedRectangle(
-                    cornerRadius: DesignTokens.largeCardRadius,
+                    cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)
                     .fill(LinearGradient(
-                        colors: [.black.opacity(0.30),
-                                 .black.opacity(0.16)],
+                        colors: [.black.opacity(0.38),
+                                 .black.opacity(0.24)],
                         startPoint: .top,
                         endPoint: .bottom)))
                 .overlay(RoundedRectangle(
-                    cornerRadius: DesignTokens.largeCardRadius,
+                    cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)
-                    .stroke(DesignTokens.glassStroke,
-                            lineWidth: DesignTokens.glassStrokeWidth))
-                .shadow(color: DesignTokens.shadow,
-                        radius: 16, y: 8)
+                    .stroke(isOpen
+                            ? Color.white.opacity(0.45)
+                            : DesignTokens.glassStroke,
+                            lineWidth: isOpen ? 1 : DesignTokens.glassStrokeWidth))
+                .shadow(color: .black.opacity(
+                            colorScheme == .dark ? 0.45 : 0.28),
+                        radius: 20, y: 10)
         }
+    }
+
+    /// 卡色跟主题：浅色模式降饱和转深灰调，不与浅底
+    /// 割裂；两态恒深面保白字对比（罩后次级字 ≥4.5:1）。
+    private func cardColors(_ step: UI2WorkshopStep) -> [Color] {
+        guard colorScheme == .light else { return step.colors }
+        let muted: [UI2WorkshopStep: (UInt32, UInt32)] = [
+            .song: (0x5C2A30, 0x2E1518),
+            .syntax: (0x5C4620, 0x2E2110),
+            .voices: (0x24403E, 0x122120),
+            .layout: (0x2A3448, 0x151B28),
+            .simulator: (0x38304C, 0x1C1828),
+            .export: (0x24402E, 0x122118),
+        ]
+        let pair = muted[step] ?? (0x333333, 0x1A1A1A)
+        return [DesignTokens.themed(hex: pair.0),
+                DesignTokens.themed(hex: pair.1)]
     }
 
     private func stepSummary(_ step: UI2WorkshopStep) -> String {
@@ -987,6 +1041,7 @@ struct UI2WorkshopView: View {
                                           channel: channel.channel)
                     }), in: 0...1)
                     .tint(DesignTokens.accentOnDark)
+                    .controlSize(.small)
                     .disabled(mixerApplies)
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.system(size: 11, design: .monospaced))
@@ -1065,20 +1120,30 @@ struct UI2WorkshopView: View {
             Slider(value: Binding(
                 get: { Double(session.side) },
                 set: { value in
-                    session.autoSide = false
                     session.side = min(2048, max(8,
                         Int((value / 2).rounded()) * 2))
                 }),
                    in: 8...Double(max(64, session.side)), step: 2)
                 .tint(DesignTokens.accentOnDark)
+                .controlSize(.small)
+                .disabled(session.autoSide)
+                .opacity(session.autoSide ? 0.35 : 1)
+            if session.autoSide {
+                Text("自动边长中，关掉「自动」才能手动拖。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
             if let estimate = session.estimate {
                 HStack(spacing: 8) {
                     statBox("\(estimate.sizeY) 层", "塔高")
                     statBox("\(estimate.sizeX)×\(estimate.sizeZ)",
                             "占地")
                     statBox("\(estimate.events)", "音符命令")
-                    statBox("\(estimate.blocks)", "命令方块")
+                    statBox("\(estimate.blocks)", "方块总数")
                 }
+                Text("方块总数 = 音符命令 + 3（启动/停止/复位）。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.6))
                 if let limitError = estimate.limitError {
                     Text("⚠ \(limitError)")
                         .font(.system(size: 12, weight: .semibold))
@@ -1101,14 +1166,19 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
             Divider().overlay(Color.white.opacity(0.18))
-            TextField(effectiveTrack.map {
-                library.displayTitle(for: $0)
-            } ?? "歌名（留空用曲目标题）", text: $session.title)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-            TextField("结构名", text: $session.structureName)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
+            workshopField(
+                label: "导出标题",
+                placeholder: effectiveTrack.map {
+                    library.displayTitle(for: $0)
+                } ?? "留空用曲目标题",
+                text: $session.title,
+                hint: "留空自动用曲目标题")
+            workshopField(
+                label: "结构名（命名空间:名称）",
+                placeholder: "mystructure:音乐",
+                text: $session.structureName,
+                hint: structureNameHint,
+                isError: !structureNameValid)
             Toggle("导出世界时预置隐藏方块到背包",
                    isOn: presetBinding(
                     get: { $0.enabled },
@@ -1119,38 +1189,252 @@ struct UI2WorkshopView: View {
                 .foregroundStyle(.white)
                 .tint(DesignTokens.accentOnDark)
             if session.inventoryPreset.enabled {
-                Picker("方块", selection: presetBinding(
-                    get: { $0.blockId },
-                    set: { preset, value in
-                        preset.blockId = value
-                    })) {
-                    ForEach(WCInventoryPreset.hiddenBlocks) { block in
-                        Text(block.label).tag(block.id)
-                    }
+                blockGrid
+                backpackGrid
+                HStack(spacing: 10) {
+                    Text("数量 \(session.inventoryPreset.count)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    countStepper
                 }
-                .pickerStyle(.menu)
-                .tint(.white)
-                Stepper("背包格 \(session.inventoryPreset.slot)"
-                        + "（0-8 快捷栏）",
-                        value: presetBinding(
-                            get: { $0.slot },
-                            set: { preset, value in
-                                preset.slot = value
-                            }),
-                        in: 0...35)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
-                Stepper("数量 \(session.inventoryPreset.count)",
-                        value: presetBinding(
-                            get: { $0.count },
-                            set: { preset, value in
-                                preset.count = value
-                            }),
-                        in: 1...64)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
             }
         }
+    }
+
+    /// 结构名校验：空=默认；非空须 命名空间:名称，
+    /// 命名空间小写字母/数字/._-，名称可含中文与 /。
+    private var structureNameValid: Bool {
+        let name = session.structureName
+            .trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { return true }
+        let parts = name.split(separator: ":",
+                               omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty,
+              !parts[1].isEmpty else { return false }
+        let nsOK = parts[0].allSatisfy {
+            $0.isLowercase || $0.isNumber
+                || "._-".contains($0)
+        }
+        let nameOK = !parts[1].contains(where: { $0.isWhitespace })
+        return nsOK && nameOK
+    }
+    private var structureNameHint: String {
+        structureNameValid
+            ? "结构文件里的标识，如 mystructure:音乐"
+            : "格式不对：须为 小写命名空间:名称，如 mystructure:音乐"
+    }
+
+    /// 带标签的圆角输入框（深卡面、白字、内边距齐）。
+    private func workshopField(
+        label: String, placeholder: String,
+        text: Binding<String>, hint: String,
+        isError: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+            TextField(placeholder, text: text)
+                .font(.system(size: 15))
+                .foregroundStyle(.white)
+                .tint(DesignTokens.accentOnDark)
+                .autocorrectionDisabled()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(Color.black.opacity(0.28),
+                            in: RoundedRectangle(cornerRadius: 14,
+                                                 style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14,
+                                          style: .continuous)
+                    .stroke(isError
+                            ? DesignTokens.themed(hex: 0xFF9D94)
+                            : Color.white.opacity(0.16),
+                            lineWidth: isError ? 1 : 0.5))
+            Text(hint)
+                .font(.system(size: 11))
+                .foregroundStyle(isError
+                                 ? DesignTokens.themed(hex: 0xFF9D94)
+                                 : .white.opacity(0.6))
+        }
+    }
+
+    /// 方块可视化网格：图标+名称，选中强调色描边。
+    private var blockGrid: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("预置方块")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+            LazyVGrid(columns: Array(
+                repeating: GridItem(.flexible(), spacing: 8),
+                count: 5), spacing: 8) {
+                ForEach(WCInventoryPreset.hiddenBlocks) { block in
+                    let selected =
+                        session.inventoryPreset.blockId == block.id
+                    Button {
+                        var preset = session.inventoryPreset
+                        preset.blockId = block.id
+                        session.inventoryPreset = preset.validated()
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: blockIcon(block.id))
+                                .font(.system(size: 19,
+                                              weight: .semibold))
+                                .foregroundStyle(selected
+                                                 ? .black : .white)
+                            Text(block.label)
+                                .font(.system(size: 10,
+                                              weight: .semibold))
+                                .foregroundStyle(selected
+                                                 ? .black
+                                                 : .white.opacity(0.85))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(selected ? Color.white
+                                    : Color.black.opacity(0.28),
+                                    in: RoundedRectangle(
+                                        cornerRadius: 14,
+                                        style: .continuous))
+                        .overlay(RoundedRectangle(
+                            cornerRadius: 14, style: .continuous)
+                            .stroke(selected
+                                    ? DesignTokens.accentOnDark
+                                    : Color.white.opacity(0.14),
+                                    lineWidth: selected ? 1.5 : 0.5))
+                        .contentShape(RoundedRectangle(
+                            cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityAddTraits(selected
+                                           ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func blockIcon(_ id: String) -> String {
+        switch id {
+        case "minecraft:command_block": return "command"
+        case "minecraft:chain_command_block": return "link"
+        case "minecraft:repeating_command_block":
+            return "arrow.triangle.2.circlepath"
+        case "minecraft:barrier": return "nosign"
+        case "minecraft:light_block": return "lightbulb.fill"
+        case "minecraft:structure_void": return "square.dashed"
+        case "minecraft:deny": return "xmark.octagon.fill"
+        case "minecraft:allow": return "checkmark.seal.fill"
+        case "minecraft:border_block": return "square.inset.filled"
+        default: return "cube.fill"
+        }
+    }
+
+    /// 背包 36 格可视化：9 列 × 4 行，底行 0-8 快捷栏，
+    /// 点格选中（与游戏背包同排布口径）。
+    private var backpackGrid: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("背包格 \(session.inventoryPreset.slot)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                Spacer()
+                Text(session.inventoryPreset.slot < 9
+                     ? "快捷栏" : "背包区")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            LazyVGrid(columns: Array(
+                repeating: GridItem(.flexible(), spacing: 5),
+                count: 9), spacing: 5) {
+                ForEach(Array(9..<36) + Array(0..<9),
+                        id: \.self) { slot in
+                    let selected =
+                        session.inventoryPreset.slot == slot
+                    Button {
+                        var preset = session.inventoryPreset
+                        preset.slot = slot
+                        session.inventoryPreset = preset.validated()
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8,
+                                             style: .continuous)
+                                .fill(selected ? Color.white
+                                      : Color.black.opacity(0.28))
+                            if selected {
+                                Image(systemName: blockIcon(
+                                    session.inventoryPreset.blockId))
+                                    .font(.system(size: 13,
+                                                  weight: .bold))
+                                    .foregroundStyle(.black)
+                            } else {
+                                Text("\(slot)")
+                                    .font(.system(size: 9,
+                                                  design: .monospaced))
+                                    .foregroundStyle(
+                                        .white.opacity(0.45))
+                            }
+                        }
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay(RoundedRectangle(
+                            cornerRadius: 8, style: .continuous)
+                            .stroke(slot < 9
+                                    ? Color.white.opacity(0.4)
+                                    : Color.white.opacity(0.14),
+                                    lineWidth: slot < 9 ? 1 : 0.5))
+                        .contentShape(RoundedRectangle(
+                            cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel("背包格 \(slot)")
+                    .accessibilityAddTraits(selected
+                                           ? .isSelected : [])
+                }
+            }
+            Text("底行 0-8 为快捷栏（描边更亮）。")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.6))
+        }
+    }
+
+    /// 数量步进：到界禁用变淡，不假装可点。
+    private var countStepper: some View {
+        HStack(spacing: 0) {
+            stepperButton("minus",
+                          disabled: session.inventoryPreset.count <= 1) {
+                var preset = session.inventoryPreset
+                preset.count -= 1
+                session.inventoryPreset = preset.validated()
+            }
+            Divider().frame(height: 20)
+                .overlay(Color.white.opacity(0.2))
+            stepperButton("plus",
+                          disabled: session.inventoryPreset.count >= 64) {
+                var preset = session.inventoryPreset
+                preset.count += 1
+                session.inventoryPreset = preset.validated()
+            }
+        }
+        .background(Color.black.opacity(0.28), in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.14),
+                                  lineWidth: 0.5))
+    }
+
+    private func stepperButton(
+        _ icon: String, disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 34)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.3 : 1)
     }
 
     /// 背包预置绑定：改任一字段都整份写回 session，
@@ -1169,30 +1453,100 @@ struct UI2WorkshopView: View {
     }
 
     private func layoutChip(_ kind: WCLayout) -> some View {
-        Button {
-            session.layout = kind
+        let selected = session.layout == kind
+        return Button {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.22))) {
+                session.layout = kind
+            }
         } label: {
-            Text(kind.label)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(session.layout == kind
-                                 ? .black : .white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .background(session.layout == kind
-                            ? Color.white
-                            : Color.white.opacity(0.14),
-                            in: Capsule())
-                .contentShape(Capsule())
+            VStack(alignment: .leading, spacing: 8) {
+                layoutDiagram(kind)
+                    .frame(height: 54)
+                HStack(spacing: 6) {
+                    Text(kind.label)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(selected ? .black : .white)
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.black)
+                    }
+                }
+                Text(kind == .dense
+                     ? "逐层填满 · 占地小"
+                     : "螺旋上升 · 外观好看")
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected
+                                     ? Color.black.opacity(0.6)
+                                     : .white.opacity(0.65))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.white
+                        : Color.white.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 20,
+                                             style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20,
+                                      style: .continuous)
+                .stroke(Color.white.opacity(selected ? 0 : 0.16),
+                        lineWidth: 0.5))
+            .contentShape(RoundedRectangle(cornerRadius: 20,
+                                           style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-        .accessibilityAddTraits(session.layout == kind
-                                ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// 布局示意：dense 满铺网格 / spiral 螺旋点阵，
+    /// 颜色随选中态反转保对比。
+    private func layoutDiagram(_ kind: WCLayout) -> some View {
+        let selected = session.layout == kind
+        let ink = selected ? Color.black : Color.white
+        return Canvas { ctx, size in
+            if kind == .dense {
+                let cols = 8, rows = 4
+                let cw = size.width / CGFloat(cols)
+                let ch = size.height / CGFloat(rows)
+                for r in 0..<rows {
+                    for c in 0..<cols {
+                        let rect = CGRect(
+                            x: CGFloat(c) * cw + 1.5,
+                            y: CGFloat(r) * ch + 1.5,
+                            width: cw - 3, height: ch - 3)
+                        ctx.fill(Path(roundedRect: rect,
+                                      cornerRadius: 3),
+                                 with: .color(ink.opacity(
+                                    0.25 + 0.55 * Double(r)
+                                        / Double(rows))))
+                    }
+                }
+            } else {
+                let cx = size.width / 2, cy = size.height / 2
+                for i in 0..<42 {
+                    let t = Double(i) / 41
+                    let ang = t * .pi * 5
+                    let rad = 4 + t * min(cx, cy) * 0.92
+                    let x = cx + CGFloat(cos(ang)) * rad
+                    let y = cy + CGFloat(sin(ang)) * rad * 0.72
+                    let d: CGFloat = 3 + CGFloat(t) * 5
+                    ctx.fill(Path(ellipseIn: CGRect(
+                        x: x - d / 2, y: y - d / 2,
+                        width: d, height: d)),
+                             with: .color(ink.opacity(0.3 + 0.6 * t)))
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private func statBox(_ value: String, _ label: String) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 15, weight: .bold,
+                              design: .monospaced))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -1202,9 +1556,12 @@ struct UI2WorkshopView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 9)
-        .background(Color.white.opacity(0.10),
+        .background(Color.black.opacity(0.28),
                     in: RoundedRectangle(cornerRadius: 14,
                                          style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14,
+                                  style: .continuous)
+            .stroke(Color.white.opacity(0.14), lineWidth: 0.5))
     }
 
     // MARK: 05 模拟器（等距 + 3D，只渲染表面）
@@ -1258,6 +1615,10 @@ struct UI2WorkshopView: View {
 
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("选格式 → 生成 → 分享面板存出，存出成功才记记录。")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.7))
+            saveEncryptionSelector
             if session.isExporting {
                 Text("导出中…")
                     .font(.system(size: 14, weight: .bold))
@@ -1325,6 +1686,51 @@ struct UI2WorkshopView: View {
         }
     }
 
+    /// 存档加密选择（持久化在 session）：世界 zip /
+    /// .mcworld / 注入副本适用；结构文件不含数据库，
+    /// 明示不适用。导出中禁用，防中途改口径。
+    private var saveEncryptionSelector: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("存档加密")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                ForEach(WCSaveEncryption.allCases) { choice in
+                    let selected = session.saveEncryption == choice
+                    Button {
+                        session.saveEncryption = choice
+                    } label: {
+                        Label(choice.label,
+                              systemImage: choice.icon)
+                            .font(.system(size: 12,
+                                          weight: .semibold))
+                            .foregroundStyle(selected
+                                             ? .black : .white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                selected ? Color.white
+                                    : Color.white.opacity(0.14),
+                                in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityAddTraits(
+                        selected ? .isSelected : [])
+                }
+                Spacer()
+            }
+            Text(session.saveEncryption.detail
+                 + "结构文件 .mcstructure 不含存档数据库，"
+                 + "此选择不适用。")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.65))
+                .multilineTextAlignment(.leading)
+        }
+        .disabled(session.isExporting)
+        .opacity(session.isExporting ? 0.45 : 1)
+    }
+
     private var visibleExportKinds: [WCExportKind] {
         showAllExports
             ? [primaryExportKind]
@@ -1375,8 +1781,21 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(primary ? .black : .white)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(kind.label)
-                        .font(.system(size: 15, weight: .bold))
+                    HStack(spacing: 7) {
+                        Text(kind.label)
+                            .font(.system(size: 15, weight: .bold))
+                        if primary {
+                            Text("主推")
+                                .font(.system(size: 10,
+                                              weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    DesignTokens.accentOnDark,
+                                    in: Capsule())
+                        }
+                    }
                         .foregroundStyle(primary ? .black : .white)
                         .multilineTextAlignment(.leading)
                     Text(kind.detail(style: session.commandStyle))
@@ -1555,7 +1974,7 @@ struct UI2WorkshopView: View {
     // MARK: 导出记录
 
     private var recordsList: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("最近 20 条，分享保存成功才记录")
@@ -1634,7 +2053,8 @@ struct UI2WorkshopView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, DesignTokens.dockClearance)
+            .padding(.top, 6)
+            .padding(.bottom, DesignTokens.dockClearance + 28)
         }
     }
 

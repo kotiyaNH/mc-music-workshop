@@ -1,9 +1,12 @@
 import Foundation
 
-/// 存档注入：把结构模板写进解密存档副本的 LevelDB，
-/// 原存档只读。探测平台语法只作建议/警告，绝不强制改写
-/// 用户明确选择；自动档才按探测走。写后回校验通过才
-/// 原子改名到输出，失败只删自建临时文件。
+/// 存档注入：把结构模板写进存档副本的 LevelDB，
+/// 原存档只读。输入加密/解密自动识别（网易加密自动
+/// 解密读取 MANIFEST/表），输出按 opt.saveEncryption
+/// （加密沿用输入密钥，无输入密钥用默认密钥）。
+/// 探测平台语法只作建议/警告，绝不强制改写用户明确
+/// 选择；自动档才按探测走。写后回校验通过才原子改名
+/// 到输出，失败只删自建临时文件。
 enum WCInjector {
 
     static let maxSaveBytes = 1024 * 1024 * 1024
@@ -18,16 +21,23 @@ enum WCInjector {
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
         try guardNoWal(reader, dbPrefix: dbPrefix)
-        let (manifestName, info) = try readManifest(
-            reader, dbPrefix: dbPrefix)
+        let detection = try WCSaveCrypto.detect(
+            reader: reader, dbPrefix: dbPrefix)
+        let (manifestName, info, _) = try readManifest(
+            reader, dbPrefix: dbPrefix, detection: detection)
         let level = probeLevelDat(reader)
+        let stateNote = detection.state == .encrypted
+            ? "存档为网易加密，注入时自动解密读取"
+            : "存档为解密明文"
         return WCProbeResult(
+            saveEncryption: detection.state,
             detectedSyntax: level.syntax,
             commandsEnabled: level.commandsEnabled,
             dbPrefix: dbPrefix,
             manifestName: manifestName,
             liveTableCount: info.liveTables.count,
-            warning: level.warning)
+            warning: [level.warning, stateNote]
+                .compactMap { $0 }.joined(separator: "；"))
     }
 
     private struct LevelProbe {
@@ -46,7 +56,7 @@ enum WCInjector {
             where: { $0.name.hasSuffix("db/CURRENT") }) {
             return String(found.name.dropLast("CURRENT".count))
         }
-        throw WCError("存档里找不到 db/CURRENT，不是解密存档")
+        throw WCError("存档里找不到 db/CURRENT，不是世界存档")
     }
 
     private static func guardNoWal(
@@ -68,17 +78,15 @@ enum WCInjector {
         }
     }
 
+    /// 读 MANIFEST（加密输入先解密）：返回名、解析信息
+    /// 与 MANIFEST 明文字节（注入追加 edit 用）。
     private static func readManifest(
-        _ reader: WCZipReader, dbPrefix: String
-    ) throws -> (name: String, info: WCLevelDb.ManifestInfo) {
-        guard let currentMeta = reader.meta(named: dbPrefix + "CURRENT")
-        else {
-            throw WCError("存档里找不到 db/CURRENT，不是解密存档")
-        }
+        _ reader: WCZipReader, dbPrefix: String,
+        detection: WCSaveCrypto.Detection
+    ) throws -> (name: String, info: WCLevelDb.ManifestInfo,
+                 plainBytes: Data) {
         let manifestName = String(
-            decoding: try reader.entryData(
-                currentMeta, maxBytes: 64 * 1024),
-            as: UTF8.self)
+            decoding: detection.currentPlain, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !manifestName.isEmpty, !manifestName.contains("/"),
               !manifestName.contains("\\"), manifestName != ".."
@@ -89,9 +97,13 @@ enum WCInjector {
             named: dbPrefix + manifestName) else {
             throw WCError("存档缺少 MANIFEST 文件")
         }
-        let manifestBytes = try reader.entryData(
-            manifestMeta, maxBytes: 16 * 1024 * 1024)
-        return (manifestName, try WCLevelDb.parseManifest(manifestBytes))
+        let manifestPlain = try WCSaveCrypto.plainData(
+            try reader.entryData(
+                manifestMeta, maxBytes: 16 * 1024 * 1024),
+            entryLabel: "db/\(manifestName)", key: detection.key)
+        return (manifestName,
+                try WCLevelDb.parseManifest(manifestPlain),
+                manifestPlain)
     }
 
     /// 读 level.dat 判网易/国际 + 命令开关；开关为 0 时
@@ -212,7 +224,9 @@ enum WCInjector {
                 tempURL: tempURL, dbPrefix: result.dbPrefix,
                 manifestName: result.manifestName,
                 newFileNum: result.newFileNum,
-                templateKey: result.templateKey)
+                templateKey: result.templateKey,
+                outputEncryption: result.outputEncryption,
+                key: result.outputKey)
             try WCAtomicFile.renameReplacing(
                 temp: tempURL, destination: outputURL)
             onProgress(1, result.warning
@@ -243,6 +257,8 @@ enum WCInjector {
         var manifestName: String
         var newFileNum: Int64
         var templateKey: Data
+        var outputEncryption: WCSaveEncryption
+        var outputKey: [UInt8]
     }
 
     private static func injectStreaming(
@@ -259,10 +275,18 @@ enum WCInjector {
         }
         let dbPrefix = try locateDbPrefix(reader)
         try guardNoWal(reader, dbPrefix: dbPrefix)
+        // 输入加密状态自动识别；输出按 opt.saveEncryption，
+        // 加密沿用输入密钥（明文输入用默认密钥）。
+        let detection = try WCSaveCrypto.detect(
+            reader: reader, dbPrefix: dbPrefix)
+        let outputEncryption = opt.saveEncryption
+        let outputKey = detection.key ?? WCSaveCrypto.defaultKey
         let level = probeLevelDat(reader)
 
         // 语法解析：自动档按探测，明确选择优先只警告。
         var warnings: [String] = []
+        warnings.append(WCSaveCrypto.stateNote(
+            input: detection.state, output: outputEncryption))
         if let warning = level.warning { warnings.append(warning) }
         let effectiveSyntax: WCCommandSyntax
         if commandStyle == .follow {
@@ -296,14 +320,8 @@ enum WCInjector {
             onProgress: { p, stage in onProgress(p * 0.45, stage) },
             cancel: cancel)
 
-        let (manifestName, info) = try readManifest(
-            reader, dbPrefix: dbPrefix)
-        guard let manifestMeta = reader.meta(
-            named: dbPrefix + manifestName) else {
-            throw WCError("存档缺少 MANIFEST 文件")
-        }
-        let manifestBytes = try reader.entryData(
-            manifestMeta, maxBytes: 16 * 1024 * 1024)
+        let (manifestName, info, manifestBytes) = try readManifest(
+            reader, dbPrefix: dbPrefix, detection: detection)
         let maxExisting = reader.entries
             .filter { $0.name.hasPrefix(dbPrefix) }
             .compactMap {
@@ -333,10 +351,13 @@ enum WCInjector {
                 throw WCError(
                     "存档残缺：MANIFEST 引用的表文件 \(padded).ldb "
                         + "缺失，已拒绝注入。"
-                        + "请重新导出/解密完整存档后重试。")
+                        + "请重新导出完整存档后重试。")
             }
-            let tableBytes = try reader.entryData(
-                tableMeta, maxBytes: 256 * 1024 * 1024)
+            let tableBytes = try WCSaveCrypto.plainData(
+                try reader.entryData(
+                    tableMeta, maxBytes: 256 * 1024 * 1024),
+                entryLabel: "db/\(padded) 表文件",
+                key: detection.key)
             for (ikey, value) in try WCLevelDb.readTable(tableBytes)
             where ikey.count >= 8 {
                 var tag: UInt64 = 0
@@ -490,6 +511,10 @@ enum WCInjector {
             }
         }
 
+        // 输入/输出状态一致时未改条目原样流式拷贝（加密
+        // 保持加密、明文保持明文，字节不变）；状态变化时
+        // db 范围内条目逐个解压变换，范围外仍流式拷贝。
+        let needsTransform = detection.state != outputEncryption
         let totalRaw = max(1, reader.entries.reduce(0) {
             $0 + $1.rawSize
         })
@@ -501,8 +526,22 @@ enum WCInjector {
             if entry.name == dbPrefix + manifestName,
                !manifestReplaced {
                 manifestReplaced = true
-                try writeGenerated(name: entry.name,
-                                   data: newManifest)
+                try writeGenerated(
+                    name: entry.name,
+                    data: WCSaveCrypto.applyToPlain(
+                        newManifest, target: outputEncryption,
+                        key: outputKey))
+            } else if needsTransform,
+                      WCSaveCrypto.isTransformableEntry(
+                        entry.name, dbPrefix: dbPrefix) {
+                let raw = try reader.entryData(
+                    entry, maxBytes: max(entry.rawSize, 1))
+                try writeGenerated(
+                    name: entry.name,
+                    data: try WCSaveCrypto.transform(
+                        raw, entryName: entry.name,
+                        dbPrefix: dbPrefix,
+                        to: outputEncryption, key: outputKey))
             } else if let patched = level.patchedData,
                       entry.name == level.entryName,
                       !levelDatReplaced {
@@ -532,7 +571,11 @@ enum WCInjector {
             onProgress(0.85 + 0.14 * Double(copiedRaw)
                 / Double(totalRaw), "压缩存档 zip…")
         }
-        try writeGenerated(name: newTableName, data: table.bytes)
+        try writeGenerated(
+            name: newTableName,
+            data: WCSaveCrypto.applyToPlain(
+                table.bytes, target: outputEncryption,
+                key: outputKey))
         guard offset <= 0xFFFF_FFFF else {
             throw WCError("注入后存档超过 4GB，不支持 zip64")
         }
@@ -559,23 +602,45 @@ enum WCInjector {
             blocks: estimate.blocks, events: estimate.events,
             size: (estimate.sizeX, estimate.sizeY, estimate.sizeZ),
             dbPrefix: dbPrefix, manifestName: manifestName,
-            newFileNum: newFileNum, templateKey: templateKey)
+            newFileNum: newFileNum, templateKey: templateKey,
+            outputEncryption: outputEncryption,
+            outputKey: outputKey)
     }
 
-    /// 写后只读回校验：MANIFEST 引用新表、新表含模板键。
+    /// 写后只读回校验：MANIFEST 引用新表、新表含模板键；
+    /// 加密输出先验魔数头再解密读，明文输出不得带魔数头。
     private static func verifyInjected(
         tempURL: URL, dbPrefix: String, manifestName: String,
-        newFileNum: Int64, templateKey: Data
+        newFileNum: Int64, templateKey: Data,
+        outputEncryption: WCSaveEncryption, key: [UInt8]
     ) throws {
         let reader = try WCZipReader(url: tempURL)
         defer { reader.close() }
+        func plainChecked(
+            _ meta: WCZipReader.Meta, maxBytes: Int
+        ) throws -> Data {
+            let raw = try reader.entryData(meta, maxBytes: maxBytes)
+            // 明文输出靠后续解析成功证明，不查魔数
+            // （明文首字节偶然撞魔数不能误报）；
+            // 加密输出必须带魔数头且能解密。
+            guard outputEncryption == .encrypted else {
+                return raw
+            }
+            guard WCSaveCrypto.isEncrypted(raw),
+                  !WCSaveCrypto.isOldEncrypted(raw) else {
+                throw WCError("注入回校验失败：\(meta.name) "
+                    + "加密状态与选择不一致")
+            }
+            return try WCSaveCrypto.plainData(
+                raw, entryLabel: meta.name, key: key)
+        }
         guard let manifestMeta = reader.meta(
             named: dbPrefix + manifestName) else {
             throw WCError("注入回校验失败：无 MANIFEST")
         }
         let info = try WCLevelDb.parseManifest(
-            try reader.entryData(manifestMeta,
-                                 maxBytes: 16 * 1024 * 1024))
+            try plainChecked(manifestMeta,
+                             maxBytes: 16 * 1024 * 1024))
         guard info.liveTables.contains(newFileNum) else {
             throw WCError("注入回校验失败：MANIFEST 未引用新表")
         }
@@ -587,8 +652,8 @@ enum WCInjector {
             throw WCError("注入回校验失败：无新表")
         }
         let records = try WCLevelDb.readTable(
-            try reader.entryData(tableMeta,
-                                 maxBytes: 256 * 1024 * 1024))
+            try plainChecked(tableMeta,
+                             maxBytes: 256 * 1024 * 1024))
         guard records.contains(where: {
             $0.0.count == templateKey.count + 8
                 && $0.0.prefix(templateKey.count) == templateKey

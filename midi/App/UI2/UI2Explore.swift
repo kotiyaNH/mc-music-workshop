@@ -53,6 +53,25 @@ private enum UI2ExploreViewMode: String {
     case gallery, list
 }
 
+/// 收藏形态（2ONE 素材）：单曲大卡 / 歌单 / 专辑双列。
+private enum UI2CollectionMode: String, CaseIterable {
+    case tracks, playlists, albums
+    var label: String {
+        switch self {
+        case .tracks: return "单曲"
+        case .playlists: return "歌单"
+        case .albums: return "专辑"
+        }
+    }
+    var tickLabel: String {
+        switch self {
+        case .tracks: return "单曲与 EP"
+        case .playlists: return "歌单"
+        case .albums: return "专辑"
+        }
+    }
+}
+
 struct UI2ExploreView: View {
     /// 导入回调（空曲库空态动作）；nil 时空态不渲染死按钮。
     var onImport: (() -> Void)? = nil
@@ -66,6 +85,11 @@ struct UI2ExploreView: View {
     /// 导出记录来源（工坊导出/清空后导出状态行随之刷新）。
     @ObservedObject private var workshopSession =
         WCWorkshopSession.shared
+    @ObservedObject private var playlistStore =
+        UI2PlaylistStore.shared
+    @AppStorage("ui2CollectionMode") private var collectionRaw =
+        UI2CollectionMode.tracks.rawValue
+    @State private var selectedPlaylistID: String?
 
     @State private var filter: UI2ExploreFilter = .all
     @State private var exportFilter: UI2ExploreExportFilter = .all
@@ -91,6 +115,9 @@ struct UI2ExploreView: View {
     }
     private var viewMode: UI2ExploreViewMode {
         UI2ExploreViewMode(rawValue: viewModeRaw) ?? .gallery
+    }
+    private var collectionMode: UI2CollectionMode {
+        UI2CollectionMode(rawValue: collectionRaw) ?? .tracks
     }
 
     private func displayTitle(_ track: CoreTrack) -> String {
@@ -203,13 +230,23 @@ struct UI2ExploreView: View {
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, 12)
                 .padding(.bottom, 6)
+            if !library.tracks.isEmpty {
+                avatarRow
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+            }
             // 中部高度弹性：空态原地替换，绝不挤动转盘
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            pageDots
-                .padding(.top, 10)
-            doubleArcDial
-                .padding(.bottom, 2)
+            tickRow
+                .padding(.horizontal, DesignTokens.margin)
+                .padding(.top, 8)
+            if collectionMode == .tracks {
+                doubleArcDial
+                    .padding(.bottom, 2)
+            } else {
+                Color.clear.frame(height: 10)
+            }
         }
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
         .tint(DesignTokens.accent)
@@ -272,50 +309,16 @@ struct UI2ExploreView: View {
 extension UI2ExploreView {
     private var topBar: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("曲库")
-                    .font(DesignTokens.titleFont(34))
-                    .foregroundStyle(DesignTokens.ink)
-                Text("MC 音乐工坊 · \(filtered.count) 首")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-            }
+            menuCircle
             Spacer(minLength: 0)
-            dualCapsule
+            collectionSegment
+            Spacer(minLength: 0)
             timbreButton
         }
     }
 
-    /// 双联玻璃胶囊：收藏筛选星 + 排序 Menu（含画廊⇄列表）。
-    private var dualCapsule: some View {
-        HStack(spacing: 0) {
-            Button {
-                withAnimation(UI2Motion.resolve(
-                              reduceMotion: reduceMotion,
-                              .snappy(duration: 0.25))) {
-                    filter = filter == .favorites ? .all : .favorites
-                }
-            } label: {
-                Image(systemName: filter == .favorites
-                      ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(filter == .favorites
-                                     ? DesignTokens.accent
-                                     : DesignTokens.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel(filter == .favorites
-                                ? "取消收藏筛选" : "只看收藏")
-            Rectangle().fill(DesignTokens.glassStroke)
-                .frame(width: 0.5, height: 22)
-            sortMenu
-        }
-        .liquidGlassSurface(in: Capsule(), interactive: true)
-    }
-
-    private var sortMenu: some View {
+    /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
+    private var menuCircle: some View {
         Menu {
             Picker("排序", selection: Binding(
                 get: { sort },
@@ -340,13 +343,55 @@ extension UI2ExploreView {
                           ? "list.bullet" : "rectangle.stack")
             }
         } label: {
-            Image(systemName: "list.bullet")
-                .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(DesignTokens.ink)
-            .frame(width: 44, height: 44)
-            .contentShape(Capsule())
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(DesignTokens.ink)
+                .frame(width: 48, height: 48)
+                .liquidGlassSurface(in: Circle(), interactive: true)
+                .contentShape(Circle())
         }
-        .accessibilityLabel("排序，当前\(sort.label)")
+        .accessibilityLabel("排序与视图，当前\(sort.label)")
+    }
+
+    /// 歌单/专辑玻璃双段（2ONE 素材二，扩单曲一段回大卡）：
+    /// 选中段深色实心胶囊，未选透明，整条一层玻璃。
+    private var collectionSegment: some View {
+        HStack(spacing: 2) {
+            ForEach(UI2CollectionMode.allCases, id: \.rawValue) { mode in
+                Button {
+                    withAnimation(UI2Motion.resolve(
+                                  reduceMotion: reduceMotion,
+                                  .snappy(duration: 0.28))) {
+                        collectionRaw = mode.rawValue
+                        if mode != .playlists {
+                            selectedPlaylistID = nil
+                        }
+                    }
+                } label: {
+                    Text(mode.label)
+                        .font(.system(size: 15,
+                                      weight: collectionMode == mode
+                                          ? .bold : .medium))
+                        .foregroundStyle(collectionMode == mode
+                                         ? Color.white
+                                         : DesignTokens.ink)
+                        .frame(width: 64, height: 42)
+                        .background {
+                            if collectionMode == mode {
+                                Capsule().fill(Color.black.opacity(0.72))
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel(mode.label)
+                .accessibilityAddTraits(
+                    collectionMode == mode ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .sensoryFeedback(.selection, trigger: collectionRaw)
     }
 
     /// 独立圆钮：快捷切音色。图标恒 waveform（不与工坊 cube
@@ -397,6 +442,10 @@ extension UI2ExploreView {
                       actionTitle: library.isLoading || onImport == nil
                           ? nil : "导入 MIDI",
                       action: { onImport?() })
+        } else if collectionMode == .albums {
+            albumGrid
+        } else if collectionMode == .playlists {
+            playlistArea
         } else if filtered.isEmpty {
             emptyCard(icon: emptyIcon, title: emptyTitle,
                       message: emptyMessage,
@@ -480,28 +529,33 @@ extension UI2ExploreView {
 // MARK: - 大卡轮播
 
 extension UI2ExploreView {
-    /// 80% 宽（上限 420）修长大卡，viewAligned 露边，
-    /// 邻卡微缩至 0.95、淡至 0.7。
+    /// 84% 宽（上限 440）修长大卡，左右边距由卡宽
+    /// 反推保证居中卡严格居中、邻卡只露边；scrollPosition
+    /// 必须锚 .center（默认锚点会把目标卡推向左缘，
+    /// 标题被裁、邻卡压住播放键——真机截图实证）。
+    /// 居中卡 zIndex 最高，邻卡倾斜时不压播放键。
     private var carousel: some View {
         GeometryReader { geo in
-            let cardWidth = min(460, geo.size.width * 0.86)
+            let cardWidth = min(440, geo.size.width * 0.84)
             let cardHeight = min(max(geo.size.height - 8, 240),
-                                 cardWidth * 1.34)
+                                 cardWidth * 1.58)
+            let sideMargin = max((geo.size.width - cardWidth) / 2, 0)
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 18) {
+                LazyHStack(spacing: 14) {
                     ForEach(filtered) { track in
                         heroCard(track)
                             .frame(width: cardWidth,
                                    height: cardHeight)
+                            .zIndex(track.id == heroID ? 2 : 1)
                             .scrollTransition(
                                 .interactive, axis: .horizontal
                             ) { content, phase in
                                 content
                                     .scaleEffect(
-                                        1 - abs(phase.value) * 0.06)
+                                        1 - abs(phase.value) * 0.05)
                                     .rotationEffect(.degrees(
-                                        phase.value * -5))
-                                    .offset(y: abs(phase.value) * 14)
+                                        phase.value * -3.5))
+                                    .offset(y: abs(phase.value) * 10)
                                     .opacity(
                                         1 - abs(phase.value) * 0.45)
                             }
@@ -509,17 +563,14 @@ extension UI2ExploreView {
                 }
                 .scrollTargetLayout()
             }
-            .contentMargins(
-                .horizontal,
-                max(DesignTokens.margin,
-                    (geo.size.width - cardWidth) / 2),
-                for: .scrollContent)
+            .contentMargins(.horizontal, sideMargin,
+                            for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.3)),
                 value: filtered.map(\.id))
-            .scrollPosition(id: $heroID)
+            .scrollPosition(id: $heroID, anchor: .center)
             .scrollIndicators(.hidden)
         }
     }
@@ -541,7 +592,8 @@ extension UI2ExploreView {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 cardInfo(track, isCurrent: isCurrent)
-                cardBottomStrip(track, melt: melt)
+                meltTrackList(anchor: track, queue: filtered,
+                              melt: melt, limit: 3)
             }
             cardMenu(track)
         }
@@ -590,8 +642,12 @@ extension UI2ExploreView {
                     .font(DesignTokens.titleFont(34))
                     .foregroundStyle(.white)
                     .lineLimit(3)
-                    .minimumScaleFactor(0.6)
+                    .minimumScaleFactor(0.55)
+                    .allowsTightening(true)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
                 HStack(spacing: 6) {
+                    tagChip(filtered.count > 1 ? "EP" : "SINGLE")
                     Text("MIDI · \(formatTime(track.duration))")
                     if library.isFavorite(track) {
                         Image(systemName: "star.fill")
@@ -607,7 +663,10 @@ extension UI2ExploreView {
                 .foregroundStyle(.white.opacity(0.78))
                 .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            shuffleButton(queue: filtered)
             // 2ONE 白色大圆播放键：恒白底黑图标（不随深浅反转）
             Button { playOrToggle(track) } label: {
                 Image(systemName: isCurrent && engine.isPlaying
@@ -621,6 +680,7 @@ extension UI2ExploreView {
             }
             .buttonStyle(PressScaleButtonStyle())
             .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+            .zIndex(3)
             .accessibilityLabel(
                 isCurrent && engine.isPlaying
                     ? "暂停 \(displayTitle(track))"
@@ -628,50 +688,6 @@ extension UI2ExploreView {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 14)
-    }
-
-    /// 卡底条（2ONE）：缩略图 + 曲名等 + 首数信息 + 展开钮
-    /// （展开切列表视图，真动作）。
-    private func cardBottomStrip(_ track: CoreTrack,
-                                 melt: Color) -> some View {
-        HStack(spacing: 12) {
-            CoverArtView(track: track, onPalette: { _ in },
-                         menuEnabled: false)
-                .equatable()
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 10,
-                                            style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(displayTitle(track)) · MIDI 等")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text("\(filtered.count) 首歌 · \(formatTime(track.duration))")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.66))
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Button {
-                withAnimation(UI2Motion.resolve(
-                              reduceMotion: reduceMotion,
-                              .snappy(duration: 0.28))) {
-                    viewModeRaw = UI2ExploreViewMode.list.rawValue
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel("展开列表")
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 66)
-        .background(DesignTokens.themed(melt).opacity(0.55))
-        .background(.black.opacity(0.42))
     }
 
     private func tagChip(_ text: String) -> some View {
@@ -834,31 +850,49 @@ extension UI2ExploreView {
 // MARK: - 状态胶囊行 + 单圈弧形转盘
 
 extension UI2ExploreView {
-    /// 圆点指示（2ONE）：居中卡高亮，最多 9 点窗口跟随。
-    @ViewBuilder
-    private var pageDots: some View {
-        if viewMode == .gallery, filtered.count > 1 {
-            let heroIndex = filtered.firstIndex {
-                $0.id == heroID
-            } ?? 0
-            let start = min(max(heroIndex - 4, 0),
-                            max(filtered.count - 9, 0))
-            let window = Array(filtered.dropFirst(start).prefix(9))
-            HStack(spacing: 7) {
-                ForEach(window) { track in
-                    Circle()
-                        .fill(DesignTokens.ink.opacity(
-                            track.id == heroID ? 0.95 : 0.28))
-                        .frame(width: 6, height: 6)
-                }
+    /// 底部刻度行（2ONE 素材一）：左分类标签、刻度带
+    /// （居中卡刻度加长高亮）、右编辑钮开歌单工具。
+    private var tickRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: 12, weight: .semibold))
+            Text(collectionMode.tickLabel)
+                .font(.system(size: 13, weight: .bold))
+                .lineLimit(1)
+            tickScale
+            Spacer(minLength: 0)
+            Button { showFeatures = true } label: {
+                Image(systemName: "pencil.tip")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 36, height: 30)
+                    .contentShape(Rectangle())
             }
-            .frame(height: 8)
-            .animation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.25)), value: heroID)
-        } else {
-            Color.clear.frame(height: 8)
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("歌单与工具")
         }
+        .foregroundStyle(DesignTokens.ink)
+        .frame(height: 30)
+    }
+
+    private var tickScale: some View {
+        let total = max(filtered.count, 1)
+        let heroIndex = filtered.firstIndex { $0.id == heroID } ?? 0
+        let shown = min(total, 13)
+        return HStack(spacing: 9) {
+            ForEach(0..<shown, id: \.self) { step in
+                let mapped = shown > 1
+                    ? step * (total - 1) / (shown - 1) : 0
+                Capsule()
+                    .fill(DesignTokens.ink.opacity(
+                        mapped == heroIndex ? 0.95 : 0.28))
+                    .frame(width: 2,
+                           height: mapped == heroIndex ? 14 : 8)
+            }
+        }
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.25)), value: heroID)
+        .accessibilityHidden(true)
     }
 
     /// 双层弧形转盘（2ONE）：上层分类（全部/收藏/最近）、
@@ -867,7 +901,7 @@ extension UI2ExploreView {
     /// 刻度弧带在最下方。点按 + 横拨步进上层 + 触觉。
     private var doubleArcDial: some View {
         GeometryReader { geo in
-            let spacing = min(126, geo.size.width / 3.1)
+            let spacing = min(118, geo.size.width / 3.3)
             ZStack {
                 dialTicks(spacing: spacing)
                 ForEach(Array(UI2ExploreFilter.allCases.enumerated()),
@@ -881,6 +915,12 @@ extension UI2ExploreView {
                 }
             }
             .frame(width: geo.size.width, height: 116)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.28)), value: filter)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.28)), value: exportFilter)
             .contentShape(Rectangle())
             .gesture(dialDrag)
         }
@@ -889,15 +929,20 @@ extension UI2ExploreView {
         .sensoryFeedback(.selection, trigger: exportFilter)
     }
 
-    /// 弧面落差：半径 340 的圆弧，中心最高、两侧下沉。
+    /// 弧面落差：半径 520 的圆弧，中心最高、两侧下沉；
+    /// 倾斜同半径（±118pt 约 13°，不再 21° 歪字）。
     private func arcDrop(_ x: CGFloat) -> CGFloat {
-        x * x / (2 * 340)
+        x * x / (2 * 520)
     }
 
+    /// 选中项恒居中：位置按与选中项的相对序排，
+    /// 转盘真转动（旧版固定槽位，选中「全部」贴左倾斜）。
     private func dialLabel(_ item: UI2ExploreFilter, index: Int,
                            spacing: CGFloat) -> some View {
         let selected = filter == item
-        let x = CGFloat(index - 1) * spacing
+        let selectedIndex = UI2ExploreFilter.allCases
+            .firstIndex(of: filter) ?? 1
+        let x = CGFloat(index - selectedIndex) * spacing
         return Button {
             selectFilter(item)
         } label: {
@@ -911,8 +956,8 @@ extension UI2ExploreView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .rotationEffect(.radians(Double(x / 340)))
-        .offset(x: x, y: -38 + arcDrop(x))
+        .rotationEffect(.radians(Double(x / 520)))
+        .offset(x: x, y: -40 + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -921,7 +966,9 @@ extension UI2ExploreView {
         _ item: UI2ExploreExportFilter, index: Int,
         spacing: CGFloat) -> some View {
         let selected = exportFilter == item
-        let x = CGFloat(index - 1) * spacing * 0.92
+        let selectedIndex = UI2ExploreExportFilter.allCases
+            .firstIndex(of: exportFilter) ?? 1
+        let x = CGFloat(index - selectedIndex) * spacing * 0.92
         return Button {
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
@@ -939,8 +986,8 @@ extension UI2ExploreView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .rotationEffect(.radians(Double(x / 340)))
-        .offset(x: x, y: -2 + arcDrop(x))
+        .rotationEffect(.radians(Double(x / 520)))
+        .offset(x: x, y: -3 + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -954,7 +1001,7 @@ extension UI2ExploreView {
                 .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
                 .frame(width: center ? 2 : 1.5,
                        height: center ? 13 : 7)
-                .rotationEffect(.radians(Double(x / 340)))
+                .rotationEffect(.radians(Double(x / 520)))
                 .offset(x: x, y: 36 + arcDrop(x))
         }
     }
@@ -1044,5 +1091,611 @@ extension UI2ExploreView {
         }
         recomputeFiltered()
         if heroID == target.id { heroID = renamed.id }
+    }
+}
+
+// MARK: - 2ONE 素材映射：头像横排 / 专辑双列 / 歌单
+
+private enum UI2AvatarKind {
+    case filter(UI2ExploreFilter)
+    case playlist(String)
+}
+
+private struct UI2AvatarItem: Identifiable {
+    let id: String
+    let label: String
+    let track: CoreTrack?
+    let kind: UI2AvatarKind
+}
+
+extension UI2ExploreView {
+    private var avatarItems: [UI2AvatarItem] {
+        var items: [UI2AvatarItem] = [
+            UI2AvatarItem(id: "all", label: "全部",
+                          track: library.tracks.first,
+                          kind: .filter(.all)),
+            UI2AvatarItem(id: "fav", label: "收藏",
+                          track: library.favoriteTracks.first,
+                          kind: .filter(.favorites)),
+            UI2AvatarItem(id: "recent", label: "最近",
+                          track: library.recentTracks.first,
+                          kind: .filter(.recent)),
+        ]
+        for playlist in playlistStore.playlists {
+            let resolved = playlistStore.resolve(
+                playlist, tracks: library.tracks).0
+            items.append(UI2AvatarItem(
+                id: "pl-\(playlist.id)", label: playlist.name,
+                track: resolved.first,
+                kind: .playlist(playlist.id)))
+        }
+        return items
+    }
+
+    private func avatarSelected(_ item: UI2AvatarItem) -> Bool {
+        switch item.kind {
+        case .filter(let value):
+            return collectionMode == .tracks && filter == value
+        case .playlist(let id):
+            return collectionMode == .playlists
+                && selectedPlaylistID == id
+        }
+    }
+
+    private func tapAvatar(_ item: UI2AvatarItem) {
+        withAnimation(UI2Motion.resolve(
+                      reduceMotion: reduceMotion,
+                      .snappy(duration: 0.28))) {
+            switch item.kind {
+            case .filter(let value):
+                collectionRaw = UI2CollectionMode.tracks.rawValue
+                selectedPlaylistID = nil
+                filter = value
+            case .playlist(let id):
+                collectionRaw =
+                    UI2CollectionMode.playlists.rawValue
+                selectedPlaylistID = id
+            }
+        }
+    }
+
+    /// 艺人头像横排（2ONE 素材一）：圆形封面、选中白圈
+    /// 放大、名在下、选中项下箭头；映射全部/收藏/最近/歌单。
+    private var avatarRow: some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 22) {
+                ForEach(avatarItems) { item in
+                    avatarCell(item)
+                }
+            }
+            .padding(.horizontal, DesignTokens.margin)
+        }
+        .scrollIndicators(.hidden)
+        .sensoryFeedback(.selection, trigger: selectedPlaylistID)
+    }
+
+    private func avatarCell(_ item: UI2AvatarItem) -> some View {
+        let selected = avatarSelected(item)
+        return Button { tapAvatar(item) } label: {
+            VStack(spacing: 5) {
+                Group {
+                    if let track = item.track {
+                        CoverArtView(track: track,
+                                     onPalette: { _ in },
+                                     menuEnabled: false)
+                            .equatable()
+                    } else {
+                        ZStack {
+                            Circle().fill(DesignTokens.cardStrong)
+                            Image(systemName: "music.note")
+                                .foregroundStyle(
+                                    DesignTokens.inkSecondary)
+                        }
+                    }
+                }
+                .frame(width: selected ? 62 : 52,
+                       height: selected ? 62 : 52)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(
+                    selected ? Color.white
+                        : DesignTokens.glassStroke,
+                    lineWidth: selected ? 2.5 : 0.5))
+                .shadow(color: DesignTokens.shadow,
+                        radius: selected ? 10 : 4, y: 3)
+                Text(item.label)
+                    .font(.system(size: 12,
+                                  weight: selected
+                                      ? .bold : .medium))
+                    .foregroundStyle(selected
+                                     ? DesignTokens.ink
+                                     : DesignTokens.inkSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 76)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DesignTokens.inkTertiary)
+                    .opacity(selected ? 1 : 0)
+                    .frame(height: 14)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(item.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: 专辑双列大封面卡（2ONE 素材二）
+
+    @ViewBuilder
+    private var albumGrid: some View {
+        if filtered.isEmpty {
+            emptyCard(icon: emptyIcon, title: emptyTitle,
+                      message: emptyMessage,
+                      actionTitle: "看全部曲目") {
+                filter = .all
+                exportFilter = .all
+            }
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 14),
+                    GridItem(.flexible(), spacing: 14),
+                ], spacing: 14) {
+                    ForEach(filtered) { track in
+                        albumCard(track)
+                    }
+                }
+                .padding(.horizontal, DesignTokens.margin)
+                .padding(.vertical, 6)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    /// 双列大封面卡：封面整幅、底部融底居中标题、
+    /// SINGLE 胶囊、艺人行（通道·音符）；点按播放。
+    private func albumCard(_ track: CoreTrack) -> some View {
+        let isCurrent = engine.currentTrack?.id == track.id
+        let melt = palettes[track.id]?.cardBottomMeltColor
+            ?? CoverPalette.fallback.cardBottomMeltColor
+        return ZStack(alignment: .bottom) {
+            CoverArtView(track: track) { palette in
+                receivePalette(palette, for: track.id)
+            }
+            .equatable()
+            cardBottomShade(melt: melt)
+            VStack(spacing: 4) {
+                if isCurrent {
+                    Image(systemName: engine.isPlaying
+                          ? "waveform" : "play.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                Text(displayTitle(track))
+                    .font(DesignTokens.headingFont(19))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                tagChip("SINGLE")
+                Text("\(track.channelCount) 通道 · \(formatTime(track.duration))")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity)
+        }
+        .aspectRatio(0.76, contentMode: .fit)
+        .clipShape(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth)
+            .allowsHitTesting(false))
+        .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
+        .contentShape(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous))
+        .onTapGesture { playOrToggle(track) }
+        .contextMenu { trackMenuItems(track) }
+        .accessibilityLabel(
+            "\(displayTitle(track))，\(formatTime(track.duration))")
+    }
+
+    // MARK: 歌单（双列卡 + 大卡融底详情）
+
+    @ViewBuilder
+    private var playlistArea: some View {
+        if let id = selectedPlaylistID,
+           let playlist = playlistStore.playlists
+               .first(where: { $0.id == id }) {
+            playlistDetail(playlist)
+        } else {
+            playlistGrid
+        }
+    }
+
+    private var playlistGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: [
+                GridItem(.flexible(), spacing: 14),
+                GridItem(.flexible(), spacing: 14),
+            ], spacing: 14) {
+                ForEach(UI2SmartList.allCases) { smart in
+                    smartCard(smart)
+                }
+                ForEach(playlistStore.playlists) { playlist in
+                    playlistCard(playlist)
+                }
+                newPlaylistCard
+            }
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func collectionCard(
+        title: String, subtitle: String, chip: String,
+        track: CoreTrack?, action: @escaping () -> Void
+    ) -> some View {
+        let melt = track.flatMap { palettes[$0.id] }?
+            .cardBottomMeltColor
+            ?? CoverPalette.fallback.cardBottomMeltColor
+        return ZStack(alignment: .bottom) {
+            if let track {
+                CoverArtView(track: track) { palette in
+                    receivePalette(palette, for: track.id)
+                }
+                .equatable()
+            } else {
+                LinearGradient(
+                    colors: [DesignTokens.cardStrong,
+                             DesignTokens.canvas],
+                    startPoint: .top, endPoint: .bottom)
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity)
+            }
+            cardBottomShade(melt: melt)
+            VStack(spacing: 4) {
+                Text(title)
+                    .font(DesignTokens.headingFont(19))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                tagChip(chip)
+                Text(subtitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity)
+        }
+        .aspectRatio(0.76, contentMode: .fit)
+        .clipShape(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth)
+            .allowsHitTesting(false))
+        .shadow(color: DesignTokens.shadow, radius: 16, y: 8)
+        .contentShape(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous))
+        .onTapGesture(perform: action)
+        .accessibilityLabel("\(title)，\(subtitle)")
+    }
+
+    private func smartCard(_ smart: UI2SmartList) -> some View {
+        let tracks = smart.tracks(from: library)
+        return collectionCard(
+            title: smart.label,
+            subtitle: "\(tracks.count) 首歌",
+            chip: "智能列表", track: tracks.first) {
+            if let first = tracks.first {
+                engine.playFromLibrary(first, queue: tracks,
+                                       library: library)
+            }
+        }
+    }
+
+    private func playlistCard(
+        _ playlist: UI2Playlist) -> some View {
+        let resolved = playlistStore.resolve(
+            playlist, tracks: library.tracks)
+        return collectionCard(
+            title: playlist.name,
+            subtitle: "\(resolved.0.count) 首歌",
+            chip: "歌单", track: resolved.0.first) {
+            withAnimation(UI2Motion.resolve(
+                          reduceMotion: reduceMotion,
+                          .snappy(duration: 0.28))) {
+                selectedPlaylistID = playlist.id
+            }
+        }
+    }
+
+    private var newPlaylistCard: some View {
+        Button { showFeatures = true } label: {
+            VStack(spacing: 10) {
+                Image(systemName: "plus")
+                    .font(.system(size: 30, weight: .semibold))
+                Text("新建歌单")
+                    .font(DesignTokens.headingFont(17))
+                Text("在歌单工具里创建与加曲")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            .foregroundStyle(DesignTokens.ink)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .liquidGlassSurface(
+                in: RoundedRectangle(
+                    cornerRadius: DesignTokens.largeCardRadius,
+                    style: .continuous), interactive: true)
+            .contentShape(RoundedRectangle(
+                cornerRadius: DesignTokens.largeCardRadius,
+                style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .aspectRatio(0.76, contentMode: .fit)
+        .accessibilityLabel("新建歌单")
+    }
+
+    /// 歌单详情（2ONE 素材一）：大封面下融编号曲目列表，
+    /// 随机玻璃圆 + 白播放圆压在融底边界。
+    private func playlistDetail(
+        _ playlist: UI2Playlist) -> some View {
+        let resolved = playlistStore.resolve(
+            playlist, tracks: library.tracks)
+        let tracks = resolved.0
+        return ScrollView {
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button {
+                        withAnimation(UI2Motion.resolve(
+                                      reduceMotion: reduceMotion,
+                                      .snappy(duration: 0.28))) {
+                            selectedPlaylistID = nil
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16,
+                                          weight: .bold))
+                            .foregroundStyle(DesignTokens.ink)
+                            .frame(width: 44, height: 44)
+                            .liquidGlassSurface(
+                                in: Circle(), interactive: true)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel("返回歌单")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(playlist.name)
+                            .font(DesignTokens.headingFont(20))
+                            .foregroundStyle(DesignTokens.ink)
+                            .lineLimit(1)
+                        Text(resolved.1 > 0
+                             ? "\(tracks.count) 首 · \(resolved.1) 首已缺失"
+                             : "\(tracks.count) 首歌")
+                            .font(.system(size: 12,
+                                          weight: .medium))
+                            .foregroundStyle(
+                                DesignTokens.inkSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                if let first = tracks.first {
+                    detailHero(playlist: playlist, tracks: tracks,
+                               first: first)
+                } else {
+                    emptyCard(icon: "music.note.list",
+                              title: "歌单是空的",
+                              message: "去歌单工具里添加曲目",
+                              actionTitle: "打开歌单工具") {
+                        showFeatures = true
+                    }
+                }
+            }
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func detailHero(playlist: UI2Playlist,
+                            tracks: [CoreTrack],
+                            first: CoreTrack) -> some View {
+        let melt = palettes[first.id]?.cardBottomMeltColor
+            ?? CoverPalette.fallback.cardBottomMeltColor
+        return ZStack(alignment: .bottomLeading) {
+            VStack(spacing: 0) {
+                ZStack(alignment: .bottomLeading) {
+                    CoverArtView(track: first) { palette in
+                        receivePalette(palette, for: first.id)
+                    }
+                    .equatable()
+                    .frame(height: 300)
+                    .clipped()
+                    cardBottomShade(melt: melt)
+                    HStack(alignment: .bottom, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(tracks.count) 首歌")
+                                .font(.system(size: 13,
+                                              weight: .medium))
+                                .foregroundStyle(
+                                    .white.opacity(0.72))
+                            Text(playlist.name)
+                                .font(DesignTokens.titleFont(32))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.6)
+                            tagChip("EP")
+                        }
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        shuffleButton(queue: tracks)
+                        Button {
+                            engine.playFromLibrary(
+                                first, queue: tracks,
+                                library: library)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 24,
+                                              weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 64, height: 64)
+                                .background(Circle().fill(.white))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                        .shadow(color: .black.opacity(0.35),
+                                radius: 12, y: 5)
+                        .accessibilityLabel("播放歌单")
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 14)
+                }
+                meltTrackList(anchor: first, queue: tracks,
+                              melt: melt, limit: tracks.count)
+            }
+        }
+        .clipShape(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth)
+            .allowsHitTesting(false))
+        .shadow(color: DesignTokens.shadow, radius: 24, y: 12)
+    }
+
+    // MARK: 融底曲目列表 / 随机钮 / 已导出对勾
+
+    private func isExportedTrack(_ track: CoreTrack) -> Bool {
+        let title = displayTitle(track).lowercased()
+        let raw = track.title.lowercased()
+        return exportedNames.contains {
+            let name = $0.lowercased()
+            return name.contains(title) || name.contains(raw)
+        }
+    }
+
+    /// 封面下融曲目列表：编号 / 曲名 / 已导出对勾 / ···，
+    /// 行点按以整队为队列播放，··· 为真曲目菜单。
+    private func meltTrackList(anchor: CoreTrack,
+                               queue: [CoreTrack],
+                               melt: Color, limit: Int) -> some View {
+        let start = queue.firstIndex { $0.id == anchor.id } ?? 0
+        let rows = Array(queue.dropFirst(start).prefix(limit))
+        return VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) {
+                offset, track in
+                meltRow(track, number: start + offset + 1,
+                        queue: queue)
+                if offset < rows.count - 1 {
+                    Rectangle().fill(.white.opacity(0.12))
+                        .frame(height: 0.5)
+                        .padding(.leading, 52)
+                }
+            }
+        }
+        .background(DesignTokens.themed(melt).opacity(0.82))
+        .background(.black.opacity(0.55))
+    }
+
+    private func meltRow(_ track: CoreTrack, number: Int,
+                         queue: [CoreTrack]) -> some View {
+        let isCurrent = engine.currentTrack?.id == track.id
+        return HStack(spacing: 12) {
+            Text("\(number)")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white.opacity(0.62))
+                .frame(width: 28, alignment: .center)
+            Button {
+                if isCurrent {
+                    engine.togglePlay()
+                } else {
+                    engine.playFromLibrary(track, queue: queue,
+                                           library: library)
+                }
+            } label: {
+                Text(displayTitle(track))
+                    .font(.system(size: 15,
+                                  weight: isCurrent
+                                      ? .bold : .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            if isExportedTrack(track) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .accessibilityLabel("已导出")
+            }
+            Menu {
+                trackMenuItems(track)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("曲目菜单")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+    }
+
+    /// 随机玻璃圆（2ONE）：切 loopMode 随机⇄列表；
+    /// 开随机且未在播本队时随机起一首，真接线。
+    private func shuffleButton(queue: [CoreTrack]) -> some View {
+        let on = engine.loopMode == .shuffle
+        return Button {
+            if on {
+                engine.loopMode = .list
+            } else {
+                engine.loopMode = .shuffle
+                let currentInQueue = engine.currentTrack.map {
+                    current in queue.contains { $0.id == current.id }
+                } ?? false
+                if !currentInQueue, let pick = queue.randomElement() {
+                    engine.playFromLibrary(pick, queue: queue,
+                                           library: library)
+                }
+            }
+        } label: {
+            Image(systemName: "shuffle")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(on ? DesignTokens.accent
+                                     : Color.white)
+                .frame(width: 56, height: 56)
+                .background(.black.opacity(0.30), in: Circle())
+                .liquidGlassSurface(in: Circle(), interactive: true)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(on ? "关闭随机播放" : "随机播放")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

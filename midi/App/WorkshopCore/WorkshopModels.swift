@@ -298,8 +298,8 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .flatWorld: head = "网易版导入存档，塔已预生成按按钮即播；"
         case .structure: head = "放进已有存档用结构方块加载；"
         case .injectSave:
-            head = "选解密存档 zip（只读，原存档不动）"
-                + "→ 生成注入副本 → 分享面板另存；"
+            head = "选存档 zip（加密/解密自动识别，只读，"
+                + "原存档不动）→ 生成注入副本 → 分享面板另存；"
         case .mcworld: head = "国际基岩存档，塔已预生成按按钮即播；"
         }
         head += "本次按\(actual.label)导出"
@@ -395,6 +395,10 @@ struct WCOptions: Equatable, Sendable {
     /// 两条音量各除以 sqrt(2)，默认关。
     var layerEnabled: Bool
     var layerSound: WCSound
+    /// 输出存档加密状态：默认解密明文（现行字节不变）；
+    /// 网易加密时 db 数据库文件加魔数头+XOR。
+    /// 结构文件不含数据库，此项不适用。
+    var saveEncryption: WCSaveEncryption
 
     init(title: String,
          structureName: String = "mystructure:音乐",
@@ -409,7 +413,8 @@ struct WCOptions: Equatable, Sendable {
          syntax: WCCommandSyntax = .netease,
          inventoryPreset: WCInventoryPreset = WCInventoryPreset(),
          layerEnabled: Bool = false,
-         layerSound: WCSound = .bell) {
+         layerSound: WCSound = .bell,
+         saveEncryption: WCSaveEncryption = .decrypted) {
         self.title = String(title.prefix(256))
         self.structureName = String(structureName.prefix(128))
         self.layout = layout
@@ -429,6 +434,7 @@ struct WCOptions: Equatable, Sendable {
         self.inventoryPreset = inventoryPreset.validated()
         self.layerEnabled = layerEnabled
         self.layerSound = layerSound
+        self.saveEncryption = saveEncryption
     }
 
     func validated() -> WCOptions {
@@ -439,7 +445,8 @@ struct WCOptions: Equatable, Sendable {
                   transpose: transpose, speed: speed,
                   channelVolumes: channelVolumes, syntax: syntax,
                   inventoryPreset: inventoryPreset,
-                  layerEnabled: layerEnabled, layerSound: layerSound)
+                  layerEnabled: layerEnabled, layerSound: layerSound,
+                  saveEncryption: saveEncryption)
     }
 
     /// 设置指纹：警告确认/上次导出失效判定用。
@@ -458,10 +465,12 @@ struct WCOptions: Equatable, Sendable {
                 + "|\(inventoryPreset.structureName)"
             : "-"
         let layer = layerEnabled ? layerSound.rawValue : "-"
+        let encryption = saveEncryption.rawValue
         return [title, structureName, layout.rawValue,
                 autoSide ? "auto" : String(side), muted,
                 String(transpose), String(speed), volumes,
-                overrides, syntax.rawValue, preset, layer]
+                overrides, syntax.rawValue, preset, layer,
+                encryption]
             .joined(separator: "|")
     }
 }
@@ -539,6 +548,8 @@ struct WCReceipt: Identifiable, Sendable {
 
 /// 注入前存档探测结果（不强制：只给建议与警告）。
 struct WCProbeResult: Sendable {
+    /// 输入存档自动识别的加密状态。
+    var saveEncryption: WCSaveEncryption
     var detectedSyntax: WCCommandSyntax?
     var commandsEnabled: Bool?
     var dbPrefix: String

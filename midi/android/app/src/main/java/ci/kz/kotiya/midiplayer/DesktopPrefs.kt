@@ -38,8 +38,8 @@ internal data class DesktopConfig(
     val hiddenKinds: Set<String> = emptySet(),
     val showIcons: Boolean = true,
     val showWidget: Boolean = true,
-    /** 背景模糊强度（%），默认 12（用户定） */
-    val blurPercent: Float = 12f,
+    /** 窗口模糊强度（%）0~100，默认 25（用户定版） */
+    val blurPercent: Float = 25f,
     val elegantMotion: Boolean = true,
 ) {
     companion object {
@@ -121,8 +121,8 @@ internal object DesktopStore {
                 hiddenKinds = hidden,
                 showIcons = root.optBoolean("icons", true),
                 showWidget = root.optBoolean("widget", true),
-                blurPercent = root.optDouble("blur", 12.0).toFloat()
-                    .takeIf { it.isFinite() }?.coerceIn(0f, 30f) ?: 12f,
+                blurPercent = root.optDouble("blur", 25.0).toFloat()
+                    .takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 25f,
                 elegantMotion = root.optBoolean("motion", true),
             )
         } catch (_: Exception) {
@@ -226,13 +226,15 @@ internal object DesktopStore {
     ))
     fun setShowIcons(v: Boolean) = update(config.copy(showIcons = v))
     fun setShowWidget(v: Boolean) = update(config.copy(showWidget = v))
-    /** 模糊强度语义：percent 0-30，半径 dp = percent*1.2
-     *  线性（见 Ui2Theme winBackdropBlur），与设置
-     *  滑杆同一口径；NaN/Infinity 回退默认 12。 */
+    /** 窗口模糊语义：percent 0~100（默认 25），半径
+     *  dp = percent*1.2 线性（25% = 定版 30dp，见
+     *  AmbientBackdrop windowGlassBlur / Ui2Theme
+     *  winBackdropBlur），与设置滑杆同一口径；
+     *  NaN/Infinity 回退默认 25。 */
     fun setBlurPercent(v: Float) = update(
         config.copy(
             blurPercent = v.takeIf { it.isFinite() }
-                ?.coerceIn(0f, 30f) ?: 12f,
+                ?.coerceIn(0f, 100f) ?: 25f,
         ),
     )
     fun setElegantMotion(v: Boolean) =

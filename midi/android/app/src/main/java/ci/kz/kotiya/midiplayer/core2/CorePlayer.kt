@@ -224,6 +224,26 @@ object CorePlayer {
     }
 
     @Volatile private var queue: List<CoreTrack> = emptyList()
+    // 队列读写同一把锁（UI/曲库/控制线程都会碰）；发布时拷贝快照。
+    private val queueLock = Any()
+    // 当前曲被移出队列时记下的原下一首（removedId to nextId），
+    // 播完/手动下一首优先跳它；queueLock 保护。
+    private var removedCurrentNext: Pair<String, String>? = null
+
+    // 加载代际 + 待加载曲：连点 next/选曲以 pending 算下标，
+    // 过期 load 在 parse 前后校验丢弃（不出声、不记最近）。
+    private val loadGeneration =
+        java.util.concurrent.atomic.AtomicInteger(0)
+    private val loadLock = Any()
+    @Volatile private var pendingTrackId: String? = null
+    // 待加载曲的 autoplay 意图：加载中 pause/toggle/stop/play
+    // 同步改它（control 线程被 parse 占着，排队改来不及取消出声）。
+    @Volatile private var pendingAutoplay: Boolean = false
+    @Volatile private var pendingForceZero: Boolean = false
+    // 加载中控制意图序号：pause/stop 的排队兜底任务靠它判过期，
+    // 后来的 play/toggle 意图不被先排队的 pause 反杀。
+    private val pendingIntentSeq =
+        java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var lastResumeSaveMs: Long = 0L
     @Volatile private var mutedChannels: Set<Int> = emptySet()
     @Volatile private var soloChannels: Set<Int> = emptySet()
@@ -237,10 +257,21 @@ object CorePlayer {
     private val channelPanScheduled =
         Array(16) { java.util.concurrent.atomic.AtomicBoolean(false) }
 
+    // 出声掩码快照：dispatch 每事件查一次，Set<Int> contains
+    // 会装箱；掩码数组零装箱。muted/solo 变更后整体重算发布。
+    @Volatile private var audibleMask = BooleanArray(16) { true }
+
+    private fun refreshAudibleMask() {
+        val muted = mutedChannels
+        val solo = soloChannels
+        audibleMask = BooleanArray(16) { channel ->
+            channel !in muted && (solo.isEmpty() || channel in solo)
+        }
+    }
+
     /** 通道当前是否出声：未静音，且（无 solo 或在 solo 集合内）。 */
     private fun isAudible(channel: Int): Boolean =
-        channel !in mutedChannels &&
-            (soloChannels.isEmpty() || channel in soloChannels)
+        channel in 0..15 && audibleMask[channel]
 
     @Volatile private var rate: Float = 1.0f
     @Volatile private var repeatMode: RepeatMode = RepeatMode.LIST
@@ -264,7 +295,8 @@ object CorePlayer {
     @Volatile private var fontHandle: Long = 0L
     @Volatile private var loadedFontId: String? = null
     // renderChunk 快照（句柄变化时控制线程刷新，渲染线程只读引用）。
-    @Volatile private var renderFontHandles: LongArray = LongArray(0)
+    private val emptyFontHandles = LongArray(0)
+    @Volatile private var renderFontHandles: LongArray = emptyFontHandles
     @Volatile private var renderNoteBlockHandle: Long = 0L
 
     private lateinit var soundFontStore: SoundFontStore
@@ -287,6 +319,36 @@ object CorePlayer {
     // RPN 弯音范围（半音，默认 ±2）：吉他/合成曲常设 ±12，
     // 固定 ±2 换算弯音幅度全错。
     private val channelBendRanges = FloatArray(16) { 2f }
+    // 音符盒已发送的增益/声像/弯音（NaN=未知）：noteOn 前只在
+    // 变化时同步，密集曲每音省 3 次冗余 JNI。凡直接调
+    // NoteBlockSynth.setChannel* 处同步更新本缓存；native
+    // reset/新建句柄后整体失效（fill NaN）。
+    private val sentNoteBlockGain = FloatArray(16) { Float.NaN }
+    private val sentNoteBlockPan = FloatArray(16) { Float.NaN }
+    private val sentNoteBlockBend = FloatArray(16) { Float.NaN }
+
+    private fun invalidateNoteBlockSent() {
+        sentNoteBlockGain.fill(Float.NaN)
+        sentNoteBlockPan.fill(Float.NaN)
+        sentNoteBlockBend.fill(Float.NaN)
+    }
+
+    private fun sendNoteBlockGain(channel: Int) {
+        val gain = effectiveNoteBlockGain(channel)
+        NoteBlockSynth.setChannelGain(noteBlockHandle, channel, gain)
+        sentNoteBlockGain[channel] = gain
+    }
+
+    private fun sendNoteBlockPan(channel: Int) {
+        val pan = effectivePan(channel)
+        NoteBlockSynth.setChannelPan(noteBlockHandle, channel, pan)
+        sentNoteBlockPan[channel] = pan
+    }
+
+    private fun sendNoteBlockBend(channel: Int, bend: Float) {
+        NoteBlockSynth.setChannelBend(noteBlockHandle, channel, bend)
+        sentNoteBlockBend[channel] = bend
+    }
     private val rpnMsb = IntArray(16) { -1 }
     private val rpnLsb = IntArray(16) { -1 }
 
@@ -443,6 +505,21 @@ object CorePlayer {
                 }
             }
         }, "core2-sf-extract").apply { isDaemon = true }.start()
+        // 后台预载合成器句柄：首次播放/切真实乐器不等 native
+        // create。走 control 队列与播放指令串行，竞态与原来
+        // 在 startLocked 里加载一致；失败静默，正式播放时
+        // ensure* 会重试并按原口径报错/回退。
+        controlExecutor.execute {
+            runCatching { ensureNoteBlockLocked() }
+            if (soundMode == SoundMode.REAL) {
+                val entry = selectedFont
+                if (entry != null && fontHandle == 0L) {
+                    runCatching {
+                        installFontHandle(entry, loadFontHandle(entry))
+                    }
+                }
+            }
+        }
     }
 
     /** 音色库管理（列表/导入/下载进度），UI 订阅用（复用旧 store）。 */
@@ -509,8 +586,48 @@ object CorePlayer {
     }
 
     // 队列是否已被用户/点播显式设定：未设定时曲库刷新可填充，
-    // 设定后刷新只保序更新、绝不重置成全库。
+    // 设定后刷新只保序更新、绝不重置成全库。queueLock 保护。
     @Volatile private var queueExplicit = false
+
+    /** 队列快照（锁内拷贝，调用方拿到的是副本，不与写方共享）。 */
+    private fun queueSnapshot(): List<CoreTrack> =
+        synchronized(queueLock) { queue.toList() }
+
+    /** 有效当前曲 id：加载中以待加载曲为准（连点 next 不原地打转）。 */
+    private fun effectiveCurrentId(): String? =
+        pendingTrackId ?: _state.value.currentTrack?.id
+
+    /** 作废待加载曲（删除/stopAndClear）：代际递增，旧 load 自行丢弃。 */
+    private fun invalidatePendingLoad() {
+        synchronized(loadLock) {
+            loadGeneration.incrementAndGet()
+            pendingTrackId = null
+            pendingAutoplay = false
+            pendingForceZero = false
+        }
+    }
+
+    /** load 结束（成功/失败）清 pending；代际已过期则不动新 load 的。 */
+    private fun clearPendingIfLatest(gen: Int) {
+        synchronized(loadLock) {
+            if (gen == loadGeneration.get()) {
+                pendingTrackId = null
+                pendingAutoplay = false
+                pendingForceZero = false
+            }
+        }
+    }
+
+    /**
+     * 过期 load 丢弃收尾：有新 load 在途时状态归新 load 管，不碰；
+     * 无新 load（删除/stopAndClear 作废）时落回暂停态，
+     * 不留 isPreparing 卡死。
+     */
+    private fun discardStaleLoad() {
+        if (pendingTrackId != null) return
+        setAnchor(lastPosition, playing = false)
+        _state.update { it.copy(isPlaying = false, isPreparing = false) }
+    }
 
     /**
      * 曲库刷新/导入后同步队列：保现有顺序与子集（歌单/筛选队列
@@ -518,62 +635,101 @@ object CorePlayer {
      * 播放状态不动。队列从未显式设定且为空时才填全库。
      */
     fun refreshQueueFromLibrary(tracks: List<CoreTrack>) {
-        if (queue.isEmpty() && !queueExplicit) {
-            queue = tracks.toList()
-            publishQueue()
-            return
+        val changed = synchronized(queueLock) {
+            when {
+                queue.isEmpty() && !queueExplicit -> {
+                    queue = tracks.toList()
+                    true
+                }
+                queue.isEmpty() -> false
+                else -> {
+                    val freshById = tracks.associateBy { it.id }
+                    val kept = queue.mapNotNull { freshById[it.id] }
+                    if (kept == queue) {
+                        false
+                    } else {
+                        queue = kept
+                        true
+                    }
+                }
+            }
         }
-        if (queue.isEmpty()) return
-        val freshById = tracks.associateBy { it.id }
-        val kept = queue.mapNotNull { freshById[it.id] }
-        if (kept.map { it.id } == queue.map { it.id } &&
-            kept == queue
-        ) {
-            return
-        }
-        queue = kept
-        publishQueue()
+        if (changed) publishQueue()
     }
 
     /**
-     * 曲目被删（移回收站）后调用：移出队列；删的是当前曲则
-     * 停播并清状态/通知（stopAndClear 关前台服务）。
+     * 曲目被删（移回收站）后调用：移出队列；删的是待加载曲
+     * 作废其代际（parse 完不出声）；删的是当前曲经
+     * [stopAndClearIfCurrent] 在 executor 内复检后停播清状态。
      */
     fun onTrackDeleted(id: String) {
         val normalized = CoreLibrary.normalizeId(id)
-        if (queue.any { it.id == normalized }) {
-            queue = queue.filter { it.id != normalized }
-            publishQueue()
+        val queueChanged = synchronized(queueLock) {
+            if (removedCurrentNext?.first == normalized ||
+                removedCurrentNext?.second == normalized
+            ) {
+                removedCurrentNext = null
+            }
+            if (queue.any { it.id == normalized }) {
+                queue = queue.filter { it.id != normalized }
+                true
+            } else {
+                false
+            }
         }
-        if (_state.value.currentTrack?.id == normalized) {
-            stopAndClear()
+        if (queueChanged) publishQueue()
+        val wasPending = pendingTrackId == normalized
+        if (wasPending) invalidatePendingLoad()
+        if (wasPending || _state.value.currentTrack?.id == normalized) {
+            stopAndClearIfCurrent(normalized)
         }
     }
 
-    /** 重命名后队列/当前曲指向新 id，不打断播放。 */
+    /** 重命名后队列/当前曲/待加载曲指向新 id，不打断播放。 */
     fun replaceTrack(oldId: String, newTrack: CoreTrack) {
         val normalized = CoreLibrary.normalizeId(oldId)
-        if (queue.any { it.id == normalized }) {
-            queue = queue.map {
-                if (it.id == normalized) newTrack else it
+        val snapshot = synchronized(queueLock) {
+            if (queue.any { it.id == normalized }) {
+                queue = queue.map {
+                    if (it.id == normalized) newTrack else it
+                }
+            }
+            removedCurrentNext = removedCurrentNext?.let {
+                (removed, next) ->
+                when {
+                    removed == normalized -> newTrack.id to next
+                    next == normalized -> removed to newTrack.id
+                    else -> removed to next
+                }
+            }
+            queue.toList()
+        }
+        synchronized(loadLock) {
+            if (pendingTrackId == normalized) {
+                pendingTrackId = newTrack.id
             }
         }
         val isCurrent = _state.value.currentTrack?.id == normalized
+        val effectiveId = if (isCurrent) {
+            newTrack.id
+        } else {
+            _state.value.currentTrack?.id
+        }
         _state.update {
             it.copy(
-                queue = queue,
-                currentTrack = if (isCurrent) newTrack else it.currentTrack,
+                queue = snapshot,
+                currentTrack = if (isCurrent) {
+                    newTrack
+                } else {
+                    it.currentTrack
+                },
                 currentDisplayTitle = if (isCurrent) {
                     displayTitleOf(newTrack)
                 } else {
                     it.currentDisplayTitle
                 },
-                queueIndex = queue.indexOfFirst { t ->
-                    t.id == (if (isCurrent) {
-                        newTrack.id
-                    } else {
-                        it.currentTrack?.id
-                    })
+                queueIndex = snapshot.indexOfFirst { t ->
+                    t.id == effectiveId
                 },
             )
         }
@@ -584,13 +740,20 @@ object CorePlayer {
 
     /** 设置队列（上下首/列表/随机都以它为准），不打断当前播放。 */
     fun setQueue(tracks: List<CoreTrack>) {
-        queueExplicit = true
-        queue = tracks.toList()
+        val snapshot = synchronized(queueLock) {
+            queueExplicit = true
+            queue = tracks.toList()
+            // 新队列上下文：移出当前曲的原下一首记忆作废。
+            removedCurrentNext = null
+            queue.toList()
+        }
         val currentId = _state.value.currentTrack?.id
         _state.update {
             it.copy(
-                queue = queue,
-                queueIndex = queue.indexOfFirst { t -> t.id == currentId },
+                queue = snapshot,
+                queueIndex = snapshot.indexOfFirst { t ->
+                    t.id == currentId
+                },
             )
         }
     }
@@ -598,73 +761,125 @@ object CorePlayer {
     /** [setQueue] 别名，与旧引擎命名对齐。 */
     fun setPlaylist(tracks: List<CoreTrack>) = setQueue(tracks)
 
+    /** 发布队列快照到 state（锁内拷贝、锁外更新，永不发活引用）。 */
     private fun publishQueue() {
         val currentId = _state.value.currentTrack?.id
+        val snapshot = queueSnapshot()
         _state.update {
             it.copy(
-                queue = queue,
-                queueIndex = queue.indexOfFirst { t -> t.id == currentId },
+                queue = snapshot,
+                queueIndex = snapshot.indexOfFirst { t ->
+                    t.id == currentId
+                },
             )
         }
     }
 
     /** 追加到队列尾（已在队列内不重复添加）。 */
     fun enqueue(track: CoreTrack) {
-        queueExplicit = true
-        if (queue.any { it.id == track.id }) return
-        queue = queue + track
-        publishQueue()
+        val changed = synchronized(queueLock) {
+            queueExplicit = true
+            if (queue.any { it.id == track.id }) {
+                false
+            } else {
+                queue = queue + track
+                true
+            }
+        }
+        if (changed) publishQueue()
     }
 
     /** 插到当前曲之后（下一首播它）；无当前曲则放队首。 */
     fun playNext(track: CoreTrack) {
-        queueExplicit = true
-        val rest = queue.filter { it.id != track.id }
-        val currentId = _state.value.currentTrack?.id
-        val at = rest.indexOfFirst { it.id == currentId }
-        queue = if (at < 0) {
-            listOf(track) + rest
-        } else {
-            rest.toMutableList().also { it.add(at + 1, track) }
+        // 加载中插到待加载曲之后，才是真正的「下一首」。
+        val anchorId = effectiveCurrentId()
+        synchronized(queueLock) {
+            queueExplicit = true
+            // 显式插队优先于移出当前曲记下的原下一首。
+            removedCurrentNext = null
+            val rest = queue.filter { it.id != track.id }
+            val at = rest.indexOfFirst { it.id == anchorId }
+            queue = if (at < 0) {
+                listOf(track) + rest
+            } else {
+                rest.toMutableList().also { it.add(at + 1, track) }
+            }
         }
         publishQueue()
     }
 
-    /** 按下标移出队列（不打断当前播放）。 */
+    /**
+     * 按下标移出队列（不打断当前播放）。移出的是当前/待加载曲时
+     * 记下原下一首 id，播完/手动下一首优先跳它（下标已失效，
+     * 不能再按位置推）；队列从此算显式设定，曲库刷新不重置。
+     */
     fun removeFromQueue(index: Int) {
-        if (index !in queue.indices) return
-        queue = queue.toMutableList().also { it.removeAt(index) }
-        publishQueue()
+        val effectiveId = effectiveCurrentId()
+        val changed = synchronized(queueLock) {
+            if (index !in queue.indices) {
+                false
+            } else {
+                queueExplicit = true
+                val removed = queue[index]
+                if (removedCurrentNext?.second == removed.id) {
+                    removedCurrentNext = null
+                }
+                if (removed.id == effectiveId) {
+                    removedCurrentNext = if (queue.size > 1) {
+                        val next = queue[(index + 1) % queue.size]
+                        if (next.id != removed.id) {
+                            removed.id to next.id
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+                queue = queue.toMutableList().also { it.removeAt(index) }
+                true
+            }
+        }
+        if (changed) publishQueue()
     }
 
-    /** 队列内移动（拖拽排序）。 */
+    /** 队列内移动（拖拽排序）；显式设定后曲库刷新不重置顺序。 */
     fun moveInQueue(fromIndex: Int, toIndex: Int) {
-        if (fromIndex !in queue.indices || toIndex !in queue.indices ||
-            fromIndex == toIndex
-        ) {
-            return
+        val changed = synchronized(queueLock) {
+            if (fromIndex !in queue.indices ||
+                toIndex !in queue.indices ||
+                fromIndex == toIndex
+            ) {
+                false
+            } else {
+                queueExplicit = true
+                queue = queue.toMutableList().also {
+                    it.add(toIndex, it.removeAt(fromIndex))
+                }
+                true
+            }
         }
-        queue = queue.toMutableList().also {
-            it.add(toIndex, it.removeAt(fromIndex))
-        }
-        publishQueue()
+        if (changed) publishQueue()
     }
 
     /** 清空队列（当前曲继续播，播完即停）。 */
     fun clearQueue() {
-        queueExplicit = true
-        queue = emptyList()
+        synchronized(queueLock) {
+            queueExplicit = true
+            queue = emptyList()
+            removedCurrentNext = null
+        }
         publishQueue()
     }
 
     /** 直接播放队列第 [index] 首（断点恢复见 [load]）。 */
     fun playQueueAt(index: Int) {
-        val track = queue.getOrNull(index) ?: return
+        val track = queueSnapshot().getOrNull(index) ?: return
         load(track, autoplay = true)
     }
 
     /**
-     * 加载曲目：读 [CoreTrack.file] 并经 CoreMidi.parse 解析。
+     * 加载曲目：经 CoreMidi.parseCached 解析（缓存命中免读盘）。
      * [startAt]>0 以传入位置为准；<=0 自动读该曲断点恢复
      * （无断点从头）。切歌前先保存上一曲断点。
      */
@@ -673,14 +888,14 @@ object CorePlayer {
             track, autoplay,
             if (startAt.isFinite() && startAt > 0) startAt else null,
         ) {
-            CoreMidi.parse(track.file.readBytes())
+            CoreMidi.parseCached(track.file)
         }
     }
 
     /** 自动连播专用：从头播且不清除该曲已有断点。 */
     private fun loadFromStart(track: CoreTrack) {
         loadInternal(track, autoplay = true, startAt = 0.0) {
-            CoreMidi.parse(track.file.readBytes())
+            CoreMidi.parseCached(track.file)
         }
     }
 
@@ -704,7 +919,28 @@ object CorePlayer {
         startAt: Double?,
         parse: () -> CoreParsed,
     ) {
+        // 同步登记代际+pending：连点 next/选曲立刻以新曲算下标，
+        // 旧 load 在 executor 里 parse 前后校验代际丢弃。
+        val gen = synchronized(loadLock) {
+            val next = loadGeneration.incrementAndGet()
+            pendingTrackId = track.id
+            pendingAutoplay = autoplay
+            pendingForceZero = false
+            next
+        }
+        // 显式点播别的曲：移出当前曲记下的原下一首作废
+        // （重载被移出的当前曲本身则保留，播完仍跳原下一首）。
+        synchronized(queueLock) {
+            val remembered = removedCurrentNext
+            if (remembered != null && track.id != remembered.first) {
+                removedCurrentNext = null
+            }
+        }
         controlExecutor.execute {
+            if (gen != loadGeneration.get()) {
+                discardStaleLoad()
+                return@execute
+            }
             val settledPosition = positionNow()
             val previous = _state.value
             // 切歌先落上一曲断点（同曲重载也落，恢复时读回当前位置）。
@@ -713,14 +949,42 @@ object CorePlayer {
                 settledPosition,
                 previous.duration,
             )
-            if (!stopRenderOrReport()) return@execute
+            // load 开始即落锚点+暂停/准备态：旧曲进度不再假走，
+            // 界面/通知显示准备中而非播放中。
+            setAnchor(settledPosition, playing = false)
+            _state.update {
+                it.copy(isPlaying = false, isPreparing = true)
+            }
+            if (!stopRenderOrReport()) {
+                clearPendingIfLatest(gen)
+                return@execute
+            }
             if (!cancelPreviewAndWait()) {
+                if (gen != loadGeneration.get()) {
+                    discardStaleLoad()
+                    return@execute
+                }
+                // cancelPreview 失败同样落锚点+暂停态，不留假播放。
+                setAnchor(settledPosition, playing = false)
+                _state.update { it.copy(isPlaying = false) }
+                clearPendingIfLatest(gen)
                 reportError("试听未结束，播放引擎忙，请稍后再切歌")
                 return@execute
             }
-            _state.update { it.copy(isPreparing = true) }
+            // parse 前再校验：停渲染/等试听期间可能已被
+            // 新选曲/删除作废，过期不解析、不出声。
+            if (gen != loadGeneration.get()) {
+                discardStaleLoad()
+                return@execute
+            }
             try {
                 val parsed = parse()
+                // parse 后校验：连点选曲时旧曲解析完直接丢弃，
+                // 不更新状态、不记最近、不 autoplay。
+                if (gen != loadGeneration.get()) {
+                    discardStaleLoad()
+                    return@execute
+                }
                 val duration = when {
                     parsed.duration.isFinite() && parsed.duration > 0 ->
                         parsed.duration
@@ -730,6 +994,7 @@ object CorePlayer {
                 }
                 mutedChannels = emptySet()
                 soloChannels = emptySet()
+                refreshAudibleMask()
                 userVolumes = FloatArray(16) { 1f }
                 userPans = FloatArray(16)
                 abStart = null
@@ -744,8 +1009,14 @@ object CorePlayer {
                         (it.end - it.start).coerceAtLeast(0.0)
                     } ?: 0.0
                 }
-                usedChannels = parsed.notes.mapTo(mutableSetOf()) {
-                    it.channel
+                // channels 只含 有音符通道，与扫 notes 等价但 O(16)；
+                // 手工构造 parsed 无 channels 时回退扫 notes。
+                usedChannels = if (parsed.channels.isNotEmpty() ||
+                    parsed.notes.isEmpty()
+                ) {
+                    parsed.channels.mapTo(mutableSetOf()) { it.channel }
+                } else {
+                    parsed.notes.mapTo(mutableSetOf()) { it.channel }
                 }
                 // startAt<=0 = 读断点恢复（点播/上下首/歌单入口
                 // 不再各自传参也不会丢断点）；显式 >0 以传入为准。
@@ -754,11 +1025,29 @@ object CorePlayer {
                 } else {
                     library()?.resumePosition(track.id, duration) ?: 0.0
                 }
-                val from = resumeAt.coerceIn(
-                    0.0, maxOf(0.0, duration - 0.05),
-                )
+                // autoplay 意图以完成时为准：加载中 pause/toggle/
+                // stop/play 已同步改 pendingAutoplay/pendingForceZero。
+                val (autoplayNow, forceZero) = synchronized(loadLock) {
+                    val pair = pendingAutoplay to pendingForceZero
+                    if (gen == loadGeneration.get()) {
+                        pendingTrackId = null
+                        pendingAutoplay = false
+                        pendingForceZero = false
+                    }
+                    pair
+                }
+                val from = if (forceZero) {
+                    0.0
+                } else {
+                    resumeAt.coerceIn(
+                        0.0, maxOf(0.0, duration - 0.05),
+                    )
+                }
+                // 加载中按过 stop：回开头并清该曲断点。
+                if (forceZero) persistResume(track, 0.0, 0.0)
                 setAnchor(from, playing = false)
                 library()?.recordPlayed(track.id)
+                val queueSnap = queueSnapshot()
                 _state.update {
                     it.copy(
                         currentTrack = track,
@@ -773,14 +1062,21 @@ object CorePlayer {
                         channelUserPans = emptyMap(),
                         abStart = null,
                         abEnd = null,
-                        queueIndex = queue.indexOfFirst { t ->
+                        queue = queueSnap,
+                        queueIndex = queueSnap.indexOfFirst { t ->
                             t.id == track.id
                         },
                         errorMessage = null,
                     )
                 }
-                if (autoplay) startLocked(fromPosition = from)
+                if (autoplayNow) startLocked(fromPosition = from)
             } catch (e: Exception) {
+                // 过期 load 的失败不报错、不动状态（新 load 接管）。
+                if (gen != loadGeneration.get()) {
+                    discardStaleLoad()
+                    return@execute
+                }
+                clearPendingIfLatest(gen)
                 // 切曲失败：旧渲染已停，状态必须清掉播放标记，
                 // 否则界面还显示播放中、进度假走；保留旧曲目信息。
                 setAnchor(settledPosition, playing = false)
@@ -795,109 +1091,218 @@ object CorePlayer {
     // MARK: - 播放控制
 
     fun play() {
-        controlExecutor.execute {
-            val current = _state.value
-            if (current.currentTrack == null || current.isPlaying) {
-                return@execute
-            }
-            val from = if (current.duration > 0 &&
-                lastPosition >= current.duration - 0.1
-            ) {
-                0.0
+        // 加载中同步改 autoplay 意图：加载完直接播，
+        // 不排队等 parse 完再补一脚（也避免与先排队的
+        // pause 兜底任务顺序反转，靠意图序号判过期）。
+        val duringLoad = synchronized(loadLock) {
+            if (pendingTrackId != null) {
+                pendingAutoplay = true
+                pendingIntentSeq.incrementAndGet()
+                true
             } else {
-                lastPosition
+                false
             }
-            startLocked(fromPosition = from)
         }
+        if (duringLoad) return
+        controlExecutor.execute { playLocked() }
+    }
+
+    private fun playLocked() {
+        val current = _state.value
+        if (current.currentTrack == null || current.isPlaying) return
+        val from = if (current.duration > 0 &&
+            lastPosition >= current.duration - 0.1
+        ) {
+            0.0
+        } else {
+            lastPosition
+        }
+        startLocked(fromPosition = from)
     }
 
     fun pause() {
+        // 加载中取消 autoplay：新曲加载完停在暂停态，不出声。
+        var postTask: Pair<Int, Int>? = null
+        synchronized(loadLock) {
+            if (pendingTrackId != null) {
+                pendingAutoplay = false
+                postTask = loadGeneration.get() to
+                    pendingIntentSeq.incrementAndGet()
+            }
+        }
+        val task = postTask
+        if (task != null) {
+            // 兜底：意图登记与加载完成竞态时 autoplay 可能已启动，
+            // 排队任务在代际+意图序号都未过期时补暂停；
+            // 后来 play/toggle 改过意图则序号过期、任务丢弃，
+            // 新选曲则代际过期、绝不误暂停新曲。
+            controlExecutor.execute {
+                if (task.first == loadGeneration.get() &&
+                    task.second == pendingIntentSeq.get()
+                ) {
+                    pauseLocked()
+                }
+            }
+            return
+        }
         controlExecutor.execute { pauseLocked() }
     }
 
     fun togglePlay() {
+        // 加载中翻转 autoplay 意图（原 autoplay 则取消，
+        // 原暂停加载则改为加载完就播）。
+        val duringLoad = synchronized(loadLock) {
+            if (pendingTrackId != null) {
+                pendingAutoplay = !pendingAutoplay
+                pendingIntentSeq.incrementAndGet()
+                true
+            } else {
+                false
+            }
+        }
+        if (duringLoad) return
         // 在串行队列里判断：通知/耳机快速连点时队列外读状态
         // 会两次判成同一方向（重复播放/暂停失效）。
         controlExecutor.execute {
             if (_state.value.isPlaying) {
                 pauseLocked()
             } else {
-                val current = _state.value
-                if (current.currentTrack == null) return@execute
-                val from = if (current.duration > 0 &&
-                    lastPosition >= current.duration - 0.1
-                ) {
-                    0.0
-                } else {
-                    lastPosition
-                }
-                startLocked(fromPosition = from)
+                playLocked()
             }
         }
     }
 
     /** 停止：暂停并回到开头（保留当前曲目，清断点）。 */
     fun stop() {
-        controlExecutor.execute {
-            stopRenderOrReport()
-            persistResume(_state.value.currentTrack, 0.0, 0.0)
-            setAnchor(0.0, playing = false)
-            _state.update { it.copy(isPlaying = false) }
-            if (::appContext.isInitialized) {
-                CorePlaybackService.refresh(appContext)
+        // 加载中：取消 autoplay 且加载完回开头清断点，
+        // 不把 stop 的位置串到新曲、也不让新曲出声。
+        var postTask: Pair<Int, Int>? = null
+        synchronized(loadLock) {
+            if (pendingTrackId != null) {
+                pendingAutoplay = false
+                pendingForceZero = true
+                postTask = loadGeneration.get() to
+                    pendingIntentSeq.incrementAndGet()
             }
+        }
+        val task = postTask
+        if (task != null) {
+            controlExecutor.execute {
+                if (task.first == loadGeneration.get() &&
+                    task.second == pendingIntentSeq.get()
+                ) {
+                    stopLocked()
+                }
+            }
+            return
+        }
+        controlExecutor.execute { stopLocked() }
+    }
+
+    private fun stopLocked() {
+        stopRenderOrReport()
+        persistResume(_state.value.currentTrack, 0.0, 0.0)
+        setAnchor(0.0, playing = false)
+        _state.update {
+            it.copy(isPlaying = false, isPreparing = false)
+        }
+        if (::appContext.isInitialized) {
+            CorePlaybackService.refresh(appContext)
         }
     }
 
     /** 停止并清空当前曲目，关前台服务、放音频焦点。 */
     fun stopAndClear() {
+        // 同步作废待加载曲：parse 中的 load 完成后不许复活。
+        invalidatePendingLoad()
+        controlExecutor.execute { stopAndClearLocked() }
+    }
+
+    /**
+     * 删当前曲专用：executor 内复检 currentTrack，
+     * 期间用户已切到别的曲、或新 load 了同 id 时不误清。
+     */
+    private fun stopAndClearIfCurrent(id: String) {
         controlExecutor.execute {
-            val settledPosition = positionNow()
-            val previous = _state.value
-            // 清空前落断点（删当前曲后从回收站恢复可续播）。
-            persistResume(
-                previous.currentTrack,
-                settledPosition,
-                previous.duration,
-            )
-            if (!stopRenderOrReport()) return@execute
-            cancelPreviewAndWait()
-            setAnchor(0.0, playing = false)
-            _state.update {
-                it.copy(
-                    currentTrack = null,
-                    currentDisplayTitle = null,
-                    parsed = null,
-                    isPlaying = false,
-                    duration = 0.0,
-                    queueIndex = -1,
-                )
+            if (_state.value.currentTrack?.id == id) {
+                stopAndClearLocked()
             }
-            if (::appContext.isInitialized) {
-                CorePlaybackService.stop(appContext)
-            }
-            abandonAudioFocus()
         }
     }
 
+    private fun stopAndClearLocked() {
+        val settledPosition = positionNow()
+        val previous = _state.value
+        // 清空前落断点（删当前曲后从回收站恢复可续播）。
+        persistResume(
+            previous.currentTrack,
+            settledPosition,
+            previous.duration,
+        )
+        if (!stopRenderOrReport()) return
+        cancelPreviewAndWait()
+        synchronized(queueLock) { removedCurrentNext = null }
+        setAnchor(0.0, playing = false)
+        _state.update {
+            it.copy(
+                currentTrack = null,
+                currentDisplayTitle = null,
+                parsed = null,
+                isPlaying = false,
+                isPreparing = false,
+                duration = 0.0,
+                queueIndex = -1,
+            )
+        }
+        if (::appContext.isInitialized) {
+            CorePlaybackService.stop(appContext)
+        }
+        abandonAudioFocus()
+    }
+
     // seek 合并：拖动每秒发几十次 seek，只保留最新目标，
-    // 队列里积压的中间位置直接丢弃。
+    // 队列里积压的中间位置直接丢弃。请求带目标加载代际：
+    // 意图属于发出时的曲目/待加载曲，期间切了新曲则过期
+    // 丢弃，不把旧曲位置串到新曲、更不写新曲断点。
+    private data class SeekRequest(
+        val time: Double,
+        val loadGen: Int,
+        val targetTrackId: String?,
+    )
+
     private val pendingSeek =
-        java.util.concurrent.atomic.AtomicReference<Double?>(null)
+        java.util.concurrent.atomic.AtomicReference<SeekRequest?>(null)
     private val seekScheduled =
         java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun seekTo(time: Double) {
         if (!time.isFinite()) return
-        pendingSeek.set(time)
+        enqueueSeek(
+            SeekRequest(time, loadGeneration.get(), effectiveCurrentId()),
+        )
+    }
+
+    private fun enqueueSeek(request: SeekRequest) {
+        pendingSeek.set(request)
         if (!seekScheduled.compareAndSet(false, true)) return
         controlExecutor.execute {
             try {
                 while (true) {
                     val next = pendingSeek.getAndSet(null) ?: break
+                    // 代际已变：这条 seek 是给上一首/已作废加载的，
+                    // 丢弃（加载中发出的 seek 代际与待加载曲相同，
+                    // 排在 load 后执行，正好作用于新曲）。
+                    if (next.loadGen != loadGeneration.get()) continue
                     val current = _state.value
                     if (current.currentTrack == null) continue
-                    val target = next.coerceIn(
+                    // 加载失败等情况下当前曲不是 seek 的目标曲，
+                    // 同样丢弃，不把新曲位置串回旧曲。
+                    if (next.targetTrackId != null &&
+                        current.currentTrack.id != next.targetTrackId
+                    ) {
+                        continue
+                    }
+                    val target = next.time.coerceIn(
                         0.0, maxOf(0.0, current.duration - 0.05),
                     )
                     val wasPlaying = current.isPlaying
@@ -916,19 +1321,44 @@ object CorePlayer {
                         startLocked(fromPosition = target)
                     }
                     // 状态对象可能不变，锁屏/通知进度主动刷新一次。
-                    CorePlaybackService.refresh(appContext)
+                    if (::appContext.isInitialized) {
+                        CorePlaybackService.refresh(appContext)
+                    }
                 }
             } finally {
                 seekScheduled.set(false)
-                pendingSeek.get()?.let { seekTo(it) }
+                // 合并重排保留原代际，不在重排时偷换目标曲。
+                pendingSeek.get()?.let { enqueueSeek(it) }
             }
         }
     }
 
     /** 变速 0.5..1.5，播放中立即生效（锚点先结算不断跳）。 */
+    // 入 controlExecutor 与 load/seek/pause 的锚点写串行，
+    // 不在调用线程与加载完成竞态改锚点；拖动只保留最新值。
+    private val pendingRate =
+        java.util.concurrent.atomic.AtomicReference<Float?>(null)
+    private val rateScheduled =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun setRate(newRate: Float) {
         if (!newRate.isFinite()) return
-        val clamped = newRate.coerceIn(0.5f, 1.5f)
+        pendingRate.set(newRate.coerceIn(0.5f, 1.5f))
+        if (!rateScheduled.compareAndSet(false, true)) return
+        controlExecutor.execute {
+            try {
+                while (true) {
+                    val next = pendingRate.getAndSet(null) ?: break
+                    applyRateLocked(next)
+                }
+            } finally {
+                rateScheduled.set(false)
+                pendingRate.get()?.let { setRate(it) }
+            }
+        }
+    }
+
+    private fun applyRateLocked(clamped: Float) {
         val settled = positionNow()
         rate = clamped
         if (anchor.playing) setAnchor(settled, playing = true)
@@ -943,29 +1373,38 @@ object CorePlayer {
 
     /** 档位循环：0.5→0.75→1→1.25→1.5→0.5（非档位跳下一更高档）。 */
     fun cycleSpeed() {
-        if (!rate.isFinite()) rate = 1.0f
-        setRate(speeds.firstOrNull { it > rate + 0.001f } ?: speeds[0])
+        // 在 executor 内按最新 rate 算下一档，连点不读旧值原地打转。
+        controlExecutor.execute {
+            val current = if (rate.isFinite()) rate else 1.0f
+            applyRateLocked(
+                speeds.firstOrNull { it > current + 0.001f } ?: speeds[0],
+            )
+        }
     }
 
     /** 移调 -12..12（鼓通道不移），持久化；播放中停旧音补新音。 */
     fun setTranspose(semitones: Int) {
         val clamped = semitones.coerceIn(-12, 12)
-        if (clamped == _state.value.transpose) return
+        if (clamped == transpose &&
+            clamped == _state.value.transpose
+        ) {
+            return
+        }
+        // 内部变量与 state 同步更新：排队 op 被停渲染清掉时
+        // 也不留 state 新、内部旧的移调分叉（下次播放按旧音高）。
+        transpose = clamped
         _state.update { it.copy(transpose = clamped) }
         if (::appContext.isInitialized) {
             prefs().edit().putInt(PREF_TRANSPOSE, clamped).apply()
         }
         controlExecutor.execute {
             postSynthOp {
-                // 内部 transpose 与停旧音/补新音同一 op 原子切换，
-                // 否则渲染线程在 op 前派发的 noteOff 按新音高发、
-                // 旧音关不掉（移调粘音）。
-                if (clamped == transpose) return@postSynthOp
+                // soundsOff 全通道清旧音（不按音高关），内部变量
+                // 已先行切换也不会留粘音；再按新移调补触发长音。
                 for (channel in 0 until 16) {
                     if (channel == 9) continue
                     soundsOffRouted(channel)
                 }
-                transpose = clamped
                 val parsed = _state.value.parsed
                 if (_state.value.isPlaying && parsed != null) {
                     retriggerActiveNotes(parsed, positionNow())
@@ -1074,15 +1513,34 @@ object CorePlayer {
     }
 
     private fun playAdjacent(offset: Int, resume: Boolean = true) {
-        val tracks = queue
+        val tracks = queueSnapshot()
         if (tracks.isEmpty()) return
-        val currentIndex = tracks.indexOfFirst {
-            it.id == _state.value.currentTrack?.id
-        }
-        val nextIndex = if (currentIndex < 0) {
-            if (offset >= 0) 0 else tracks.size - 1
+        // 以待加载曲算下标：连点 next 逐首前进，不重复同一首。
+        val baseId = effectiveCurrentId()
+        val currentIndex = tracks.indexOfFirst { it.id == baseId }
+        // 当前曲已被移出队列：优先跳移出时记下的原下一首，
+        // 不按失效下标猜、也不从队首重来。
+        val rememberedIndex = if (offset > 0 && currentIndex < 0) {
+            synchronized(queueLock) {
+                val remembered = removedCurrentNext
+                if (remembered != null && remembered.first == baseId) {
+                    val idx = tracks.indexOfFirst {
+                        it.id == remembered.second
+                    }
+                    if (idx >= 0) removedCurrentNext = null
+                    idx
+                } else {
+                    -1
+                }
+            }
         } else {
-            (currentIndex + offset + tracks.size) % tracks.size
+            -1
+        }
+        val nextIndex = when {
+            rememberedIndex >= 0 -> rememberedIndex
+            currentIndex < 0 ->
+                if (offset >= 0) 0 else tracks.size - 1
+            else -> (currentIndex + offset + tracks.size) % tracks.size
         }
         // 用户上下首读断点；自动连播从头且保留该曲旧断点。
         if (resume) {
@@ -1092,12 +1550,12 @@ object CorePlayer {
         }
     }
 
-    /** 随机下一首（尽量不与当前重复）。 */
+    /** 随机下一首（尽量不与当前/待加载曲重复）。 */
     private fun playRandom(resume: Boolean = true) {
-        val tracks = queue
+        val tracks = queueSnapshot()
         if (tracks.isEmpty()) return
-        val currentId = _state.value.currentTrack?.id
-        val candidates = tracks.filter { it.id != currentId }
+        val baseId = effectiveCurrentId()
+        val candidates = tracks.filter { it.id != baseId }
         val pick = (if (candidates.isEmpty()) tracks else candidates)
             .random()
         if (resume) load(track = pick, autoplay = true)
@@ -1116,6 +1574,7 @@ object CorePlayer {
             } else {
                 mutedChannels - channel
             }
+            refreshAudibleMask()
             _state.update { it.copy(mutedChannels = mutedChannels) }
             refreshChannelAudibility(channel, wasAudible)
         }
@@ -1135,6 +1594,7 @@ object CorePlayer {
             } else {
                 soloChannels - channel
             }
+            refreshAudibleMask()
             _state.update { it.copy(soloChannels = soloChannels) }
             for (ch in 0 until 16) {
                 refreshChannelAudibility(ch, before[ch])
@@ -1148,6 +1608,7 @@ object CorePlayer {
             val before = (0 until 16).map { isAudible(it) }
             mutedChannels = emptySet()
             soloChannels = emptySet()
+            refreshAudibleMask()
             _state.update {
                 it.copy(mutedChannels = emptySet(), soloChannels = emptySet())
             }
@@ -1233,9 +1694,7 @@ object CorePlayer {
                 fontHandle, channel, 7, scaledVolumeValue(channel, raw),
             )
         } else if (noteBlockHandle != 0L) {
-            NoteBlockSynth.setChannelGain(
-                noteBlockHandle, channel, effectiveNoteBlockGain(channel),
-            )
+            sendNoteBlockGain(channel)
         }
     }
 
@@ -1243,9 +1702,7 @@ object CorePlayer {
         if (useSf2()) {
             NativeSynth.control(fontHandle, channel, 10, panCcValue(channel))
         } else if (noteBlockHandle != 0L) {
-            NoteBlockSynth.setChannelPan(
-                noteBlockHandle, channel, effectivePan(channel),
-            )
+            sendNoteBlockPan(channel)
         }
     }
 
@@ -1293,7 +1750,8 @@ object CorePlayer {
     /** 按当前模式触发一个音符（长音补触发用，音高已含移调处理）。 */
     private fun triggerNote(note: CoreNote) {
         if (useSf2()) {
-            shiftedPitch(note.channel, note.pitch)?.let { shifted ->
+            val shifted = shiftedPitch(note.channel, note.pitch)
+            if (shifted >= 0) {
                 NativeSynth.noteOn(
                     fontHandle, note.channel, shifted,
                     note.velocity.coerceIn(1, 127),
@@ -1305,29 +1763,44 @@ object CorePlayer {
     }
 
     /**
-     * 移调后的音高（鼓通道原样）；越界返回 null 表示丢弃该音，
+     * 移调后的音高（鼓通道原样）；越界返回 -1 表示丢弃该音，
      * 不钳到 0/127——钳制会把多个高音叠成同一极端音高且
-     * noteOff 互相误关。
+     * noteOff 互相误关。Int 哨兵免热路径 Int? 装箱。
      */
-    private fun shiftedPitch(channel: Int, pitch: Int): Int? {
-        if (channel == 9) return pitch.takeIf { it in 0..127 }
-        return (pitch + transpose).takeIf { it in 0..127 }
+    private fun shiftedPitch(channel: Int, pitch: Int): Int {
+        val shifted = if (channel == 9) pitch else pitch + transpose
+        return if (shifted in 0..127) shifted else -1
     }
 
     /** 音符盒发声：按通道当前 program 映射乐器（鼓按音高分鼓件）。 */
     private fun noteBlockNoteOn(channel: Int, pitch: Int, velocity: Int) {
         if (noteBlockHandle == 0L) return
-        val shifted = shiftedPitch(channel, pitch) ?: return
-        // 先同步通道增益/声像/弯音：已有长音跟随最新值。
-        NoteBlockSynth.setChannelGain(
-            noteBlockHandle, channel, effectiveNoteBlockGain(channel),
-        )
-        NoteBlockSynth.setChannelPan(
-            noteBlockHandle, channel, effectivePan(channel),
-        )
-        NoteBlockSynth.setChannelBend(
-            noteBlockHandle, channel, channelBends[channel],
-        )
+        val shifted = shiftedPitch(channel, pitch)
+        if (shifted < 0) return
+        // 同步通道增益/声像/弯音（已有长音跟随最新值）：
+        // 与已发送值相同则跳过 JNI，静音期/试听借道改的
+        // 跟踪值会在此被差值检出并补发。
+        val gain = effectiveNoteBlockGain(channel)
+        if (gain != sentNoteBlockGain[channel]) {
+            NoteBlockSynth.setChannelGain(
+                noteBlockHandle, channel, gain,
+            )
+            sentNoteBlockGain[channel] = gain
+        }
+        val pan = effectivePan(channel)
+        if (pan != sentNoteBlockPan[channel]) {
+            NoteBlockSynth.setChannelPan(
+                noteBlockHandle, channel, pan,
+            )
+            sentNoteBlockPan[channel] = pan
+        }
+        val bend = channelBends[channel]
+        if (bend != sentNoteBlockBend[channel]) {
+            NoteBlockSynth.setChannelBend(
+                noteBlockHandle, channel, bend,
+            )
+            sentNoteBlockBend[channel] = bend
+        }
         val instrument = if (channel == 9) {
             NoteBlockMapping.drumInstrumentForPitch(pitch)
         } else {
@@ -1335,8 +1808,7 @@ object CorePlayer {
         }
         NoteBlockSynth.noteOn(
             noteBlockHandle, channel, instrument, shifted,
-            velocity.coerceIn(1, 127), effectiveNoteBlockGain(channel),
-            effectivePan(channel), channelBends[channel],
+            velocity.coerceIn(1, 127), gain, pan, bend,
         )
     }
 
@@ -1354,6 +1826,9 @@ object CorePlayer {
             val position = positionNow()
             if (wasPlaying && !stopRenderOrReport()) return@execute
             if (!cancelPreviewAndWait()) {
+                // 同 load：落锚点+暂停态，不留假播放。
+                setAnchor(position, playing = false)
+                _state.update { it.copy(isPlaying = false) }
                 reportError("试听未结束，播放引擎忙，请稍后再切音色")
                 return@execute
             }
@@ -1385,6 +1860,8 @@ object CorePlayer {
             val position = positionNow()
             if (wasPlaying && !stopRenderOrReport()) return@execute
             if (!cancelPreviewAndWait()) {
+                setAnchor(position, playing = false)
+                _state.update { it.copy(isPlaying = false) }
                 reportError("试听未结束，播放引擎忙，请稍后再切音色库")
                 return@execute
             }
@@ -1489,7 +1966,7 @@ object CorePlayer {
         renderFontHandles = if (fontHandle != 0L) {
             longArrayOf(fontHandle)
         } else {
-            LongArray(0)
+            emptyFontHandles
         }
         renderNoteBlockHandle = noteBlockHandle
     }
@@ -1501,6 +1978,7 @@ object CorePlayer {
             throw IllegalStateException("音符盒合成器初始化失败")
         }
         noteBlockHandle = handle
+        invalidateNoteBlockSent()
         updateRenderSnapshot()
     }
 
@@ -1575,41 +2053,64 @@ object CorePlayer {
         return handle
     }
 
+    // 已预热/排队中的 (曲目实例, 句柄)：seek/暂停重播/切模式
+    // 反复 startLocked 时不再全扫 events 也不重复 native 预热。
+    private class PrewarmKey(
+        val parsed: CoreParsed,
+        val handle: Long,
+    )
+
+    @Volatile private var lastPrewarmKey: PrewarmKey? = null
+
     /** 后台预热当前曲用到的 preset 采样页（大库缺页抖动挪出渲染）。 */
     private fun prewarmAsync(parsed: CoreParsed) {
         if (!useSf2()) return
         val handle = fontHandle
-        val programs = mutableSetOf(0)
-        val banks = mutableSetOf(0, 128)
-        for (channel in parsed.channels) programs.add(channel.program)
-        for (event in parsed.events) {
-            when {
-                event.kind == 0xC0 -> programs.add(event.data1)
-                event.kind == 0xB0 && event.data1 == 0 ->
-                    banks.add(event.data2)
-            }
+        val previous = lastPrewarmKey
+        if (previous != null && previous.parsed === parsed &&
+            previous.handle == handle
+        ) {
+            return
         }
-        // bank×program 笛卡尔积封顶：异常曲目多 bank 时只预热
-        // 默认/鼓 bank，避免触页量爆炸拖慢后台。
-        val effectiveBanks = if (banks.size * programs.size > 1024) {
-            setOf(0, 128)
-        } else {
-            banks
-        }
-        val encoded = mutableSetOf<Int>()
-        for (bank in effectiveBanks) {
-            for (program in programs) {
-                encoded.add((bank shl 8) or program)
-            }
-        }
-        if (encoded.isEmpty()) return
-        val previous = prewarmFuture
-        if (previous != null && !previous.isDone) return
-        val array = encoded.toIntArray()
+        val key = PrewarmKey(parsed, handle)
+        lastPrewarmKey = key
+        // program/bank 全扫也挪到预热线程：control 线程不被
+        // 事件密集曲堵住（seek/切歌指令排队等待）。
         prewarmFuture = prewarmExecutor.submit(Runnable {
-            // 句柄可能已被切换销毁：只预热仍是当前的句柄。
-            if (fontHandle == handle) {
-                NativeSynth.prewarm(handle, array)
+            // 已被更新的预热请求取代，或句柄已切换：跳过。
+            // destroy 与预热同单线程池串行，不会并发销毁。
+            if (lastPrewarmKey !== key || fontHandle != handle) {
+                return@Runnable
+            }
+            val programs = mutableSetOf(0)
+            val banks = mutableSetOf(0, 128)
+            for (channel in parsed.channels) {
+                programs.add(channel.program)
+            }
+            for (event in parsed.events) {
+                when {
+                    event.kind == 0xC0 -> programs.add(event.data1)
+                    event.kind == 0xB0 && event.data1 == 0 ->
+                        banks.add(event.data2)
+                }
+            }
+            // bank×program 笛卡尔积封顶：异常曲目多 bank 时只
+            // 预热默认/鼓 bank，避免触页量爆炸拖慢后台。
+            val effectiveBanks =
+                if (banks.size * programs.size > 1024) {
+                    setOf(0, 128)
+                } else {
+                    banks
+                }
+            val encoded = mutableSetOf<Int>()
+            for (bank in effectiveBanks) {
+                for (program in programs) {
+                    encoded.add((bank shl 8) or program)
+                }
+            }
+            if (encoded.isEmpty()) return@Runnable
+            if (lastPrewarmKey === key && fontHandle == handle) {
+                NativeSynth.prewarm(handle, encoded.toIntArray())
             }
         })
     }
@@ -1706,7 +2207,8 @@ object CorePlayer {
             channelExpressions[spare], channelPans[spare],
             channelBends[spare],
         )
-        val onPitch = shiftedPitch(spare, pitch)
+        val shifted = shiftedPitch(spare, pitch)
+        val onPitch = if (shifted >= 0) shifted else null
         if (useSf2()) {
             if (spare != channel) {
                 NativeSynth.setPreset(
@@ -1834,7 +2336,8 @@ object CorePlayer {
             if (auditionSaved != null) {
                 try {
                     auditionNoteOff(
-                        spare, channel, shiftedPitch(spare, pitch),
+                        spare, channel,
+                        shiftedPitch(spare, pitch).takeIf { it >= 0 },
                     )
                 } catch (_: Exception) {
                 }
@@ -1989,7 +2492,10 @@ object CorePlayer {
         if (thread != null && thread.isAlive) return false
         renderThread = null
         if (fontHandle != 0L) NativeSynth.reset(fontHandle)
-        if (noteBlockHandle != 0L) NoteBlockSynth.reset(noteBlockHandle)
+        if (noteBlockHandle != 0L) {
+            NoteBlockSynth.reset(noteBlockHandle)
+            invalidateNoteBlockSent()
+        }
         return true
     }
 
@@ -2008,13 +2514,16 @@ object CorePlayer {
         _state.update { it.copy(isPlaying = false) }
         CorePlaybackService.refresh(appContext)
         synthOps.clear()
+        val hasQueue = queueSnapshot().isNotEmpty()
         when {
             // 单曲循环正常在渲染线程内无缝重播；走到这里说明
             // 尾巴期间才切到单曲，仍重播本曲而非误跳下一首。
+            // 列表模式下当前曲已被移出队列时，playAdjacent
+            // 优先跳移出时记下的原下一首。
             repeatMode == RepeatMode.ONE -> startLocked(0.0)
-            repeatMode == RepeatMode.SHUFFLE && queue.isNotEmpty() ->
+            repeatMode == RepeatMode.SHUFFLE && hasQueue ->
                 playRandom(resume = false)
-            queue.isNotEmpty() -> playAdjacent(offset = 1, resume = false)
+            hasQueue -> playAdjacent(offset = 1, resume = false)
             else -> {
                 resumeOnFocusGain.set(false)
                 abandonAudioFocus()
@@ -2070,6 +2579,12 @@ object CorePlayer {
             // seek chase：恢复乐器/CC/弯音/踏板 + 长音补触发，
             // 返回第一个 time >= position 的事件下标。
             var eventIndex = applyStateAt(parsed, position)
+            // 渲染热路径局部化：免每块/每事件重复字段与 volatile 读。
+            val events = parsed.events
+            val eventCount = events.size
+            val parsedDuration = parsed.duration
+            val sr = sampleRate
+            val chunkSeconds = CHUNK_FRAMES.toDouble() / sr
             val buffer = ByteBuffer.allocateDirect(CHUNK_FRAMES * 4)
                 .order(ByteOrder.nativeOrder())
             var lastReported = -1.0
@@ -2082,8 +2597,7 @@ object CorePlayer {
                 // 睡眠定时按真实时间递减（与变速无关）。
                 val sleepLeft = sleepRemaining
                 if (sleepLeft != null && sleepLeft.isFinite()) {
-                    val next = sleepLeft -
-                        CHUNK_FRAMES.toDouble() / sampleRate
+                    val next = sleepLeft - chunkSeconds
                     if (next <= 0) {
                         sleepRemaining = null
                         _state.update { it.copy(sleepMinutes = null) }
@@ -2104,8 +2618,7 @@ object CorePlayer {
                     1.0
                 }
                 val chunkStart = position
-                var chunkEnd = chunkStart +
-                    CHUNK_FRAMES.toDouble() / sampleRate * currentRate
+                var chunkEnd = chunkStart + chunkSeconds * currentRate
                 // 块尾裁到 AB 的 B 点/曲终+尾巴，避免整块播过
                 // B 点再跳回 A 造成重叠重复。
                 val abEndLimit = abEnd
@@ -2114,20 +2627,20 @@ object CorePlayer {
                 ) {
                     chunkEnd = abEndLimit
                 }
-                val hardEnd = parsed.duration + TAIL_SECONDS
+                val hardEnd = parsedDuration + TAIL_SECONDS
                 if (chunkEnd > hardEnd && chunkStart < hardEnd) {
                     chunkEnd = hardEnd
                 }
                 if (chunkEnd <= chunkStart) break
                 val chunkFrames = ((chunkEnd - chunkStart) / currentRate *
-                    sampleRate).roundToInt().coerceIn(1, CHUNK_FRAMES)
+                    sr).roundToInt().coerceIn(1, CHUNK_FRAMES)
                 var frameCursor = 0
-                while (eventIndex < parsed.events.size &&
-                    parsed.events[eventIndex].time <= chunkEnd
+                while (eventIndex < eventCount &&
+                    events[eventIndex].time <= chunkEnd
                 ) {
-                    val event = parsed.events[eventIndex]
+                    val event = events[eventIndex]
                     val eventFrame = ((event.time - chunkStart) /
-                        currentRate * sampleRate).roundToInt()
+                        currentRate * sr).roundToInt()
                         .coerceIn(frameCursor, chunkFrames)
                     if (eventFrame - frameCursor >= MIN_SEGMENT_FRAMES) {
                         renderChunk(
@@ -2179,10 +2692,10 @@ object CorePlayer {
                 val queuedFrames = (framesWrittenTotal - headFrames)
                     .coerceIn(0L, 65_536L)
                 val audible = position -
-                    queuedFrames.toDouble() / sampleRate * currentRate
+                    queuedFrames.toDouble() / sr * currentRate
                 val audiblePosition = minOf(
                     maxOf(audible, audibleFloor.coerceAtMost(position)),
-                    parsed.duration,
+                    parsedDuration,
                 ).let { if (it.isFinite()) maxOf(0.0, it) else position }
                 anchor = Anchor(
                     audiblePosition, System.nanoTime(), playing = true,
@@ -2231,7 +2744,7 @@ object CorePlayer {
                     audibleFloor = abStartAt
                     eventIndex = applyStateAt(parsed, abStartAt)
                     lastReported = -1.0
-                } else if (position >= parsed.duration + TAIL_SECONDS) {
+                } else if (position >= parsedDuration + TAIL_SECONDS) {
                     if (repeatMode == RepeatMode.ONE &&
                         gen == generation
                     ) {
@@ -2246,7 +2759,7 @@ object CorePlayer {
                 }
             }
             val finishedNaturally = gen == generation &&
-                position >= parsed.duration + TAIL_SECONDS &&
+                position >= parsedDuration + TAIL_SECONDS &&
                 repeatMode != RepeatMode.ONE
             if (finishedNaturally) {
                 // 自然播完不立即 pause+flush：缓冲里还有尾音没播出，
@@ -2258,7 +2771,7 @@ object CorePlayer {
                     val headFrames = track.playbackHeadPosition
                         .toLong() and 0xFFFFFFFFL
                     val queued = framesWrittenTotal - headFrames
-                    if (queued !in 1..(sampleRate * 2L)) break
+                    if (queued !in 1..(sr * 2L)) break
                     Thread.sleep(10)
                 }
             }
@@ -2307,13 +2820,13 @@ object CorePlayer {
         } catch (e: Exception) {
             fallbackToNoteBlockAfterRenderFailure(e)
             NativeSynth.renderMix(
-                LongArray(0), renderNoteBlockHandle,
+                emptyFontHandles, renderNoteBlockHandle,
                 buffer, offsetFrames, frames,
             )
         } catch (e: LinkageError) {
             fallbackToNoteBlockAfterRenderFailure(e)
             NativeSynth.renderMix(
-                LongArray(0), renderNoteBlockHandle,
+                emptyFontHandles, renderNoteBlockHandle,
                 buffer, offsetFrames, frames,
             )
         }
@@ -2325,7 +2838,7 @@ object CorePlayer {
         val first = !sf2RenderFailed
         sf2RenderFailed = true
         soundMode = SoundMode.NOTEBLOCK
-        renderFontHandles = LongArray(0)
+        renderFontHandles = emptyFontHandles
         if (!first) return
         // 正在响的长音在 SF2 侧已丢：按跟踪的 program/CC/踏板
         // 在音符盒补触发（noteBlockNoteOn 逐音同步增益/声像/弯音）。
@@ -2414,11 +2927,38 @@ object CorePlayer {
         val bendRanges: FloatArray?,
     )
 
+    // 单条 chase 缓存：chaseState 是 O(该时刻前事件数) 全扫，
+    // AB 循环每圈在渲染线程重扫会堵音频；同曲同位置（AB 的
+    // A 点、单曲循环 0 点、重复 seek 同点）直接命中。快照
+    // 只读使用（bendRanges copyInto 不改原数组），可共享。
+    private class CachedChase(
+        val parsed: CoreParsed,
+        val position: Double,
+        val snapshot: ChaseSnapshot,
+    )
+
+    @Volatile private var cachedChase: CachedChase? = null
+
     /**
      * 取 chase 快照：优先 [CoreParsed.chaseState] 转回放表，
      * 抛异常时自扫 events 兜底。
      */
     private fun chaseSnapshot(
+        parsed: CoreParsed,
+        position: Double,
+    ): ChaseSnapshot {
+        val cached = cachedChase
+        if (cached != null && cached.parsed === parsed &&
+            cached.position == position
+        ) {
+            return cached.snapshot
+        }
+        val snapshot = buildChaseSnapshot(parsed, position)
+        cachedChase = CachedChase(parsed, position, snapshot)
+        return snapshot
+    }
+
+    private fun buildChaseSnapshot(
         parsed: CoreParsed,
         position: Double,
     ): ChaseSnapshot = try {
@@ -2513,7 +3053,10 @@ object CorePlayer {
      */
     private fun applyStateAt(parsed: CoreParsed, position: Double): Int {
         if (fontHandle != 0L) NativeSynth.reset(fontHandle)
-        if (noteBlockHandle != 0L) NoteBlockSynth.reset(noteBlockHandle)
+        if (noteBlockHandle != 0L) {
+            NoteBlockSynth.reset(noteBlockHandle)
+            invalidateNoteBlockSent()
+        }
         resetChannelTracking()
         val snapshot = chaseSnapshot(parsed, position)
         val chase = snapshot.events
@@ -2545,16 +3088,9 @@ object CorePlayer {
                 NoteBlockSynth.setPedal(
                     noteBlockHandle, channel, channelPedals[channel],
                 )
-                NoteBlockSynth.setChannelGain(
-                    noteBlockHandle, channel,
-                    effectiveNoteBlockGain(channel),
-                )
-                NoteBlockSynth.setChannelPan(
-                    noteBlockHandle, channel, effectivePan(channel),
-                )
-                NoteBlockSynth.setChannelBend(
-                    noteBlockHandle, channel, channelBends[channel],
-                )
+                sendNoteBlockGain(channel)
+                sendNoteBlockPan(channel)
+                sendNoteBlockBend(channel, channelBends[channel])
             }
         }
         retriggerActiveNotes(parsed, position)
@@ -2590,6 +3126,33 @@ object CorePlayer {
         rpnLsb[channel] = -1
     }
 
+    /**
+     * 向 SF2 显式补发完整 RPN 0 弯音范围序列（含默认 ±2：
+     * TSF reset/CC121 不保证清范围，残留上一首的 ±12 会让
+     * 本首弯音幅度全错），补发后恢复跟踪的 RPN 选择状态
+     * （无选择则发 127/127 空选择，防后续 CC6 误入 RPN 0）。
+     */
+    private fun sendBendRangeSf2(handle: Long, channel: Int) {
+        val range = channelBendRanges[channel]
+        NativeSynth.control(handle, channel, 101, 0)
+        NativeSynth.control(handle, channel, 100, 0)
+        NativeSynth.control(
+            handle, channel, 6, range.toInt().coerceIn(0, 24),
+        )
+        NativeSynth.control(
+            handle, channel, 38,
+            ((range % 1f) * 100f).roundToInt().coerceIn(0, 99),
+        )
+        NativeSynth.control(
+            handle, channel, 101,
+            if (rpnMsb[channel] >= 0) rpnMsb[channel] else 127,
+        )
+        NativeSynth.control(
+            handle, channel, 100,
+            if (rpnLsb[channel] >= 0) rpnLsb[channel] else 127,
+        )
+    }
+
     /** chase 表回放到 SF2 合成器（bank 先于 program 才生效）。 */
     private fun applyChaseToSf2(chase: List<CoreEvent>) {
         val handle = fontHandle
@@ -2622,7 +3185,9 @@ object CorePlayer {
         }
         for (event in chase) {
             if (event.kind != 0xB0 || event.channel !in 0..15) continue
-            if (event.data1 in listOf(0, 32, 120, 121, 123)) continue
+            when (event.data1) {
+                0, 32, 120, 121, 123 -> continue
+            }
             val value = when (event.data1) {
                 7 -> scaledVolumeValue(event.channel, event.data2)
                 10 -> panCcValue(event.channel)
@@ -2641,27 +3206,8 @@ object CorePlayer {
                 )
             }
         }
-        // 弯音范围显式补发完整 RPN 0 序列：回放表无序时 TSF 侧
-        // 范围可能停在默认 ±2；补发后恢复原 RPN 选择状态，
-        // 后续实时 CC6 才继续作用于同一 RPN。
         for (channel in 0 until 16) {
-            val range = channelBendRanges[channel]
-            if (range == 2f) continue
-            NativeSynth.control(handle, channel, 101, 0)
-            NativeSynth.control(handle, channel, 100, 0)
-            NativeSynth.control(
-                handle, channel, 6, range.toInt().coerceIn(0, 24),
-            )
-            NativeSynth.control(
-                handle, channel, 38,
-                ((range % 1f) * 100f).roundToInt().coerceIn(0, 99),
-            )
-            if (rpnMsb[channel] >= 0) {
-                NativeSynth.control(handle, channel, 101, rpnMsb[channel])
-            }
-            if (rpnLsb[channel] >= 0) {
-                NativeSynth.control(handle, channel, 100, rpnLsb[channel])
-            }
+            sendBendRangeSf2(handle, channel)
         }
     }
 
@@ -2699,7 +3245,9 @@ object CorePlayer {
             for (event in chase) {
                 when {
                     event.kind == 0xB0 &&
-                        event.data1 !in listOf(0, 32, 120, 121, 123) -> {
+                        event.data1 != 0 && event.data1 != 32 &&
+                        event.data1 != 120 && event.data1 != 121 &&
+                        event.data1 != 123 -> {
                         val value = when (event.data1) {
                             7 -> scaledVolumeValue(channel, event.data2)
                             10 -> panCcValue(channel)
@@ -2716,20 +3264,17 @@ object CorePlayer {
                     )
                 }
             }
+            // 静音期 RPN 弯音范围只更新了跟踪、未转发 SF2，
+            // 且上面 CC121 可能残留旧范围：显式补发对齐跟踪。
+            sendBendRangeSf2(handle, channel)
         } else if (noteBlockHandle != 0L) {
             // 静音期间踏板事件只更新跟踪未转发，补音前先同步。
             NoteBlockSynth.setPedal(
                 noteBlockHandle, channel, channelPedals[channel],
             )
-            NoteBlockSynth.setChannelGain(
-                noteBlockHandle, channel, effectiveNoteBlockGain(channel),
-            )
-            NoteBlockSynth.setChannelPan(
-                noteBlockHandle, channel, effectivePan(channel),
-            )
-            NoteBlockSynth.setChannelBend(
-                noteBlockHandle, channel, channelBends[channel],
-            )
+            sendNoteBlockGain(channel)
+            sendNoteBlockPan(channel)
+            sendNoteBlockBend(channel, channelBends[channel])
         }
     }
 
@@ -2815,18 +3360,24 @@ object CorePlayer {
         val handle = fontHandle
         val channel = event.channel
         when (event.kind) {
-            0x90 -> shiftedPitch(channel, event.data1)?.let { shifted ->
-                if (event.data2 > 0) {
-                    NativeSynth.noteOn(
-                        handle, channel, shifted,
-                        event.data2.coerceIn(1, 127),
-                    )
-                } else {
-                    NativeSynth.noteOff(handle, channel, shifted)
+            0x90 -> {
+                val shifted = shiftedPitch(channel, event.data1)
+                if (shifted >= 0) {
+                    if (event.data2 > 0) {
+                        NativeSynth.noteOn(
+                            handle, channel, shifted,
+                            event.data2.coerceIn(1, 127),
+                        )
+                    } else {
+                        NativeSynth.noteOff(handle, channel, shifted)
+                    }
                 }
             }
-            0x80 -> shiftedPitch(channel, event.data1)?.let { shifted ->
-                NativeSynth.noteOff(handle, channel, shifted)
+            0x80 -> {
+                val shifted = shiftedPitch(channel, event.data1)
+                if (shifted >= 0) {
+                    NativeSynth.noteOff(handle, channel, shifted)
+                }
             }
             0xC0 -> NativeSynth.setPreset(
                 handle, channel, event.data1.coerceIn(0, 127),
@@ -2843,7 +3394,9 @@ object CorePlayer {
                 )
                 if (event.data1 == 121) {
                     // CC121 把合成器音量/声像重置为默认，立即补发
-                    // 缩放 CC7 与叠用户 Pan 的 CC10，才不被冲掉。
+                    // 缩放 CC7 与叠用户 Pan 的 CC10，才不被冲掉；
+                    // 弯音范围跟踪已复位 ±2（与 chase 口径一致），
+                    // SF2 侧显式补发对齐，防残留旧范围。
                     NativeSynth.control(
                         handle, channel, 7,
                         scaledVolumeValue(channel, 100),
@@ -2851,6 +3404,7 @@ object CorePlayer {
                     NativeSynth.control(
                         handle, channel, 10, panCcValue(channel),
                     )
+                    sendBendRangeSf2(handle, channel)
                 }
             }
             0xE0 -> NativeSynth.pitchWheel(
@@ -2868,7 +3422,8 @@ object CorePlayer {
             0x90 -> if (event.data2 > 0) {
                 noteBlockNoteOn(channel, event.data1, event.data2)
             } else {
-                shiftedPitch(channel, event.data1)?.let { shifted ->
+                val shifted = shiftedPitch(channel, event.data1)
+                if (shifted >= 0) {
                     NoteBlockSynth.noteOff(
                         noteBlockHandle, channel, shifted,
                     )
@@ -2876,8 +3431,13 @@ object CorePlayer {
             }
             // 0x80 长音释放（鼓件触发式不截断由 native 处理）；
             // 忽略 noteOff 会让长音按触发包络衰减完就没声。
-            0x80 -> shiftedPitch(channel, event.data1)?.let { shifted ->
-                NoteBlockSynth.noteOff(noteBlockHandle, channel, shifted)
+            0x80 -> {
+                val shifted = shiftedPitch(channel, event.data1)
+                if (shifted >= 0) {
+                    NoteBlockSynth.noteOff(
+                        noteBlockHandle, channel, shifted,
+                    )
+                }
             }
             0xB0 -> when (event.data1) {
                 120, 123 -> NoteBlockSynth.soundsOff(
@@ -2887,31 +3447,19 @@ object CorePlayer {
                     noteBlockHandle, channel, event.data2 >= 64,
                 )
                 // CC7/CC11 实时作用于正在响的长音
-                7, 11 -> NoteBlockSynth.setChannelGain(
-                    noteBlockHandle, channel,
-                    effectiveNoteBlockGain(channel),
-                )
-                10 -> NoteBlockSynth.setChannelPan(
-                    noteBlockHandle, channel, effectivePan(channel),
-                )
+                7, 11 -> sendNoteBlockGain(channel)
+                10 -> sendNoteBlockPan(channel)
                 121 -> {
                     NoteBlockSynth.setPedal(
                         noteBlockHandle, channel, false,
                     )
-                    NoteBlockSynth.setChannelGain(
-                        noteBlockHandle, channel,
-                        effectiveNoteBlockGain(channel),
-                    )
-                    NoteBlockSynth.setChannelPan(
-                        noteBlockHandle, channel, effectivePan(channel),
-                    )
-                    NoteBlockSynth.setChannelBend(
-                        noteBlockHandle, channel, 0f,
-                    )
+                    sendNoteBlockGain(channel)
+                    sendNoteBlockPan(channel)
+                    sendNoteBlockBend(channel, 0f)
                 }
             }
-            0xE0 -> NoteBlockSynth.setChannelBend(
-                noteBlockHandle, channel, channelBends[channel],
+            0xE0 -> sendNoteBlockBend(
+                channel, channelBends[channel],
             )
             // 0xC0 只更新跟踪（乐器在 noteOn 时按 program 映射）
             // 0xD0/0xA0 触后不支持，忽略

@@ -114,7 +114,14 @@ object PlaybackMemory {
         val p = prefs ?: return
         val editor = p.edit()
         var dirty = false
+        // 收藏是关键写：同步状态/已应用标记 commit 落盘后，
+        // 收藏若还停在 apply 异步队列里被杀进程丢写，下次
+        // 导出对账会把「已应用收藏本地缺席」误判取消收藏
+        // 写墓碑扩散。收藏变更一律 commit；最近/断点高频
+        // 写仍 apply（丢一笔只回退几秒进度）。
+        var critical = false
         if (_favorites.value != savedFavorites) {
+            critical = true
             editor.putStringSet(
                 "favSongs",
                 _favorites.value.mapTo(mutableSetOf()) { persistedKey(it) },
@@ -146,7 +153,9 @@ object PlaybackMemory {
             savedResume = _resume.value
             dirty = true
         }
-        if (dirty) editor.apply()
+        if (dirty) {
+            if (critical) editor.commit() else editor.apply()
+        }
     }
 
     @Synchronized

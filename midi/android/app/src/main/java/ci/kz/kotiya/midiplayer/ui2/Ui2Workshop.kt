@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,13 +57,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
 import ci.kz.kotiya.midiplayer.McSimulator3DModule
 import ci.kz.kotiya.midiplayer.McSimulatorModule
 import ci.kz.kotiya.midiplayer.Song
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.WorkshopPrefs
-import ci.kz.kotiya.midiplayer.isHashLikeTitle
+import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.libraryDisplayNames
 import ci.kz.kotiya.midiplayer.loadLibraryAliases
 import ci.kz.kotiya.midiplayer.workshop.ChannelInfo
@@ -80,6 +83,7 @@ import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
 import ci.kz.kotiya.midiplayer.workshop.MidiSong
 import ci.kz.kotiya.midiplayer.workshop.NoteEvent
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
+import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
 import ci.kz.kotiya.midiplayer.workshop.Sound
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -106,8 +110,11 @@ import kotlin.math.sin
 private enum class Ui2ExportKind(val label: String, val desc: String) {
     FLAT_ZIP("网易版世界 zip", "推荐：导入存档按按钮即播"),
     MCWORLD("国际版 .mcworld", "国际基岩世界"),
-    STRUCTURE("结构 .mcstructure", "结构方块加载进已有存档"),
-    INJECT("注入存档副本", "选解密存档 zip，原存档不动"),
+    STRUCTURE(
+        "结构 .mcstructure",
+        "结构方块加载进已有存档（背包预置不生效）",
+    ),
+    INJECT("注入存档副本", "选存档 zip（加密/解密自动识别），原存档不动"),
 }
 
 private data class Ui2Step(
@@ -126,7 +133,7 @@ private val Ui2Steps = listOf(
 )
 
 /** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
-private data class Ui2WsParsed(val song: MidiSong, val warning: String?)
+internal data class Ui2WsParsed(val song: MidiSong, val warning: String?)
 
 /**
  * 工坊选曲解析切 core2 [CoreMidi]（与播放同口径）：format 2、
@@ -141,7 +148,8 @@ private data class Ui2WsParsed(val song: MidiSong, val warning: String?)
  * 完整部分并明示已解析音符数；声明轨道数多于实际找到的
  * MTrk、或时间超出可导出范围被丢弃的音符，同样计数明示。
  */
-private fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed {
+/** 批量导出共用此 core2 解析口径，不再走旧 MidiEngine 严格口径。 */
+internal fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed {
     if (bytes.size > CoreMidi.MAX_INPUT_BYTES) {
         throw CoreMidiParseException(
             "文件 ${bytes.size / 1024 / 1024}MB 超过上限 " +
@@ -331,14 +339,35 @@ internal fun Ui2WorkshopPanel(
         libraryDisplayNames(songs, loadLibraryAliases(context))
     }
     fun displayTitle(s: Song?): String = s?.let {
+        // 库外曲（正在播放但不在列表）兜底也剥哈希前缀，
+        // 不裸露 "<hash>原名"/纯哈希
         displayNames[it.id]
-            ?: if (isHashLikeTitle(it.title)) "未命名曲目" else it.title
+            ?: CoreLibrary.stripHashPrefix(it.title)
+            ?: "未命名曲目"
     } ?: "音乐"
 
     var syntaxTick by remember { mutableIntStateOf(0) }
-    val commandStyle = remember(syntaxTick) {
+    // 语法聚焦重读：设置页改了语法、工坊窗常驻不重建时，
+    // 旧 remember(syntaxTick) 永远读旧值。每帧重读落盘样式名
+    // 作 remember 键（SharedPreferences 内存读），切回工坊
+    // 触发重组即生效；回前台 ON_RESUME 再 bump 一次强制重读。
+    DisposableEffect(context) {
+        val lifecycle =
+            (context as? androidx.activity.ComponentActivity)?.lifecycle
+        if (lifecycle == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) syntaxTick++
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
+    val storedStyleName = WorkshopPrefs.styleName(context)
+    val commandStyle = remember(syntaxTick, storedStyleName) {
         CommandStyle.entries.firstOrNull {
-            it.name == WorkshopPrefs.styleName(context)
+            it.name == storedStyleName
         } ?: CommandStyle.NETEASE
     }
     val previewSyntax = when (commandStyle) {
@@ -346,6 +375,8 @@ internal fun Ui2WorkshopPanel(
         else -> CommandSyntax.NETEASE
     }
     var mismatchKey by remember { mutableStateOf("") }
+    // 语法被外部改掉后，旧语法的警告确认不带到新语法
+    LaunchedEffect(commandStyle) { mismatchKey = "" }
     fun setStyle(next: CommandStyle) {
         mismatchKey = ""
         WorkshopPrefs.setSyntax(context, next.name)
@@ -401,6 +432,35 @@ internal fun Ui2WorkshopPanel(
     var presetCount by rememberSaveable {
         mutableIntStateOf(wsOptions.presetCount)
     }
+    // 存档加密选择：默认解密（明文）保持现行导出；落盘到
+    // 与 WorkshopPrefs 同一 prefs 文件的独立键（该文件并行
+    // 路在改，本路不碰），重启/杀进程后仍在。
+    var saveEncryptionName by rememberSaveable {
+        mutableStateOf(
+            context.applicationContext
+                .getSharedPreferences(
+                    "midi_player",
+                    android.content.Context.MODE_PRIVATE,
+                )
+                .getString("workshop_save_encryption", null)
+                ?.takeIf { name ->
+                    SaveEncryption.entries.any { it.name == name }
+                } ?: SaveEncryption.DECRYPTED.name,
+        )
+    }
+    val saveEncryption = SaveEncryption.entries.firstOrNull {
+        it.name == saveEncryptionName
+    } ?: SaveEncryption.DECRYPTED
+    LaunchedEffect(saveEncryptionName) {
+        context.applicationContext
+            .getSharedPreferences(
+                "midi_player",
+                android.content.Context.MODE_PRIVATE,
+            )
+            .edit()
+            .putString("workshop_save_encryption", saveEncryptionName)
+            .apply()
+    }
     var applyMixer by rememberSaveable { mutableStateOf(false) }
     var mixerConfirmed by remember { mutableStateOf(false) }
     LaunchedEffect(mutedChannels, soloChannels, channelUserVolumes, applyMixer) {
@@ -446,10 +506,19 @@ internal fun Ui2WorkshopPanel(
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
-    var lastExport by remember { mutableStateOf<Pair<File, String>?>(null) }
+    // 上次导出绑 songId：切歌后不把上一首的「再次保存」
+    // 挂在新曲名下，切回原曲才再显示。
+    var lastExport by remember {
+        mutableStateOf<Triple<File, String, String?>?>(null)
+    }
+    val visibleLastExport =
+        lastExport?.takeIf { it.third == song?.id }
 
-    val mixerApplies = applyMixer && song != null &&
-        currentSong != null && song.id == currentSong.id
+    // 混音台只对正在播放的曲有效：选曲 != 播放曲时带入
+    // 无意义，开关禁用并注明，不假装已带入。
+    val mixerAvailable = song != null && currentSong != null &&
+        song.id == currentSong.id
+    val mixerApplies = applyMixer && mixerAvailable
 
     LaunchedEffect(song?.id) {
         // 代际令牌：本次选曲的解析只认这一代，旧代结果丢弃
@@ -458,6 +527,10 @@ internal fun Ui2WorkshopPanel(
         mixerConfirmed = false
         mismatchKey = ""
         injectRetry = null
+        // 切歌清上一首的 status（导出完成/失败/警告都属于
+        // 上一首，挂在新曲下会误读成新曲的结果）
+        status = null
+        statusError = false
         parsed = null
         estimate = null
         parseError = null
@@ -531,6 +604,7 @@ internal fun Ui2WorkshopPanel(
             soundOverrides = soundOverrides.filterKeys { it in 0..15 },
             layerEnabled = layerEnabled,
             layerSound = layerSound,
+            saveEncryption = saveEncryption,
             syntax = previewSyntax,
             inventoryPreset = InventoryPreset(
                 enabled = presetEnabled,
@@ -561,13 +635,24 @@ internal fun Ui2WorkshopPanel(
         try {
             val result = withContext(Dispatchers.Default) {
                 val rough = MusicExporter.estimate(current, optionsFor(16))
-                val s = MusicExporter.autoSide(rough.blocks, layout)
-                val opts = optionsFor(s)
-                Triple(
-                    MusicExporter.estimate(current, opts) to s,
-                    MusicExporter.commandPreview(current, opts),
-                    MusicExporter.noteDensity(current, opts),
-                )
+                if (rough.blocks > 150_000) {
+                    // 超限保留真块数走界面拦截，不 autoSide 到
+                    // 非法边长把估算打成失败误报
+                    val opts = optionsFor(16)
+                    Triple(
+                        rough to 16,
+                        MusicExporter.commandPreview(current, opts),
+                        MusicExporter.noteDensity(current, opts),
+                    )
+                } else {
+                    val s = MusicExporter.autoSide(rough.blocks, layout)
+                    val opts = optionsFor(s)
+                    Triple(
+                        MusicExporter.estimate(current, opts) to s,
+                        MusicExporter.commandPreview(current, opts),
+                        MusicExporter.noteDensity(current, opts),
+                    )
+                }
             }
             if (generation != estimateGeneration) return@LaunchedEffect
             estimate = result.first.first
@@ -592,23 +677,24 @@ internal fun Ui2WorkshopPanel(
     fun handOffExport(retained: File, name: String) {
         scope.launch {
             try {
-                val copy = withContext(Dispatchers.IO) {
-                    require(retained.isFile && retained.length() > 0) {
-                        "导出缓存已不存在，请重新导出"
-                    }
+                val (copy, receipt) = withContext(Dispatchers.IO) {
                     val dir = File(context.cacheDir, "exports")
                         .apply { mkdirs() }
-                    File.createTempFile("ws-save-", "-" + name, dir).also {
-                        retained.inputStream().use { input ->
-                            it.outputStream().use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-                        require(it.length() == retained.length()) {
-                            "导出副本写入不完整，请重试"
-                        }
+                    val target = File.createTempFile(
+                        "ws-save-", "-" + name, dir,
+                    )
+                    try {
+                        target to MusicExporter.copyAtomically(
+                            retained, target,
+                        )
+                    } catch (e: Throwable) {
+                        target.delete()
+                        throw e
                     }
                 }
+                status = "副本已回读校验：${receipt.sizeBytes / 1024} KB" +
+                    " · SHA ${receipt.shortSha}，选择保存位置落盘"
+                statusError = false
                 onExport(copy, name)
             } catch (e: CancellationException) {
                 throw e
@@ -635,9 +721,9 @@ internal fun Ui2WorkshopPanel(
             statusError = true
             return false
         }
-        if ((estimate?.blocks ?: 0) > 150_000) {
-            status = "命令块 ${estimate?.blocks} 超过 150k 上限，" +
-                "关多音色叠加或静音部分声部再导"
+        if (estimate?.overLimit == true) {
+            status = "导出超限：${estimate?.overLimitReason}，" +
+                "关多音色叠加、静音部分声部或换布局再导"
             statusError = true
             return false
         }
@@ -684,23 +770,30 @@ internal fun Ui2WorkshopPanel(
             syntaxAutoDetect = commandStyle == CommandStyle.FOLLOW &&
                 kind == Ui2ExportKind.INJECT,
         )
+        val expectedEstimate = estimate
+        // 导出归属曲在启动时定死：导出途中切歌，完成回执
+        // 与再次保存仍绑原曲，不挂到新曲名下
+        val exportSongId = song?.id
         exporting = true
         progress = 0f
         stage = "准备导出…"
         status = null
         exportJob = scope.launch {
+            var pendingFile: File? = null
             try {
                 val cacheDir = File(context.cacheDir, "exports")
                     .apply { mkdirs() }
                 val cacheFile = File.createTempFile(
                     "ws-export-", "-" + fileName, cacheDir,
                 )
+                pendingFile = cacheFile
                 require(
                     cacheFile.canonicalFile.parentFile ==
                         cacheDir.canonicalFile,
                 ) { "导出文件名不合法" }
                 var injectNote: String? = null
-                val prewritten = withContext(Dispatchers.Default) {
+                var receipt: MusicExporter.FileReceipt? = null
+                withContext(Dispatchers.Default) {
                     val job = currentCoroutineContext()[Job]
                     val checkCancelled: () -> Unit = {
                         if (job?.isCancelled == true) {
@@ -728,38 +821,48 @@ internal fun Ui2WorkshopPanel(
                             .toString(Charsets.UTF_8)
                         return Base64.decode(b64, Base64.DEFAULT)
                     }
+                    // 预览/导出同源复核：按导出 options 重估算，
+                    // 与界面估算块数/命令数不一致说明设置已变，
+                    // 放弃本次导出让用户按新预览确认，不偷偷换口径
+                    val actual = MusicExporter.estimate(current, options)
+                    require(
+                        actual.blocks == expectedEstimate?.blocks &&
+                            actual.events == expectedEstimate.events &&
+                            actual.sizeX == expectedEstimate.sizeX &&
+                            actual.sizeY == expectedEstimate.sizeY &&
+                            actual.sizeZ == expectedEstimate.sizeZ &&
+                            !actual.overLimit,
+                    ) {
+                        "设置已变化（预览 ${expectedEstimate?.blocks} 块" +
+                            " → 实际 ${actual.blocks} 块），" +
+                            "请等估算刷新后重新导出"
+                    }
                     when (kind) {
                         Ui2ExportKind.MCWORLD -> {
                             val bytes = MusicExporter.buildMcWorld(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
                             )
-                            cacheFile.outputStream().use { it.write(bytes) }
-                            require(cacheFile.length() == bytes.size.toLong()) {
-                                "导出缓存写入不完整，请重试"
-                            }
-                            false
+                            receipt = MusicExporter.writeAtomically(
+                                cacheFile, bytes, checkCancelled,
+                            )
                         }
                         Ui2ExportKind.FLAT_ZIP -> {
                             val bytes = MusicExporter.buildFlatWorldZip(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
                             )
-                            cacheFile.outputStream().use { it.write(bytes) }
-                            require(cacheFile.length() == bytes.size.toLong()) {
-                                "导出缓存写入不完整，请重试"
-                            }
-                            false
+                            receipt = MusicExporter.writeAtomically(
+                                cacheFile, bytes, checkCancelled,
+                            )
                         }
                         Ui2ExportKind.STRUCTURE -> {
                             val bytes = MusicExporter.buildStructure(
                                 current, options, onProgress, checkCancelled,
                             )
-                            cacheFile.outputStream().use { it.write(bytes) }
-                            require(cacheFile.length() == bytes.size.toLong()) {
-                                "导出缓存写入不完整，请重试"
-                            }
-                            false
+                            receipt = MusicExporter.writeAtomically(
+                                cacheFile, bytes, checkCancelled,
+                            )
                         }
                         Ui2ExportKind.INJECT -> {
                             val save = saveFile
@@ -806,30 +909,57 @@ internal fun Ui2WorkshopPanel(
                                     "；副本已打开命令开关（原存档不动）"
                                 } else {
                                     ""
-                                } + (result.warning?.let { "；$it" } ?: "")
-                            true
+                                } + "；" + result.encryptionNote +
+                                (result.warning?.let { "；$it" } ?: "")
+                            receipt = MusicExporter.receiptOf(cacheFile)
                         }
                     }
                 }
-                require(cacheFile.length() > 0) { "导出文件为空，请重试" }
+                if (injectNote == null) {
+                    injectNote = "已生成 $fileName" + when {
+                        kind == Ui2ExportKind.STRUCTURE ->
+                            if (options.saveEncryption ==
+                                SaveEncryption.ENCRYPTED
+                            ) {
+                                "（结构文件无 db，加密选项不适用）"
+                            } else {
+                                ""
+                            }
+                        options.saveEncryption ==
+                            SaveEncryption.ENCRYPTED ->
+                            "（加密存档：网易 db 加密）"
+                        else -> "（解密存档：明文 db）"
+                    }
+                }
+                val finalReceipt = receipt
+                    ?: throw IllegalStateException("导出未生成回执，请重试")
+                require(finalReceipt.sizeBytes == cacheFile.length()) {
+                    "导出回执与文件大小不一致，请重试"
+                }
                 currentCoroutineContext().ensureActive()
                 progress = 1f
                 stage = "生成完成，选择保存位置…"
                 // 保留件不直接交保存框：主界面保存/取消后会删
                 // 交出去的文件，直接交会让"再次保存"指向已删文件
                 val previous = lastExport?.first
-                lastExport = cacheFile to fileName
+                lastExport = Triple(cacheFile, fileName, exportSongId)
+                pendingFile = null
                 if (previous != null && previous != cacheFile) {
                     previous.delete()
                 }
                 injectRetry = null
-                status = injectNote ?: "已生成 $fileName，选择保存位置落盘"
+                status = (injectNote ?: "已生成 $fileName") +
+                    " · ${expectedEstimate?.blocks} 块 · " +
+                    "${finalReceipt.sizeBytes / 1024} KB · " +
+                    "SHA ${finalReceipt.shortSha}（已回读校验）"
                 statusError = false
                 handOffExport(cacheFile, fileName)
             } catch (e: CancellationException) {
+                pendingFile?.delete()
                 status = "导出已取消"
                 statusError = false
             } catch (e: Exception) {
+                pendingFile?.delete()
                 status = "导出失败：${e.message ?: "未知错误"}"
                 statusError = true
             } finally {
@@ -878,6 +1008,7 @@ internal fun Ui2WorkshopPanel(
                 o.syntax.name, o.syntaxAutoDetect.toString(),
                 o.inventoryPreset.toString(),
                 o.layerEnabled.toString(), o.layerSound.name,
+                o.saveEncryption.name,
             ).joinToString("|")
         }
     }
@@ -916,6 +1047,11 @@ internal fun Ui2WorkshopPanel(
                             "（跟随格式，注入时探测存档平台）"
                         } else {
                             "（按你的显式选择，不强制改写）"
+                        } + "\n存档加密：自动识别（加密/解密均可），副本" +
+                        if (saveEncryption == SaveEncryption.ENCRYPTED) {
+                            "加密（沿用原存档密钥，明文输入用默认密钥）"
+                        } else {
+                            "解密（明文 db）"
                         } + "\n原存档不动，生成注入副本后另选保存位置。",
                     color = Win.TextDim, fontSize = 13.sp,
                 )
@@ -958,8 +1094,39 @@ internal fun Ui2WorkshopPanel(
 
     // 平板化：宽窗（>=760dp）左步骤轨 + 右详情分区，
     // 窄窗/竖屏保持单列层叠卡；步骤内容同一份接线。
+    // 步骤轨/内边距/详情列数随窗宽分档：旧版 760dp 就固定
+    // 304dp 轨+详情双列，详情只剩约 390dp 双列互相挤；
+    // 1400dp 又仍双列大片浪费。
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
+        val railW = when {
+            maxWidth >= 1400.dp -> 336.dp
+            maxWidth >= 1080.dp -> 304.dp
+            else -> 248.dp
+        }
+        val pagePad = when {
+            maxWidth >= 1400.dp -> 28.dp
+            wide -> 20.dp
+            maxWidth >= 600.dp -> 18.dp
+            else -> 14.dp
+        }
+        // 详情区实际可用宽（宽窗扣轨+间距，窄窗即整宽）
+        val detailW = if (wide) {
+            maxWidth - pagePad * 2 - railW - 16.dp
+        } else {
+            maxWidth - pagePad * 2
+        }
+        // 卡片列数按详情宽：<540 单列不挤，>=980 三列吃满宽屏
+        val detailCols = when {
+            detailW >= 980.dp -> 3
+            detailW >= 540.dp -> 2
+            else -> 1
+        }
+        val recordCols = when {
+            maxWidth >= 1200.dp -> 3
+            maxWidth >= 700.dp -> 2
+            else -> 1
+        }
         fun summaryFor(index: Int): String = when (index) {
             0 -> displayTitle(song) +
                 if (parseWarning != null) " · 部分解析" else ""
@@ -980,7 +1147,7 @@ internal fun Ui2WorkshopPanel(
                 "${it.blocks} 块 · ${it.sizeX}×${it.sizeY}×${it.sizeZ}"
             } ?: if (estimating) "估算中…" else "待估算"
             4 -> estimate?.let { "${it.events} 条命令" } ?: "—"
-            else -> lastExport?.second ?: "四种格式"
+            else -> visibleLastExport?.second ?: "四种格式"
         }
         val stepContent: @Composable (Int) -> Unit = { index ->
             when (index) {
@@ -1021,10 +1188,10 @@ internal fun Ui2WorkshopPanel(
                         }
                         Spacer(Modifier.height(10.dp))
                         // 宽窗详情区双列选曲，窄窗单列
-                        val songCols = if (wide) 2 else 1
+                        val songCols = detailCols
                         Column(
                             Modifier.fillMaxWidth()
-                                .heightIn(max = if (wide) 440.dp else 220.dp)
+                                .heightIn(max = if (wide) 440.dp else 280.dp)
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement =
                                 Arrangement.spacedBy(6.dp),
@@ -1108,10 +1275,16 @@ internal fun Ui2WorkshopPanel(
                         fontSize = if (wide) 13.sp else 12.sp,
                     )
                     Spacer(Modifier.height(10.dp))
-                    Ui2WsSyntaxGrid(commandStyle, wide) { setStyle(it) }
+                    Ui2WsSyntaxGrid(commandStyle, detailW >= 620.dp) { setStyle(it) }
                     if (samples.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
-                        Text("命令样例（与导出同源）",
+                        Text(
+                            if (commandStyle == CommandStyle.FOLLOW) {
+                                "命令样例（网易口径；跟随档导出" +
+                                    " .mcworld/注入按目标切换语法）"
+                            } else {
+                                "命令样例（与导出同源）"
+                            },
                             color = Color.White,
                             fontSize = if (wide) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold)
@@ -1183,7 +1356,7 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
-                    val channelCols = if (wide) 2 else 1
+                    val channelCols = detailCols
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (row in channels.chunked(channelCols)) {
                             Row(
@@ -1218,12 +1391,20 @@ internal fun Ui2WorkshopPanel(
                     }
                     Ui2SwitchRow(
                         "带入混音台",
-                        "静音/独奏/音量/移调随导出（默认关防无声）",
-                        applyMixer,
+                        if (mixerAvailable) {
+                            "静音/独奏/音量/移调随导出（默认关防无声）"
+                        } else {
+                            "不可用：工坊选曲与正在播放不是同一首，" +
+                                "混音台设置未带入；选正在播放的曲后可用"
+                        },
+                        // 显示实际生效态：条件不满足时即使记住
+                        // 开着也显示关，不假装已带入
+                        mixerApplies,
+                        enabled = mixerAvailable,
                     ) { applyMixer = it }
                 }
                 3 -> {
-                    Ui2WsLayoutGrid(layout, wide) { layoutName = it.name }
+                    Ui2WsLayoutGrid(layout, detailW >= 620.dp) { layoutName = it.name }
                     Spacer(Modifier.height(12.dp))
                     val est = estimate
                     if (est == null) {
@@ -1251,11 +1432,12 @@ internal fun Ui2WorkshopPanel(
                             Ui2Stat("命令", "${est.events}", wide)
                             Ui2Stat("边长", "$side", wide)
                         }
-                        if (est.blocks > 150_000) {
+                        if (est.overLimit) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "超过 150k 块上限，导出会被拦截：" +
-                                    "关叠加或静音声部",
+                                "超限，导出会被拦截：" +
+                                    "${est.overLimitReason}；" +
+                                    "关叠加、静音声部或换布局",
                                 color = Color(0xFFF2A9B8),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1298,13 +1480,20 @@ internal fun Ui2WorkshopPanel(
                     Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow(
                         "背包预置方块",
-                        "导出时把隐藏方块放进玩家背包",
+                        "导出时把隐藏方块放进玩家背包；" +
+                            "仅世界 zip/.mcworld/注入存档生效，" +
+                            "结构 .mcstructure 无玩家背包、不带预置",
                         presetEnabled,
                     ) { presetEnabled = it }
                     if (presetEnabled) {
-                        Ui2WsBlockGrid(presetBlockId, wide) {
-                            presetBlockId = it
-                        }
+                        Ui2WsBlockGrid(
+                            presetBlockId,
+                            cols = when {
+                                detailW >= 900.dp -> 5
+                                detailW >= 620.dp -> 4
+                                else -> 3
+                            },
+                        ) { presetBlockId = it }
                         Spacer(Modifier.height(12.dp))
                         Text(
                             "背包格位 $presetSlot · 点格子选位（0–35）",
@@ -1313,7 +1502,7 @@ internal fun Ui2WorkshopPanel(
                         )
                         Spacer(Modifier.height(6.dp))
                         Ui2WsBackpackGrid(
-                            presetBlockId, presetSlot, presetCount, wide,
+                            presetBlockId, presetSlot, presetCount,
                         ) { presetSlot = it }
                         Ui2SliderRow(
                             "数量", "$presetCount",
@@ -1379,8 +1568,85 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
                 else -> {
+                    // 存档加密选择（世界 zip/注入生效，结构无 db
+                    // 不适用）：解密明文默认，加密为网易 db 加密；
+                    // 注入输入加密/解密自动识别，副本按此输出。
+                    Text(
+                        "存档加密",
+                        color = Color.White,
+                        fontSize = if (wide) 14.sp else 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for ((value, label, desc) in listOf(
+                            Triple(
+                                SaveEncryption.DECRYPTED,
+                                "解密存档",
+                                "明文 db · 国际版/通用（默认）",
+                            ),
+                            Triple(
+                                SaveEncryption.ENCRYPTED,
+                                "加密存档",
+                                "网易 db 加密 · 注入沿用原密钥",
+                            ),
+                        )) {
+                            val sel = saveEncryption == value
+                            Column(
+                                Modifier.weight(1f)
+                                    .clip(Ui2.InnerRadius)
+                                    .background(
+                                        if (sel) {
+                                            Color.White
+                                        } else {
+                                            Color.Black.copy(alpha = 0.35f)
+                                        },
+                                    )
+                                    .border(
+                                        if (sel) 1.5.dp else 0.5.dp,
+                                        if (sel) {
+                                            Color.White
+                                        } else {
+                                            Ui2.Highlight
+                                        },
+                                        Ui2.InnerRadius,
+                                    )
+                                    .clickable(enabled = !exporting) {
+                                        saveEncryptionName = value.name
+                                    }
+                                    .padding(
+                                        horizontal = 14.dp,
+                                        vertical = if (wide) 12.dp else 10.dp,
+                                    ),
+                            ) {
+                                Text(
+                                    (if (sel) "✓ " else "") + label,
+                                    color = if (sel) {
+                                        Color.Black
+                                    } else {
+                                        Color.White
+                                    },
+                                    fontSize = if (wide) 15.sp else 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    desc,
+                                    color = if (sel) {
+                                        Color.Black.copy(alpha = 0.65f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.75f)
+                                    },
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                     // 导出格式：宽窗双列卡，窄窗单列行
-                    val kindCols = if (wide) 2 else 1
+                    val kindCols = if (detailW >= 540.dp) 2 else 1
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (row in Ui2ExportKind.entries.chunked(kindCols)) {
                             Row(
@@ -1485,7 +1751,7 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
-                    lastExport?.let { (file, name) ->
+                    visibleLastExport?.let { (file, name, _) ->
                         Spacer(Modifier.height(10.dp))
                         Ui2PrimaryButton(
                             "再次保存 $name",
@@ -1506,7 +1772,7 @@ internal fun Ui2WorkshopPanel(
         }
         Column(
             Modifier.fillMaxSize()
-                .padding(horizontal = if (wide) 24.dp else 14.dp),
+                .padding(horizontal = pagePad),
         ) {
             // 顶栏：标题 + 双段胶囊 + 快速导出白圆钮
             Row(
@@ -1557,6 +1823,7 @@ internal fun Ui2WorkshopPanel(
             if (tab == 1) {
                 Ui2ExportRecords(
                     wide = wide,
+                    cols = recordCols,
                     onGoExport = { tab = 0; expanded = 5 },
                 )
             } else if (wide) {
@@ -1564,7 +1831,7 @@ internal fun Ui2WorkshopPanel(
                 val detail = expanded.coerceIn(0, Ui2Steps.lastIndex)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
-                        Modifier.width(304.dp).fillMaxHeight()
+                        Modifier.width(railW).fillMaxHeight()
                             .verticalScroll(rememberScrollState())
                             .padding(bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1725,7 +1992,7 @@ private fun Ui2StepCard(
 }
 
 @Composable
-private fun Ui2ExportRecords(wide: Boolean, onGoExport: () -> Unit) {
+private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val records = remember(tick) { ExportHistoryStore.load(context) }
@@ -1746,8 +2013,7 @@ private fun Ui2ExportRecords(wide: Boolean, onGoExport: () -> Unit) {
                 Ui2PrimaryButton("去导出") { onGoExport() }
             }
         } else {
-            // 宽窗双列记录卡，窄窗单列
-            val cols = if (wide) 2 else 1
+            // 记录卡列数随窗宽（1/2/3），窄窗单列
             for (row in records.withIndex().chunked(cols)) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -1986,10 +2252,9 @@ private fun Ui2WsBlockIcon(blockId: String, modifier: Modifier = Modifier) {
 @Composable
 private fun Ui2WsBlockGrid(
     selectedId: String,
-    wide: Boolean,
+    cols: Int,
     onSelect: (String) -> Unit,
 ) {
-    val cols = if (wide) 5 else 3
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (row in HIDDEN_BLOCK_PRESETS.chunked(cols)) {
             Row(
@@ -2004,7 +2269,7 @@ private fun Ui2WsBlockGrid(
                     ) {
                         Ui2WsBlockIcon(
                             id,
-                            Modifier.size(if (wide) 54.dp else 44.dp),
+                            Modifier.size(if (cols >= 5) 54.dp else 46.dp),
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(label, color = Color.White, fontSize = 12.sp,
@@ -2028,11 +2293,13 @@ private fun Ui2WsBackpackGrid(
     blockId: String,
     slot: Int,
     count: Int,
-    wide: Boolean,
     onSelect: (Int) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        for (row in (0..35).chunked(9)) {
+    // 格高跟格宽走（9 列）：宽屏不再扁条、窄屏不再细高条
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cellH = ((maxWidth - 40.dp) / 9).coerceIn(40.dp, 64.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            for (row in (0..35).chunked(9)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2041,7 +2308,7 @@ private fun Ui2WsBackpackGrid(
                     val sel = index == slot
                     Box(
                         Modifier.weight(1f)
-                            .height(if (wide) 52.dp else 42.dp)
+                            .height(cellH)
                             .clip(Ui2.SmallRadius)
                             .background(
                                 if (sel) {
@@ -2078,6 +2345,7 @@ private fun Ui2WsBackpackGrid(
                         }
                     }
                 }
+            }
             }
         }
     }

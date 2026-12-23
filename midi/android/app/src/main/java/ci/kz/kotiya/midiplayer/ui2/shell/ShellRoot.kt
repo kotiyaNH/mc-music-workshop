@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -128,9 +131,10 @@ fun ShellRoot(
         val landscape = desktopW >= desktopH
         manager.updateDesktopSize(desktopW, desktopH)
         val baseDensity = LocalDensity.current
+        // 字号分档同时看高：横屏手机宽过 840 但高不足，不放大字号挤内容
         val tabletFontScale = when {
-            desktopW >= ShellTokens.TabletLandscapeWidthDp -> 1.06f
-            desktopW >= ShellTokens.TabletMinWidthDp -> 1.03f
+            desktopW >= ShellTokens.TabletLandscapeWidthDp && desktopH >= 560f -> 1.06f
+            desktopW >= ShellTokens.TabletMinWidthDp && desktopH >= 480f -> 1.03f
             else -> 1f
         }
         CompositionLocalProvider(
@@ -151,7 +155,10 @@ fun ShellRoot(
         if (desktopConfig.showIcons) {
             Column(
                 Modifier.align(Alignment.TopStart)
-                    .padding(start = 14.dp, top = 18.dp),
+                    .padding(start = 14.dp, top = 18.dp)
+                    // 快捷方式再多也不溢出到 Dock 后：限高滚动
+                    .heightIn(max = (desktopH - 140f).coerceAtLeast(120f).dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 for (shortcut in desktopConfig.shortcuts) {
@@ -199,7 +206,7 @@ fun ShellRoot(
             Column(
                 Modifier.align(Alignment.TopEnd)
                     .padding(end = 14.dp, top = 18.dp)
-                    .width(220.dp)
+                    .width(if (desktopW < ShellTokens.TabletMinWidthDp) 184.dp else 220.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(ShellTokens.GlassTint.copy(alpha = 0.78f))
                     .border(
@@ -239,18 +246,6 @@ fun ShellRoot(
             }
         }
 
-        // 桌面空白处点按关开始菜单（真接线，非摆设层）
-        if (startMenuOpen) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { startMenuOpen = false },
-            )
-        }
-
         // 窗口层：按 z 升序绘制，聚焦窗在最上
         val ordered = Win2Kind.entries
             .filter { it in content && it !in hiddenKinds }
@@ -273,7 +268,22 @@ fun ShellRoot(
             }
         }
 
-        // Win11 开始菜单：底部居中大面板，竖屏限宽不挤。
+        // 开始菜单打开时全屏点按层在窗口之上：点任意窗外区域关闭，
+        // 不再只有桌面空白能关（原层在窗口之下被窗口挡住）。
+        if (startMenuOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(9_999f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { startMenuOpen = false },
+            )
+        }
+
+        // Win11 开始菜单：底部居中，宽度随屏宽分档
+        // 手机近全宽 / 平板竖 640 / 横屏 680 / 大平板 760。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -296,7 +306,17 @@ fun ShellRoot(
                 onDismiss = { startMenuOpen = false },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = ShellTokens.StartMenuMaxWidth),
+                    .widthIn(
+                        max = when {
+                            desktopW >= ShellTokens.LargeTabletWidthDp ->
+                                ShellTokens.StartMenuMaxWidth
+                            desktopW >= ShellTokens.TabletLandscapeWidthDp -> 680.dp
+                            desktopW >= ShellTokens.TabletMinWidthDp -> 640.dp
+                            else -> (desktopW - 24f).coerceAtLeast(280f).dp
+                        },
+                    ),
+                desktopWidthDp = desktopW,
+                desktopHeightDp = desktopH,
             )
         }
 
@@ -304,6 +324,7 @@ fun ShellRoot(
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
+                .padding(horizontal = 8.dp)
                 .zIndex(10_001f),
         ) {
             ShellDock(
@@ -313,6 +334,7 @@ fun ShellRoot(
                 startMenuOpen = startMenuOpen,
                 onToggleStartMenu = { startMenuOpen = !startMenuOpen },
                 onCoverClick = onCoverClick,
+                desktopWidthDp = desktopW,
             )
         }
             }

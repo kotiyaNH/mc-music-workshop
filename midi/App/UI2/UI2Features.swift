@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -831,7 +832,14 @@ struct UI2BatchExportView: View {
             uniquingKeysWith: { first, _ in first })
         let batch = Task.detached(priority: .userInitiated) {
             Self.runBatch(chosen: chosen, titles: titles,
-                          kind: exportKind, syntax: exportSyntax)
+                          kind: exportKind, syntax: exportSyntax,
+                          onProgress: { text in
+                              Task { @MainActor in
+                                  // 旧版批量全程无进度文案，
+                                  // 长批看起来像卡死
+                                  progressText = text
+                              }
+                          })
         }
         batchTask = batch
         task = Task {
@@ -856,62 +864,108 @@ struct UI2BatchExportView: View {
         }
     }
 
-    /// 后台逐首导出：解析→WCSong→WCExporter.exportToFile
-    /// （原子落盘+回读校验真回执）→WCZip 打包。
+    /// 后台逐首导出：解析→估算预检（螺旋超体积自动切
+    /// 紧凑，与安卓批量同口径）→WCExporter.exportToFile
+    /// （原子落盘+回读校验真回执）→WCZip.writeFiles 流式
+    /// 打包（旧版全部条目 Data+整包 Data 双驻留）→回读
+    /// 逐条目 CRC 核对 + 整包 SHA-256 回执。
     private nonisolated static func runBatch(
         chosen: [CoreTrack], titles: [String: String],
-        kind: WCExportKind, syntax: WCCommandSyntax
+        kind: WCExportKind, syntax: WCCommandSyntax,
+        onProgress: @escaping @Sendable (String) -> Void
     ) -> (zipURL: URL?, receipts: [UI2BatchReceipt],
           cancelled: Bool) {
         var receipts: [UI2BatchReceipt] = []
-        var entries: [WCZip.Entry] = []
+        var fileEntries: [WCZip.FileEntry] = []
         var usedNames: Set<String> = []
+        // UUID 目录/文件名：旧版秒级时间戳，同秒两批互相
+        // 覆盖、临时目录撞车
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent(
-                "batch-export-\(Int(Date().timeIntervalSince1970))",
+                "batch-export-\(UUID().uuidString)",
                 isDirectory: true)
         try? FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        // 模板只读一次（旧版逐首重读）；失败保持 nil 交
+        // 导出器降级并在回执 warning 明示，不假装
+        let levelDat = kind == .structure
+            ? nil : try? WCLevelDatTemplate.data()
 
-        for track in chosen {
+        for (index, track) in chosen.enumerated() {
             if Task.isCancelled { break }
             let title = titles[track.id] ?? track.displayTitle
+            onProgress("正在导出 \(index + 1)/\(chosen.count)：\(title)")
             do {
                 let parsed = try CoreLibrary.parse(track: track)
                 let song = makeSong(track: track, title: title,
                                     parsed: parsed)
-                let options = WCOptions(
+                var options = WCOptions(
                     title: title, layout: .spiral, autoSide: true,
                     syntax: syntax)
+                // 预检：超限先拦不建命令串；螺旋长曲体积
+                // 平方膨胀超限时自动切紧凑满铺，别整首必
+                // 失败（批量无布局选择器，与安卓一致）
+                var estimate = WCEngine.estimate(song, options)
+                var layoutNote = ""
+                if estimate.limitError != nil,
+                   estimate.blocks <= WCEngine.maxExportBlocks {
+                    options.layout = .dense
+                    estimate = WCEngine.estimate(song, options)
+                    layoutNote = " · 紧凑布局"
+                }
+                if let limitError = estimate.limitError {
+                    throw WCError(limitError)
+                }
+                guard estimate.events > 0 else {
+                    throw WCError("没有可导出的命令")
+                }
                 let base = WCEngine.sanitizeFileBase(
                     title.isEmpty ? "音乐" : title, fallback: "音乐")
-                var fileName = kind.fileName(base: base, syntax: syntax)
+                let rawName = kind.fileName(base: base, syntax: syntax)
+                let ext = (rawName as NSString).pathExtension
+                let stem = (rawName as NSString)
+                    .deletingPathExtension
+                var fileName = rawName
                 var suffix = 2
-                while usedNames.contains(fileName) {
-                    let ext = (fileName as NSString).pathExtension
-                    let stem = (fileName as NSString)
-                        .deletingPathExtension
+                // 大小写不敏感去重（解压到不敏感文件系统
+                // 不互相覆盖）；后缀拼原 stem，不叠 -2-3
+                while usedNames.contains(fileName.lowercased()) {
                     fileName = "\(stem)-\(suffix).\(ext)"
                     suffix += 1
                 }
-                usedNames.insert(fileName)
+                usedNames.insert(fileName.lowercased())
                 let destination = dir.appendingPathComponent(fileName)
+                // 取消透传：进度回调里查批量任务取消并
+                // 触发令牌，单首长导出中途也能停（旧版
+                // 只能等整首做完）
+                let token = WCCancelToken()
                 let receipt = try WCExporter.exportToFile(
                     kind: kind, song: song, opt: options,
                     destination: destination, fileName: fileName,
-                    levelDatTemplate: kind == .structure
-                        ? nil : try? WCLevelDatTemplate.data())
-                let data = try Data(contentsOf: destination)
-                guard data.count == receipt.byteCount else {
+                    levelDatTemplate: levelDat,
+                    onProgress: { _, _ in
+                        if Task.isCancelled { token.cancel() }
+                    },
+                    cancel: token)
+                let size = (try? FileManager.default
+                    .attributesOfItem(atPath: destination.path)[.size]
+                    as? Int) ?? nil
+                guard size == receipt.byteCount else {
                     throw WCError("导出回读字节不一致")
                 }
-                entries.append(WCZip.Entry(name: fileName, data: data))
+                fileEntries.append(WCZip.FileEntry(
+                    name: fileName, url: destination,
+                    storeOnly: kind != .structure))
+                let kb = Double(receipt.byteCount) / 1024.0
                 receipts.append(UI2BatchReceipt(
                     title: title, ok: true,
                     detail: "\(fileName) · \(receipt.blocks) 块 · "
-                        + "\(receipt.byteCount / 1024) KB"
+                        + String(format: "%.1f KB", kb)
+                        + layoutNote
                         + (receipt.warning.map { " · \($0)" } ?? "")))
+            } catch is CancellationError {
+                break
             } catch {
                 receipts.append(UI2BatchReceipt(
                     title: title, ok: false,
@@ -921,26 +975,55 @@ struct UI2BatchExportView: View {
         if Task.isCancelled {
             return (nil, receipts, true)
         }
-        guard !entries.isEmpty else {
+        guard !fileEntries.isEmpty else {
             return (nil, receipts, false)
         }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let zipURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "批量导出-\(stamp)-\(UUID().uuidString.prefix(8)).zip")
         do {
-            let zipData = try WCZip.write(entries: entries)
-            let stamp = Int(Date().timeIntervalSince1970)
-            let zipURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("批量导出-\(stamp).zip")
-            try zipData.write(to: zipURL, options: .atomic)
-            let size = (try? FileManager.default
-                .attributesOfItem(atPath: zipURL.path)[.size]
-                as? Int) ?? nil
-            guard size == zipData.count, zipData.count > 0 else {
-                try? FileManager.default.removeItem(at: zipURL)
-                return (nil, receipts + [UI2BatchReceipt(
-                    title: "打包", ok: false,
-                    detail: "zip 写入不完整，请重试")], false)
+            onProgress("打包并回读校验批量 zip（\(fileEntries.count) 首）…")
+            let manifest = try WCZip.writeFiles(
+                fileEntries, to: zipURL)
+            // 回读校验：条目名/大小/CRC 与写入清单逐项一致
+            // （逐条目解压验 CRC，坏包删掉不交分享）
+            let reader = try WCZipReader(url: zipURL)
+            defer { reader.close() }
+            guard reader.entries.count == manifest.count else {
+                throw WCError("批量 zip 回校验条目数不一致，请重试")
             }
+            for (meta, expected) in zip(reader.entries, manifest) {
+                guard meta.name == expected.name,
+                      meta.rawSize == expected.rawSize,
+                      meta.crc == expected.crc else {
+                    throw WCError("批量 zip 回校验不一致，请重试")
+                }
+                _ = try reader.entryData(
+                    meta, maxBytes: max(1, meta.rawSize))
+            }
+            // 整包 SHA-256 流式算（回执可核对，不整读内存）
+            var hasher = SHA256()
+            let handle = try FileHandle(forReadingFrom: zipURL)
+            defer { try? handle.close() }
+            while let chunk = try handle.read(upToCount: 65_536),
+                  !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+            let sha = hasher.finalize()
+                .map { String(format: "%02x", $0) }.joined()
+            let zipSize = (try? FileManager.default
+                .attributesOfItem(atPath: zipURL.path)[.size]
+                as? Int) ?? 0
+            receipts.append(UI2BatchReceipt(
+                title: "打包", ok: true,
+                detail: String(
+                    format: "%.1f KB · SHA %@（已回读校验）",
+                    Double(zipSize) / 1024.0, String(sha.prefix(12)))))
             return (zipURL, receipts, false)
         } catch {
+            // 坏包不留临时目录冒充成品
+            try? FileManager.default.removeItem(at: zipURL)
             return (nil, receipts + [UI2BatchReceipt(
                 title: "打包", ok: false,
                 detail: error.localizedDescription)], false)

@@ -1,11 +1,14 @@
 package ci.kz.kotiya.midiplayer.workshop
 
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.min
 import kotlin.math.round
@@ -13,7 +16,7 @@ import kotlin.math.sqrt
 
 /**
  * 命令方块音乐导出：去重 -> 命令链 -> 布局 -> .mcstructure NBT；
- * 平坦地图 zip 与注入解密存档副本（LevelDB 新表 + MANIFEST 追加）。
+ * 平坦地图 zip 与注入存档副本（加密/解密自动识别）（LevelDB 新表 + MANIFEST 追加）。
  * 移植自已验证的 convert_midi.py / build_spiral.py / make_flat_world_*.py。
  */
 object MusicExporter {
@@ -195,6 +198,157 @@ object MusicExporter {
             if (ch.code < 0x20 || ch.code == 0x7F) ' ' else ch
         }.joinToString("").trim()
         return truncateUtf8(cleaned, 192).trim().ifBlank { "音乐" }
+    }
+
+
+    /** 落盘回执：回读文件实测大小 + SHA-256，界面只报这个，不报内存字节数。 */
+    data class FileReceipt(val sizeBytes: Long, val sha256: String) {
+        val shortSha: String get() = sha256.take(12)
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    /** 流式回读文件算回执（大注入包不整读进内存）。 */
+    fun receiptOf(file: File): FileReceipt {
+        require(file.isFile) { "导出文件不存在，无法回读校验" }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+                total += n
+            }
+        }
+        require(total > 0) { "导出文件为空，无法回读校验" }
+        return FileReceipt(
+            total,
+            digest.digest().joinToString("") { "%02x".format(it) },
+        )
+    }
+
+    /**
+     * 原子发布已写好的临时文件到目标：发布前回读临时件，
+     * 同目录原子改名，发布后回读目标与临时件回执逐项一致
+     * 才算成功。失败只删自有临时件；发布后回读不一致时
+     * 删刚发布的坏件（不交坏文件）。目标是符号链接直接拒绝，
+     * 防改名/写入穿透到链接指向的别的文件。
+     */
+    fun publishAtomically(
+        temp: File,
+        target: File,
+        checkCancelled: () -> Unit = {},
+    ): FileReceipt {
+        require(!java.nio.file.Files.isSymbolicLink(target.toPath())) {
+            "导出目标是符号链接，已拒绝"
+        }
+        val parent = target.absoluteFile.parentFile
+            ?: throw IllegalArgumentException("导出路径不合法")
+        require(temp.absoluteFile.parentFile?.canonicalFile ==
+            parent.canonicalFile) { "临时文件与导出目标不在同一目录" }
+        val before = receiptOf(temp)
+        checkCancelled()
+        java.io.RandomAccessFile(temp, "rw").use { it.channel.force(true) }
+        try {
+            java.nio.file.Files.move(
+                temp.toPath(), target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                temp.toPath(), target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        val after = receiptOf(target)
+        if (after != before) {
+            target.delete()
+            throw IllegalStateException("导出回读校验不一致，已删除坏件请重试")
+        }
+        return after
+    }
+
+    /** 字节原子落盘：同目录临时件写满+fsync+回读哈希一致才发布。 */
+    fun writeAtomically(
+        target: File,
+        bytes: ByteArray,
+        checkCancelled: () -> Unit = {},
+    ): FileReceipt {
+        require(bytes.isNotEmpty()) { "导出字节为空" }
+        require(!java.nio.file.Files.isSymbolicLink(target.toPath())) {
+            "导出目标是符号链接，已拒绝"
+        }
+        val parent = target.absoluteFile.parentFile
+            ?: throw IllegalArgumentException("导出路径不合法")
+        parent.mkdirs()
+        val temp = File.createTempFile(".ws-export-", ".tmp", parent)
+        try {
+            checkCancelled()
+            FileOutputStream(temp).use { out ->
+                out.write(bytes)
+                out.channel.force(true)
+            }
+            require(receiptOf(temp).sha256 == sha256Hex(bytes)) {
+                "导出临时件回读哈希不一致，请重试"
+            }
+            return publishAtomically(temp, target, checkCancelled)
+        } catch (e: Throwable) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    /** 文件原子拷贝（交保存框的副本）：流式拷贝+双回读哈希一致才发布。 */
+    fun copyAtomically(
+        source: File,
+        target: File,
+        checkCancelled: () -> Unit = {},
+    ): FileReceipt {
+        require(source.isFile && source.length() > 0) {
+            "导出缓存已不存在，请重新导出"
+        }
+        require(!java.nio.file.Files.isSymbolicLink(target.toPath())) {
+            "导出目标是符号链接，已拒绝"
+        }
+        if (target.exists()) {
+            require(!java.nio.file.Files.isSameFile(
+                source.toPath(), target.toPath(),
+            )) { "导出副本与原文件是同一文件，已拒绝" }
+        }
+        val parent = target.absoluteFile.parentFile
+            ?: throw IllegalArgumentException("导出路径不合法")
+        parent.mkdirs()
+        val temp = File.createTempFile(".ws-copy-", ".tmp", parent)
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            source.inputStream().buffered().use { input ->
+                FileOutputStream(temp).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        checkCancelled()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                        out.write(buffer, 0, n)
+                    }
+                    out.channel.force(true)
+                }
+            }
+            val copiedSha = digest.digest()
+                .joinToString("") { "%02x".format(it) }
+            require(receiptOf(temp).sha256 == copiedSha) {
+                "导出副本回读哈希不一致，请重试"
+            }
+            return publishAtomically(temp, target, checkCancelled)
+        } catch (e: Throwable) {
+            temp.delete()
+            throw e
+        }
     }
 
     private fun soundIdOf(ev: NoteEvent): String =
@@ -504,28 +658,69 @@ object MusicExporter {
         return Triple(positions, button, size)
     }
 
-    /** 廉价估算：只做去重计数与尺寸公式，不生成结构（界面 remember 同步调用）。 */
+    /**
+     * 计数型去重（估算专用）：与 [dedupCommands] 同一去重键
+     * （gameTick/音色/音高），但只存 key 集计数，不拼命令串、
+     * 不存音符与能量——长曲估算不再为数个数生成十几万条命令。
+     * 超过 [MAX_EXPORT_BLOCKS] 立即早停返回封顶计数（>上限
+     * 已足够界面拦截，不必数完整首）。effectiveNotes 音量
+     * 已量化到 >=0.01，合并音量不会取整归零，key 数即命令数。
+     */
+    private fun countDeduped(notes: List<NoteEvent>): Int {
+        val keys = HashSet<Triple<Int, String, String>>()
+        for (ev in notes) {
+            keys.add(Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev)))
+            if (keys.size > MAX_EXPORT_BLOCKS) return keys.size
+        }
+        return keys.size
+    }
+
+    /**
+     * 廉价估算：计数型去重 + 尺寸公式，不生成结构/命令串
+     * （界面 remember 同步调用）。块数 >150k 或结构体积
+     * >8M 都不抛错：返回数字 + [Estimate.overLimit] 标记与
+     * 原因，界面据此拦截/提示换布局（旧版体积超限抛错，
+     * 界面只剩「估算失败」误报）；真导出仍由
+     * layoutPositions 的 checkLayoutLimits 硬拦。
+     */
     fun estimate(song: MidiSong, opt: ExportOptions): Estimate {
-        val events = dedupCommands(effectiveNotes(song, opt), opt.syntax).size
+        val events = countDeduped(effectiveNotes(song, opt))
         // 未叠加命令数（界面显示「叠加 +X」）；未开叠加时与 events 相同，
         // 不重复算一遍去重
         val baseEvents = if (opt.layerEnabled) {
-            dedupCommands(
+            countDeduped(
                 effectiveNotes(song, opt.copy(layerEnabled = false)),
-                opt.syntax,
-            ).size
+            )
         } else {
             events
         }
         val blocks = events + 3
-        // 与布局同一上限+实际边长：超限估算阶段就报错，不留到导出 OOM
-        val s = checkLayoutLimits(blocks, opt)
+        val s = effectiveSide(blocks, opt)
         val size = if (opt.layout == LayoutKind.DENSE) {
             intArrayOf(s, (blocks + s * s - 1) / (s * s), s + 1)
         } else {
             intArrayOf(s, spiralHeight(blocks, s), s)
         }
-        return Estimate(blocks, size[0], size[1], size[2], events, baseEvents)
+        val volume = size[0].toLong() * size[1] * size[2]
+        val reasons = mutableListOf<String>()
+        if (blocks > MAX_EXPORT_BLOCKS) {
+            reasons += "命令块超过 $MAX_EXPORT_BLOCKS 上限"
+        }
+        if (volume > MAX_STRUCTURE_VOLUME) {
+            reasons += "结构体积 ${size[0]}×${size[1]}×${size[2]}" +
+                "=$volume 格，超过上限 $MAX_STRUCTURE_VOLUME 格" +
+                if (opt.layout == LayoutKind.SPIRAL) {
+                    "，螺旋布局长曲请换紧凑满铺"
+                } else {
+                    "，请删减音符或拆分曲目"
+                }
+        }
+        return Estimate(
+            blocks, size[0], size[1], size[2], events, baseEvents,
+            overLimit = reasons.isNotEmpty(),
+            overLimitReason = reasons.joinToString("；")
+                .ifBlank { null },
+        )
     }
 
     /** 导出前真实命令样例（与正式导出同一去重/语法口径）。 */
@@ -1425,7 +1620,20 @@ object MusicExporter {
         ZipOutputStream(out).apply { setLevel(1) }.use { zip ->
             fun entry(name: String, data: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
-                zip.write(data)
+                // 加密档：db 直接子文件 CURRENT/MANIFEST-*/.ldb
+                // 加魔数头 XOR（默认密钥）；.log/LOCK/presets 与
+                // db 外文件保持明文，与 save-decrypt 口径一致。
+                // 解密档原样写，导出字节与现行完全一致。
+                zip.write(
+                    if (effectiveOpt.saveEncryption ==
+                        SaveEncryption.ENCRYPTED &&
+                        SaveCrypto.isCryptoEntry(name, "db/")
+                    ) {
+                        SaveCrypto.encrypt(data)
+                    } else {
+                        data
+                    },
+                )
                 zip.closeEntry()
             }
             entry("level.dat", levelDat)
@@ -1441,8 +1649,98 @@ object MusicExporter {
                 entry("db/presets.json", "{}".toByteArray(Charsets.UTF_8))
             }
         }
+        val bytes = out.toByteArray()
+        checkCancelled()
+        onProgress(0.97f, "回读校验存档包…")
+        verifyWorldZip(bytes, international, effectiveOpt.saveEncryption)
         onProgress(1f, "导出完成")
-        return out.toByteArray()
+        return bytes
+    }
+
+    /**
+     * 世界包回读校验：逐条目读到底（ZipInputStream 在条目尾
+     * 校验 CRC），核对必需条目、level.dat 头长、CURRENT 指向
+     * 的 MANIFEST 确实引用包内 .ldb 且表可回读非空。任一不符
+     * 抛错，坏包不交界面报成功。
+     */
+    private fun verifyWorldZip(
+        bytes: ByteArray,
+        international: Boolean,
+        encryption: SaveEncryption = SaveEncryption.DECRYPTED,
+    ) {
+        val names = LinkedHashSet<String>()
+        var levelDat: ByteArray? = null
+        var current: String? = null
+        var manifest: ByteArray? = null
+        var table: ByteArray? = null
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                require(names.add(entry.name)) {
+                    "存档包回校验失败：重复条目 ${entry.name}"
+                }
+                val rawData = zip.readBytes()
+                // 回校验适配加密档：范围内 db 条目必须与所选
+                // 状态一致（加密档带魔数、解密档无魔数/旧魔数），
+                // 校验内容先解密回明文再核对。
+                val data = if (SaveCrypto.isCryptoEntry(entry.name, "db/")) {
+                    SaveCrypto.requireNotOldMagic(rawData, entry.name)
+                    when (encryption) {
+                        SaveEncryption.ENCRYPTED -> {
+                            require(SaveCrypto.hasMagic(rawData)) {
+                                "存档包回校验失败：${entry.name} 未加密"
+                            }
+                            SaveCrypto.decrypt(
+                                rawData, SaveCrypto.DEFAULT_KEY,
+                            )
+                        }
+                        SaveEncryption.DECRYPTED -> {
+                            require(!SaveCrypto.hasMagic(rawData)) {
+                                "存档包回校验失败：${entry.name} 仍是加密状态"
+                            }
+                            rawData
+                        }
+                    }
+                } else {
+                    rawData
+                }
+                when (entry.name) {
+                    "level.dat" -> levelDat = data
+                    "db/CURRENT" -> current =
+                        data.toString(Charsets.UTF_8).trim()
+                    "db/MANIFEST-000001" -> manifest = data
+                    "db/000003.ldb" -> table = data
+                }
+                zip.closeEntry()
+            }
+        }
+        val required = mutableSetOf(
+            "level.dat", "level.dat_old", "levelname.txt",
+            "db/CURRENT", "db/MANIFEST-000001", "db/000003.ldb",
+        )
+        if (!international) required.add("db/presets.json")
+        require(names.containsAll(required)) {
+            "存档包回校验失败：缺条目 ${required - names}"
+        }
+        val dat = levelDat!!
+        require(dat.size > 8) { "存档包回校验失败：level.dat 太小" }
+        var nbtLen = 0
+        for (i in 0..3) {
+            nbtLen = nbtLen or ((dat[4 + i].toInt() and 0xFF) shl (8 * i))
+        }
+        require(nbtLen == dat.size - 8) {
+            "存档包回校验失败：level.dat 头长不一致"
+        }
+        require(current == "MANIFEST-000001") {
+            "存档包回校验失败：CURRENT 指向异常"
+        }
+        val info = LevelDb.parseManifest(manifest!!)
+        require(3L in info.liveTables) {
+            "存档包回校验失败：MANIFEST 未引用数据表"
+        }
+        require(LevelDb.readTable(table!!).isNotEmpty()) {
+            "存档包回校验失败：数据表为空"
+        }
     }
 
     private fun chunkKey(chunkX: Int, chunkZ: Int, tag: Int, subY: Int?): ByteArray {
@@ -1578,7 +1876,7 @@ object MusicExporter {
         return out.toByteArray()
     }
 
-    // ---------- 注入解密存档副本（流式） ----------
+    // ---------- 注入存档副本（流式，加密自动识别） ----------
 
     /**
      * 流式注入：ZipFile 随机访问逐条处理，原存档只读不整读进内存
@@ -1601,6 +1899,10 @@ object MusicExporter {
         require(saveFile.canonicalPath != outFile.canonicalPath) {
             "注入输出不能覆盖原存档"
         }
+        // 输出是符号链接直接拒绝（防发布穿透/别名混淆）
+        require(!java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+            "注入输出是符号链接，已拒绝"
+        }
         // 硬链接/符号链接别名：canonical 不同但同一 inode 也拒绝
         if (outFile.exists()) {
             require(
@@ -1609,28 +1911,29 @@ object MusicExporter {
                 ),
             ) { "注入输出与原存档是同一文件，已拒绝" }
         }
-        // 先写同目录唯一临时文件，校验通过才原子改名到输出；
-        // 失败只删自有临时文件，绝不删/截断预存输出或原存档
+        // 原档只读守卫：注入前快照 inode(fileKey)/大小/mtime，
+        // 发布前复核未变；中途被改（游戏/同步软件在写）就放弃
+        // 发布，失败只删自有临时件，绝不动原档与预存输出。
+        fun originalSnapshot(): Triple<Any?, Long, Long> {
+            val attrs = java.nio.file.Files.readAttributes(
+                saveFile.toPath(),
+                java.nio.file.attribute.BasicFileAttributes::class.java,
+            )
+            return Triple(
+                attrs.fileKey(), attrs.size(),
+                attrs.lastModifiedTime().toMillis(),
+            )
+        }
+        val originalBefore = originalSnapshot()
         val temp = File.createTempFile(".ws-inject-", ".tmp", parent)
         try {
             val result = injectStreaming(
                 saveFile, temp, song, opt, onProgress, checkCancelled,
             )
-            java.io.RandomAccessFile(temp, "rw").use {
-                it.channel.force(true)
+            require(originalSnapshot() == originalBefore) {
+                "原存档在注入期间被修改，已放弃发布，请关闭游戏后重试"
             }
-            try {
-                java.nio.file.Files.move(
-                    temp.toPath(), outFile.toPath(),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                java.nio.file.Files.move(
-                    temp.toPath(), outFile.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
+            publishAtomically(temp, outFile, checkCancelled)
             return result
         } catch (e: Throwable) {
             temp.delete()
@@ -1700,8 +2003,50 @@ object MusicExporter {
                     it.name.endsWith("db/CURRENT")
                 }?.name?.removeSuffix("CURRENT")
                     ?: throw IllegalArgumentException(
-                        "存档里找不到 db/CURRENT，不是解密存档",
+                        "存档里找不到 db/CURRENT，不是完整世界存档",
                     )
+            }
+            // ---- 自动识别 db 加密状态（加密/解密输入都可注入）----
+            // 只看 db 直接子文件 CURRENT/MANIFEST-*/.ldb/.sst
+            // 的魔数头；旧魔数 0x901D3001 明确报错。密钥稍后
+            // 从加密 CURRENT 反推（默认/自定义），内部一律按
+            // 明文处理，输出按 opt.saveEncryption 统一变换。
+            val encryptedNames = HashSet<String>()
+            var cryptoEntryCount = 0
+            for (entry in entries) {
+                if (!SaveCrypto.isCryptoEntry(entry.name, dbPrefix)) {
+                    continue
+                }
+                cryptoEntryCount++
+                val head = zip.getInputStream(entry).use { input ->
+                    val buf = ByteArray(SaveCrypto.MAGIC.size)
+                    var got = 0
+                    while (got < buf.size) {
+                        checkCancelled()
+                        val n = input.read(buf, got, buf.size - got)
+                        if (n < 0) break
+                        got += n
+                    }
+                    buf.copyOf(got)
+                }
+                SaveCrypto.requireNotOldMagic(head, entry.name)
+                if (SaveCrypto.hasMagic(head)) {
+                    encryptedNames.add(entry.name)
+                }
+            }
+            val inputEncryption = if (encryptedNames.isNotEmpty()) {
+                SaveEncryption.ENCRYPTED
+            } else {
+                SaveEncryption.DECRYPTED
+            }
+            val mixedCrypto = encryptedNames.isNotEmpty() &&
+                encryptedNames.size < cryptoEntryCount
+            require(
+                encryptedNames.isEmpty() ||
+                    (dbPrefix + "CURRENT") in encryptedNames,
+            ) {
+                "存档 db 文件已加密但 CURRENT 是明文，无法识别密钥，" +
+                    "已拒绝注入。请先用存档解密工具处理后重试。"
             }
             // WAL 检查：实际读 1 字节判空（entry.size=-1 的数据
             // 描述符条目旧版被 size>0 条件绕过）
@@ -1824,13 +2169,37 @@ object MusicExporter {
             val template = buildStructure(song, effectiveOpt, { p, stage ->
                 onProgress(p * 0.45f, stage)
             }, checkCancelled)
-            val manifestName = String(
-                readEntryBytes(
-                    zip, byName.getValue(dbPrefix + "CURRENT"),
-                    64L * 1024,
-                ),
-                Charsets.UTF_8,
-            ).trim()
+            // CURRENT 加密时先识别密钥（默认试解/自定义反推）
+            // 并解密读；明文保持现行读法。内部 MANIFEST/表
+            // 一律解密成明文处理，输出再按选项变换。
+            val currentRaw = readEntryBytes(
+                zip, byName.getValue(dbPrefix + "CURRENT"),
+                64L * 1024,
+            )
+            val (inputKey, manifestName) = if (
+                (dbPrefix + "CURRENT") in encryptedNames
+            ) {
+                SaveCrypto.detectKey(currentRaw)
+            } else {
+                null to String(currentRaw, Charsets.UTF_8).trim()
+            }
+            // 输出加密密钥：原存档加密则沿用其密钥（自定义
+            // 不丢），明文输入加密用默认密钥。
+            val outputKey = inputKey ?: SaveCrypto.DEFAULT_KEY
+            val customKey = inputKey != null &&
+                !inputKey.contentEquals(SaveCrypto.DEFAULT_KEY)
+            fun plainDbBytes(name: String, raw: ByteArray): ByteArray =
+                if (name in encryptedNames) {
+                    SaveCrypto.decrypt(raw, inputKey!!)
+                } else {
+                    raw
+                }
+            fun outputDbBytes(plain: ByteArray): ByteArray =
+                if (opt.saveEncryption == SaveEncryption.ENCRYPTED) {
+                    SaveCrypto.encrypt(plain, outputKey)
+                } else {
+                    plain
+                }
             require(
                 manifestName.isNotEmpty() &&
                     !manifestName.contains('/') &&
@@ -1839,8 +2208,11 @@ object MusicExporter {
             ) { "存档 CURRENT 指向的 MANIFEST 名不合法" }
             val manifestEntry = byName[dbPrefix + manifestName]
                 ?: throw IllegalArgumentException("存档缺少 MANIFEST 文件")
-            val manifestBytes = readEntryBytes(
-                zip, manifestEntry, 16L * 1024 * 1024,
+            val manifestBytes = plainDbBytes(
+                manifestEntry.name,
+                readEntryBytes(
+                    zip, manifestEntry, 16L * 1024 * 1024,
+                ),
             )
             val info = LevelDb.parseManifest(manifestBytes)
             val maxExisting = entries
@@ -1867,8 +2239,11 @@ object MusicExporter {
                         String.format(Locale.US, "%06d.ldb", num) +
                         " 缺失，已拒绝注入。请重新导出/解密完整存档后重试。",
                 )
-                val tableBytes = readEntryBytes(
-                    zip, tableEntry, 256L * 1024 * 1024,
+                val tableBytes = plainDbBytes(
+                    tableEntry.name,
+                    readEntryBytes(
+                        zip, tableEntry, 256L * 1024 * 1024,
+                    ),
                 )
                 if (effectiveOpt.inventoryPreset.enabled) {
                     for ((ikey, value) in LevelDb.readTable(tableBytes)) {
@@ -1963,15 +2338,48 @@ object MusicExporter {
             ZipOutputStream(
                 BufferedOutputStream(FileOutputStream(outFile)),
             ).apply { setLevel(1) }.use { outZip ->
+                fun onCopied(n: Long) {
+                    copiedBytes += n
+                    require(
+                        copiedBytes <= 8L * 1024 * 1024 * 1024,
+                    ) { "存档解压后过大，无法注入" }
+                    if (copiedBytes - lastProgressBytes >= 262_144L) {
+                        lastProgressBytes = copiedBytes
+                        onProgress(
+                            0.85f + 0.14f *
+                                (copiedBytes.toFloat() / totalBytes),
+                            "压缩存档 zip…",
+                        )
+                    }
+                }
+                val outputEncrypted =
+                    opt.saveEncryption == SaveEncryption.ENCRYPTED
                 for (entry in entries) {
                     checkCancelled()
                     outZip.putNextEntry(ZipEntry(entry.name))
                     when {
                         entry.name == dbPrefix + manifestName ->
-                            outZip.write(newManifest)
+                            outZip.write(outputDbBytes(newManifest))
                         entry.name == levelDatEntryName &&
                             patchedLevelDat != null ->
                             outZip.write(patchedLevelDat!!)
+                        // db 范围内条目状态与输出选项不一致：
+                        // 流式加密/解密变换；一致时走下面原样
+                        // 复制（同为加密时原密钥字节不重写）。
+                        SaveCrypto.isCryptoEntry(entry.name, dbPrefix) &&
+                            (entry.name in encryptedNames) !=
+                            outputEncrypted -> {
+                            zip.getInputStream(entry).use { input ->
+                                SaveCrypto.transformStream(
+                                    input, outZip,
+                                    encrypt = outputEncrypted,
+                                    key = outputKey,
+                                    buffer = buffer,
+                                    checkCancelled = checkCancelled,
+                                    onBytes = ::onCopied,
+                                )
+                            }
+                        }
                         else -> {
                             zip.getInputStream(entry).use { input ->
                                 while (true) {
@@ -1979,21 +2387,7 @@ object MusicExporter {
                                     val n = input.read(buffer)
                                     if (n < 0) break
                                     outZip.write(buffer, 0, n)
-                                    copiedBytes += n
-                                    require(
-                                        copiedBytes <= 8L * 1024 * 1024 * 1024,
-                                    ) { "存档解压后过大，无法注入" }
-                                    if (copiedBytes - lastProgressBytes >=
-                                        262_144L
-                                    ) {
-                                        lastProgressBytes = copiedBytes
-                                        onProgress(
-                                            0.85f + 0.14f *
-                                                (copiedBytes.toFloat() /
-                                                    totalBytes),
-                                            "压缩存档 zip…",
-                                        )
-                                    }
+                                    onCopied(n.toLong())
                                 }
                             }
                         }
@@ -2001,16 +2395,46 @@ object MusicExporter {
                     outZip.closeEntry()
                 }
                 outZip.putNextEntry(ZipEntry(newTableName))
-                outZip.write(table.bytes)
+                outZip.write(outputDbBytes(table.bytes))
                 outZip.closeEntry()
             }
-            // 写后只读回校验：MANIFEST 引用新表、新表含模板键
+            // 写后只读回校验：MANIFEST 引用新表、新表含模板键；
+            // 加密输出先按输出密钥解密再核对，并逐条核对 db
+            // 范围内条目状态与选项一致、CURRENT 仍指向原 MANIFEST。
             java.util.zip.ZipFile(outFile).use { verify ->
+                fun verifyPlainDb(
+                    entry: ZipEntry,
+                    maxBytes: Long,
+                ): ByteArray {
+                    val raw = readEntryBytes(verify, entry, maxBytes)
+                    SaveCrypto.requireNotOldMagic(raw, entry.name)
+                    return if (
+                        opt.saveEncryption == SaveEncryption.ENCRYPTED
+                    ) {
+                        require(SaveCrypto.hasMagic(raw)) {
+                            "注入回校验失败：${entry.name} 未加密"
+                        }
+                        SaveCrypto.decrypt(raw, outputKey)
+                    } else {
+                        require(!SaveCrypto.hasMagic(raw)) {
+                            "注入回校验失败：${entry.name} 仍是加密状态"
+                        }
+                        raw
+                    }
+                }
+                val verifyCurrent = verify.getEntry(dbPrefix + "CURRENT")
+                    ?: throw IllegalStateException("注入回校验失败：无 CURRENT")
+                require(
+                    String(
+                        verifyPlainDb(verifyCurrent, 64L * 1024),
+                        Charsets.UTF_8,
+                    ).trim() == manifestName,
+                ) { "注入回校验失败：CURRENT 指向变化" }
                 val verifyManifest = verify.getEntry(
                     dbPrefix + manifestName,
                 ) ?: throw IllegalStateException("注入回校验失败：无 MANIFEST")
                 val verifyInfo = LevelDb.parseManifest(
-                    readEntryBytes(verify, verifyManifest, 16L * 1024 * 1024),
+                    verifyPlainDb(verifyManifest, 16L * 1024 * 1024),
                 )
                 require(newFileNum in verifyInfo.liveTables) {
                     "注入回校验失败：MANIFEST 未引用新表"
@@ -2018,14 +2442,94 @@ object MusicExporter {
                 val verifyTable = verify.getEntry(newTableName)
                     ?: throw IllegalStateException("注入回校验失败：无新表")
                 val verifyRecords = LevelDb.readTable(
-                    readEntryBytes(verify, verifyTable, 256L * 1024 * 1024),
+                    verifyPlainDb(verifyTable, 256L * 1024 * 1024),
                 )
                 require(
                     verifyRecords.any {
                         it.first.size == key.size + 8 &&
-                            key.indices.all { i -> it.first[i] == key[i] }
+                            key.indices.all { i -> it.first[i] == key[i] } &&
+                            it.second.contentEquals(template)
                     },
-                ) { "注入回校验失败：模板记录缺失" }
+                ) { "注入回校验失败：模板记录缺失或内容不一致" }
+                if (presetApplied) {
+                    require(
+                        verifyRecords.any {
+                            it.first.size == LOCAL_PLAYER_KEY.size + 8 &&
+                                LOCAL_PLAYER_KEY.indices.all { i ->
+                                    it.first[i] == LOCAL_PLAYER_KEY[i]
+                                }
+                        },
+                    ) { "注入回校验失败：背包预置记录缺失" }
+                }
+                var verifyCount = 0
+                val verifyNames = HashSet<String>()
+                val verifyEnum = verify.entries()
+                while (verifyEnum.hasMoreElements()) {
+                    val e = verifyEnum.nextElement()
+                    if (!e.isDirectory) {
+                        verifyCount++
+                        require(verifyNames.add(e.name)) {
+                            "注入回校验失败：重复条目 ${e.name}"
+                        }
+                        if (SaveCrypto.isCryptoEntry(e.name, dbPrefix)) {
+                            val head = verify.getInputStream(e)
+                                .use { input ->
+                                    val buf =
+                                        ByteArray(SaveCrypto.MAGIC.size)
+                                    var got = 0
+                                    while (got < buf.size) {
+                                        val n = input.read(
+                                            buf, got, buf.size - got,
+                                        )
+                                        if (n < 0) break
+                                        got += n
+                                    }
+                                    buf.copyOf(got)
+                                }
+                            SaveCrypto.requireNotOldMagic(head, e.name)
+                            require(
+                                SaveCrypto.hasMagic(head) == (
+                                    opt.saveEncryption ==
+                                        SaveEncryption.ENCRYPTED
+                                    ),
+                            ) {
+                                "注入回校验失败：${e.name} 加密状态" +
+                                    "与所选不一致"
+                            }
+                        }
+                    }
+                }
+                require(verifyCount == entries.size + 1) {
+                    "注入回校验失败：条目数不一致"
+                }
+            }
+            val encryptionNote = buildString {
+                append(
+                    when {
+                        inputEncryption == SaveEncryption.DECRYPTED ->
+                            "原存档明文"
+                        customKey -> "原存档加密（自定义密钥）"
+                        else -> "原存档加密（默认密钥）"
+                    },
+                )
+                if (mixedCrypto) {
+                    append("（db 加密与明文混杂，已统一）")
+                }
+                append(
+                    when {
+                        opt.saveEncryption == SaveEncryption.DECRYPTED ->
+                            if (inputEncryption ==
+                                SaveEncryption.ENCRYPTED
+                            ) {
+                                "，副本已解密"
+                            } else {
+                                "，副本明文"
+                            }
+                        inputEncryption == SaveEncryption.ENCRYPTED ->
+                            "，副本保持加密（沿用原密钥）"
+                        else -> "，副本已加密（默认密钥）"
+                    },
+                )
             }
             result = InjectResult(
                 syntax = effectiveSyntax,
@@ -2037,6 +2541,9 @@ object MusicExporter {
                 tableFileNum = newFileNum,
                 sequence = seq,
                 warning = warning,
+                inputEncryption = inputEncryption,
+                outputEncryption = opt.saveEncryption,
+                encryptionNote = encryptionNote,
             )
         }
         onProgress(1f, "导出完成")

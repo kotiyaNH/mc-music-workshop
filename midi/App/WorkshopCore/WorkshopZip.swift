@@ -24,8 +24,14 @@ enum WCZip {
 
     static func crc32(_ data: Data) -> UInt32 {
         var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        // 指针直读：Data 逐字节迭代在大条目上慢数倍
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            for i in 0..<rawBuf.count {
+                crc = crcTable[Int((crc ^ UInt32(ptr[i])) & 0xFF)]
+                    ^ (crc >> 8)
+            }
         }
         return crc ^ 0xFFFF_FFFF
     }
@@ -35,15 +41,21 @@ enum WCZip {
     static func deflateRaw(_ data: Data) -> Data? {
         if data.isEmpty { return Data([0x03, 0x00]) }
         let capacity = data.count + 64
-        var dst = [UInt8](repeating: 0, count: capacity)
-        let written: Int = data.withUnsafeBytes { srcRaw in
-            guard let src = srcRaw.bindMemory(to: UInt8.self)
+        var dst = Data(count: capacity)
+        let written: Int = dst.withUnsafeMutableBytes { dstRaw in
+            guard let dstPtr = dstRaw.bindMemory(to: UInt8.self)
                 .baseAddress else { return 0 }
-            return compression_encode_buffer(
-                &dst, capacity, src, data.count, nil, COMPRESSION_ZLIB)
+            return data.withUnsafeBytes { srcRaw in
+                guard let src = srcRaw.bindMemory(to: UInt8.self)
+                    .baseAddress else { return 0 }
+                return compression_encode_buffer(
+                    dstPtr, capacity, src, data.count, nil,
+                    COMPRESSION_ZLIB)
+            }
         }
         guard written > 0 else { return nil }
-        return Data(dst[0..<written])
+        dst.count = written
+        return dst
     }
 
     static let maxInflatedBytes = 128 * 1024 * 1024
@@ -70,13 +82,17 @@ enum WCZip {
         var capacity = expectedSize
             ?? min(maxInflatedBytes, max(65_536, data.count * 4))
         while true {
-            var dst = [UInt8](repeating: 0, count: capacity)
-            let written: Int = data.withUnsafeBytes { srcRaw in
-                guard let src = srcRaw.bindMemory(to: UInt8.self)
+            var dst = Data(count: capacity)
+            let written: Int = dst.withUnsafeMutableBytes { dstRaw in
+                guard let dstPtr = dstRaw.bindMemory(to: UInt8.self)
                     .baseAddress else { return 0 }
-                return compression_decode_buffer(
-                    &dst, capacity, src, data.count, nil,
-                    COMPRESSION_ZLIB)
+                return data.withUnsafeBytes { srcRaw in
+                    guard let src = srcRaw.bindMemory(to: UInt8.self)
+                        .baseAddress else { return 0 }
+                    return compression_decode_buffer(
+                        dstPtr, capacity, src, data.count, nil,
+                        COMPRESSION_ZLIB)
+                }
             }
             guard written > 0 else {
                 throw WCError("deflate 解压失败")
@@ -85,13 +101,15 @@ enum WCZip {
                 guard written == expected else {
                     throw WCError("deflate 解压长度不一致")
                 }
-                return Data(dst[0..<written])
+                dst.count = written
+                return dst
             }
             if written < capacity {
                 if written > 1024 * 1024, written > data.count * 200 {
                     throw WCError("deflate 压缩比异常，疑似解压炸弹")
                 }
-                return Data(dst[0..<written])
+                dst.count = written
+                return dst
             }
             guard capacity < maxInflatedBytes else {
                 throw WCError("deflate 解压数据过大")
@@ -187,6 +205,125 @@ enum WCZip {
         append32(centralOffset, to: &out)
         append16(0, to: &out)
         return out
+    }
+}
+
+extension WCZip {
+    struct FileEntry {
+        var name: String
+        var url: URL
+        /// 已是 zip 容器（.zip/.mcworld）时 stored 不重压：
+        /// 内层已 deflate，再压只烧 CPU 几乎不省体积。
+        var storeOnly: Bool
+    }
+
+    /// 流式写 zip 到文件：逐条目读入→压缩→落盘，峰值内存
+    /// 只与单条目相关（批量导出旧版全部条目 Data + 整包
+    /// Data 双驻留）。写临时件、fsync 后原子改名到目标；
+    /// 返回每条目 (name, rawSize, crc) 供调用方回读核对。
+    @discardableResult
+    static func writeFiles(
+        _ entries: [FileEntry], to destination: URL
+    ) throws -> [(name: String, rawSize: Int, crc: UInt32)] {
+        guard entries.count < 0xFFFF else {
+            throw WCError("zip 条目数超过上限")
+        }
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: true)
+        let temp = parent.appendingPathComponent(
+            ".wc-zip-\(UUID().uuidString).tmp")
+        var manifest: [(name: String, rawSize: Int, crc: UInt32)] = []
+        do {
+            guard FileManager.default.createFile(
+                atPath: temp.path, contents: nil) else {
+                throw WCError("无法创建 zip 临时文件")
+            }
+            let handle = try FileHandle(forWritingTo: temp)
+            var central = Data()
+            var offset: UInt64 = 0
+            let dosDate: UInt16 = (0 << 9) | (1 << 5) | 1
+            func emit(_ data: Data) throws {
+                try handle.write(contentsOf: data)
+                offset += UInt64(data.count)
+                guard offset <= UInt64(UInt32.max) else {
+                    throw WCError("zip 超过 4GB，不支持 zip64")
+                }
+            }
+            for entry in entries {
+                let data = try Data(contentsOf: entry.url)
+                let nameBytes = [UInt8](entry.name.utf8)
+                guard nameBytes.count <= 0xFFFF,
+                      data.count <= Int(UInt32.max) else {
+                    throw WCError("zip 条目名或大小超出 zip32 上限")
+                }
+                let crc = crc32(data)
+                var method: UInt16 = 0
+                var payload = data
+                if !entry.storeOnly, !data.isEmpty,
+                   let comp = deflateRaw(data),
+                   comp.count < data.count {
+                    method = 8
+                    payload = comp
+                }
+                let localOffset = UInt32(offset)
+                var local = Data()
+                append32(0x0403_4B50, to: &local)
+                append16(20, to: &local)
+                append16(0x0800, to: &local)
+                append16(method, to: &local)
+                append16(0, to: &local)
+                append16(dosDate, to: &local)
+                append32(crc, to: &local)
+                append32(UInt32(payload.count), to: &local)
+                append32(UInt32(data.count), to: &local)
+                append16(UInt16(nameBytes.count), to: &local)
+                append16(0, to: &local)
+                local.append(contentsOf: nameBytes)
+                try emit(local)
+                try emit(payload)
+
+                append32(0x0201_4B50, to: &central)
+                append16(20, to: &central)
+                append16(20, to: &central)
+                append16(0x0800, to: &central)
+                append16(method, to: &central)
+                append16(0, to: &central)
+                append16(dosDate, to: &central)
+                append32(crc, to: &central)
+                append32(UInt32(payload.count), to: &central)
+                append32(UInt32(data.count), to: &central)
+                append16(UInt16(nameBytes.count), to: &central)
+                append16(0, to: &central)
+                append16(0, to: &central)
+                append16(0, to: &central)
+                append16(0, to: &central)
+                append32(0, to: &central)
+                append32(localOffset, to: &central)
+                central.append(contentsOf: nameBytes)
+                manifest.append((entry.name, data.count, crc))
+            }
+            let centralOffset = UInt32(offset)
+            try emit(central)
+            var eocd = Data()
+            append32(0x0605_4B50, to: &eocd)
+            append16(0, to: &eocd)
+            append16(0, to: &eocd)
+            append16(UInt16(entries.count), to: &eocd)
+            append16(UInt16(entries.count), to: &eocd)
+            append32(UInt32(central.count), to: &eocd)
+            append32(centralOffset, to: &eocd)
+            append16(0, to: &eocd)
+            try emit(eocd)
+            try handle.synchronize()
+            try handle.close()
+            try WCAtomicFile.renameReplacing(
+                temp: temp, destination: destination)
+            return manifest
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
     }
 }
 

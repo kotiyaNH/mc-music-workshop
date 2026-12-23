@@ -312,6 +312,16 @@ object ChannelTimbreStore {
         prefs.edit().putString(KEY, root.toString()).apply()
     }
 
+    /** 曲目真删（回收站清空且曲库无同名）：清该曲每轨音色指定。 */
+    @Synchronized
+    fun removeSong(context: Context, songId: String) {
+        val prefs = midiPrefs(context)
+        val root = loadRootLocked(prefs)
+        if (!root.has(songId)) return
+        root.remove(songId)
+        prefs.edit().putString(KEY, root.toString()).apply()
+    }
+
     /** 删音色库：所有曲目里引用它的轨回退跟随全局。 */
     @Synchronized
     fun removeFont(context: Context, fontId: String) {

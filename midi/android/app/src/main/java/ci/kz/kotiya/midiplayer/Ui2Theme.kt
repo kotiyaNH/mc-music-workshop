@@ -240,9 +240,9 @@ internal data class WinPalette(
 internal val WinDarkPalette = WinPalette(
     // 深色：纯深黑中性灰阶，accent 近白 #F2F2F2（主操作/选中）
     isDark = true,
-    titleBar = Color(0xFF0E2233),
-    menuBar = Color(0xFF0E2233),
-    toolBar = Color(0xFF122A3D),
+    titleBar = Color(0xFF1E1E1E),
+    menuBar = Color(0xFF1E1E1E),
+    toolBar = Color(0xFF262626),
     // 玻璃胶囊（26.3.0）：半透明填充浮在环境光背景上，
     // 层级靠透明度与顶部高光，无硬边框
     panel = Color.White.copy(alpha = 0.10f),
@@ -253,22 +253,22 @@ internal val WinDarkPalette = WinPalette(
     textMain = Color(0xFFF2F2F2),
     textDim = Color(0xFFB8B8B8),
     textDisabled = Color(0xFF8A8A8A),
-    displayBg = Color(0xFF081826),
+    displayBg = Color(0xFF141414),
     displayText = Color(0xFFF2F2F2),
     accent = Color(0xFFF2F2F2),
     accentBright = Color(0xFFFFFFFF),
-    selectedBg = Color(0xFF1E3A4D),
+    selectedBg = Color(0xFF333333),
     selectedFg = Color(0xFFF2F2F2),
-    lyricBg = Color(0xFF122A3D),
+    lyricBg = Color(0xFF262626),
     lyricFg = Color(0xFFD8D8D8),
     closeHover = Color(0xFFA94F63),
-    laneEven = Color(0xFF10283C),
-    laneOdd = Color(0xFF0C2033),
-    gridLine = Color(0xFF24425C),
+    laneEven = Color(0xFF242424),
+    laneOdd = Color(0xFF1C1C1C),
+    gridLine = Color(0xFF3A3A3A),
     // 黑键行提亮（26.4.0）：纯黑与窗口底糊成一片，抬到
     // #17171B、白键行同步抬到 #1F1F24 保明暗差
-    rollWhiteRow = Color(0xFF14324A),
-    rollBlackRow = Color(0xFF0E273C),
+    rollWhiteRow = Color(0xFF2C2C2C),
+    rollBlackRow = Color(0xFF222222),
     keyWhite = Color(0xFFF2F2F2),
     keyBlack = Color(0xFF1E1E1E),
     keyLabel = Color(0xFF8A8A8A),
@@ -377,7 +377,7 @@ internal object Win {
                     0.88f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
                 else -> 0.92f
             }
-            return if (isDark) Color(0xFF0C1E2E).copy(alpha = a)
+            return if (isDark) Color(0xFF1A1A1A).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
     /** 模块卡填充：60% 不透明，与 ≥85% 窗口底叠加后
@@ -385,7 +385,7 @@ internal object Win {
      *  采样模糊色块。26.4.5 的 45% 叠 0.58~0.78 窗口
      *  底太透，下层文字透进卡内叠字。 */
     val CardFill: Color
-        get() = if (isDark) Color(0xFF16324A).copy(alpha = 0.42f)
+        get() = if (isDark) Color(0xFF2E2E2E).copy(alpha = 0.42f)
                 else Color.White.copy(alpha = 0.55f)
     /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
      *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
@@ -394,7 +394,7 @@ internal object Win {
      *  88% 不透明，浮在桌面/窗口之上保文字对比（无真
      *  模糊层可用，旧 78% 下层文字透出叠字）。 */
     val BarGlass: Color
-        get() = if (isDark) Color(0xFF10283C).copy(alpha = 0.62f)
+        get() = if (isDark) Color(0xFF242424).copy(alpha = 0.62f)
                 else Color.White.copy(alpha = 0.72f)
     /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
     val DialogGlass: Color
@@ -411,7 +411,7 @@ internal object Win {
             } else {
                 0.92f
             }
-            return if (isDark) Color(0xFF10283C).copy(alpha = a)
+            return if (isDark) Color(0xFF242424).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
