@@ -296,17 +296,57 @@ internal fun DesktopLayer(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val deskW = maxWidth
         val deskH = maxHeight
-        // 环境光光晕层（真模糊在窗口背景层做，见 WinBackdrop：
-        // 本层被录入 GraphicsLayer 后由窗口 BlurEffect 模糊）。
-        // blurPercent 控制窗口模糊半径（设置-外观）。
-        if (config.blurPercent > 0f) {
-            val alpha = (config.blurPercent / 100f * 0.55f)
-                .coerceIn(0f, 0.3f)
+        // 莫奈光晕层（26.4.5）：丁香紫/雾蓝/蔷薇粉/薄荷绿/
+        // 杏桃五团柔光 + 六颗小光点，错落铺满桌面。本层在
+        // 桌面采样层内（见 WinBackdrop），窗口真模糊采到的
+        // 就是这层彩色光晕，玻璃越透莫奈色越明显；旧版只有
+        // 一团随 blur 变淡的白光，模糊里几乎无色可糊。
+        // 静态绘制零动画开销，主题/配置变化时随采样层重录。
+        val haloAlpha = if (Win.isDark) 0.20f else 0.34f
+        val halos = listOf(
+            // 颜色 to (中心 x 占比 to 中心 y 占比) to 直径占比
+            Triple(Color(0xFFB7A6D9), 0.16f to 0.18f, 0.72f),
+            Triple(Color(0xFF9DB8D9), 0.84f to 0.14f, 0.66f),
+            Triple(Color(0xFFD9A6B8), 0.68f to 0.72f, 0.78f),
+            Triple(Color(0xFFA6D9C0), 0.22f to 0.84f, 0.62f),
+            Triple(Color(0xFFE8C9A6), 0.48f to 0.42f, 0.52f),
+        )
+        for ((color, center, diam) in halos) {
+            val d = deskW * diam
             Box(
-                Modifier.fillMaxSize().background(
+                Modifier.offset(
+                    x = deskW * center.first - d / 2,
+                    y = deskH * center.second - d / 2,
+                ).size(d).background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = alpha),
+                            color.copy(alpha = haloAlpha),
+                            color.copy(alpha = haloAlpha * 0.45f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+            )
+        }
+        // 小光点细节：确定性位置/大小，不随机不闪烁
+        val dots = listOf(
+            Triple(Color(0xFFC9B8E8), 0.36f to 0.24f, 0.10f),
+            Triple(Color(0xFFA8C8E8), 0.58f to 0.62f, 0.08f),
+            Triple(Color(0xFFE8B8C9), 0.90f to 0.46f, 0.09f),
+            Triple(Color(0xFFB8E8D0), 0.08f to 0.58f, 0.07f),
+            Triple(Color(0xFFF0D9B8), 0.44f to 0.90f, 0.08f),
+            Triple(Color(0xFFD9C9F0), 0.76f to 0.90f, 0.06f),
+        )
+        for ((color, center, diam) in dots) {
+            val d = deskW * diam
+            Box(
+                Modifier.offset(
+                    x = deskW * center.first - d / 2,
+                    y = deskH * center.second - d / 2,
+                ).size(d).background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            color.copy(alpha = haloAlpha * 1.4f),
                             Color.Transparent,
                         ),
                     ),

@@ -181,6 +181,7 @@ struct SettingsToggleRow: View {
             }
             Spacer()
             Toggle("", isOn: $isOn).labelsHidden()
+                .tint(pal.controlTint)
         }
     }
 }
@@ -227,6 +228,7 @@ private struct AppearanceSettings: View {
                     get: { desktop.config.blurPercent },
                     set: { desktop.setBlurPercent($0) }),
                        in: 0...30, step: 1)
+                    .tint(pal.controlTint)
                 Text("桌面与开始菜单玻璃背景模糊强度，默认 12%")
                     .font(.system(size: 11)).foregroundStyle(pal.faint)
             }
@@ -315,6 +317,7 @@ private struct PlaybackSettings: View {
                                                commit: true)
                     }
                 })
+                    .tint(pal.controlTint)
                 Text("\(Int(engine.masterVolume * 100))%")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(pal.secondary)
@@ -323,9 +326,11 @@ private struct PlaybackSettings: View {
         }
         SettingsCard(number: "02", title: "后台与定时", pal: pal) {
             Toggle("显示歌词", isOn: $engine.showLyrics)
+                .tint(pal.controlTint)
                 .font(.system(size: 13.5))
             Toggle("练习提速（AB 循环每圈 +0.05×）",
                    isOn: $engine.practiceSpeedUp)
+                .tint(pal.controlTint)
                 .font(.system(size: 13.5))
             Picker("睡眠定时", selection: Binding(
                 get: { engine.sleepRemaining

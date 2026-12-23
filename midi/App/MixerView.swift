@@ -170,7 +170,7 @@ struct ChannelStrip: View, Equatable {
                     if !editing { onPan(pan, true) }
                 })
                 .controlSize(.mini)
-                .tint(color)
+                .tint(pal.controlTint)
                 Text(panLabel)
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(pal.secondary)

@@ -115,6 +115,7 @@ struct ScoreView: View {
             .accessibilityLabel("下一页")
             Toggle("跟随", isOn: $follow)
                 .toggleStyle(.switch).controlSize(.mini)
+                .tint(pal.controlTint)
                 .font(.system(size: 11)).fixedSize()
         }
     }
@@ -123,7 +124,7 @@ struct ScoreView: View {
         HStack(spacing: 6) {
             Slider(value: $zoom, in: 0.6...2.0)
                 .controlSize(.mini)
-                .tint(pal.accent)
+                .tint(pal.controlTint)
                 .frame(width: flexible ? nil : 80)
                 .frame(maxWidth: flexible ? .infinity : nil)
             Text("\(Int(zoom * 100))%")

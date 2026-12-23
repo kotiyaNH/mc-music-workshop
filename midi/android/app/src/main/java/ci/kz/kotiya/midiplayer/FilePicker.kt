@@ -439,7 +439,10 @@ internal fun WinFilePickerDialog(
                 .padding(if (maximized) 0.dp else 28.dp),
         ) {
             Surface(
-                color = Win.Panel,
+                // 透底修复（26.4.5 P0）：Win.Panel 深色仅 6%
+                // alpha，对话框几乎全透、下层窗口锐利透出；
+                // 改 DialogGlass 92% 与其它对话框一致。
+                color = Win.DialogGlass,
                 contentColor = Win.TextMain,
                 shape = RoundedCornerShape(if (maximized) 0.dp else 16.dp),
                 modifier = Modifier.fillMaxSize()
@@ -879,70 +882,125 @@ internal fun WinFilePickerDialog(
                         }
                     }
                     HorizontalDivider(color = Win.Border)
-                    // 底部：文件名 + 文件类型下拉 + 打开/取消
-                    Row(
-                        Modifier.fillMaxWidth().background(Win.ToolBar)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("文件名(N):", color = Win.TextMain)
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedTextField(
-                            value = fileNameText,
-                            onValueChange = { fileNameText = it },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Win.PanelHigh,
-                                unfocusedContainerColor = Win.PanelHigh,
-                                focusedBorderColor = Win.AccentBright,
-                                unfocusedBorderColor = Win.ButtonBorder,
-                                focusedTextColor = Win.TextMain,
-                                unfocusedTextColor = Win.TextMain,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Box {
-                            OutlinedButton(
-                                onClick = { typeMenuExpanded = true },
-                                shape = RoundedCornerShape(50),
-                            ) {
-                                Text(filter.label)
-                                Spacer(Modifier.width(6.dp))
-                                Text("▾")
-                            }
-                            LatestMenu(
-                                expanded = typeMenuExpanded,
-                                onDismiss = { typeMenuExpanded = false },
-                                // 底部按钮的下拉必须向上展开，
-                                // 默认向下会溢出对话框底部看不见
-                                offsetYDp = -(filters.size * 54f + 16f),
-                                entries = filters.mapIndexed { index, item ->
-                                    MenuEntry(
-                                        label = item.label,
-                                        checked = index == filterIndex,
-                                    ) {
-                                        filterIndex = index
-                                        selected = emptySet()
-                                    }
-                                },
+                    // 底部：文件名 + 文件类型下拉 + 打开/取消。
+                    // 响应式（26.4.5 P0）：窄屏（<560dp）拆两行，
+                    // 文件名独占一行、类型/打开/取消第二行；
+                    // 旧版单行硬挤，输入框被压到几乎不可用。
+                    val fileNameField: @Composable (Modifier) -> Unit =
+                        { mod ->
+                            OutlinedTextField(
+                                value = fileNameText,
+                                onValueChange = { fileNameText = it },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Win.PanelHigh,
+                                    unfocusedContainerColor = Win.PanelHigh,
+                                    focusedBorderColor = Win.AccentBright,
+                                    unfocusedBorderColor = Win.ButtonBorder,
+                                    focusedTextColor = Win.TextMain,
+                                    unfocusedTextColor = Win.TextMain,
+                                ),
+                                modifier = mod,
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Button(
-                            onClick = { confirmPick() },
-                            enabled = canOpen,
-                            shape = RoundedCornerShape(50),
-                        ) {
-                            Text(if (mode == PickerMode.SAVE) "保存(S)" else "打开(O)")
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            shape = RoundedCornerShape(50),
-                        ) {
-                            Text("取消")
+                    val typeButton: @Composable () -> Unit = {
+                            Box {
+                                OutlinedButton(
+                                    onClick = { typeMenuExpanded = true },
+                                    shape = RoundedCornerShape(50),
+                                ) {
+                                    Text(filter.label)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("▾")
+                                }
+                                LatestMenu(
+                                    expanded = typeMenuExpanded,
+                                    onDismiss = { typeMenuExpanded = false },
+                                    // 底部按钮的下拉必须向上展开，
+                                    // 默认向下会溢出对话框底部看不见
+                                    offsetYDp = -(filters.size * 54f + 16f),
+                                    entries = filters.mapIndexed { index, item ->
+                                        MenuEntry(
+                                            label = item.label,
+                                            checked = index == filterIndex,
+                                        ) {
+                                            filterIndex = index
+                                            selected = emptySet()
+                                        }
+                                    },
+                                )
+                            }
+                    }
+                    val openButton: @Composable () -> Unit = {
+                            Button(
+                                onClick = { confirmPick() },
+                                enabled = canOpen,
+                                shape = RoundedCornerShape(50),
+                            ) {
+                                Text(if (mode == PickerMode.SAVE) "保存(S)" else "打开(O)")
+                            }
+                    }
+                    val cancelButton: @Composable () -> Unit = {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(50),
+                            ) {
+                                Text("取消")
+                            }
+                    }
+                    BoxWithConstraints(
+                        Modifier.fillMaxWidth().background(Win.ToolBar)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        if (maxWidth < 560.dp) {
+                            Column(
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Text("文件名(N):",
+                                        color = Win.TextMain)
+                                    Spacer(Modifier.width(8.dp))
+                                    fileNameField(Modifier.weight(1f))
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
+                                        Arrangement.SpaceBetween,
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    typeButton()
+                                    Row(
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(8.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        openButton()
+                                        cancelButton()
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                            ) {
+                                Text("文件名(N):", color = Win.TextMain)
+                                Spacer(Modifier.width(8.dp))
+                                fileNameField(Modifier.weight(1f))
+                                Spacer(Modifier.width(10.dp))
+                                typeButton()
+                                Spacer(Modifier.width(10.dp))
+                                openButton()
+                                Spacer(Modifier.width(8.dp))
+                                cancelButton()
+                            }
                         }
                     }
                     // 状态行

@@ -216,7 +216,7 @@ internal fun WorkshopPanel(
     var status by remember { mutableStateOf<String?>(null) }
     // 是否把混音台静音/独奏/音量/移调带入导出。默认关：
     // 静音/通道音量 0 静默带入是导出无声的 P1 根因之一，
-    // 要带入须用户在 04 模块显式打开并看清带入清单。
+    // 要带入须用户在 05 模块显式打开并看清带入清单。
     var applyMixer by rememberSaveable {
         mutableStateOf(wsPrefs.getBoolean("workshop_apply_mixer", false))
     }
@@ -418,7 +418,7 @@ internal fun WorkshopPanel(
             status = "警告：混音台带入中（静音 ${mutedChannels.size} 轨、" +
                 "独奏 ${soloChannels.size} 轨、音量归零 $zeroVol 轨），" +
                 "导出的音乐会缺声部甚至无声。再点一次导出确认，" +
-                "或到 04 模块关掉带入。"
+                "或到 05 模块关掉带入。"
             return
         }
         // 曲名/存档名净化：非法字符、控制字符、".." 穿越、超长
@@ -592,8 +592,12 @@ internal fun WorkshopPanel(
         }
     }
 
-    // 模块化：六编号模块卡，宽屏（≥640dp）两列、窄屏单列；
-    // 各 section 抽成本地 @Composable lambda 再分列，功能逻辑不变
+    // 模块化编号按视觉序对齐 iOS（26.4.5）：01 曲目 02 语法
+    // 03 布局与预置 04 声部 05 混音台 06 多音色 07 预览
+    // 08 模拟器 09 3D 10 导出；宽屏（≥640dp）左列 01-03、
+    // 右列 04-10，窄屏单列同序。旧版布局/预览/模拟器排在
+    // 声部前，编号视觉上跳来跳去。各 section 抽成本地
+    // @Composable lambda 再分列，功能逻辑不变。
     val section01: @Composable () -> Unit = {
         WsSection("01", "工坊曲目", 0) {
             if (song == null) {
@@ -706,7 +710,7 @@ internal fun WorkshopPanel(
         }
     }
     val section02: @Composable () -> Unit = {
-        WsSection("03", "声部", 2) {
+        WsSection("04", "声部", 3) {
             val current = parsed
             if (current == null) {
                 Text(
@@ -788,7 +792,7 @@ internal fun WorkshopPanel(
         }
     }
     val section03: @Composable () -> Unit = {
-        WsSection("04", "混音台带入", 3) {
+        WsSection("05", "混音台带入", 4) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -858,7 +862,7 @@ internal fun WorkshopPanel(
         }
     }
     val section04: @Composable () -> Unit = {
-        WsSection("05", "多音色叠加", 4) {
+        WsSection("06", "多音色叠加", 5) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -901,7 +905,7 @@ internal fun WorkshopPanel(
         }
     }
     val section05: @Composable () -> Unit = {
-        WsSection("06", "布局与预置", 5) {
+        WsSection("03", "布局与预置", 2) {
             Text("命令块布局", color = WsDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1278,33 +1282,33 @@ internal fun WorkshopPanel(
                 ) {
                     section01()
                     sectionSyntax()
-                    section06()
-                    section03()
+                    section05()
                 }
                 Column(
                     Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    section02()
+                    section03()
+                    section04()
                     sectionPreview()
                     sectionSim()
                     section3D()
-                    section05()
-                    section02()
-                    section04()
+                    section06()
                 }
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 section01()
                 sectionSyntax()
-                section06()
-                sectionPreview()
-                sectionSim()
-                section3D()
                 section05()
                 section02()
                 section03()
                 section04()
+                sectionPreview()
+                sectionSim()
+                section3D()
+                section06()
             }
         }
     }

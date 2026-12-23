@@ -344,29 +344,31 @@ internal object Win {
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
                 else Color.Black.copy(alpha = 0.10f)
-    /** 窗口毛玻璃（26.3.9 真模糊）：88% 不透明深/浅底 +
-     *  RenderEffect 背景模糊（API 31+，见 WinBackdrop）。
-     *  旧版 40% 底太透：下层窗口（走带等）不在桌面采样层
-     *  里、靠模糊层遮挡，一旦模糊没画出来就锐利透出；
-     *  88% 深色玻璃保可读，模糊只留一层柔光质感。
-     *  API <31 无 RenderEffect，底色加深到 92% 保可读。 */
+    /** 窗口毛玻璃（26.4.5 模糊真生效）：底色 alpha 随模糊
+     *  强度映射 0.78-(blur/30)*0.20（默认 12%→0.70，
+     *  30%→0.58），滑杆越大玻璃越透、桌面采样模糊越
+     *  明显；旧版固定 88% 把模糊层几乎全盖住，看不出
+     *  变化。下层窗口不在桌面采样层里，靠模糊层遮挡，
+     *  0.58 下限仍保文字可读。模糊 0% 真关：不画模糊层
+     *  且底色 94%；API <31 无 RenderEffect，底色 92%。 */
     val WindowGlass: Color
         get() {
-            // 模糊 0% 真关（26.4.0）：不画模糊层且底色升到
-            // 94% 不透明，不再是"关了还糊、底还透"
+            val blur = DesktopStore.config.blurPercent
             val a = when {
-                DesktopStore.config.blurPercent <= 0f -> 0.94f
-                android.os.Build.VERSION.SDK_INT >= 31 -> 0.88f
+                blur <= 0f -> 0.94f
+                android.os.Build.VERSION.SDK_INT >= 31 ->
+                    0.78f - (blur.coerceIn(0f, 30f) / 30f) * 0.20f
                 else -> 0.92f
             }
             return if (isDark) Color(0xFF0B0B0D).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
-    /** 模块卡填充（26.3.8）：60% 不透明，与 88% 窗口底叠加
-     *  约 95% 覆盖，卡内文字对比保持可读。 */
+    /** 模块卡填充（26.4.5）：45% 不透明（旧 60%），与
+     *  随模糊变透的窗口底叠加后仍透出桌面模糊，卡内
+     *  文字靠字重/字号对比保持可读。 */
     val CardFill: Color
-        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.60f)
-                else Color.White.copy(alpha = 0.60f)
+        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.45f)
+                else Color.White.copy(alpha = 0.45f)
     /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
      *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
     val SelectedSoft: Color get() = palette.greenSoft
@@ -408,8 +410,11 @@ internal const val WIN_PRESS_SCALE = 0.96f
 /**
  * 真背景模糊（26.3.9）：桌面层（环境光背景 + 图标 + 小部件）
  * 每帧录入 GraphicsLayer；窗口背景把该层按窗口位置偏移后
- * 以 BlurEffect（RenderEffect，API 31+）绘制，再叠 88% 底色。
- * 下层窗口不在桌面采样层内，靠模糊层 + 88% 底色遮挡保可读。
+ * 以 BlurEffect（RenderEffect，API 31+）绘制，再叠随模糊
+ * 强度映射的 WindowGlass 底色（26.4.5，见 Win.WindowGlass）。
+ * 桌面渐变/莫奈光晕/网格/图标/小部件全在采样层内，窗口
+ * 模糊采到的就是完整桌面；下层窗口不在采样层内，靠模糊
+ * 层 + 底色遮挡保可读。
  * API <31（minSdk 26）无 RenderEffect：不画模糊层，底色自动
  * 加深到 92%（见 Win.WindowGlass）。
  */
@@ -2619,28 +2624,7 @@ private fun MidiPlayerApp(
                         LyricLineView(parsed = parsed)
                     }
                     // 桌面区：全部面板为可拖动/缩放的浮动窗口
-                    Box(
-                        Modifier.weight(1f).fillMaxWidth()
-                            .background(
-                                // 环境光背景（26.3.0）：左上光晕晕染，
-                                // 玻璃窗口浮在光上
-                                Brush.radialGradient(
-                                    colors = if (Win.isDark) {
-                                        listOf(
-                                            Color(0xFF2B2B30),
-                                            Color(0xFF0A0A0B),
-                                        )
-                                    } else {
-                                        listOf(
-                                            Color(0xFFFFFFFF),
-                                            Color(0xFFE8E8EC),
-                                        )
-                                    },
-                                    center = Offset(0f, 0f),
-                                    radius = 1400f,
-                                ),
-                            )
-                    ) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
                         BoxWithConstraints(Modifier.fillMaxSize()) {
                             val deskW = maxWidth
                             val deskH = maxHeight
@@ -2696,23 +2680,6 @@ private fun MidiPlayerApp(
                                         WinBackdrop.desktopLeftDp =
                                             pos.x / backdropDensity.density
                                     }
-                                    .background(
-                                        Brush.radialGradient(
-                                            colors = if (Win.isDark) {
-                                                listOf(
-                                                    Color(0xFF2B2B30),
-                                                    Color(0xFF0A0A0B),
-                                                )
-                                            } else {
-                                                listOf(
-                                                    Color(0xFFFFFFFF),
-                                                    Color(0xFFE8E8EC),
-                                                )
-                                            },
-                                            center = Offset(0f, 0f),
-                                            radius = 1400f,
-                                        ),
-                                    )
                                     .drawWithContent {
                                     val needRecord = WinBackdrop.dirty.value ||
                                         WinBackdrop.recordedW != size.width.toInt() ||
@@ -2752,6 +2719,32 @@ private fun MidiPlayerApp(
                                     drawContent()
                                 },
                             ) {
+                                // 桌面渐变进采样层（26.4.5）：旧版
+                                // 渐变挂在 modifier background 上，
+                                // drawWithContent 录制只录 content，
+                                // 窗口模糊采不到渐变、只剩网格/图标
+                                // 浮在透明底上，模糊几乎看不出来。
+                                // 现作采样层首个子层，活绘与录制
+                                // 同一份，模糊里透出完整桌面光感。
+                                Box(
+                                    Modifier.fillMaxSize().background(
+                                        Brush.radialGradient(
+                                            colors = if (Win.isDark) {
+                                                listOf(
+                                                    Color(0xFF2B2B30),
+                                                    Color(0xFF0A0A0B),
+                                                )
+                                            } else {
+                                                listOf(
+                                                    Color(0xFFFFFFFF),
+                                                    Color(0xFFE8E8EC),
+                                                )
+                                            },
+                                            center = Offset(0f, 0f),
+                                            radius = 1400f,
+                                        ),
+                                    ),
+                                )
                                 GridBackground()
                                 DesktopLayer(
                                     onOpenWindow = { openWindow(it) },
@@ -5445,11 +5438,11 @@ private fun TrackContextMenu(
         properties = PopupProperties(focusable = true),
     ) {
         Surface(
-            // 开始菜单玻璃底（26.3.7）：半透明 + 模糊强度设置
-            color = Win.Panel.copy(
-                alpha = 1f - (DesktopStore.config.blurPercent / 100f)
-                    .coerceIn(0f, 0.3f),
-            ),
+            // 显示审计（26.4.5）：本菜单是 Popup、无桌面模糊
+            // 采样层，旧版却按 blurPercent 把底色降到 70%，
+            // 滑杆越大菜单字越糊在走带上；改 DialogGlass
+            // 92% 与其它对话框一致，模糊只管真玻璃窗口。
+            color = Win.DialogGlass,
             contentColor = Win.TextMain,
             shape = WinRadius.Window,
             shadowElevation = 12.dp,
@@ -7172,8 +7165,10 @@ private fun VerticalFader(
             size = Size(26f, 12f),
             cornerRadius = CornerRadius(2f, 2f),
         )
+        // 显示审计：推子帽刻线旧用 Panel（深色 6% alpha）几乎
+        // 看不见，改 LaneOdd 与帽面反差
         drawLine(
-            color = Win.Panel,
+            color = Win.LaneOdd,
             start = Offset(centerX - 13f, capY),
             end = Offset(centerX + 13f, capY),
             strokeWidth = 2f,

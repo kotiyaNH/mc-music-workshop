@@ -554,6 +554,7 @@ struct ProjectView: View {
                 // 跟随开关固定尺寸：旧版窄屏被挤压成竖排两字+大开关
                 Toggle("跟随", isOn: $follow)
                     .toggleStyle(.switch).controlSize(.mini)
+                    .tint(pal.controlTint)
                     .font(.system(size: 11))
                     .fixedSize()
                 if !narrow {
@@ -562,7 +563,7 @@ struct ProjectView: View {
                 }
                 Slider(value: $pxPerSecond, in: 6...110)
                     .controlSize(.mini)
-                    .tint(pal.accent)
+                    .tint(pal.controlTint)
                     .frame(width: narrow ? 56 : 84)
                 if !narrow {
                     Image(systemName: "plus.magnifyingglass")
@@ -710,7 +711,7 @@ struct TrackContextSheet: View {
                             engine.channelVolume(info.channel), commit: true)
                     }
                 })
-                .tint(color)
+                .tint(pal.controlTint)
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.system(size: 13, weight: .semibold,
                                   design: .monospaced))
@@ -941,7 +942,7 @@ struct TrackHeaderRow: View, Equatable {
                         if !editing { onVolume(volume, true) }
                     })
                     .controlSize(.mini)
-                    .tint(pal.faint)
+                    .tint(pal.controlTint)
                     if width >= 150 {
                         Text(dbText(volume))
                             .font(.system(size: 9, design: .monospaced))
@@ -968,7 +969,9 @@ struct TrackHeaderRow: View, Equatable {
     }
 }
 
-/// 标尺静态画布：小节号 + 灰色循环/AB 区顶条
+/// 标尺静态画布：小节号 + 循环/AB 区顶条（loopYellow=accent
+/// 深近白/浅近黑，「循环区」字必须 onAccent，旧版写死黑字
+/// 浅色下黑底黑字不可见，26.4.5 审计 P0）
 struct RulerCanvas: View, Equatable {
     let parsed: ParsedMIDI
     let songKey: String
@@ -997,7 +1000,7 @@ struct RulerCanvas: View, Equatable {
                                          width: max(0, x2 - x1), height: 7)),
                              with: .color(pal.loopYellow))
                 context.draw(Text("循环区").font(.system(size: 9, weight: .semibold))
-                                .foregroundColor(Color.black),
+                                .foregroundColor(pal.onAccent),
                              at: CGPoint(x: x1 + 3, y: 3.5), anchor: .leading)
             }
             let barSeconds = max(0.05, parsed.seconds(atTick: parsed.ticksPerBar)

@@ -215,15 +215,10 @@ struct DesktopLayerView: View {
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         ZStack {
-            // 背景 12% 模糊：环境光渐变之上叠一层毛玻璃，
-            // 强度由设置控制（0 = 关闭）。
-            if let material = pal.blurMaterial(
-                blurPercent: desktop.config.blurPercent) {
-                Rectangle()
-                    .fill(material)
-                    .opacity(desktop.config.blurPercent / 100.0 * 2.2)
-                    .allowsHitTesting(false)
-            }
+            // 26.4.5：删桌面全屏 Material——旧版先把壁纸整层
+            // 糊掉，窗口玻璃再模糊一层已糊的图，模糊自然不
+            // 生效且白耗一层全屏离屏渲染。壁纸保持清晰莫奈
+            // 细节，只由窗口/菜单/小部件的玻璃去模糊它。
             if desktop.config.showIcons {
                 ForEach(desktop.config.shortcuts) { shortcut in
                     if let kind = shortcut.kind,

@@ -35,16 +35,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
@@ -70,15 +76,21 @@ import kotlin.math.sin
  * 工坊 3D 强化（第一人称漫游，独立文件，只新建不改 McSimulator）：
  * 09 编号模块——站在塔外第一人称走动看命令方块塔：左下虚拟摇杆
  * 平移、拖动画布转视角、右下按住 前进/后退/升/降、点选命令方块
- * （或红按钮）在下方显示其真实命令文本（可选中复制），可飞到此块。
+ * （或石质按钮）在下方显示其真实命令文本（可选中复制），可飞到此块。
  * 坐标口径与 McSimulator/MusicExporter.buildSimulation 完全一致：
  * 方块 (x,y,z) 占 [x,x+1]×[y,y+1]×[z,z+1]，y 向上，index 即链序。
  *
- * 渲染：Canvas 自绘透视投影 + 近平面裁剪 + 背面剔除 + 画家算法
- * + 距离雾化，黑白灰玻璃（命令块浅、连锁深、按钮红、选中白+红描边）。
- * 性能克制：空间哈希只查视距内方块、候选超上限抽稀（选中块恒画）、
- * 面池/Path/投影缓冲预分配复用、移动帧循环仅在有输入且窗口可见时跑、
- * 相机状态在 draw 阶段读 State（逐帧只重绘 Canvas 不重组模块）。
+ * 渲染（26.4.5 MC 原版风）：Canvas 自绘透视投影 + 近平面裁剪
+ * + 背面/隐藏面/视锥剔除 + 画家算法；原版配色像素纹理格
+ * （命令橙/连锁青/循环紫/石质按钮，近处面画 4×4 纹理格+
+ * 内嵌面板+铆钉+确定性像素噪点）、方块面光照（顶亮底暗
+ * 南北/东西分档+冷暖色偏）、草方块地面（棋盘草格+网格）、
+ * 原版天空（方太阳/月亮+方块云）与线性雾（13 格外渐入地平线）。
+ * 流畅优先：空间哈希只查视距内、距离 LOD 确定性哈希稳定抽稀
+ * （同块去留不随帧变、不闪烁，选中/当前块恒画）、整景 0.8
+ * 降采样录制放大（小画布 1.0）、远面免描边免纹理、面池/Path/
+ * 投影缓冲预分配复用、移动帧循环仅有输入且窗口可见时跑、
+ * 相机状态在 draw 阶段读 State（逐帧只重绘不重组）。
  * 无碰撞（可穿墙飞），避免密塔内卡死；眼位钳在塔外扩 40 格内。
  *
  * 接入（二选一，勿与旧模块共用状态）：
@@ -96,8 +108,8 @@ private const val FP_VIEW_RADIUS = 30f
 /** 点选射线最远距离（格）：略大于视距，雾里也能点。 */
 private const val FP_PICK_RADIUS = 48f
 
-/** 单帧候选方块上限：超限按步长抽稀，选中块恒画。 */
-private const val FP_MAX_CUBES = 1800
+/** 单帧候选预算：超限按确定性哈希稳定抽稀，选中块恒画。 */
+private const val FP_MAX_CUBES = 1100
 
 /** 近平面（格）：面片裁剪到此深度外，贴脸/穿块不拉丝。 */
 private const val FP_NEAR = 0.12f
@@ -131,15 +143,23 @@ private val FP_FACE_IDX = arrayOf(
     intArrayOf(1, 5, 6, 2),
 )
 
-private val FP_SHADES = floatArrayOf(1.12f, 0.42f, 0.68f, 0.95f, 0.58f, 0.86f)
-// MC 材质（同 iOS）：命令橙/连锁青绿/当前亮黄白
-private val FP_CMD_COLOR = Color(0xFFD9822B)
-private val FP_CHAIN_COLOR = Color(0xFF298C78)
+// 方块面光照（原版口径）：顶 1.0 / 底 0.5 / 南北 0.8 档 /
+// 东西 0.6 档，再叠太阳方向微差（南亮北暗、东亮西暗）。
+private val FP_SHADES = floatArrayOf(1.0f, 0.50f, 0.72f, 0.88f, 0.56f, 0.66f)
+// 冷暖色偏：顶/南面偏暖，北/西面偏冷，模拟日光+天空漫射
+private val FP_TINT_R = floatArrayOf(1.05f, 0.96f, 0.94f, 1.04f, 0.95f, 1.0f)
+private val FP_TINT_G = floatArrayOf(1.0f, 0.98f, 0.98f, 1.0f, 0.98f, 1.0f)
+private val FP_TINT_B = floatArrayOf(0.93f, 1.02f, 1.06f, 0.95f, 1.05f, 1.0f)
+// MC 原版材质：命令方块橙/连锁青/循环紫/石质按钮灰/点亮黄白
+private val FP_CMD_COLOR = Color(0xFFC46A1B)
+private val FP_CHAIN_COLOR = Color(0xFF27876F)
+private val FP_REPEAT_COLOR = Color(0xFF7D3C98)
 private val FP_GLOW_COLOR = Color(0xFFFFF2BF)
-private val FP_BUTTON_COLOR = Color(0xFFC65B5B)
+private val FP_BUTTON_COLOR = Color(0xFF7F7F7F)
+private val FP_SELECT_STROKE = Color(0xFFC65B5B)
+// 材质种类：0 命令 1 连锁 2 循环 3 按钮
+private const val FP_KIND_BUTTON = 3
 private val FP_STROKE = Stroke(width = 2.5f)
-private val FP_GRID_DARK = Color.White.copy(alpha = 0.10f)
-private val FP_GRID_LIGHT = Color.Black.copy(alpha = 0.10f)
 private val FP_CHAIN_DARK = Color(0xFF7A7A82)
 private val FP_CHAIN_LIGHT = Color(0xFF8E8E96)
 private val FP_BLOCK_DARK = Color(0xFFD8D8DC)
@@ -156,6 +176,20 @@ private class FpFace {
     val pts = FloatArray(12)
     var color: Color = Color.Black
     var stroke = false
+
+    /** 纹理细节档：0 纯色（远）1 纹理格 2 纹理格+面板铆钉。 */
+    var detail = 0
+    var kind = 0
+
+    /** 确定性像素噪点种子（块下标），同块同面恒定不闪烁。 */
+    var seed = 0
+}
+
+/** 确定性哈希到 [0,1)：LOD 抽稀/像素噪点共用，同种子恒定。 */
+private fun fpHash01(seed: Int, salt: Int): Float {
+    var h = seed * 374761393 + salt * 668265263
+    h = (h xor (h ushr 13)) * 1274126177
+    return ((h ushr 8) and 0xFFFF) / 65535f
 }
 
 private val FP_FACE_COMPARATOR = Comparator<FpFace> { a, b ->
@@ -171,6 +205,33 @@ private class FpSpatialIndex(sim: Simulation) {
     val isChain = BooleanArray(sim.blocks.size) {
         sim.blocks[it].blockName.contains("chain")
     }
+
+    /** 材质种类预计算：0 命令橙 1 连锁青 2 循环紫。 */
+    val kind = ByteArray(sim.blocks.size) {
+        val name = sim.blocks[it].blockName
+        (when {
+            name.contains("repeating") -> 2
+            name.contains("chain") -> 1
+            else -> 0
+        }).toByte()
+    }
+
+    /** 占用集（隐藏面剔除）：相邻有块的面不画，密塔内部面
+     *  全省。按钮坐标一并占位。 */
+    private val occupied = HashSet<Long>(sim.blocks.size * 2)
+
+    init {
+        for (b in sim.blocks) occupied.add(pack(b.x, b.y, b.z))
+        occupied.add(pack(sim.buttonX, sim.buttonY, sim.buttonZ))
+    }
+
+    fun isOccupied(x: Int, y: Int, z: Int): Boolean =
+        occupied.contains(pack(x, y, z))
+
+    private fun pack(x: Int, y: Int, z: Int): Long =
+        ((x + 1_000_000).toLong() shl 42) or
+            ((y + 1_000_000).toLong() shl 21) or
+            (z + 1_000_000).toLong()
     private val buckets = HashMap<Long, IntArray>()
 
     init {
@@ -219,7 +280,7 @@ private class FpSpatialIndex(sim: Simulation) {
  * 不重组模块。朝向约定（与 iOS 一致）：yaw=0 朝 +Z，增大向右转
  * （朝 -X）；pitch>0 抬头。前向 f=(-sinYaw·cosPitch, sinPitch,
  * cosYaw·cosPitch)，右向 r=(-cosYaw,0,-sinYaw)，上向 u=r×f。
- * selectedIndex：-2 无选中，-1 红按钮，>=0 为 SimBlock.index。
+ * selectedIndex：-2 无选中，-1 石质按钮，>=0 为 SimBlock.index。
  */
 private class McFp3DState(sim: Simulation) {
     val eyeX = mutableFloatStateOf(0f)
@@ -657,9 +718,16 @@ private fun McSimulator3DContent(
         }
     }
     Spacer(Modifier.height(8.dp))
+    // 全屏高度响应式（显示审计）：固定 640dp 在小屏/横屏
+    // 溢出对话框，改屏高 68% 封顶 640dp
+    val canvasHeight = if (full) {
+        minOf(640f, LocalConfiguration.current.screenHeightDp * 0.68f).dp
+    } else {
+        280.dp
+    }
     Box(
         Modifier.fillMaxWidth()
-            .height(if (full) 640.dp else 280.dp)
+            .height(canvasHeight)
             .clip(RoundedCornerShape(14.dp))
             .background(if (Win.isDark) FP_BG_DARK else FP_BG_LIGHT),
     ) {
@@ -706,7 +774,7 @@ private fun McSimulator3DContent(
     Spacer(Modifier.height(4.dp))
     Text(
         "左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降 · " +
-            "点选方块看命令 · 红块=按钮",
+            "点选方块看命令 · 橙=命令 青=连锁 紫=循环 灰=石质按钮",
         color = Win.TextDim, fontSize = 11.sp,
     )
     Spacer(Modifier.height(8.dp))
@@ -941,8 +1009,9 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
 /**
  * 画布：拖动转视角、轻点拣选（同一手势内按位移/时长区分，
  * 不与摇杆/按钮抢触摸——它们是上层独立节点）。
- * 绘制：地面网格（近平面裁剪的线段）+ 视距内方块面片
- * （近平面裁剪多边形 + 背面剔除 + 雾化 + 画家排序）。
+ * 绘制：原版天空/草地 + 视距内方块面片（近平面裁剪多边形
+ * + 背面/隐藏面/视锥剔除 + 纹理格 + 光照雾 + 画家排序），
+ * 整景 0.8 降采样录制后放大绘制。
  * 缓冲全部 remember 预分配，逐帧零集合分配（拣选除外，低频）。
  */
 @Composable
@@ -961,6 +1030,8 @@ private fun FpCanvas(
     val clipOut = remember { FloatArray(18) } // 裁剪出
     val segPts = remember { FloatArray(6) } // 网格线两端相机空间
     val candidates = remember { ArrayList<Int>(512) }
+    val renderLayer = rememberGraphicsLayer()
+    val quadPt = remember { FloatArray(2) } // 纹理格双线性点
 
     Canvas(
         modifier.pointerInput(state, sim, index) {
@@ -1034,22 +1105,104 @@ private fun FpCanvas(
         val fx = -sy * cp; val fy = sp; val fz = cy * cp
         val rx = -cy; val rz = -sy
         val ux = sy * sp; val uy = cp; val uz = -cy * sp
-        val focal = size.height * FP_FOCAL_K
-        val halfW = size.width / 2f
-        val halfH = size.height / 2f
-        // 雾化目标 = 天空地平线色（同 iOS）
-        val bg = if (dark) Color(0xFF294061) else Color(0xFFE0EDF7)
-        // 天空渐变
+        val viewW = size.width
+        val viewH = size.height
+        val focal = viewH * FP_FOCAL_K
+        val halfW = viewW / 2f
+        val halfH = viewH / 2f
+        val tanHalfW = halfW / focal
+        val tanHalfH = halfH / focal
+        // 降采样（流畅优先）：整景录到 0.8 倍图层再放大，
+        // 填充率省约 36%，像素纹理风下柔化无感；小画布
+        // 本就便宜，1.0 直绘保锐利。几何全按 viewW/viewH
+        // 算，录制层内只做 scale 变换。
+        val renderScale = if (min(viewW, viewH) < 420f) 1f else 0.8f
+        renderLayer.record(
+            density = this,
+            layoutDirection = layoutDirection,
+            size = IntSize(
+                (viewW * renderScale).roundToInt().coerceAtLeast(1),
+                (viewH * renderScale).roundToInt().coerceAtLeast(1),
+            ),
+        ) {
+        withTransform({
+            scale(renderScale, renderScale, Offset.Zero)
+        }) {
+        // 雾化目标 = 原版天空地平线/雾色
+        val bg = if (dark) Color(0xFF1B2A4A) else Color(0xFFC0D8FF)
+        // 原版天空渐变：天顶蓝 -> 地平线雾色（夜：深蓝黑）
         drawRect(
             brush = androidx.compose.ui.graphics.Brush
                 .verticalGradient(
                     listOf(
-                        if (dark) Color(0xFF0A0F24)
-                        else Color(0xFF8CB8E6),
+                        if (dark) Color(0xFF050510)
+                        else Color(0xFF77A4FF),
                         bg,
                     ),
                 ),
+            size = Size(viewW, viewH),
         )
+        // 方太阳/方月亮（原版）：固定世界方向投影，屏幕外不画
+        run {
+            val sunX = 0.45f; val sunY = 0.72f; val sunZ = 0.35f
+            val dirX = if (dark) -sunX else sunX
+            val dirY = sunY
+            val dirZ = if (dark) -sunZ else sunZ
+            val camX = dirX * rx + dirZ * rz
+            val camY = dirX * ux + dirY * uy + dirZ * uz
+            val camZ = dirX * fx + dirY * fy + dirZ * fz
+            if (camZ > 0.25f) {
+                val sx = halfW + camX / camZ * focal
+                val sy2 = halfH - camY / camZ * focal
+                val half = focal * 0.055f
+                if (sx > -half * 3 && sx < viewW + half * 3 &&
+                    sy2 > -half * 3 && sy2 < viewH + half * 3
+                ) {
+                    drawRect(
+                        color = (if (dark) Color(0xFFD8E2F2)
+                        else Color(0xFFFFF3B0)).copy(alpha = 0.28f),
+                        topLeft = Offset(sx - half * 1.9f, sy2 - half * 1.9f),
+                        size = Size(half * 3.8f, half * 3.8f),
+                    )
+                    drawRect(
+                        color = if (dark) Color(0xFFE8EEF8)
+                        else Color(0xFFFFF8D6),
+                        topLeft = Offset(sx - half, sy2 - half),
+                        size = Size(half * 2, half * 2),
+                    )
+                }
+            }
+        }
+        // 方块云（原版像素云）：确定性位置随 yaw 视差漂移，
+        // 矩形拼块，夜里压暗；只画 8 朵零分配
+        run {
+            val cloudColor = (if (dark) Color(0xFF2A3550)
+            else Color.White).copy(alpha = if (dark) 0.55f else 0.62f)
+            val yawPx = state.yaw.value * focal * 0.9f
+            val pitchPx = state.pitch.value * focal * 0.7f
+            for (i in 0 until 8) {
+                val span = viewW + 360f
+                var cx = (i * 263f - yawPx) % span
+                if (cx < 0f) cx += span
+                cx -= 180f
+                val cyy = viewH * (0.05f + (i % 3) * 0.075f) +
+                    pitchPx + (i % 2) * 9f
+                if (cyy < -30f || cyy > viewH * 0.55f) continue
+                val cw = 84f + (i % 4) * 46f
+                val ch = 13f + (i % 3) * 4f
+                drawRect(cloudColor, Offset(cx, cyy), Size(cw, ch))
+                drawRect(
+                    cloudColor,
+                    Offset(cx + cw * 0.22f, cyy - ch * 0.75f),
+                    Size(cw * 0.5f, ch * 0.75f),
+                )
+                drawRect(
+                    cloudColor,
+                    Offset(cx + cw * 0.55f, cyy + ch * 0.7f),
+                    Size(cw * 0.38f, ch * 0.6f),
+                )
+            }
+        }
 
         // 世界点 -> 相机空间 (x右, y上, z前) 写进预分配缓冲
         fun camInto(
@@ -1064,7 +1217,9 @@ private fun FpCanvas(
 
         // 地面网格：占地范围内的线，近平面裁剪后投影；
         // 占地大时抽稀到约 48 条/向，保帧率
-        val gridColor = if (dark) FP_GRID_DARK else FP_GRID_LIGHT
+        // 草地网格线：深绿半透明，贴原版草方块描边
+        val gridColor = (if (dark) Color(0xFF0E1F10)
+        else Color(0xFF3E6B2E)).copy(alpha = 0.35f)
         // 网格线近平面裁剪+投影，屏幕两端写回 segPts[0..3]；
         // 整段在近平面后返回 false（绘制在调用处，不靠局部
         // 函数捕获 DrawScope 接收者）
@@ -1092,36 +1247,111 @@ private fun FpCanvas(
             segPts[3] = halfH - by / bz * focal
             return true
         }
-        // 地面填充（占地外扩 6 格；四角任一在近平面后跳过）
+        // 草方块地面（原版）：占地外扩 6 格，近平面裁剪后
+        // 填充（旧版四角任一在近平面后整片地面消失，贴地
+        // 飞时地面闪没）；眼位半径 7 格内叠棋盘草格像素感，
+        // 远处靠网格线+雾收尾。草色平原生物群系顶面色。
         run {
             val gm = 6f
-            val corners = arrayOf(
-                floatArrayOf(-gm, -gm),
-                floatArrayOf(sim.sizeX + gm, -gm),
-                floatArrayOf(sim.sizeX + gm, sim.sizeZ + gm),
-                floatArrayOf(-gm, sim.sizeZ + gm),
-            )
-            val pts = FloatArray(8)
-            var ok = true
-            for ((ci, c) in corners.withIndex()) {
-                camInto(segPts, 0, c[0], 0f, c[1])
-                if (segPts[2] < FP_NEAR) { ok = false; break }
-                pts[ci * 2] = halfW + segPts[0] / segPts[2] * focal
-                pts[ci * 2 + 1] =
-                    halfH - segPts[1] / segPts[2] * focal
+            val gx0 = -gm; val gz0 = -gm
+            val gx1 = sim.sizeX + gm; val gz1 = sim.sizeZ + gm
+            camInto(clipIn, 0, gx0, 0f, gz0)
+            camInto(clipIn, 3, gx1, 0f, gz0)
+            camInto(clipIn, 6, gx1, 0f, gz1)
+            camInto(clipIn, 9, gx0, 0f, gz1)
+            var outCount = 0
+            for (k in 0 until 4) {
+                val cur = k * 3
+                val prev = ((k + 3) % 4) * 3
+                val curIn = clipIn[cur + 2] >= FP_NEAR
+                val prevIn = clipIn[prev + 2] >= FP_NEAR
+                if (curIn != prevIn) {
+                    val t = (FP_NEAR - clipIn[prev + 2]) /
+                        (clipIn[cur + 2] - clipIn[prev + 2])
+                    val o = outCount * 3
+                    clipOut[o] = clipIn[prev] +
+                        (clipIn[cur] - clipIn[prev]) * t
+                    clipOut[o + 1] = clipIn[prev + 1] +
+                        (clipIn[cur + 1] - clipIn[prev + 1]) * t
+                    clipOut[o + 2] = FP_NEAR
+                    outCount++
+                }
+                if (curIn) {
+                    val o = outCount * 3
+                    clipOut[o] = clipIn[cur]
+                    clipOut[o + 1] = clipIn[cur + 1]
+                    clipOut[o + 2] = clipIn[cur + 2]
+                    outCount++
+                }
             }
-            if (ok) {
-                val gp = Path()
-                gp.moveTo(pts[0], pts[1])
-                gp.lineTo(pts[2], pts[3])
-                gp.lineTo(pts[4], pts[5])
-                gp.lineTo(pts[6], pts[7])
-                gp.close()
+            if (outCount >= 3) {
+                facePath.reset()
+                for (k in 0 until outCount) {
+                    val pp = k * 3
+                    val sx = halfW + clipOut[pp] / clipOut[pp + 2] * focal
+                    val sy3 = halfH -
+                        clipOut[pp + 1] / clipOut[pp + 2] * focal
+                    if (k == 0) facePath.moveTo(sx, sy3)
+                    else facePath.lineTo(sx, sy3)
+                }
+                facePath.close()
                 drawPath(
-                    gp,
-                    if (dark) Color(0xFF1A291C)
-                    else Color(0xFF739E61),
+                    facePath,
+                    if (dark) Color(0xFF2E4A26)
+                    else Color(0xFF79A84B),
                 )
+            }
+            // 棋盘草格：只画奇偶格（底色即另一格），确定性
+            // 两档绿交替，半径外不画保帧率
+            val cellR = 7
+            val cellX0 = max(-6, floor(ex).toInt() - cellR)
+            val cellX1 = min(sim.sizeX + 6, floor(ex).toInt() + cellR)
+            val cellZ0 = max(-6, floor(ez).toInt() - cellR)
+            val cellZ1 = min(sim.sizeZ + 6, floor(ez).toInt() + cellR)
+            val grassA = if (dark) Color(0xFF37572E)
+            else Color(0xFF8CBC5C)
+            val grassB = if (dark) Color(0xFF2A4524)
+            else Color(0xFF6E9C42)
+            for (cellX in cellX0 until cellX1) {
+                for (cellZ in cellZ0 until cellZ1) {
+                    if ((cellX + cellZ) % 2 == 0) continue
+                    var okCell = true
+                    var minSx = Float.MAX_VALUE
+                    var maxSx = -Float.MAX_VALUE
+                    var minSy = Float.MAX_VALUE
+                    var maxSy = -Float.MAX_VALUE
+                    facePath.reset()
+                    for (c in 0 until 4) {
+                        val wx = cellX + if (c == 1 || c == 2) 1f else 0f
+                        val wz = cellZ + if (c >= 2) 1f else 0f
+                        camInto(segPts, 0, wx, 0f, wz)
+                        if (segPts[2] < FP_NEAR) {
+                            okCell = false; break
+                        }
+                        val sx = halfW + segPts[0] / segPts[2] * focal
+                        val sy3 = halfH - segPts[1] / segPts[2] * focal
+                        if (sx < minSx) minSx = sx
+                        if (sx > maxSx) maxSx = sx
+                        if (sy3 < minSy) minSy = sy3
+                        if (sy3 > maxSy) maxSy = sy3
+                        if (c == 0) facePath.moveTo(sx, sy3)
+                        else facePath.lineTo(sx, sy3)
+                    }
+                    if (!okCell || maxSx < 0f || minSx > viewW ||
+                        maxSy < 0f || minSy > viewH
+                    ) {
+                        continue
+                    }
+                    facePath.close()
+                    drawPath(
+                        facePath,
+                        if (fpHash01(cellX * 131 + cellZ, 17) > 0.5f) {
+                            grassA
+                        } else {
+                            grassB
+                        },
+                    )
+                }
             }
         }
         val stepX = max(1, sim.sizeX / 48)
@@ -1162,6 +1392,7 @@ private fun FpCanvas(
         var faceCount = 0
         fun addCube(
             bx: Int, by: Int, bz: Int, base: Color, stroke: Boolean,
+            kind: Int, seed: Int,
         ) {
             // 整块在近平面后或视距外快速跳过（块心距离）
             val ccx = bx + 0.5f - ex
@@ -1170,6 +1401,20 @@ private fun FpCanvas(
             val distSq = ccx * ccx + ccy * ccy + ccz * ccz
             val maxDist = FP_VIEW_RADIUS + 1f
             if (distSq > maxDist * maxDist && !stroke) return
+            // 视锥剔除（只绘可见层）：块心相机空间在身后或
+            // 左右/上下视锥外整块跳过，不做 8 角投影
+            if (!stroke) {
+                val camCx = ccx * rx + ccz * rz
+                val camCy = ccx * ux + ccy * uy + ccz * uz
+                val camCz = ccx * fx + ccy * fy + ccz * fz
+                if (camCz < -1.2f) return
+                if (camCz > 0f &&
+                    (abs(camCx) > camCz * tanHalfW + 1.4f ||
+                        abs(camCy) > camCz * tanHalfH + 1.4f)
+                ) {
+                    return
+                }
+            }
             for (c in 0 until 8) {
                 val corner = FP_CORNERS[c]
                 camInto(
@@ -1190,14 +1435,28 @@ private fun FpCanvas(
                     else -> ex > bx + 1f // 东
                 }
                 if (!faceVisible) continue
+                // 隐藏面剔除：相邻格有块（或底面贴地）不画，
+                // 密塔内部面全省；选中块例外保描边恒可见
+                if (!stroke) {
+                    val hidden = when (fi) {
+                        0 -> index.isOccupied(bx, by + 1, bz)
+                        1 -> by <= 0 ||
+                            index.isOccupied(bx, by - 1, bz)
+                        2 -> index.isOccupied(bx, by, bz - 1)
+                        3 -> index.isOccupied(bx, by, bz + 1)
+                        4 -> index.isOccupied(bx - 1, by, bz)
+                        else -> index.isOccupied(bx + 1, by, bz)
+                    }
+                    if (hidden) continue
+                }
                 val idx = FP_FACE_IDX[fi]
                 // 面 4 点入 clipIn，Sutherland–Hodgman 裁 z>=NEAR
                 val inCount = 4
                 for (k in 0 until 4) {
-                    val p = idx[k] * 3
-                    clipIn[k * 3] = proj[p]
-                    clipIn[k * 3 + 1] = proj[p + 1]
-                    clipIn[k * 3 + 2] = proj[p + 2]
+                    val pp = idx[k] * 3
+                    clipIn[k * 3] = proj[pp]
+                    clipIn[k * 3 + 1] = proj[pp + 1]
+                    clipIn[k * 3 + 2] = proj[pp + 2]
                 }
                 var outCount = 0
                 for (k in 0 until inCount) {
@@ -1231,27 +1490,57 @@ private fun FpCanvas(
                     FpFace().also { facePool.add(it) }
                 }
                 var depthSum = 0f
+                var minSx = Float.MAX_VALUE
+                var maxSx = -Float.MAX_VALUE
+                var minSy = Float.MAX_VALUE
+                var maxSy = -Float.MAX_VALUE
                 for (k in 0 until outCount) {
-                    val p = k * 3
-                    val z = clipOut[p + 2]
-                    face.pts[k * 2] =
-                        halfW + clipOut[p] / z * focal
-                    face.pts[k * 2 + 1] =
-                        halfH - clipOut[p + 1] / z * focal
+                    val pp = k * 3
+                    val z = clipOut[pp + 2]
+                    val sx = halfW + clipOut[pp] / z * focal
+                    val sy3 = halfH - clipOut[pp + 1] / z * focal
+                    face.pts[k * 2] = sx
+                    face.pts[k * 2 + 1] = sy3
+                    if (sx < minSx) minSx = sx
+                    if (sx > maxSx) maxSx = sx
+                    if (sy3 < minSy) minSy = sy3
+                    if (sy3 > maxSy) maxSy = sy3
                     depthSum += z
+                }
+                // 屏幕外剔除：整面在画布外不入池不排序不画
+                if (maxSx < -8f || minSx > viewW + 8f ||
+                    maxSy < -8f || minSy > viewH + 8f
+                ) {
+                    continue
                 }
                 face.count = outCount
                 face.depth = depthSum / outCount
-                val sh = FP_SHADES[fi]
-                val fog = (1f / (1f + face.depth * 0.018f))
-                    .coerceIn(0.30f, 1f)
+                // 纹理细节分档：近大面全纹理，中面纹理格，
+                // 远小面纯色（雾里看不清，省绘制）
+                val facePx = focal / max(face.depth, 0.5f)
+                face.detail = when {
+                    face.depth < 9f && facePx > 52f -> 2
+                    face.depth < 17f && facePx > 30f -> 1
+                    else -> 0
+                }
+                face.kind = kind
+                face.seed = seed * 6 + fi
+                // 光照：面明暗档 × 冷暖色偏 × 确定性像素噪点
+                // （±5%，同块同面恒定，像素纹理的粗糙感）
+                val sh = FP_SHADES[fi] *
+                    (0.95f + fpHash01(seed, fi + 31) * 0.10f)
+                // 线性雾：13 格内无雾，13→视距渐入地平线色，
+                // 远端保留 12% 材质色不完全消失
+                val fogT = ((face.depth - 13f) /
+                    (FP_VIEW_RADIUS - 13f)).coerceIn(0f, 1f)
+                val fogKeep = 1f - fogT * fogT * 0.88f
                 face.color = Color(
-                    (bg.red + (base.red * sh - bg.red) * fog)
-                        .coerceAtMost(1f),
-                    (bg.green + (base.green * sh - bg.green) * fog)
-                        .coerceAtMost(1f),
-                    (bg.blue + (base.blue * sh - bg.blue) * fog)
-                        .coerceAtMost(1f),
+                    (bg.red + (base.red * sh * FP_TINT_R[fi] -
+                        bg.red) * fogKeep).coerceIn(0f, 1f),
+                    (bg.green + (base.green * sh * FP_TINT_G[fi] -
+                        bg.green) * fogKeep).coerceIn(0f, 1f),
+                    (bg.blue + (base.blue * sh * FP_TINT_B[fi] -
+                        bg.blue) * fogKeep).coerceIn(0f, 1f),
                     base.alpha,
                 )
                 face.stroke = stroke
@@ -1260,23 +1549,47 @@ private fun FpCanvas(
         }
 
         index.query(ex, ey, ez, FP_VIEW_RADIUS, candidates)
-        val stride = max(1, candidates.size / FP_MAX_CUBES)
+        // 距离 LOD 稳定抽稀：保留率随距离平滑下降（11 格内
+        // 全画，28 格外留 22%），去留由块下标确定性哈希定，
+        // 同块不随帧/桶序变化而闪烁（旧版 stride 按桶序抽，
+        // 移动时整片跳变）；候选超预算再乘全局系数（量化到
+        // 0.05 档防系数微变引发大批去留翻转）。选中/当前
+        // 点亮块恒画。tick 状态只读一次（旧版逐块读）。
+        val tickNow = state.tickFloat.value
+        val activeNow = state.activeIndex.value
+        val globalKeep = if (candidates.size <= FP_MAX_CUBES) {
+            1f
+        } else {
+            (kotlin.math.floor(
+                FP_MAX_CUBES.toFloat() / candidates.size * 20f,
+            ) / 20f).coerceAtLeast(0.05f)
+        }
         var selectedDrawn = false
-        var ci = 0
-        while (ci < candidates.size) {
-            val bi = candidates[ci]
-            ci += stride
+        for (bi in candidates) {
             val block = sim.blocks[bi]
             val isSel = block.index == selected
             if (isSel) selectedDrawn = true
-            // MC 材质 + 逐 tick 点亮余辉（同 iOS）
-            val material = if (index.isChain[bi]) {
-                FP_CHAIN_COLOR
-            } else {
-                FP_CMD_COLOR
+            if (!isSel && block.index != activeNow) {
+                val dx = block.x + 0.5f - ex
+                val dy = block.y + 0.5f - ey
+                val dz = block.z + 0.5f - ez
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+                val keepP = (when {
+                    dist <= 11f -> 1f
+                    dist >= 28f -> 0.22f
+                    else -> 1f - (dist - 11f) / 17f * 0.78f
+                }) * globalKeep
+                if (keepP < 1f && fpHash01(bi, 7919) >= keepP) {
+                    continue
+                }
             }
-            val tickNow = state.tickFloat.value
-            val activeNow = state.activeIndex.value
+            // MC 原版材质 + 逐 tick 点亮余辉
+            val kind = index.kind[bi].toInt()
+            val material = when (kind) {
+                1 -> FP_CHAIN_COLOR
+                2 -> FP_REPEAT_COLOR
+                else -> FP_CMD_COLOR
+            }
             val age = tickNow - block.tick
             val base = when {
                 isSel -> Color.White
@@ -1303,24 +1616,41 @@ private fun FpCanvas(
                 }
                 else -> material
             }
-            addCube(block.x, block.y, block.z, base, isSel)
+            addCube(block.x, block.y, block.z, base, isSel, kind, bi)
         }
         // 选中块被抽稀跳过或在视距外时补画（描边恒可见）
         if (selected >= 0 && !selectedDrawn) {
             sim.blocks.getOrNull(selected)?.let {
-                addCube(it.x, it.y, it.z, Color.White, true)
+                addCube(
+                    it.x, it.y, it.z, Color.White, true,
+                    if (selected in index.kind.indices) {
+                        index.kind[selected].toInt()
+                    } else {
+                        0
+                    },
+                    selected,
+                )
             }
         }
-        // 按钮（红，克制）；选中时白底红描边
+        // 石质按钮（原版灰）；选中时白底红描边
         addCube(
             sim.buttonX, sim.buttonY, sim.buttonZ,
             if (selected == -1) Color.White else FP_BUTTON_COLOR,
-            selected == -1,
+            selected == -1, FP_KIND_BUTTON, -1,
         )
         // 画家算法：只排本帧用到的池内面片
         java.util.Collections.sort(
             facePool.subList(0, faceCount), FP_FACE_COMPARATOR,
         )
+        // 纹理格双线性点：面四角 p0-p1 / p3-p2 两边插值
+        fun quadInto(face: FpFace, u: Float, v: Float) {
+            val x0 = face.pts[0] + (face.pts[2] - face.pts[0]) * u
+            val y0 = face.pts[1] + (face.pts[3] - face.pts[1]) * u
+            val x1 = face.pts[6] + (face.pts[4] - face.pts[6]) * u
+            val y1 = face.pts[7] + (face.pts[5] - face.pts[7]) * u
+            quadPt[0] = x0 + (x1 - x0) * v
+            quadPt[1] = y0 + (y1 - y0) * v
+        }
         for (i in 0 until faceCount) {
             val face = facePool[i]
             facePath.reset()
@@ -1330,10 +1660,6 @@ private fun FpCanvas(
             }
             facePath.close()
             drawPath(facePath, face.color)
-            drawPath(
-                facePath, Color.Black.copy(alpha = 0.30f),
-                style = Stroke(width = 1f),
-            )
             var fcx = 0f
             var fcy = 0f
             for (k in 0 until face.count) {
@@ -1346,7 +1672,116 @@ private fun FpCanvas(
                 kotlin.math.abs(face.pts[0] - fcx),
                 kotlin.math.abs(face.pts[1] - fcy),
             )
-            if (spread > 14f) {
+            // 边描边只给近/中面：远面描边费绘制又显脏，雾+LOD
+            // 下纯色更像原版远景
+            if (face.detail > 0) {
+                facePath.reset()
+                facePath.moveTo(face.pts[0], face.pts[1])
+                for (k in 1 until face.count) {
+                    facePath.lineTo(
+                        face.pts[k * 2], face.pts[k * 2 + 1],
+                    )
+                }
+                facePath.close()
+                drawPath(
+                    facePath,
+                    Color.Black.copy(
+                        alpha = if (face.detail == 2) 0.38f else 0.24f,
+                    ),
+                    style = Stroke(width = 1f),
+                )
+            }
+            // 像素纹理格（原版 16×16 贴图的粗粒度版）：4×4 格
+            // 线 + 确定性深浅像素格；近面再加内嵌面板与铆钉，
+            // 命令/连锁/循环块靠底色区分、纹理同构
+            if (face.detail > 0 && face.count == 4) {
+                val lineColor = Color.Black.copy(
+                    alpha = if (face.detail == 2) 0.26f else 0.17f,
+                )
+                for (g in 1..3) {
+                    val t = g / 4f
+                    quadInto(face, t, 0f)
+                    val ax = quadPt[0]; val ay = quadPt[1]
+                    quadInto(face, t, 1f)
+                    drawLine(
+                        lineColor, Offset(ax, ay),
+                        Offset(quadPt[0], quadPt[1]), strokeWidth = 1f,
+                    )
+                    quadInto(face, 0f, t)
+                    val bx2 = quadPt[0]; val by2 = quadPt[1]
+                    quadInto(face, 1f, t)
+                    drawLine(
+                        lineColor, Offset(bx2, by2),
+                        Offset(quadPt[0], quadPt[1]), strokeWidth = 1f,
+                    )
+                }
+                // 确定性像素格：两格深、一格浅，同面恒定
+                for (cell in 0 until 3) {
+                    val cu = (fpHash01(face.seed, cell * 3 + 41) * 4f)
+                        .toInt().coerceIn(0, 3)
+                    val cv = (fpHash01(face.seed, cell * 3 + 42) * 4f)
+                        .toInt().coerceIn(0, 3)
+                    val u0 = cu / 4f; val v0 = cv / 4f
+                    val u1 = u0 + 0.25f; val v1 = v0 + 0.25f
+                    facePath.reset()
+                    quadInto(face, u0, v0)
+                    facePath.moveTo(quadPt[0], quadPt[1])
+                    quadInto(face, u1, v0)
+                    facePath.lineTo(quadPt[0], quadPt[1])
+                    quadInto(face, u1, v1)
+                    facePath.lineTo(quadPt[0], quadPt[1])
+                    quadInto(face, u0, v1)
+                    facePath.lineTo(quadPt[0], quadPt[1])
+                    facePath.close()
+                    drawPath(
+                        facePath,
+                        if (cell < 2) {
+                            Color.Black.copy(alpha = 0.15f)
+                        } else {
+                            Color.White.copy(alpha = 0.13f)
+                        },
+                    )
+                }
+                if (face.detail == 2) {
+                    // 内嵌面板：中央 2×2 格提亮+深描边（命令块
+                    // 正面面板感），按钮面板更小
+                    val inset = if (face.kind == FP_KIND_BUTTON) {
+                        0.34f
+                    } else {
+                        0.25f
+                    }
+                    facePath.reset()
+                    quadInto(face, inset, inset)
+                    facePath.moveTo(quadPt[0], quadPt[1])
+                    quadInto(face, 1f - inset, inset)
+                    facePath.lineTo(quadPt[0], quadPt[1])
+                    quadInto(face, 1f - inset, 1f - inset)
+                    facePath.lineTo(quadPt[0], quadPt[1])
+                    quadInto(face, inset, 1f - inset)
+                    facePath.lineTo(quadPt[0], quadPt[1])
+                    facePath.close()
+                    drawPath(
+                        facePath, Color.White.copy(alpha = 0.16f),
+                    )
+                    drawPath(
+                        facePath, Color.Black.copy(alpha = 0.40f),
+                        style = Stroke(width = 1.2f),
+                    )
+                    // 四角铆钉
+                    val rivetR = max(1.4f, spread * 0.045f)
+                    for (ru in floatArrayOf(0.125f, 0.875f)) {
+                        for (rv in floatArrayOf(0.125f, 0.875f)) {
+                            quadInto(face, ru, rv)
+                            drawCircle(
+                                Color.Black.copy(alpha = 0.38f),
+                                radius = rivetR,
+                                center = Offset(quadPt[0], quadPt[1]),
+                            )
+                        }
+                    }
+                }
+            } else if (spread > 14f && face.count != 4) {
+                // 近平面裁剪面无完整四角：保留旧内缩描边
                 facePath.reset()
                 for (k in 0 until face.count) {
                     val ix = fcx + (face.pts[k * 2] - fcx) * 0.58f
@@ -1367,8 +1802,15 @@ private fun FpCanvas(
                     facePath.lineTo(face.pts[k * 2], face.pts[k * 2 + 1])
                 }
                 facePath.close()
-                drawPath(facePath, FP_BUTTON_COLOR, style = FP_STROKE)
+                drawPath(facePath, FP_SELECT_STROKE, style = FP_STROKE)
             }
+        }
+        } // withTransform 降采样
+        } // renderLayer.record
+        withTransform({
+            scale(1f / renderScale, 1f / renderScale, Offset.Zero)
+        }) {
+            drawLayer(renderLayer)
         }
     }
 }

@@ -572,7 +572,7 @@ struct WorkshopView: View {
                     get: { !store.sideManual },
                     set: { if $0 { store.sideManual = false } }))
                     .labelsHidden()
-                    .tint(pal.green)
+                    .tint(pal.controlTint)
             }
             Slider(
                 value: Binding(
@@ -584,7 +584,7 @@ struct WorkshopView: View {
                     }),
                 // 长曲自动边长可超过 32，滑杆范围跟随实际边长
                 in: 8...Double(max(32, store.side)), step: 2)
-                .tint(pal.accent)
+                .tint(pal.controlTint)
         }
         }
     }
@@ -612,7 +612,7 @@ struct WorkshopView: View {
             Toggle("导出世界时预置隐藏方块到背包",
                    isOn: $store.presetEnabled)
                 .font(.system(size: 12))
-                .tint(pal.green)
+                .tint(pal.controlTint)
             if store.presetEnabled {
                 Picker("方块", selection: $store.presetBlockId) {
                     ForEach(InventoryPreset.hiddenBlocks) { block in
@@ -723,7 +723,7 @@ struct WorkshopView: View {
             Toggle("非鼓音符额外叠加一层音色",
                    isOn: $store.layerEnabled)
                 .font(.system(size: 12))
-                .tint(pal.green)
+                .tint(pal.controlTint)
             sectionLabel("叠加音色")
             CapsuleTabs(
                 options: [Sound.harp, .bell, .guitar, .bass, .flute]

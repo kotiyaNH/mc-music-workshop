@@ -404,7 +404,7 @@ private fun AppearanceSettings(
                 valueRange = 0f..30f,
                 steps = 29,
             )
-            Text("桌面与开始菜单玻璃背景模糊强度，默认 12%",
+            Text("桌面与开始菜单玻璃模糊强度，默认 12%，越大玻璃越透",
                 fontSize = 11.sp, color = Win.TextDisabled)
         }
         ToggleRow("优雅动画", "窗口开/关/最小化/最大化平滑过渡",

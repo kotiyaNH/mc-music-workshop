@@ -154,25 +154,30 @@ struct Palette {
 
     // 桌面 / 外壳（黑白灰：深色近黑层级 / 浅色反转近白层级，
     // 聚焦靠明暗差，不用彩色光晕）
-    var desktopTop: Color { isDark ? hex(0x2B2B30) : hex(0xFFFFFF) }
-    var desktopBottom: Color { isDark ? hex(0x0A0A0B) : hex(0xE8E8EC) }
+    /// 壁纸基底（26.4.5 莫奈）：深色睡莲夜塘靛蓝、浅色
+    /// 晨雾鸢尾的暖象牙→淡紫，细节色块见 GridBackgroundView。
+    var desktopTop: Color { isDark ? hex(0x26304A) : hex(0xF7F0E1) }
+    var desktopBottom: Color { isDark ? hex(0x0B101E) : hex(0xDCE3F2) }
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
     var glassFill: Color { isDark ? Color.white.opacity(0.07)
                                   : Color.black.opacity(0.045) }
     var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
                                        : Color.black.opacity(0.10) }
-    /// 窗口毛玻璃：68% 不透明底 + material 真背景模糊。
-    /// 旧值 40% 底 + ultraThin 太透，下层文字/网格形状透出抢读；
-    /// 现底色加实、material 升档（见 blurMaterial），下层只剩
-    /// 模糊光影。浅色为白玻璃。此静态值 = 默认 12% 档，供
-    /// 无设置上下文处（标题栏等叠在窗底之上的层）使用。
-    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.68)
-                                    : Color.white.opacity(0.68) }
-    /// 模糊设置（0~30%）生效：0% 去 material 且底色全不透明；
-    /// 默认 12% = regularMaterial 真模糊 + 68% 底；越高
-    /// material 越厚、底色只略透（下限 58%，不再透到 28%），
-    /// 保证任何档位下层都不透字。返回值 nil = 不叠 material。
+    /// 窗口毛玻璃（26.4.5）：底色降到 0.22–0.30 档位映射，
+    /// 真模糊交给 material 本身（其自带填充+vibrancy），
+    /// 旧版 0.58–0.68 实底把模糊和壁纸一起盖死=「模糊不
+    /// 生效」。此静态值 = 默认 12% 档（0.26），供无设置
+    /// 上下文处（标题栏等叠在窗底之上的层）使用。
+    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.26)
+                                    : Color.white.opacity(0.26) }
+    /// 模糊设置（0~30%）档位映射（26.4.5）：
+    /// 0% = 无 material + 全不透明底（真关）；
+    /// (0,8) thin + 底 0.30；[8,20) regular + 底 0.26
+    /// （默认 12% 落此档）；[20,30] thick + 底 0.22。
+    /// 档越高 material 越厚、底色越透，壁纸莫奈色块透过
+    /// 模糊显形，下层文字仍被 material 糊到不可读。
+    /// 返回值 nil = 不叠 material。
     func blurMaterial(blurPercent: Double) -> Material? {
         switch blurPercent {
         case ..<0.5: return nil
@@ -182,21 +187,26 @@ struct Palette {
         }
     }
     func windowGlass(blurPercent: Double) -> Color {
-        // 12% → 0.68；30% → 下限 0.58（thickMaterial 兜底模糊）
-        let opacity = blurPercent < 0.5
-            ? 1.0
-            : max(0.58, 0.86 - blurPercent * 0.015)
+        let opacity: Double
+        switch blurPercent {
+        case ..<0.5: opacity = 1.0
+        case ..<8: opacity = 0.30
+        case ..<20: opacity = 0.26
+        default: opacity = 0.22
+        }
         return isDark ? hex(0x0B0B0D).opacity(opacity)
                       : Color.white.opacity(opacity)
     }
-    /// 模块卡填充（26.3.8）：60% 不透明，与窗口底（默认 68%）
-    /// 叠加约 87% 覆盖，卡内文字对比保持可读。
-    var cardFill: Color { isDark ? hex(0x17171B).opacity(0.60)
-                                 : Color.white.opacity(0.60) }
-    /// 悬浮条玻璃（任务栏，26.4.0 同安卓 BarGlass）：比窗口玻璃
-    /// 更实（78% 不透明），四边留白浮在桌面上保文字对比。
-    var barGlass: Color { isDark ? hex(0x17171B).opacity(0.78)
-                                 : Color.white.opacity(0.78) }
+    /// 模块卡填充（26.4.5 随窗底降）：42% 不透明，叠在
+    /// material+0.26 窗底上仍保卡内文字对比，又不把玻璃
+    /// 重新糊成实底。
+    var cardFill: Color { isDark ? hex(0x17171B).opacity(0.42)
+                                 : Color.white.opacity(0.42) }
+    /// 悬浮条玻璃（任务栏，26.4.5 随窗底降）：55% 不透明
+    /// + ultraThinMaterial（ContentView 已叠），浮在壁纸上
+    /// 透出莫奈色，文字对比仍足。
+    var barGlass: Color { isDark ? hex(0x17171B).opacity(0.55)
+                                 : Color.white.opacity(0.55) }
     var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
     var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
     var panel: Color { isDark ? hex(0x161616) : hex(0xF7F7F7) }
@@ -221,6 +231,13 @@ struct Palette {
     /// 唯一彩色点缀：只给状态点/已覆盖标记/成功与进度，
     /// 绝不做绿框/光晕/大面积填充（26.4.0 选中底改浅灰）。
     var green: Color { isDark ? hex(0x3DDC84) : hex(0x1E9E57) }
+    /// Toggle/Slider 专用 tint（26.4.5 审计 P0）：根视图
+    /// .tint(accent) 深色近白/浅色近黑，开关开启态轨道与
+    /// 白色旋钮同色、滑杆填充与拇指同色，状态不可辨。
+    /// 控件一律用 green（状态色）：白旋钮/拇指在绿轨上
+    /// 深浅两模式都清晰。所有 Toggle/Slider 显式标此值，
+    /// 不再靠根 tint 继承。
+    var controlTint: Color { green }
     /// 选中浅灰底（26.4.0 同安卓 greenSoft 值：深色白 16% /
     /// 浅色黑 10%）：选中 chip / 已覆盖行 / 收藏选中底，
     /// 绿只留状态点，不再铺选中底色。
@@ -650,10 +667,13 @@ extension View {
     }
 }
 
-/// 网格动态背景（26.4.2，用户预览定版）：36pt 网格白 5.5%
-/// 缓慢漂移循环 14s + 右上光晕呼吸 7s + 三颗光点上浮 9s。
-/// TimelineView 单层 Canvas，性能克制；优雅动画关或减弱
-/// 动态效果时静止。黑白灰：深色白线、浅色黑线。
+/// 壁纸（26.4.5 莫奈细节）：睡莲/鸢尾式色块——靛蓝塘面、
+/// 紫鸢尾、鼠尾草绿、桃粉、雾蓝以大半径径向渐变叠染，
+/// 缓慢漂移（18s 正弦，振幅 12pt）+ 细碎笔触光点；
+/// 36pt 网格退到 4% 只作结构。色块是窗口玻璃模糊的
+/// 「内容」：底色降到 0.22–0.30 后透过 material 显形。
+/// TimelineView 单层 Canvas（30fps，约 7 个渐变+36 点，
+/// 性能克制）；优雅动画关或减弱动态效果时静止。
 struct GridBackgroundView: View {
     @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
@@ -670,8 +690,67 @@ struct GridBackgroundView: View {
                 let cell: CGFloat = 36
                 let off = CGFloat(t.truncatingRemainder(dividingBy: 14)
                                   / 14) * cell
+                // 莫奈色块：(x占比, y占比, 半径占比, 深色RGB,
+                // 浅色RGB, 不透明度, 漂移相位)
+                let blobs: [(CGFloat, CGFloat, CGFloat,
+                             (Double, Double, Double),
+                             (Double, Double, Double),
+                             Double, Double)] = [
+                    (0.12, 0.08, 0.55, (0.30, 0.38, 0.72),
+                     (0.62, 0.70, 0.95), 0.50, 0),
+                    (0.88, 0.18, 0.48, (0.48, 0.34, 0.72),
+                     (0.78, 0.66, 0.94), 0.42, 1.7),
+                    (0.70, 0.82, 0.60, (0.16, 0.42, 0.44),
+                     (0.58, 0.82, 0.72), 0.44, 3.1),
+                    (0.08, 0.88, 0.52, (0.24, 0.30, 0.58),
+                     (0.96, 0.78, 0.66), 0.40, 4.4),
+                    (0.45, 0.45, 0.42, (0.62, 0.42, 0.52),
+                     (0.98, 0.72, 0.78), 0.30, 2.3),
+                    (0.96, 0.62, 0.36, (0.72, 0.52, 0.34),
+                     (0.99, 0.84, 0.60), 0.28, 5.2),
+                    (0.30, 0.68, 0.34, (0.30, 0.58, 0.50),
+                     (0.66, 0.88, 0.66), 0.32, 0.9),
+                ]
+                let base = max(size.width, size.height)
+                for blob in blobs {
+                    let drift = animated
+                        ? CGFloat(sin(t / 18 * 2 * .pi + blob.6)) * 12
+                        : 0
+                    let c = CGPoint(x: size.width * blob.0 + drift,
+                                    y: size.height * blob.1
+                                        - drift * 0.4)
+                    let r = base * blob.2
+                    let rgb = dark ? blob.3 : blob.4
+                    g.fill(Path(ellipseIn: CGRect(
+                            x: c.x - r, y: c.y - r,
+                            width: r * 2, height: r * 2)),
+                           with: .radialGradient(
+                            Gradient(colors: [
+                                Color(red: rgb.0, green: rgb.1,
+                                      blue: rgb.2)
+                                    .opacity(blob.5),
+                                .clear]),
+                            center: c, startRadius: 0,
+                            endRadius: r))
+                }
+                // 细碎笔触光点（确定性伪随机，静止时也在，
+                // 给玻璃模糊留高频细节；36 颗小圆点开销可忽略）
+                for i in 0..<36 {
+                    let fx = abs(sin(Double(i) * 12.9898) * 43758.5453)
+                        .truncatingRemainder(dividingBy: 1)
+                    let fy = abs(sin(Double(i) * 78.233) * 12543.123)
+                        .truncatingRemainder(dividingBy: 1)
+                    let r: CGFloat = i % 5 == 0 ? 2.2 : 1.2
+                    g.fill(Path(ellipseIn: CGRect(
+                            x: size.width * CGFloat(fx) - r,
+                            y: size.height * CGFloat(fy) - r,
+                            width: r * 2, height: r * 2)),
+                           with: .color(
+                            (dark ? Color.white : Color.black)
+                                .opacity(dark ? 0.10 : 0.07)))
+                }
                 let line = (dark ? Color.white : Color.black)
-                    .opacity(dark ? 0.055 : 0.05)
+                    .opacity(dark ? 0.04 : 0.035)
                 var path = Path()
                 var x = -cell + off
                 while x < size.width {

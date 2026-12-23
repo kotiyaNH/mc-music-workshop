@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// 工坊 3D 强化（第一人称漫游，独立文件，只新建不改
 /// McSimulatorView）：10 编号模块——站在塔外第一人称走动看
@@ -11,11 +12,16 @@ import SwiftUI
 /// 同常量（视距 30 / 点选 48 / 候选上限 1800 / 近平面
 /// 0.12 / 速度 7 格每秒 / 焦距=高×0.85）。
 ///
-/// 渲染：SwiftUI Canvas 自绘透视投影 + 近平面裁剪 + 背面
-/// 剔除 + 画家算法 + 距离雾化，黑白灰玻璃（命令块浅、
-/// 连锁深、按钮红、选中白+红描边）。性能克制：空间哈希只查
-/// 视距内方块、候选超上限抽稀（选中块恒画）、移动时钟仅在
-/// 有输入时推进（同 McSimulatorView 的 30Hz Timer）。
+/// 渲染（26.4.5 MC 原版风）：Canvas 自绘透视投影 + 近平面
+/// 裁剪 + 背面/隐藏面剔除 + 画家算法。原版配色：命令橙、
+/// 连锁青、循环紫、石按钮灰、草方块地面（棋盘像素+泥土
+/// 裙边）、方块太阳/像素云/星空、MC 面向光照（顶1.0/底
+/// 0.5/南北0.8/东西0.6）+ 线性雾。近处面绘 4×4 程序像素
+/// 纹理（边框+中心徽记+逐格抖动，仿 16×16 贴图）。
+/// 流畅优先：空间哈希+占位集隐藏面剔除、视锥剔除只绘
+/// 可见、LOD（近像素/中内框/远纯色无描边，像素面预算
+/// 140）、候选超上限抽稀（选中/点亮恒画）、30Hz 时钟按需
+/// 启停（无输入且未点亮时不唤醒视图）。
 /// 无碰撞（可穿墙飞），避免密塔内卡死；眼位钳在塔外扩 40 格内。
 ///
 /// 接入（与 McSimulatorModule 同签名）：
@@ -88,16 +94,33 @@ private let fpFocalK = 0.85
 /// 空间哈希（格长 16）：整塔再大，每帧/每次点选只碰眼位
 /// 附近桶，不全表扫描。chain 判定一并预计算。
 private final class FpSpatialIndex {
-    let isChain: [Bool]
+    /// 方块种类：0 命令（橙）/ 1 连锁（青）/ 2 循环（紫）
+    let kind: [Int]
+    /// 占位集：隐藏面剔除（相邻有块的面不绘，密塔省大半面）
+    private var occupied: Set<Int64> = []
     private var buckets: [Int64: [Int]] = [:]
 
     init(sim: Simulation) {
-        isChain = sim.blocks.map { $0.blockName.contains("chain") }
+        kind = sim.blocks.map {
+            $0.blockName.contains("repeating") ? 2
+                : $0.blockName.contains("chain") ? 1 : 0
+        }
+        occupied.reserveCapacity(sim.blocks.count)
         for (i, b) in sim.blocks.enumerated() {
+            occupied.insert(Self.pack(b.x, b.y, b.z))
             let key = Self.key(Self.cell(b.x), Self.cell(b.y),
                                Self.cell(b.z))
             buckets[key, default: []].append(i)
         }
+    }
+
+    func isOccupied(_ x: Int, _ y: Int, _ z: Int) -> Bool {
+        occupied.contains(Self.pack(x, y, z))
+    }
+
+    private static func pack(_ x: Int, _ y: Int, _ z: Int) -> Int64 {
+        (Int64(x + 524288) << 42) | (Int64(y + 524288) << 21)
+            | Int64(z + 524288)
     }
 
     func query(x: Double, y: Double, z: Double,
@@ -166,8 +189,10 @@ private struct McSimulator3DContent: View {
     @State private var tickFloat: Double = 0
     @State private var activeIndex = -1
     @State private var lastTick: Date? = nil
-    private let timer = Timer.publish(every: 1.0 / 30.0, on: .main,
-                                      in: .common).autoconnect()
+    /// 30Hz 时钟按需启停（26.4.5）：旧版 autoconnect 常驻
+    /// 每 33ms 唤醒一次，哪怕静止/滚出屏外。现仅移动输入
+    /// 或逐 tick 点亮时订阅，停下即取消。
+    @State private var clock: AnyCancellable? = nil
 
     init(sim: Simulation, resetKey: String, pal: Palette,
          full: Bool = false,
@@ -252,12 +277,13 @@ private struct McSimulator3DContent: View {
                 Spacer(minLength: 0)
             }
             Text("左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降"
-                 + " · 点选方块看命令 · 红块=按钮")
+                 + " · 点选方块看命令 · 灰块=石按钮")
                 .font(.system(size: 11))
                 .foregroundStyle(pal.faint)
             selectedInfo
         }
-        .onReceive(timer) { _ in advance() }
+        .onChange(of: anyInput) { _, _ in syncClock() }
+        .onChange(of: tickPlaying) { _, _ in syncClock() }
         .onChange(of: resetFingerprint) { _, _ in
             index = FpSpatialIndex(sim: sim)
             reset()
@@ -265,6 +291,8 @@ private struct McSimulator3DContent: View {
         .onDisappear {
             clearInput()
             tickPlaying = false
+            clock?.cancel()
+            clock = nil
         }
     }
 
@@ -277,6 +305,20 @@ private struct McSimulator3DContent: View {
         tickFloat = 0
         activeIndex = -1
         clearInput()
+    }
+
+    private func syncClock() {
+        if anyInput || tickPlaying {
+            guard clock == nil else { return }
+            clock = Timer.publish(every: 1.0 / 30.0, on: .main,
+                                  in: .common)
+                .autoconnect()
+                .sink { _ in advance() }
+        } else {
+            clock?.cancel()
+            clock = nil
+            lastTick = nil
+        }
     }
 
     private func clearInput() {
@@ -665,9 +707,10 @@ private struct McSimulator3DContent: View {
         )
     }
 
-    /// 地面网格（近平面裁剪线段）+ 视距内方块面片（近平面
-    /// 裁剪多边形 + 背面剔除 + 雾化 + 画家排序）。
-    /// 颜色以 RGB 三元组算雾化后转 Color（黑白灰 + 按钮红）。
+    /// MC 原版风绘制（26.4.5）：天空（方块太阳/像素云/星）+
+    /// 草方块地面 + 方块面（隐藏面/背面/视锥剔除、LOD 像素
+    /// 纹理、面向光照、线性雾、画家排序）。只绘可见：候选
+    /// 先过距离+视锥过滤再抽稀到上限，选中/点亮恒补画。
     private func draw(context: GraphicsContext, size: CGSize) {
         let sy = sin(yaw), cy = cos(yaw)
         let sp = sin(pitch), cp = cos(pitch)
@@ -677,22 +720,94 @@ private struct McSimulator3DContent: View {
         let focal = Double(size.height) * fpFocalK
         let halfW = Double(size.width) / 2
         let halfH = Double(size.height) / 2
-        // 雾化目标 = 天空地平线色（同安卓）
-        let bg: (Double, Double, Double) = pal.isDark
-            ? (0.16, 0.25, 0.38) : (0.88, 0.93, 0.97)
-        // 天空渐变
+        let dark = pal.isDark
+        // 雾色 = 地平线色（原版昼：雾蓝；夜：深蓝）
+        let fogRGB: (Double, Double, Double) = dark
+            ? (0.10, 0.14, 0.26) : (0.75, 0.85, 1.0)
+        // 天空渐变（原版天顶 #78A7FF → 地平线 #C0D8FF）
         context.fill(Path(CGRect(origin: .zero, size: size)),
                      with: .linearGradient(
                         Gradient(colors: [
-                            pal.isDark
-                                ? Color(red: 0.04, green: 0.06,
-                                        blue: 0.14)
-                                : Color(red: 0.55, green: 0.72,
-                                        blue: 0.90),
-                            Color(red: bg.0, green: bg.1, blue: bg.2),
+                            dark ? Color(red: 0.02, green: 0.03,
+                                         blue: 0.10)
+                                : Color(red: 0.47, green: 0.65,
+                                        blue: 1.0),
+                            Color(red: fogRGB.0, green: fogRGB.1,
+                                  blue: fogRGB.2),
                         ]),
                         startPoint: .zero,
                         endPoint: CGPoint(x: 0, y: size.height)))
+        // 方块太阳（原版方形太阳，固定方位，随视角平移）
+        var sunRel = (0.6 - yaw).truncatingRemainder(
+            dividingBy: 2 * Double.pi)
+        if sunRel > Double.pi { sunRel -= 2 * Double.pi }
+        if sunRel < -Double.pi { sunRel += 2 * Double.pi }
+        if abs(sunRel) < 1.25 {
+            let sunX = halfW + tan(sunRel) * focal
+            let sunY = halfH - tan(0.55 - pitch) * focal
+            let sunR = max(16.0, Double(size.height) * 0.09)
+            if sunY > -sunR * 2 && sunY < Double(size.height) + sunR {
+                context.fill(
+                    Path(CGRect(x: sunX - sunR * 1.7,
+                                y: sunY - sunR * 1.7,
+                                width: sunR * 3.4,
+                                height: sunR * 3.4)),
+                    with: .color(Color(red: 1, green: 0.98,
+                                       blue: 0.85)
+                        .opacity(dark ? 0.10 : 0.28)))
+                context.fill(
+                    Path(CGRect(x: sunX - sunR, y: sunY - sunR,
+                                width: sunR * 2, height: sunR * 2)),
+                    with: .color(dark
+                        ? Color(red: 0.92, green: 0.94, blue: 1)
+                        : Color(red: 1, green: 0.99, blue: 0.92)))
+            }
+        }
+        if dark {
+            // 星空（确定性伪随机，随 yaw 视差平移）
+            for i in 0..<48 {
+                let fx0 = abs(sin(Double(i) * 12.9898) * 43758.5453)
+                    .truncatingRemainder(dividingBy: 1)
+                let fy0 = abs(sin(Double(i) * 78.233) * 12543.123)
+                    .truncatingRemainder(dividingBy: 1)
+                var sx = fx0 * Double(size.width) - yaw * 90
+                sx = sx.truncatingRemainder(
+                    dividingBy: Double(size.width))
+                if sx < 0 { sx += Double(size.width) }
+                let starY = fy0 * Double(size.height) * 0.55
+                    + pitch * 60
+                if starY >= 0 && starY < Double(size.height) {
+                    let r: CGFloat = i % 6 == 0 ? 1.8 : 1.1
+                    context.fill(Path(ellipseIn: CGRect(
+                            x: sx - r, y: starY - r,
+                            width: r * 2, height: r * 2)),
+                        with: .color(Color.white.opacity(0.75)))
+                }
+            }
+        } else if pitch > -0.95 {
+            // 像素云（原版方块云：白色方块簇，随 yaw 平移）
+            let span = Double(size.width) + 260
+            for i in 0..<7 {
+                var cx = Double(i) * 173 - yaw * 150
+                cx = cx.truncatingRemainder(dividingBy: span)
+                if cx < 0 { cx += span }
+                cx -= 130
+                let cloudY = 14 + Double(i % 3) * 30 + pitch * 70
+                if cloudY < -24 || cloudY > Double(size.height) {
+                    continue
+                }
+                let cloud = Color.white.opacity(0.62)
+                let blocks: [(Double, Double, Double, Double)] = [
+                    (0, 8, 92, 16), (18, 0, 52, 16), (58, 4, 40, 14),
+                ]
+                for b in blocks {
+                    context.fill(Path(CGRect(
+                        x: cx + b.0, y: cloudY + b.1,
+                        width: b.2, height: b.3)),
+                        with: .color(cloud))
+                }
+            }
+        }
 
         // 世界点 -> 相机空间 (x右, y上, z前)
         func cam(_ x: Double, _ y: Double, _ z: Double)
@@ -706,69 +821,128 @@ private struct McSimulator3DContent: View {
             CGPoint(x: halfW + p.0 / p.2 * focal,
                     y: halfH - p.1 / p.2 * focal)
         }
-
-        // 地面网格：占地内线，抽稀到约 48 条/向
-        let grid = pal.isDark
-            ? Color.white.opacity(0.10) : Color.black.opacity(0.10)
-        func gridLine(_ x0: Double, _ z0: Double,
-                      _ x1: Double, _ z1: Double) {
-            var a = cam(x0, 0, z0)
-            var b = cam(x1, 0, z1)
-            if a.2 < fpNear && b.2 < fpNear { return }
-            if a.2 < fpNear || b.2 < fpNear {
-                let t = (fpNear - a.2) / (b.2 - a.2)
-                let ix = a.0 + (b.0 - a.0) * t
-                let iy = a.1 + (b.1 - a.1) * t
-                if a.2 < fpNear {
-                    a = (ix, iy, fpNear)
-                } else {
-                    b = (ix, iy, fpNear)
+        /// Sutherland–Hodgman 裁 z>=fpNear（面/地面共用）
+        func clipNear(_ input: [(Double, Double, Double)])
+            -> [(Double, Double, Double)] {
+            var output: [(Double, Double, Double)] = []
+            guard !input.isEmpty else { return output }
+            for k in 0..<input.count {
+                let cur = input[k]
+                let prev = input[(k + input.count - 1) % input.count]
+                let curIn = cur.2 >= fpNear
+                let prevIn = prev.2 >= fpNear
+                if curIn != prevIn {
+                    let t = (fpNear - prev.2) / (cur.2 - prev.2)
+                    output.append((prev.0 + (cur.0 - prev.0) * t,
+                                   prev.1 + (cur.1 - prev.1) * t,
+                                   fpNear))
                 }
+                if curIn { output.append(cur) }
             }
+            return output
+        }
+        /// 线性雾：18 格内无雾，34 格全雾（视距 30 边缘融进
+        /// 地平线，同原版雾效口径）；光照在调用前已乘。
+        func fogged(_ rgb: (Double, Double, Double),
+                    depth: Double) -> Color {
+            let f = min(1, max(0, (34 - depth) / 16))
+            return Color(
+                red: min(1, fogRGB.0 + (rgb.0 - fogRGB.0) * f),
+                green: min(1, fogRGB.1 + (rgb.1 - fogRGB.1) * f),
+                blue: min(1, fogRGB.2 + (rgb.2 - fogRGB.2) * f))
+        }
+        func fillPoly(_ pts: [CGPoint], _ color: Color) {
+            guard pts.count >= 3 else { return }
             var path = Path()
-            path.move(to: screen(a))
-            path.addLine(to: screen(b))
-            context.stroke(path, with: .color(grid), lineWidth: 1)
+            path.move(to: pts[0])
+            for pt in pts.dropFirst() { path.addLine(to: pt) }
+            path.closeSubpath()
+            context.fill(path, with: .color(color))
         }
-        // 地面填充（占地外扩 6 格）+ 扩展网格
-        let gm = 6.0
-        let groundCorners = [
-            cam(-gm, 0, -gm),
-            cam(Double(sim.sizeX) + gm, 0, -gm),
-            cam(Double(sim.sizeX) + gm, 0, Double(sim.sizeZ) + gm),
-            cam(-gm, 0, Double(sim.sizeZ) + gm),
-        ]
-        if groundCorners.allSatisfy({ $0.2 >= fpNear }) {
-            var ground = Path()
-            ground.move(to: screen(groundCorners[0]))
-            for c in groundCorners.dropFirst() {
-                ground.addLine(to: screen(c))
+
+        // 草方块地面：棋盘像素格（原版草顶两绿交错+逐格抖动）
+        // + 泥土裙边。格边长按占地自适应（≤28 格/向），只绘
+        // 视距内格，远格被雾吃掉不细绘。
+        let gm = 8.0
+        let cellSize = max(1.0, ceil(Double(max(sim.sizeX,
+                                                sim.sizeZ)) / 28))
+        let grassA: (Double, Double, Double) = dark
+            ? (0.20, 0.36, 0.16) : (0.49, 0.74, 0.31)
+        let grassB: (Double, Double, Double) = dark
+            ? (0.16, 0.30, 0.13) : (0.42, 0.66, 0.26)
+        var gx = -gm
+        var cellIx = 0
+        while gx < Double(sim.sizeX) + gm {
+            var gz = -gm
+            var cellIz = 0
+            while gz < Double(sim.sizeZ) + gm {
+                let cx = gx + cellSize / 2
+                let cz = gz + cellSize / 2
+                let dx = cx - eyeX, dz = cz - eyeZ
+                if dx * dx + dz * dz
+                    <= (fpViewRadius + cellSize)
+                        * (fpViewRadius + cellSize) {
+                    let quad = clipNear([
+                        cam(gx, 0, gz),
+                        cam(gx + cellSize, 0, gz),
+                        cam(gx + cellSize, 0, gz + cellSize),
+                        cam(gx, 0, gz + cellSize),
+                    ])
+                    if quad.count >= 3 {
+                        let depth = quad.map { $0.2 }
+                            .reduce(0, +) / Double(quad.count)
+                        let jitter = 0.94 + 0.10 * abs(
+                            sin(Double(cellIx * 31 + cellIz * 57)
+                                * 12.9898))
+                            .truncatingRemainder(dividingBy: 1)
+                        let base = (cellIx + cellIz) % 2 == 0
+                            ? grassA : grassB
+                        fillPoly(quad.map(screen),
+                                 fogged((base.0 * jitter,
+                                         base.1 * jitter,
+                                         base.2 * jitter),
+                                        depth: depth))
+                    }
+                }
+                gz += cellSize
+                cellIz += 1
             }
-            ground.closeSubpath()
-            context.fill(ground, with: .color(pal.isDark
-                ? Color(red: 0.10, green: 0.16, blue: 0.11)
-                : Color(red: 0.45, green: 0.62, blue: 0.38)))
+            gx += cellSize
+            cellIx += 1
         }
-        let stepX = max(1, sim.sizeX / 48)
-        var gx = -6
-        while gx <= sim.sizeX + 6 {
-            gridLine(Double(gx), -gm, Double(gx),
-                     Double(sim.sizeZ) + gm)
-            gx += stepX
-        }
-        let stepZ = max(1, sim.sizeZ / 48)
-        var gz = -6
-        while gz <= sim.sizeZ + 6 {
-            gridLine(-gm, Double(gz), Double(sim.sizeX) + gm,
-                     Double(gz))
-            gz += stepZ
+        // 泥土裙边（地面四边下垂 1.2 格，原版泥土棕）
+        let dirt: (Double, Double, Double) = dark
+            ? (0.30, 0.20, 0.13) : (0.54, 0.37, 0.24)
+        let skirt: [[(Double, Double, Double)]] = [
+            [(-gm, 0, -gm), (Double(sim.sizeX) + gm, 0, -gm),
+             (Double(sim.sizeX) + gm, -1.2, -gm), (-gm, -1.2, -gm)],
+            [(Double(sim.sizeX) + gm, 0, -gm),
+             (Double(sim.sizeX) + gm, 0, Double(sim.sizeZ) + gm),
+             (Double(sim.sizeX) + gm, -1.2, Double(sim.sizeZ) + gm),
+             (Double(sim.sizeX) + gm, -1.2, -gm)],
+            [(Double(sim.sizeX) + gm, 0, Double(sim.sizeZ) + gm),
+             (-gm, 0, Double(sim.sizeZ) + gm),
+             (-gm, -1.2, Double(sim.sizeZ) + gm),
+             (Double(sim.sizeX) + gm, -1.2, Double(sim.sizeZ) + gm)],
+            [(-gm, 0, Double(sim.sizeZ) + gm), (-gm, 0, -gm),
+             (-gm, -1.2, -gm), (-gm, -1.2, Double(sim.sizeZ) + gm)],
+        ]
+        for side in skirt {
+            let quad = clipNear(side.map { cam($0.0, $0.1, $0.2) })
+            if quad.count >= 3 {
+                let depth = quad.map { $0.2 }.reduce(0, +)
+                    / Double(quad.count)
+                fillPoly(quad.map(screen),
+                         fogged(dirt, depth: depth))
+            }
         }
 
         struct Face {
             var depth: Double
             var points: [CGPoint]
-            var color: Color
+            var rgb: (Double, Double, Double)
             var stroke: Bool
+            var seed: Int
         }
         var faces: [Face] = []
         faces.reserveCapacity(2048)
@@ -780,135 +954,227 @@ private struct McSimulator3DContent: View {
             [3, 2, 6, 7], [0, 1, 5, 4], [0, 1, 2, 3],
             [4, 5, 6, 7], [0, 4, 7, 3], [1, 5, 6, 2],
         ]
-        let shades = [1.12, 0.42, 0.68, 0.95, 0.58, 0.86]
-        let buttonRGB = (0.78, 0.36, 0.36)
+        // MC 面向光照：顶 1.0 / 底 0.5 / 北南 0.8 / 东西 0.6
+        let shades = [1.0, 0.5, 0.8, 0.8, 0.6, 0.6]
+        // 相邻占位偏移（隐藏面剔除）：顶/底/北/南/西/东
+        let neighbor: [(Int, Int, Int)] = [
+            (0, 1, 0), (0, -1, 0), (0, 0, -1),
+            (0, 0, 1), (-1, 0, 0), (1, 0, 0),
+        ]
+        let buttonRGB = (0.55, 0.55, 0.55) // 石按钮灰（原版）
 
         func addCube(_ bx: Int, _ by: Int, _ bz: Int,
                      _ base: (Double, Double, Double),
-                     _ stroke: Bool) {
+                     _ stroke: Bool, cullHidden: Bool) {
             let ccx = Double(bx) + 0.5 - eyeX
             let ccy = Double(by) + 0.5 - eyeY
             let ccz = Double(bz) + 0.5 - eyeZ
             let distSq = ccx * ccx + ccy * ccy + ccz * ccz
             let maxDist = fpViewRadius + 1
             if distSq > maxDist * maxDist && !stroke { return }
+            // 视锥剔除（球-视锥）：整块在视野外不投影不绘
+            let camX = ccx * rx + ccz * rz
+            let camY = ccx * ux + ccy * uy + ccz * uz
+            let camZ = ccx * fx + ccy * fy + ccz * fz
+            if !stroke {
+                if camZ < -0.9 { return }
+                let limX = max(camZ, 0) * halfW / focal + 0.9
+                let limY = max(camZ, 0) * halfH / focal + 0.9
+                if abs(camX) > limX || abs(camY) > limY { return }
+            }
             let projected = corners.map {
                 cam(Double(bx) + $0.0, Double(by) + $0.1,
                     Double(bz) + $0.2)
             }
             for (fi, idx) in faceIdx.enumerated() {
-                // 背面剔除（面平面判定）：眼在面外侧才可见。
-                // 不用屏幕叉积——旧面表绕序非一致外向（南北面
-                // 同向），叉积在第一人称下会误画背面
+                // 隐藏面剔除：相邻格有方块，此面永不可见
+                if cullHidden {
+                    let n = neighbor[fi]
+                    if index.isOccupied(bx + n.0, by + n.1,
+                                        bz + n.2) {
+                        continue
+                    }
+                }
+                // 背面剔除（面平面判定）：眼在面外侧才可见
                 let faceVisible: Bool
                 switch fi {
-                case 0: faceVisible = eyeY > Double(by) + 1 // 顶
-                case 1: faceVisible = eyeY < Double(by) // 底
-                case 2: faceVisible = eyeZ < Double(bz) // 北
-                case 3: faceVisible = eyeZ > Double(bz) + 1 // 南
-                case 4: faceVisible = eyeX < Double(bx) // 西
-                default: faceVisible = eyeX > Double(bx) + 1 // 东
+                case 0: faceVisible = eyeY > Double(by) + 1
+                case 1: faceVisible = eyeY < Double(by)
+                case 2: faceVisible = eyeZ < Double(bz)
+                case 3: faceVisible = eyeZ > Double(bz) + 1
+                case 4: faceVisible = eyeX < Double(bx)
+                default: faceVisible = eyeX > Double(bx) + 1
                 }
                 guard faceVisible else { continue }
-                // Sutherland–Hodgman 裁 z>=fpNear
-                let input = idx.map { projected[$0] }
-                var output: [(Double, Double, Double)] = []
-                for k in 0..<input.count {
-                    let cur = input[k]
-                    let prev = input[(k + input.count - 1)
-                                     % input.count]
-                    let curIn = cur.2 >= fpNear
-                    let prevIn = prev.2 >= fpNear
-                    if curIn != prevIn {
-                        let t = (fpNear - prev.2) / (cur.2 - prev.2)
-                        output.append((
-                            prev.0 + (cur.0 - prev.0) * t,
-                            prev.1 + (cur.1 - prev.1) * t,
-                            fpNear))
-                    }
-                    if curIn { output.append(cur) }
-                }
+                let output = clipNear(idx.map { projected[$0] })
                 guard output.count >= 3 else { continue }
                 let pts = output.map(screen)
+                // 屏幕外剔除：面包围盒全在画布外不绘
+                let minX = pts.map(\.x).min() ?? 0
+                let maxX = pts.map(\.x).max() ?? 0
+                let minY = pts.map(\.y).min() ?? 0
+                let maxY = pts.map(\.y).max() ?? 0
+                if !stroke && (maxX < 0 || minX > size.width
+                               || maxY < 0 || minY > size.height) {
+                    continue
+                }
                 let depth = output.map { $0.2 }.reduce(0, +)
                     / Double(output.count)
                 let sh = shades[fi]
-                let fog = min(1, max(0.30,
-                                     1 / (1 + depth * 0.018)))
-                let color = Color(
-                    red: min(1, bg.0 + (base.0 * sh - bg.0) * fog),
-                    green: min(1, bg.1 + (base.1 * sh - bg.1) * fog),
-                    blue: min(1, bg.2 + (base.2 * sh - bg.2) * fog))
-                faces.append(Face(depth: depth, points: pts,
-                                  color: color, stroke: stroke))
+                faces.append(Face(
+                    depth: depth, points: pts,
+                    rgb: (base.0 * sh, base.1 * sh, base.2 * sh),
+                    stroke: stroke,
+                    seed: bx * 73856093 ^ by * 19349663
+                        ^ bz * 83492791 ^ fi * 2971215073))
             }
         }
 
-        let candidates = index.query(x: eyeX, y: eyeY, z: eyeZ,
-                                     radius: fpViewRadius)
-        let stride = max(1, candidates.count / fpMaxCubes)
-        var selectedDrawn = false
-        var ci = 0
-        while ci < candidates.count {
-            let bi = candidates[ci]
-            ci += stride
-            let block = sim.blocks[bi]
-            let isSel = selected == block.index
-            if isSel { selectedDrawn = true }
-            // MC 材质（命令橙/连锁青绿）+ 逐 tick 点亮余辉
-            let material: (Double, Double, Double) =
-                index.isChain[bi] ? (0.16, 0.55, 0.47)
-                : (0.85, 0.51, 0.17)
+        // 原版材质：命令橙 / 连锁青 / 循环紫
+        let materials: [(Double, Double, Double)] = [
+            (0.85, 0.50, 0.20), (0.37, 0.61, 0.56),
+            (0.48, 0.31, 0.65),
+        ]
+        func baseColor(_ block: SimBlock, _ bi: Int)
+            -> (Double, Double, Double) {
+            let material = materials[index.kind[bi]]
+            if selected == block.index { return (1, 1, 1) }
+            if block.index == activeIndex { return (1, 0.95, 0.75) }
             let age = tickFloat - Double(block.tick)
-            let base: (Double, Double, Double)
-            if isSel {
-                base = (1, 1, 1)
-            } else if block.index == activeIndex {
-                base = (1, 0.95, 0.75)
-            } else if activeIndex >= 0, age >= 0, age < 12 {
+            if activeIndex >= 0, age >= 0, age < 12 {
                 let glow = (1 - age / 12) * 0.75
-                base = (material.0 + (1 - material.0) * glow,
+                return (material.0 + (1 - material.0) * glow,
                         material.1 + (0.95 - material.1) * glow,
                         material.2 + (0.75 - material.2) * glow)
-            } else if activeIndex >= 0,
-                      Double(block.tick) <= tickFloat {
+            }
+            if activeIndex >= 0,
+               Double(block.tick) <= tickFloat {
                 let grey = (material.0 + material.1
                             + material.2) / 3
-                base = ((material.0 * 0.45 + grey * 0.55) * 0.62,
+                return ((material.0 * 0.45 + grey * 0.55) * 0.62,
                         (material.1 * 0.45 + grey * 0.55) * 0.62,
                         (material.2 * 0.45 + grey * 0.55) * 0.62)
-            } else {
-                base = material
             }
-            addCube(block.x, block.y, block.z, base, isSel)
+            return material
         }
-        // 选中块被抽稀跳过或在视距外时补画（描边恒可见）
+
+        // 只绘可见：先距离+视锥过滤，抽稀预算只花在可见块
+        let candidates = index.query(x: eyeX, y: eyeY, z: eyeZ,
+                                     radius: fpViewRadius)
+        var visible: [Int] = []
+        visible.reserveCapacity(min(candidates.count, fpMaxCubes))
+        let maxDistSq = (fpViewRadius + 1) * (fpViewRadius + 1)
+        for bi in candidates {
+            let b = sim.blocks[bi]
+            let dx = Double(b.x) + 0.5 - eyeX
+            let dy = Double(b.y) + 0.5 - eyeY
+            let dz = Double(b.z) + 0.5 - eyeZ
+            if dx * dx + dy * dy + dz * dz > maxDistSq
+                && selected != b.index && activeIndex != b.index {
+                continue
+            }
+            let camZ = dx * fx + dy * fy + dz * fz
+            if camZ < -0.9 && selected != b.index { continue }
+            let camX = dx * rx + dz * rz
+            let camY = dx * ux + dy * uy + dz * uz
+            if selected != b.index
+                && (abs(camX) > max(camZ, 0) * halfW / focal + 0.9
+                    || abs(camY)
+                        > max(camZ, 0) * halfH / focal + 0.9) {
+                continue
+            }
+            visible.append(bi)
+        }
+        let stride = max(1, visible.count / fpMaxCubes)
+        var selectedDrawn = false
+        var activeDrawn = false
+        var ci = 0
+        while ci < visible.count {
+            let bi = visible[ci]
+            ci += stride
+            let block = sim.blocks[bi]
+            if selected == block.index { selectedDrawn = true }
+            if activeIndex == block.index { activeDrawn = true }
+            addCube(block.x, block.y, block.z,
+                    baseColor(block, bi),
+                    selected == block.index, cullHidden: true)
+        }
+        // 选中/点亮块被抽稀跳过或在视距外时补画（恒可见）
         if let sel = selected, sel >= 0, !selectedDrawn,
            sel < sim.blocks.count {
             let b = sim.blocks[sel]
-            addCube(b.x, b.y, b.z, (1, 1, 1), true)
+            addCube(b.x, b.y, b.z, (1, 1, 1), true,
+                    cullHidden: true)
+        }
+        if activeIndex >= 0, !activeDrawn,
+           activeIndex < sim.blocks.count,
+           selected != activeIndex {
+            let b = sim.blocks[activeIndex]
+            addCube(b.x, b.y, b.z, (1, 0.95, 0.75), false,
+                    cullHidden: true)
         }
         addCube(sim.buttonX, sim.buttonY, sim.buttonZ,
                 selected == -1 ? (1, 1, 1) : buttonRGB,
-                selected == -1)
+                selected == -1, cullHidden: false)
         faces.sort { $0.depth > $1.depth }
+        // LOD：近（<15 且面够大）4×4 像素纹理，预算 140 面；
+        // 中（<22）内框线；远纯色无描边（省 stroke）。
+        var pixelBudget = 140
         for face in faces {
-            var path = Path()
-            path.move(to: face.points[0])
-            for point in face.points.dropFirst() {
-                path.addLine(to: point)
-            }
-            path.closeSubpath()
-            context.fill(path, with: .color(face.color))
-            context.stroke(path,
-                           with: .color(Color.black.opacity(0.30)),
-                           lineWidth: 1)
+            fillPoly(face.points,
+                     fogged(face.rgb, depth: face.depth))
             let fcx = face.points.map(\.x).reduce(0, +)
                 / Double(face.points.count)
             let fcy = face.points.map(\.y).reduce(0, +)
                 / Double(face.points.count)
-            if (face.points.map { hypot($0.x - fcx, $0.y - fcy) }
-                .max() ?? 0) > 14 {
+            let radius = face.points
+                .map { hypot($0.x - fcx, $0.y - fcy) }.max() ?? 0
+            if face.points.count == 4, face.depth < 15,
+               radius > 24, pixelBudget > 0 {
+                pixelBudget -= 1
+                // 程序像素纹理（仿原版 16×16 贴图降采样 4×4）：
+                // 边框深、中心徽记亮、逐格确定性抖动
+                let p = face.points
+                func bilinear(_ u: Double, _ v: Double) -> CGPoint {
+                    let top = CGPoint(
+                        x: p[0].x + (p[1].x - p[0].x) * CGFloat(u),
+                        y: p[0].y + (p[1].y - p[0].y) * CGFloat(u))
+                    let bot = CGPoint(
+                        x: p[3].x + (p[2].x - p[3].x) * CGFloat(u),
+                        y: p[3].y + (p[2].y - p[3].y) * CGFloat(u))
+                    return CGPoint(
+                        x: top.x + (bot.x - top.x) * CGFloat(v),
+                        y: top.y + (bot.y - top.y) * CGFloat(v))
+                }
+                for cellY in 0..<4 {
+                    for cellX in 0..<4 {
+                        let u0 = Double(cellX) / 4
+                        let v0 = Double(cellY) / 4
+                        let u1 = Double(cellX + 1) / 4
+                        let v1 = Double(cellY + 1) / 4
+                        let border = cellX == 0 || cellX == 3
+                            || cellY == 0 || cellY == 3
+                        let emblem = !border
+                            && (cellX == cellY
+                                || cellX + cellY == 3)
+                        var scale = border ? 0.72
+                            : emblem ? 1.22 : 1.0
+                        let hash = abs(sin(Double(
+                            abs(face.seed % 9973)
+                                + cellX * 31 + cellY * 57)
+                            * 12.9898))
+                            .truncatingRemainder(dividingBy: 1)
+                        scale *= 0.94 + 0.10 * hash
+                        fillPoly(
+                            [bilinear(u0, v0), bilinear(u1, v0),
+                             bilinear(u1, v1), bilinear(u0, v1)],
+                            fogged((face.rgb.0 * scale,
+                                    face.rgb.1 * scale,
+                                    face.rgb.2 * scale),
+                                   depth: face.depth))
+                    }
+                }
+            } else if face.depth < 22, radius > 14 {
                 var inner = Path()
                 for (i, pt) in face.points.enumerated() {
                     let ip = CGPoint(x: fcx + (pt.x - fcx) * 0.58,
@@ -922,13 +1188,19 @@ private struct McSimulator3DContent: View {
                     with: .color(Color.black.opacity(0.35)),
                     lineWidth: 1)
             }
-            if face.stroke {
+            if face.depth < 22 || face.stroke {
+                var path = Path()
+                path.move(to: face.points[0])
+                for point in face.points.dropFirst() {
+                    path.addLine(to: point)
+                }
+                path.closeSubpath()
                 context.stroke(
                     path,
-                    with: .color(Color(red: buttonRGB.0,
-                                       green: buttonRGB.1,
-                                       blue: buttonRGB.2)),
-                    lineWidth: 2.5)
+                    with: .color(face.stroke
+                        ? Color(red: 0.85, green: 0.25, blue: 0.25)
+                        : Color.black.opacity(0.30)),
+                    lineWidth: face.stroke ? 2.5 : 1)
             }
         }
     }

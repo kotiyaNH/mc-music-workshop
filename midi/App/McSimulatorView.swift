@@ -102,7 +102,7 @@ struct McSimulatorModule: View {
                                         .index ?? -1
                                 }),
                             in: 0...1)
-                            .tint(pal.text)
+                            .tint(pal.controlTint)
                     }
                     commandBox(sim)
                 }

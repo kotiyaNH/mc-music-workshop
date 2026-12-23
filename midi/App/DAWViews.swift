@@ -599,7 +599,7 @@ struct TransportView: View {
                         }
                     })
                     .controlSize(.mini)
-                    .tint(pal.accent)
+                    .tint(pal.controlTint)
                     .frame(width: 72)
                 }
                 .help("主音量")
