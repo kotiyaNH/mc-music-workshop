@@ -31,6 +31,11 @@ struct UI2StudioView: View {
     @State private var trackSegment = TrackSegment.tracks
     @State private var rollSegment = RollSegment.roll
     @State private var editorStatus: String?
+    /// 半屏分屏比例（面板占内容高比）：中间分屏条
+    /// 拖动自分配空间，持久化记住上次分配。
+    @AppStorage("studioPanelRatio")
+    private var panelRatio: Double = 0.55
+    @State private var splitDragStartRatio: Double?
     @State private var didAutoLoad = false
 
     private enum Panel: Hashable {
@@ -215,28 +220,61 @@ struct UI2StudioView: View {
     // MARK: - 主内容
 
     private var studioContent: some View {
-        VStack(spacing: 14) {
+        Group {
             if panel != .none, panelExpanded {
                 // 全屏：面板占满，标题收进面板头一行，
                 // 只留进度+播控，不再三处重复标题挤轨道区
-                panelBlock
-                UI2SeekLeaf(seekDrag: $seekDrag,
+                VStack(spacing: 14) {
+                    panelBlock
+                    UI2SeekLeaf(seekDrag: $seekDrag,
+                                accent: DesignTokens.accent)
+                    controls
+                }
+            } else if panel != .none {
+                // 半屏分屏：中间分屏条拖动自分配面板/
+                // 底部空间（轨道想大就往下拉）。面板
+                // 拉大后底部先撤 AB/变速/移调、再撤
+                // 标题+工具栏，只留进度+播控——切换到
+                // 音轨状态用不上的不占地方。
+                GeometryReader { geo in
+                    VStack(spacing: 10) {
+                        header
+                        panelBlock
+                            .frame(height: panelHeight(
+                                total: geo.size.height))
+                        splitDivider(
+                            total: geo.size.height)
+                        if panelRatio < 0.78 {
+                            titleRow
+                                .transition(.gradientBlurPop)
+                        }
+                        UI2SeekLeaf(
+                            seekDrag: $seekDrag,
                             accent: DesignTokens.accent)
-                controls
+                        controls
+                        if panelRatio < 0.68 {
+                            secondaryControls
+                                .transition(.gradientBlurPop)
+                        }
+                        if panelRatio < 0.78 {
+                            toolbar
+                                .transition(.gradientBlurPop)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
             } else {
-                header
-                if panel == .none {
+                VStack(spacing: 14) {
+                    header
                     coverBlock
                         .transition(.gradientBlurPop)
-                } else {
-                    panelBlock
+                    titleRow
+                    UI2SeekLeaf(seekDrag: $seekDrag,
+                                accent: DesignTokens.accent)
+                    controls
+                    secondaryControls
+                    toolbar
                 }
-                titleRow
-                UI2SeekLeaf(seekDrag: $seekDrag,
-                            accent: DesignTokens.accent)
-                controls
-                secondaryControls
-                toolbar
             }
         }
         .padding(.horizontal, DesignTokens.margin)
@@ -244,6 +282,60 @@ struct UI2StudioView: View {
         .padding(.bottom, 16)
         .frame(maxWidth: 720)
         .frame(maxWidth: .infinity)
+    }
+
+    /// 面板高：比例分配，上下留底线（面板至少
+    /// 220，底部进度+播控至少留 210 不被挤没）。
+    private func panelHeight(total: CGFloat) -> CGFloat {
+        let upper = max(220, total - 210)
+        return min(upper, max(220, total * panelRatio))
+    }
+
+    /// 分屏条：手机分屏式抓取条，拖动分配空间，
+    /// 双击复位 55%，无障碍可调。
+    private func splitDivider(total: CGFloat) -> some View {
+        Capsule()
+            .fill(DesignTokens.inkSecondary.opacity(0.55))
+            .frame(width: 48, height: 5)
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if splitDragStartRatio == nil {
+                            splitDragStartRatio = panelRatio
+                        }
+                        let start = splitDragStartRatio
+                            ?? panelRatio
+                        panelRatio = min(0.86, max(0.32,
+                            start + Double(
+                                value.translation.height
+                                    / max(1, total))))
+                    }
+                    .onEnded { _ in
+                        splitDragStartRatio = nil
+                    })
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.3))) {
+                        panelRatio = 0.55
+                    }
+                })
+            .accessibilityLabel("调整面板大小")
+            .accessibilityValue(
+                "\(Int((panelRatio * 100).rounded()))%")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    panelRatio = min(0.86, panelRatio + 0.05)
+                case .decrement:
+                    panelRatio = max(0.32, panelRatio - 0.05)
+                @unknown default:
+                    break
+                }
+            }
     }
 
     private var header: some View {
@@ -413,7 +505,18 @@ extension UI2StudioView {
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.25)),
                 value: engine.isPlaying)
-            .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+            .overlay {
+                // SF2 后台加载中明示，不假装在播
+                if engine.isLoadingSoundFont {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(DesignTokens.primaryInk)
+                }
+            }
+            .accessibilityLabel(engine.isLoadingSoundFont
+                                ? "音色加载中"
+                                : engine.isPlaying
+                                    ? "暂停" : "播放")
             plainIconButton("forward.end.fill", label: "下一首",
                             size: 30) {
                 stepTrack(1)
@@ -928,21 +1031,22 @@ extension UI2StudioView {
 /// LCD 叶子：position 驱动的时间/小节只重绘本面板。
 private struct UI2LCDLeaf: View {
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
 
 
 var body: some View {
     let bbt = engine.parsed?.barBeatTick(
-        atSeconds: engine.position)
+        atSeconds: clock.position)
     let rows: [(String, String, String, String)] = [
         ("小节.拍", bbt.map { "\($0.bar).\($0.beat).\($0.tick)" }
              ?? "—",
          "BPM", engine.parsed.map {
              String(format: "%.1f",
-                    $0.bpm(atSeconds: engine.position))
+                    $0.bpm(atSeconds: clock.position))
          } ?? "—"),
         ("拍号", engine.parsed?.timeSignatureText ?? "—",
          "调号", engine.parsed?.keySignatureText ?? "—"),
-        ("时间", formatTimeTenths(engine.position),
+        ("时间", formatTimeTenths(clock.position),
          "总时长", formatTime(engine.duration)),
         ("倍速", String(format: "%.2g×", engine.rate),
          "移调", engine.transpose > 0
@@ -993,6 +1097,7 @@ private func lcdCell(_ caption: String, _ value: String)
 /// 只重绘进度条，不波及封面/标题/工具栏整页。
 private struct UI2SeekLeaf: View {
 @EnvironmentObject private var engine: CorePlayer
+@EnvironmentObject private var clock: PlaybackClock
 @Binding var seekDrag: Double?
 let accent: Color
 
@@ -1000,14 +1105,14 @@ var body: some View {
 VStack(spacing: 6) {
     seekBar
     HStack {
-        Text(formatTime(seekDrag ?? engine.position))
+        Text(formatTime(seekDrag ?? clock.position))
         Spacer()
         if let a = engine.abA {
             Text(abText(a: a))
                 .foregroundStyle(accent)
         }
         Spacer()
-        Text("-\(formatTime(max(0, engine.duration - (seekDrag ?? engine.position))))")
+        Text("-\(formatTime(max(0, engine.duration - (seekDrag ?? clock.position))))")
     }
     .font(.system(size: 12, weight: .medium,
                   design: .monospaced))
@@ -1028,7 +1133,7 @@ private var seekBar: some View {
 GeometryReader { geo in
     let width = max(1, geo.size.width)
     let duration = max(0.1, engine.duration)
-    let value = seekDrag ?? engine.position
+    let value = seekDrag ?? clock.position
     let ratio = min(1, max(0, value / duration))
     ZStack(alignment: .leading) {
         Capsule().fill(DesignTokens.ink.opacity(0.18))
@@ -1078,13 +1183,14 @@ GeometryReader { geo in
 /// 歌词叶子：position 驱动的当前行只重绘歌词面板。
 private struct UI2LyricsLeaf: View {
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             LyricsChordsView(
                 parsed: engine.parsed,
-                position: engine.position,
+                position: clock.position,
                 pal: Palette(isDark: colorScheme == .dark),
                 moduleNumber: "01",
                 isPlaying: engine.isPlaying,

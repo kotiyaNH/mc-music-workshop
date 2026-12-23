@@ -9,7 +9,7 @@
   `9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe`，
   不把 32MB 二进制提交进仓库。
 - 许可证：GeneralUser GS License v2.0，允许在软件项目中使用，
-  完整文本见同目录 `GeneralUser-GS-LICENSE.txt`。
+  完整文本见 `midi/GeneralUser-GS-LICENSE.txt`。
 
 ## TinySoundFont 合成引擎
 
@@ -53,7 +53,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
   22050Hz，79,518,842 字节，SHA-256
   `0fc912917105c6ade23a33688e7025e64bea0b3303083c181672a1f7ece2fddb`），
   不把二进制提交进仓库。
-- 许可证：MIT，完整文本见同目录 `FluidR3Mono-LICENSE.txt`。
+- 许可证：MIT，完整文本见 `midi/FluidR3Mono-LICENSE.txt`。
 
 ## TimGM6mb 音色库
 
@@ -64,4 +64,4 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
   `c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854`，
   不把二进制提交进仓库。
 - 许可证：GPL-2（未修改的数据文件，源码即上述 Debian 源码包），
-  完整文本见同目录 `TimGM6mb-LICENSE.txt`。
+  完整文本见 `midi/TimGM6mb-LICENSE.txt`。

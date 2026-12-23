@@ -8,6 +8,7 @@ import UIKit
 struct ScoreView: View {
     var embedded = false
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
     @State private var zoom: Double = 1.0
@@ -29,7 +30,7 @@ struct ScoreView: View {
             let totalPages = max(1, (totalMeasures + measuresPerPage - 1)
                                         / measuresPerPage)
             let currentMeasure = Int(parsed.tick(
-                atSeconds: engine.position) / parsed.ticksPerBar)
+                atSeconds: clock.position) / parsed.ticksPerBar)
             let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
                               : min(totalPages - 1, max(0, manualPage))
             VStack(spacing: 0) {
@@ -80,7 +81,7 @@ struct ScoreView: View {
                             songID: engine.currentTrack?.id ?? "",
                             channel: selection.effectiveChannel(in: parsed),
                             page: page, measuresPerPage: measuresPerPage,
-                            zoom: zoom, position: engine.position,
+                            zoom: zoom, position: clock.position,
                             pal: pal) { time in
                     engine.seek(to: time)
                 }
@@ -163,7 +164,7 @@ struct ScoreView: View {
                                   channel: selection.effectiveChannel(in: parsed),
                                   page: page,
                                   measuresPerPage: measuresPerPage,
-                                  zoom: zoom, position: engine.position,
+                                  zoom: zoom, position: clock.position,
                                   pal: pal) { _ in }
             .frame(width: 1200, height: 640)
             .background(pal.staffBG)

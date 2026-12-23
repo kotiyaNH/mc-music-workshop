@@ -7,6 +7,7 @@ import UIKit
 struct PianoRollView: View {
     var embedded = false
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
     @State private var pxPerSecond: Double = 70
@@ -26,7 +27,7 @@ struct PianoRollView: View {
                     let velocityHeight: CGFloat = showVelocity ? 52 : 0
                     let rollHeight = max(60, geo.size.height - velocityHeight)
                     let visibleSeconds = Double(rollWidth) / pxPerSecond
-                    let rawStart = viewportStart(position: engine.position,
+                    let rawStart = viewportStart(position: clock.position,
                                                  duration: engine.duration,
                                                  visibleSeconds: visibleSeconds,
                                                  follow: follow,
@@ -195,7 +196,7 @@ struct PianoKeysView: View {
         let rowH = height / CGFloat(count)
         let channel = selection.effectiveChannel(in: engine.parsed)
         let activePitches = Set(engine.parsed?
-            .activeNotes(atSeconds: engine.position)
+            .activeNotes(atSeconds: clock.position)
             .filter { $0.channel == channel }
             .map(\.pitch) ?? [])
         Canvas { context, size in
@@ -475,7 +476,7 @@ struct RollWindowView: View {
                     ScrollView {
                         LyricsChordsView(
                             parsed: parsed,
-                            position: engine.position,
+                            position: clock.position,
                             pal: pal,
                             moduleNumber: "01",
                             isPlaying: engine.isPlaying,

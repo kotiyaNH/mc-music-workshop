@@ -141,12 +141,13 @@ func viewportStart(position: Double, duration: Double,
 struct PlayheadOverlay: View {
     let start: Double
     let pxPerSecond: Double
-    @EnvironmentObject private var engine: CorePlayer
+    /// 只观察时钟：播放头 15fps 只重绘本 Canvas
+    @EnvironmentObject private var clock: PlaybackClock
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         Canvas { context, size in
-            let x = CGFloat((engine.position - start) * pxPerSecond)
+            let x = CGFloat((clock.position - start) * pxPerSecond)
             guard x >= -2, x <= size.width + 2 else { return }
             var path = Path()
             path.move(to: CGPoint(x: x, y: 0))
@@ -169,6 +170,7 @@ struct ProjectView: View {
     /// 播放页内嵌：面板头已有标题，跳过曲名大头防重复挤轨道区
     var embedded = false
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
     @EnvironmentObject private var library: CoreLibrary
     @ObservedObject private var selection = CoreChannelSelection.shared
     @EnvironmentObject private var ui: UIState
@@ -231,11 +233,11 @@ struct ProjectView: View {
                                     geo.size.height - 22 - 16)
                     let rowHeight: CGFloat = channels.isEmpty
                         ? baseRow
-                        : min(180, max(baseRow,
+                        : min(340, max(baseRow,
                                        avail / CGFloat(channels.count)))
                     let laneWidth = max(80, geo.size.width - headerWidth - 16)
                     let visibleSeconds = Double(laneWidth) / pxPerSecond
-                    let rawStart = viewportStart(position: engine.position,
+                    let rawStart = viewportStart(position: clock.position,
                                                  duration: engine.duration,
                                                  visibleSeconds: visibleSeconds,
                                                  follow: follow,
@@ -612,7 +614,9 @@ struct ProjectView: View {
             .padding(.horizontal, Layout.page)
             .frame(minHeight: 36)
         }
-        .frame(minHeight: 36)
+        // 固定高：GeometryReader 贪高，minHeight 时
+        // 工具栏吃掉面板一半成大片空白（真机实证）
+        .frame(height: 44)
         .background(pal.headerBG)
     }
 

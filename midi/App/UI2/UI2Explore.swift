@@ -103,7 +103,7 @@ struct UI2ExploreView: View {
     @State private var renameTarget: CoreTrack?
     @State private var renameText = ""
     @State private var exportedNames: [String] = []
-    /// filtered 缓存：engine.position 20fps 发布会重算
+    /// filtered 缓存：播放时钟高频发布会重算
     /// body，排序/筛选只在输入变化时重算，不跟帧跑。
     @Namespace private var segmentNS
     @State private var filteredCache: [CoreTrack] = []
@@ -250,13 +250,19 @@ struct UI2ExploreView: View {
                     value: selectedPlaylistID)
             // 顶栏/头像行下渐变模糊：内容滑入 overlay
             // 区先化开，不锐利透字（50清单#1）
-            GradientBlurScrim(edge: .top, height: 190,
+            // 色雾铺满到状态栏：旧版只在安全区内，
+            // 卡片色透进状态栏且在安全区边切出黑线
+            // （真机实证）；延到屏顶渐变同相位。
+            GradientBlurScrim(edge: .top, height: 250,
                               strength: 0.85)
+                .ignoresSafeArea(.container, edges: .top)
             // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 GradientBlurScrim(edge: .bottom, height: 250,
                                   strength: 0.8)
+                    .ignoresSafeArea(.container,
+                                     edges: .bottom)
             }
             .allowsHitTesting(false)
             VStack(spacing: 0) {

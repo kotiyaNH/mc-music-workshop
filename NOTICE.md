@@ -17,7 +17,7 @@
 - 文件：`TimGM6mb.sf2`（5,969,788 字节），作为真实乐器模式的默认与回退音色库随应用附带。
 - 来源：Debian 源码包 `timgm6mb-soundfont_1.3.orig.tar.gz`。
 - 修改情况：数据文件未修改，作为独立数据文件分发。
-- 许可证：GNU General Public License version 2（GPL-2）。完整文本见 `midi/TimGM6mb-LICENSE.txt`，安卓包内亦附带同名文件。
+- 许可证：GNU General Public License version 2（GPL-2）。完整文本见 `midi/TimGM6mb-LICENSE.txt`。
 - 说明：作者自制采样之外，其余采样为公有领域或按 GPL 条款提供，详见许可证文件前言。
 
 ### 2.2 GeneralUser GS（按需下载）

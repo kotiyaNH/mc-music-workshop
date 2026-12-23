@@ -457,38 +457,10 @@ struct UI2DockCoverButton: View {
         UI2AmbientStore.shared.setPlayback(palette)
     }
 
-    // MARK: 进度环
+    // MARK: 进度环（叶子观察时钟，15fps 只重绘环）
 
     private var progressRing: some View {
-        ZStack {
-            Circle()
-                .stroke(DesignTokens.canvas.opacity(0.55),
-                        lineWidth: 4)
-            Circle()
-                .stroke(DesignTokens.ink.opacity(0.22),
-                        lineWidth: 2)
-            Circle()
-                .trim(from: 0, to: progress)
-                .stroke(DesignTokens.ink,
-                        style: StrokeStyle(lineWidth: 2,
-                                           lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .frame(width: DesignTokens.dockRoundSize - 2,
-               height: DesignTokens.dockRoundSize - 2)
-        // 无动画跟随 15fps 发布（旧版动画每帧重启）
-        .allowsHitTesting(false)
-    }
-
-    /// 0...1 钳制；无当前曲恒 0（首曲不冒充进度）
-    private var progress: Double {
-        guard engine.currentTrack != nil else { return 0 }
-        let total = engine.duration > 0
-            ? engine.duration
-            : (engine.currentTrack?.duration ?? 0)
-        guard total > 0, total.isFinite,
-              engine.position.isFinite else { return 0 }
-        return min(max(engine.position / total, 0), 1)
+        UI2DockProgressRingLeaf()
     }
 
     // MARK: 无障碍
@@ -632,5 +604,43 @@ struct UI2RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottom)
+    }
+}
+
+/// Dock 进度环叶子：单独观察播放时钟，
+/// position 高频发布不重绘 Dock/封面/根容器。
+private struct UI2DockProgressRingLeaf: View {
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(DesignTokens.canvas.opacity(0.55),
+                        lineWidth: 4)
+            Circle()
+                .stroke(DesignTokens.ink.opacity(0.22),
+                        lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(DesignTokens.ink,
+                        style: StrokeStyle(lineWidth: 2,
+                                           lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: DesignTokens.dockRoundSize - 2,
+               height: DesignTokens.dockRoundSize - 2)
+        .allowsHitTesting(false)
+    }
+
+    /// 0...1 钳制；无当前曲恒 0（首曲不冒充进度）
+    private var progress: Double {
+        guard engine.currentTrack != nil else { return 0 }
+        let total = engine.duration > 0
+            ? engine.duration
+            : (engine.currentTrack?.duration ?? 0)
+        guard total > 0, total.isFinite,
+              clock.position.isFinite else { return 0 }
+        return min(max(clock.position / total, 0), 1)
     }
 }

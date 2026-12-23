@@ -1,5 +1,19 @@
-midi/android/app/src/main/assets/FluidR3Mono_GM.sf2
-midi/android/app/src/main/assets/TimGM6mb.sf2
+# 构建产物与构建时下载文件，不进仓库
+*.xcodeproj
+*.ipa
+*.iml
+build/
+Payload/
+.gradle/
+local.properties
 midi/App/FluidR3Mono_GM.sf2
 midi/App/TimGM6mb.sf2
+midi/App/GeneralUser-GS.sf2
 midi/App/*-LICENSE.txt
+midi/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+midi/App/Info.plist
+midi/android/app/build/
+midi/android/app/src/main/assets/FluidR3Mono_GM.sf2
+midi/android/app/src/main/assets/TimGM6mb.sf2
+midi/android/app/src/main/assets/GeneralUser-GS.sf2
+midi/android/app/src/main/cpp/tsf.h

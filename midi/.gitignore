@@ -1,8 +1,0 @@
-*.xcodeproj
-build/
-Payload/
-*.ipa
-App/GeneralUser-GS.sf2
-App/GeneralUser-GS-LICENSE.txt
-App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-App/Info.plist

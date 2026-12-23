@@ -86,6 +86,7 @@ struct MIDIPlayerApp: App {
             UI2RootContainer()
                 .environmentObject(library)
                 .environmentObject(engine)
+                .environmentObject(engine.clock)
                 .environmentObject(catalog)
                 .environmentObject(ui)
                 .environmentObject(desktop)

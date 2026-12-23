@@ -273,12 +273,13 @@ struct SegmentMeter: View {
 struct TrackLevelMeterH: View {
     let channel: Int
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         let level = engine.isPlaying
             && !coreEffectiveMuted(engine).contains(channel)
-            ? (engine.parsed.map { coreLevel($0, channel: channel, at: engine.position) } ?? 0)
+            ? (engine.parsed.map { coreLevel($0, channel: channel, at: clock.position) } ?? 0)
                 * Double(engine.channelVolume(channel))
             : 0
         SegmentMeter(level: level, pal: pal)
@@ -289,6 +290,7 @@ struct TrackLevelMeterH: View {
 struct TrackLevelMeterV: View {
     let channel: Int? // nil = Master（各轨峰值）
     @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var clock: PlaybackClock
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
@@ -298,14 +300,14 @@ struct TrackLevelMeterV: View {
         guard engine.isPlaying, let parsed = engine.parsed else { return 0 }
         if let channel {
             guard !coreEffectiveMuted(engine).contains(channel) else { return 0 }
-            return coreLevel(parsed, channel: channel, at: engine.position)
+            return coreLevel(parsed, channel: channel, at: clock.position)
                 * Double(engine.channelVolume(channel))
         }
         var peak = 0.0
         for info in parsed.channels
         where !coreEffectiveMuted(engine).contains(info.channel) {
             peak = max(peak, coreLevel(parsed, channel: info.channel,
-                                          at: engine.position)
+                                          at: clock.position)
                        * Double(engine.channelVolume(info.channel)))
         }
         return peak * Double(engine.masterVolume)
