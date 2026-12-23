@@ -99,7 +99,13 @@ enum WCSound: String, CaseIterable, Identifiable, Codable, Sendable {
     func pitch(forMidi midi: Int) -> Double {
         if self == .drums { return Self.drumPitch(midi) }
         let clamped = min(max(midi, 0), 127)
-        return pow(2.0, Double(clamped - basePitch) / 12.0)
+        // 音符盒 pitch 有效域 0.5..2.0，超出钳制（与安卓
+        // MidiEngine.pitchFor 同口径）：旧版不钳，极端音命令
+        // pitch 可达 30+，进 MC 静默无声而预览试听却有声，
+        // 预览与导出不一致。钳后极端音在 MC 以边界音高发声，
+        // 试听按同一钳制换算等效音高。
+        return min(2.0, max(0.5,
+            pow(2.0, Double(clamped - basePitch) / 12.0)))
     }
 }
 

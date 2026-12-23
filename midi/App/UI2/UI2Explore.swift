@@ -246,8 +246,17 @@ struct UI2ExploreView: View {
                     reduceMotion: reduceMotion,
                     .easeInOut(duration: 0.32)),
                     value: selectedPlaylistID)
-            // 底缘渐隐由 Shell Dock 色雾统一承接
-            // （一屏一层，不再叠自有画布渐变）
+            // 顶栏/头像行下渐变模糊：内容滑入 overlay
+            // 区先化开，不锐利透字（50清单#1）
+            GradientBlurScrim(edge: .top, height: 190,
+                              strength: 0.85)
+            // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                GradientBlurScrim(edge: .bottom, height: 250,
+                                  strength: 0.8)
+            }
+            .allowsHitTesting(false)
             VStack(spacing: 0) {
                 topBar
                     .padding(.horizontal, 16)
@@ -482,6 +491,7 @@ extension UI2ExploreView {
                           : "导入 MIDI 后，封面画廊会出现在这里",
                       actionTitle: library.isLoading || onImport == nil
                           ? nil : "导入 MIDI",
+                      loading: library.isLoading,
                       action: { onImport?() })
         } else if collectionMode == .albums {
             albumGrid
@@ -529,11 +539,18 @@ extension UI2ExploreView {
     /// 极简空卡：原地居中，转盘不动；主操作胶囊动作。
     private func emptyCard(icon: String, title: String,
                            message: String, actionTitle: String?,
+                           loading: Bool = false,
                            action: @escaping () -> Void) -> some View {
         VStack(spacing: 12) {
+            if loading {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(DesignTokens.accent)
+            } else {
             Image(systemName: icon)
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(DesignTokens.inkSecondary)
+            }
             Text(title)
                 .font(DesignTokens.headingFont(20))
                 .foregroundStyle(DesignTokens.ink)
@@ -547,7 +564,7 @@ extension UI2ExploreView {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DesignTokens.primaryInk)
                         .padding(.horizontal, 20)
-                        .frame(height: 42)
+                        .frame(height: 44)
                         .background(Capsule()
                             .fill(DesignTokens.primaryFill))
                         .contentShape(Capsule())
@@ -580,7 +597,7 @@ extension UI2ExploreView {
     private var carousel: some View {
         GeometryReader { geo in
             let cardWidth = min(440, geo.size.width * 0.84)
-            let cardHeight = min(max(geo.size.height - 8, 240),
+            let cardHeight = min(max(geo.size.height - 8, 0),
                                  cardWidth * 1.58)
             let sideMargin = max((geo.size.width - cardWidth) / 2, 0)
             ScrollView(.horizontal) {
@@ -854,6 +871,7 @@ extension UI2ExploreView {
             }
         }
         .listStyle(.plain)
+        .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollContentBackground(.hidden)
         .contentMargins(.top, 186, for: .scrollContent)
@@ -961,13 +979,21 @@ extension UI2ExploreView {
         let shown = min(total, 13)
         return HStack(spacing: 9) {
             ForEach(0..<shown, id: \.self) { step in
-                let mapped = shown > 1
+                let _ = shown > 1
                     ? step * (total - 1) / (shown - 1) : 0
+                // 高亮离 hero 最近的刻度，跳号映射时
+                // 不出现无高亮（#9）
+                let nearest = (0..<shown).min {
+                    abs(($0 * max(total - 1, 0)
+                         / max(shown - 1, 1)) - heroIndex)
+                        < abs(($1 * max(total - 1, 0)
+                               / max(shown - 1, 1)) - heroIndex)
+                } ?? 0
                 Capsule()
                     .fill(DesignTokens.ink.opacity(
-                        mapped == heroIndex ? 0.95 : 0.28))
+                        step == nearest ? 0.95 : 0.28))
                     .frame(width: 2,
-                           height: mapped == heroIndex ? 14 : 8)
+                           height: step == nearest ? 14 : 8)
             }
         }
         .animation(UI2Motion.resolve(
@@ -1249,7 +1275,7 @@ extension UI2ExploreView {
                     avatarCell(item)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 24)
         }
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
         .scrollIndicators(.hidden)
@@ -1275,11 +1301,11 @@ extension UI2ExploreView {
                         }
                     }
                 }
-                .frame(width: selected ? 62 : 52,
-                       height: selected ? 62 : 52)
+                .frame(width: 62, height: 62)
+                .scaleEffect(selected ? 1 : 0.84)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(
-                    selected ? Color.white
+                    selected ? DesignTokens.ink
                         : DesignTokens.glassStroke,
                     lineWidth: selected ? 2.5 : 0.5))
                 .shadow(color: DesignTokens.shadow,
@@ -1292,6 +1318,7 @@ extension UI2ExploreView {
                                      ? DesignTokens.ink
                                      : DesignTokens.inkSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .frame(maxWidth: 76)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 13, weight: .bold))
@@ -1317,7 +1344,7 @@ extension UI2ExploreView {
         let available = max(width - 32, 200)
         let count = available >= 980 ? 4
             : (available >= 640 ? 3 : 2)
-        let cardWidth = min(248,
+        let cardWidth = min(210,
             (available - spacing * CGFloat(count - 1))
                 / CGFloat(count))
         let columns = Array(
@@ -1679,7 +1706,7 @@ extension UI2ExploreView {
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.6)
-                            tagChip("EP")
+                            tagChip(tracks.count <= 6 ? "EP" : "歌单")
                         }
                         .frame(maxWidth: .infinity,
                                alignment: .leading)

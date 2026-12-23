@@ -911,8 +911,10 @@ private suspend fun runBatchExport(
                     var rough = MusicExporter.estimate(song, baseOptions)
                     if (rough.overLimit && rough.blocks <= 150_000) {
                         layoutKind = LayoutKind.DENSE
-                        rough = MusicExporter.estimate(
-                            song, baseOptions.copy(layout = layoutKind),
+                        // 布局不影响去重计数，只重算尺寸公式
+                        rough = MusicExporter.estimateFromCounts(
+                            rough.events, rough.baseEvents,
+                            baseOptions.copy(layout = layoutKind),
                         )
                     }
                     require(!rough.overLimit) {

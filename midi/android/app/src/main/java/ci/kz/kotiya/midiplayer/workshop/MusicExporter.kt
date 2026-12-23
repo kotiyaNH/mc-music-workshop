@@ -51,6 +51,8 @@ object MusicExporter {
         val auto: Int,
         val lpMode: Int,
         val delay: Int,
+        /** 去重合并后的代表音符（模拟试听用）；gamerule/title 块为 null。 */
+        val note: NoteEvent? = null,
     )
 
     private data class Pos(val x: Int, val y: Int, val z: Int)
@@ -73,66 +75,108 @@ object MusicExporter {
      */
     fun effectiveNotes(song: MidiSong, opt: ExportOptions): List<NoteEvent> {
         val speedFactor = if (opt.speed > 0.0) opt.speed else 1.0
-        // 音量归零（原曲力度 0 / 通道音量拉到 0）不生成命令：
-        // volume<=0 的 playsound 本就无声，只白占命令方块。
-        val base = song.notes.filter {
-            it.channel !in opt.mutedChannels &&
-                it.volume.isFinite() && it.volume > 0.0 &&
-                it.channel in 0..15 && it.midi in 0..127 &&
-                it.gameTick >= 0
-        }.map { ev ->
-            val override = opt.soundOverrides[ev.channel]
-            val sound = override ?: ev.sound
+        // 通道设置预展开定长数组，单遍变换：旧版 filter+map+filter+
+        // sortedBy 四遍分配、恒 O(n log n)；解析产物本就按 tick 有序，
+        // 变换单调保序，只在真乱序时才稳定排序（口径不变）。
+        val muted = BooleanArray(16)
+        for (ch in opt.mutedChannels) if (ch in 0..15) muted[ch] = true
+        val overrides = arrayOfNulls<Sound>(16)
+        for ((ch, snd) in opt.soundOverrides) {
+            if (ch in 0..15) overrides[ch] = snd
+        }
+        val volMuls = DoubleArray(16) { 1.0 }
+        for ((ch, v) in opt.channelVolumes) {
+            if (ch in 0..15) {
+                volMuls[ch] = (if (v.isFinite()) v else 1.0)
+                    .coerceIn(0.0, 1.0)
+            }
+        }
+        // 叠加音色为鼓组时不叠加（与 iOS 同口径，防 pitchFor(DRUMS) 怪命令）
+        val layer = opt.layerEnabled && opt.layerSound != Sound.DRUMS
+        val result = ArrayList<NoteEvent>(
+            if (layer) song.notes.size * 2 else song.notes.size,
+        )
+        for (ev in song.notes) {
+            // 音量归零不生成命令：volume<=0 的 playsound 本就无声，
+            // 只白占命令方块。通道/音高/刻越界同样不导出。
+            if (ev.channel !in 0..15 || muted[ev.channel] ||
+                ev.midi !in 0..127 || ev.gameTick < 0 ||
+                !ev.volume.isFinite() || ev.volume <= 0.0
+            ) {
+                continue
+            }
+            val sound = overrides[ev.channel] ?: ev.sound
             val isDrums = sound == Sound.DRUMS
-            val shiftedMidi = if (isDrums) ev.midi else (ev.midi + opt.transpose).coerceIn(0, 127)
-            val pitch = if (isDrums) MidiEngine.drumPitch(ev.midi)
-            else MidiEngine.pitchFor(sound, shiftedMidi)
-            val tick = if (speedFactor == 1.0) ev.gameTick
-            else {
+            val shiftedMidi = if (isDrums) {
+                ev.midi
+            } else {
+                (ev.midi + opt.transpose).coerceIn(0, 127)
+            }
+            val tick = if (speedFactor == 1.0) {
+                ev.gameTick
+            } else {
                 val scaled = 5.0 + (ev.gameTick - 5) / speedFactor
                 require(scaled.isFinite() && scaled in 0.0..2.0e9) {
                     "变速后游戏刻异常"
                 }
-                kotlin.math.round(scaled).toInt()
+                round(scaled).toInt()
             }
-            val volMul = (opt.channelVolumes[ev.channel] ?: 1.0)
-                .let { if (it.isFinite()) it else 1.0 }.coerceIn(0.0, 1.0)
-            val volume = if (volMul == 1.0) ev.volume
-            else round(ev.volume * volMul * 100.0) / 100.0
-            if (sound == ev.sound && shiftedMidi == ev.midi && tick == ev.gameTick &&
-                volume == ev.volume
-            ) ev
-            else ev.copy(
-                gameTick = tick,
-                midi = shiftedMidi,
-                sound = sound,
-                volume = volume,
-                pitch = pitch,
-            )
-        }
-        if (!opt.layerEnabled) {
-            // 通道音量倍率乘完可能归零（小音量取整到 0.00），同样滤掉
-            return base.filter { it.volume > 0.0 }
-                .sortedBy { it.gameTick } // 稳定排序，变速后仍保持时间序
-        }
-        val layered = ArrayList<NoteEvent>(base.size * 2)
-        for (ev in base) {
-            if (ev.sound == Sound.DRUMS || ev.sound == opt.layerSound) {
-                layered.add(ev)
+            val volMul = volMuls[ev.channel]
+            val volume = if (volMul == 1.0) {
+                ev.volume
+            } else {
+                round(ev.volume * volMul * 100.0) / 100.0
+            }
+            // 通道音量乘完取整归零同样滤掉
+            if (volume <= 0.0) continue
+            val pitch = if (isDrums) {
+                MidiEngine.drumPitch(ev.midi)
+            } else {
+                MidiEngine.pitchFor(sound, shiftedMidi)
+            }
+            val note = if (sound == ev.sound &&
+                shiftedMidi == ev.midi && tick == ev.gameTick &&
+                volume == ev.volume && pitch == ev.pitch
+            ) {
+                ev
+            } else {
+                ev.copy(
+                    gameTick = tick,
+                    midi = shiftedMidi,
+                    sound = sound,
+                    volume = volume,
+                    pitch = pitch,
+                )
+            }
+            if (!layer || note.sound == Sound.DRUMS ||
+                note.sound == opt.layerSound
+            ) {
+                result.add(note)
                 continue
             }
-            val splitVolume = round(ev.volume / sqrt(2.0) * 100.0) / 100.0
-            layered.add(ev.copy(volume = splitVolume))
-            layered.add(
-                ev.copy(
+            // 叠加：两条各除 sqrt(2)（能量守恒）；取整归零整对不导出
+            val splitVolume = round(volume / sqrt(2.0) * 100.0) / 100.0
+            if (splitVolume <= 0.0) continue
+            result.add(note.copy(volume = splitVolume))
+            result.add(
+                note.copy(
                     sound = opt.layerSound,
                     volume = splitVolume,
-                    pitch = MidiEngine.pitchFor(opt.layerSound, ev.midi),
-                )
+                    pitch = MidiEngine.pitchFor(opt.layerSound, note.midi),
+                ),
             )
         }
-        // 叠加分摊取整后归零的同样不导出
-        return layered.filter { it.volume > 0.0 }.sortedBy { it.gameTick }
+        return sortedByTick(result)
+    }
+
+    /** 已按 tick 有序时免排序（O(n) 检查换 O(n log n)），乱序才真排。 */
+    private fun sortedByTick(notes: ArrayList<NoteEvent>): List<NoteEvent> {
+        for (i in 1 until notes.size) {
+            if (notes[i].gameTick < notes[i - 1].gameTick) {
+                return notes.sortedBy { it.gameTick }
+            }
+        }
+        return notes
     }
 
     /**
@@ -356,10 +400,17 @@ object MusicExporter {
 
     private fun fmtVol(v: Double): String {
         val safe = if (v.isFinite()) v.coerceIn(0.0, 1.0) else 0.0
-        // 2 位小数去尾零缩短命令：0.85 / 0.5 / 1
-        val s = String.format(Locale.US, "%.2f", round(safe * 100.0) / 100.0)
-        return s.trimEnd('0').trimEnd('.')
+        // 量化后只有 101 个取值，缓存免逐音 String.format
+        val quantized = round(safe * 100.0) / 100.0
+        return volumeFormatCache.getOrPut(quantized) {
+            // 2 位小数去尾零缩短命令：0.85 / 0.5 / 1
+            String.format(Locale.US, "%.2f", quantized)
+                .trimEnd('0').trimEnd('.')
+        }
     }
+
+    private val volumeFormatCache =
+        java.util.concurrent.ConcurrentHashMap<Double, String>()
 
     private fun fmtPitch(ev: NoteEvent): String {
         require(ev.pitch.isFinite() && ev.pitch > 0.0) { "音高异常" }
@@ -396,18 +447,42 @@ object MusicExporter {
      * 就少一次 execute，减卡顿），音量按能量叠加 sqrt(Σv²) 封顶 1，
      * 与多条叠响听感一致。返回 (gameTick, command) 列表，保持时间序。
      */
-    private fun dedupCommands(notes: List<NoteEvent>, syntax: CommandSyntax): List<Pair<Int, String>> {
-        val groups = LinkedHashMap<Triple<Int, String, String>, Pair<NoteEvent, Double>>()
+    /** 去重后的一条命令及其代表音符（音量已能量合并）。 */
+    private data class DedupedCommand(
+        val tick: Int,
+        val command: String,
+        val note: NoteEvent,
+    )
+
+    private fun dedupCommands(
+        notes: List<NoteEvent>,
+        syntax: CommandSyntax,
+    ): List<DedupedCommand> {
+        val groups = LinkedHashMap<
+            Triple<Int, String, String>, Pair<NoteEvent, Double>>(
+            min(notes.size, MAX_EXPORT_BLOCKS),
+        )
         for (ev in notes) {
             val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
             val existing = groups[key]
-            groups[key] = if (existing == null) ev to ev.volume * ev.volume
-            else existing.first to existing.second + ev.volume * ev.volume
+            groups[key] = if (existing == null) {
+                ev to ev.volume * ev.volume
+            } else {
+                existing.first to existing.second + ev.volume * ev.volume
+            }
         }
         return groups.values.mapNotNull { (ev, energy) ->
             val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
             // 合并取整后音量归零的命令不导出（无声白占块）
-            if (vol <= 0.0) null else ev.gameTick to commandOf(ev, vol, syntax)
+            if (vol <= 0.0) {
+                null
+            } else {
+                DedupedCommand(
+                    ev.gameTick,
+                    commandOf(ev, vol, syntax),
+                    ev.copy(volume = vol),
+                )
+            }
         }
     }
 
@@ -435,14 +510,19 @@ object MusicExporter {
             ),
         )
         var prev = 0
-        for ((tick, cmd) in commands) {
-            require(tick >= prev && tick <= Int.MAX_VALUE - 60) {
-                "游戏刻异常（$tick），无法导出"
+        for (cmd in commands) {
+            require(cmd.tick >= prev && cmd.tick <= Int.MAX_VALUE - 60) {
+                "游戏刻异常（${cmd.tick}），无法导出"
             }
-            blocks.add(CmdBlock("minecraft:chain_command_block", cmd, 1, 2, tick - prev))
-            prev = tick
+            blocks.add(
+                CmdBlock(
+                    "minecraft:chain_command_block", cmd.command,
+                    1, 2, cmd.tick - prev, note = cmd.note,
+                ),
+            )
+            prev = cmd.tick
         }
-        val end = (commands.lastOrNull()?.first ?: 0) + 30
+        val end = (commands.lastOrNull()?.tick ?: 0) + 30
         blocks.add(
             CmdBlock(
                 "minecraft:chain_command_block",
@@ -460,37 +540,20 @@ object MusicExporter {
      * 音量能量叠加封顶 1），逐块挂到对应命令块上供发声。
      */
     fun buildSimulation(song: MidiSong, opt: ExportOptions): Simulation {
+        // 单遍同源：命令块自带去重代表音符，不再第二遍
+        // effectiveNotes+分组重算（旧版双遍且靠下标对齐，
+        // 口径一漂移模拟音符就与命令块错位）。
         val blocks = buildBlocks(song, opt)
         val (positions, button, size) = layoutPositions(blocks.size, opt)
-        // 去重音符与命令一一对应：buildBlocks 中间段即 dedupCommands 顺序
-        val notes = effectiveNotes(song, opt)
-        val groups = LinkedHashMap<Triple<Int, String, String>, Pair<NoteEvent, Double>>()
-        for (ev in notes) {
-            val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
-            val existing = groups[key]
-            groups[key] = if (existing == null) ev to ev.volume * ev.volume
-            else existing.first to existing.second + ev.volume * ev.volume
-        }
-        // 与 dedupCommands 同口径：合并音量归零的不占命令块，
-        // 否则模拟音符与命令块错位
-        val dedupedNotes = groups.values.mapNotNull { (ev, energy) ->
-            val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
-            if (vol <= 0.0) null else ev.copy(volume = vol)
-        }
         var tick = 0
         val simBlocks = blocks.mapIndexed { i, block ->
             tick += block.delay
             val pos = positions[i]
-            // 0=gamerule 1=title 中间=音符命令 末=结束 title
-            val blockNotes = if (i in 2 until blocks.size - 1) {
-                listOfNotNull(dedupedNotes.getOrNull(i - 2))
-            } else {
-                emptyList()
-            }
             SimBlock(
                 index = i, x = pos.x, y = pos.y, z = pos.z,
                 blockName = block.blockName, command = block.command,
-                tick = tick, notes = blockNotes,
+                tick = tick,
+                notes = block.note?.let { listOf(it) } ?: emptyList(),
             )
         }
         return Simulation(
@@ -593,19 +656,19 @@ object MusicExporter {
         val size: IntArray
         if (opt.layout == LayoutKind.DENSE) {
             require(s % 2 == 0) { "紧凑布局边长必须是偶数" }
-            var y = 0
-            while (positions.size < count) {
-                val zOrder = if (y % 2 == 0) (0 until s) else (s - 1 downTo 0)
-                for ((rowIdx, z) in zOrder.withIndex()) {
-                    val xOrder = if (rowIdx % 2 == 0) (0 until s) else (s - 1 downTo 0)
-                    for (x in xOrder) {
-                        if (positions.size < count) positions.add(Pos(x, y, z + 1))
-                    }
-                }
-                y++
+            // 蛇形满铺纯下标推导，不逐层/逐行分配顺序数组
+            val perLayer = s * s
+            for (index in 0 until count) {
+                val y = index / perLayer
+                val inLayer = index % perLayer
+                val rowIdx = inLayer / s
+                val colIdx = inLayer % s
+                val z = if (y % 2 == 0) rowIdx else s - 1 - rowIdx
+                val x = if (rowIdx % 2 == 0) colIdx else s - 1 - colIdx
+                positions.add(Pos(x, y, z + 1))
             }
             button = Pos(0, 0, 0) // 北面侧挂按钮
-            size = intArrayOf(s, (positions.maxOfOrNull { it.y } ?: 0) + 1, s + 1)
+            size = intArrayOf(s, (count - 1) / perLayer + 1, s + 1)
         } else {
             var x = 0
             var y = 0
@@ -629,9 +692,10 @@ object MusicExporter {
             button = Pos(positions[0].x, positions[0].y + 1, positions[0].z)
             // 按钮在首块上方一格（y=1）：小曲全在 y=0 时 sizeY 必须
             // 至少 2，否则按钮索引越出结构体积、折回覆盖第 2 个命令方块。
+            // 螺旋 y 单调上升，末块即最高，免全量 maxOf 扫描
             size = intArrayOf(
                 s,
-                maxOf(2, (positions.maxOfOrNull { it.y } ?: 0) + 1),
+                maxOf(2, positions.last().y + 1),
                 s,
             )
         }
@@ -648,31 +712,45 @@ object MusicExporter {
                 button.y in 0 until size[1] &&
                 button.z in 0 until size[2],
         ) { "按钮位置超出结构范围" }
-        require(positions.toSet().size == count) { "布局位置重叠" }
+        val occupied = positions.toHashSet()
+        require(occupied.size == count) { "布局位置重叠" }
         for (i in 0 until count - 1) {
             val a = positions[i]; val b = positions[i + 1]
             val dist = kotlin.math.abs(b.x - a.x) + kotlin.math.abs(b.y - a.y) + kotlin.math.abs(b.z - a.z)
             require(dist == 1) { "布局路径不相邻" }
         }
-        require(button !in positions) { "按钮位置冲突" }
+        require(button !in occupied) { "按钮位置冲突" }
         return Triple(positions, button, size)
     }
 
     /**
      * 计数型去重（估算专用）：与 [dedupCommands] 同一去重键
-     * （gameTick/音色/音高），但只存 key 集计数，不拼命令串、
-     * 不存音符与能量——长曲估算不再为数个数生成十几万条命令。
-     * 超过 [MAX_EXPORT_BLOCKS] 立即早停返回封顶计数（>上限
-     * 已足够界面拦截，不必数完整首）。effectiveNotes 音量
-     * 已量化到 >=0.01，合并音量不会取整归零，key 数即命令数。
+     * （gameTick/音色/音高）+ 能量合并口径计数，不拼命令串、
+     * 不存音符——长曲估算不再为数个数生成十几万条命令。
+     * 有效组超过 [MAX_EXPORT_BLOCKS] 立即早停返回封顶计数
+     * （>上限已足够界面拦截，不必数完整首）。
      */
     private fun countDeduped(notes: List<NoteEvent>): Int {
-        val keys = HashSet<Triple<Int, String, String>>()
+        // 与 dedupCommands 同键同能量口径（合并音量取整归零的不计，
+        // 有效判定逐字同式不用近似，浮点边缘不差组），但不拼命令串；
+        // 有效组超上限立即早停封顶，超限曲不再全曲扫描。
+        val energy = HashMap<Triple<Int, String, String>, Double>(
+            min(notes.size, MAX_EXPORT_BLOCKS),
+        )
+        var live = 0
+        fun isLive(e: Double): Boolean =
+            min(1.0, round(sqrt(e) * 100.0) / 100.0) > 0.0
         for (ev in notes) {
-            keys.add(Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev)))
-            if (keys.size > MAX_EXPORT_BLOCKS) return keys.size
+            val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
+            val before = energy[key] ?: 0.0
+            val after = before + ev.volume * ev.volume
+            energy[key] = after
+            if (!isLive(before) && isLive(after)) {
+                live += 1
+                if (live > MAX_EXPORT_BLOCKS) return live
+            }
         }
-        return keys.size
+        return live
     }
 
     /**
@@ -687,13 +765,23 @@ object MusicExporter {
         val events = countDeduped(effectiveNotes(song, opt))
         // 未叠加命令数（界面显示「叠加 +X」）；未开叠加时与 events 相同，
         // 不重复算一遍去重
-        val baseEvents = if (opt.layerEnabled) {
+        val baseEvents = if (opt.layerEnabled &&
+            opt.layerSound != Sound.DRUMS) {
             countDeduped(
                 effectiveNotes(song, opt.copy(layerEnabled = false)),
             )
         } else {
             events
         }
+        return estimateFromCounts(events, baseEvents, opt)
+    }
+
+    /** 已有去重计数时只算尺寸/超限（换边长不重数全曲）。 */
+    fun estimateFromCounts(
+        events: Int,
+        baseEvents: Int,
+        opt: ExportOptions,
+    ): Estimate {
         val blocks = events + 3
         val s = effectiveSide(blocks, opt)
         val size = if (opt.layout == LayoutKind.DENSE) {
@@ -715,6 +803,13 @@ object MusicExporter {
                     "，请删减音符或拆分曲目"
                 }
         }
+        // 塔高超限同样进 overLimit（与 iOS limitError 同口径）：
+        // effectiveSide 已自动放大边长，仍超高只剩边长封顶等极端，
+        // 界面提前拦截，不等真导出才报错。
+        if (size[1] > MAX_TOWER_HEIGHT) {
+            reasons += "塔高 ${size[1]} 格，超过上限 $MAX_TOWER_HEIGHT 格" +
+                "，请加大占地边长或换紧凑满铺"
+        }
         return Estimate(
             blocks, size[0], size[1], size[2], events, baseEvents,
             overLimit = reasons.isNotEmpty(),
@@ -723,21 +818,117 @@ object MusicExporter {
         )
     }
 
+    /** 工坊预览一包：估算+命令样例+密度+实际边长，同源一遍算完。 */
+    data class WorkshopPreviewData(
+        val estimate: Estimate,
+        val side: Int,
+        val samples: List<String>,
+        val density: List<Float>,
+    )
+
+    /**
+     * 预览数据单遍：effectiveNotes 只算一次（叠加时另算未叠加计数），
+     * 估算/样例/密度共用同一批音符；自动边长由块数推导后只重算
+     * 尺寸公式。旧界面流程估算×2+样例+密度最多六遍全曲变换，
+     * 滑杆拖动时叠排队烧 CPU。超限保留真块数走界面拦截，
+     * 不 autoSide 到非法边长把估算打成失败误报。
+     */
+    fun workshopPreview(
+        song: MidiSong,
+        opt: ExportOptions,
+        autoSideEnabled: Boolean,
+    ): WorkshopPreviewData {
+        val notes = effectiveNotes(song, opt)
+        val events = countDeduped(notes)
+        val baseEvents = if (opt.layerEnabled &&
+            opt.layerSound != Sound.DRUMS) {
+            countDeduped(
+                effectiveNotes(song, opt.copy(layerEnabled = false)),
+            )
+        } else {
+            events
+        }
+        val blocks = events + 3
+        val side = if (autoSideEnabled && blocks <= MAX_EXPORT_BLOCKS) {
+            autoSide(blocks, opt.layout)
+        } else {
+            opt.side
+        }
+        val effectiveOpt = if (side == opt.side) opt else opt.copy(side = side)
+        return WorkshopPreviewData(
+            estimate = estimateFromCounts(events, baseEvents, effectiveOpt),
+            side = side,
+            samples = commandPreviewFromNotes(notes, opt),
+            density = noteDensityFromNotes(notes),
+        )
+    }
+
     /** 导出前真实命令样例（与正式导出同一去重/语法口径）。 */
-    fun commandPreview(song: MidiSong, opt: ExportOptions, limit: Int = 5): List<String> {
+    fun commandPreview(song: MidiSong, opt: ExportOptions, limit: Int = 5): List<String> =
+        commandPreviewFromNotes(effectiveNotes(song, opt), opt, limit)
+
+    /**
+     * 样例只需前 limit 条：音符已按 tick 有序，攒够 limit 个已定稿
+     * （后续音符 tick 更大、不再并入）的有效组即停，长曲样例
+     * 不再全曲去重拼串（与 iOS commandPreview 同口径）。
+     */
+    private fun commandPreviewFromNotes(
+        notes: List<NoteEvent>,
+        opt: ExportOptions,
+        limit: Int = 5,
+    ): List<String> {
         val head = if (opt.syntax == CommandSyntax.INTERNATIONAL) {
             "gamerule commandblockoutput false"
         } else {
             "gamerule commandBlockOutput false"
         }
-        val cmds = dedupCommands(effectiveNotes(song, opt), opt.syntax)
-            .take(limit.coerceAtLeast(1)).map { it.second }
-        return listOf(head) + cmds
+        if (limit <= 0) return emptyList()
+        val order = ArrayList<Triple<Int, String, String>>()
+        val groups = HashMap<
+            Triple<Int, String, String>, Pair<NoteEvent, Double>>()
+        var finalizedLive = 0
+        var finalizeIndex = 0
+        for (ev in notes) {
+            while (finalizeIndex < order.size &&
+                order[finalizeIndex].first < ev.gameTick
+            ) {
+                val group = groups[order[finalizeIndex]]
+                if (group != null) {
+                    val vol = min(
+                        1.0,
+                        round(sqrt(group.second) * 100.0) / 100.0,
+                    )
+                    if (vol > 0.0) finalizedLive += 1
+                }
+                finalizeIndex += 1
+            }
+            if (finalizedLive >= limit) break
+            val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
+            val existing = groups[key]
+            if (existing == null) {
+                groups[key] = ev to ev.volume * ev.volume
+                order.add(key)
+            } else {
+                groups[key] =
+                    existing.first to existing.second + ev.volume * ev.volume
+            }
+        }
+        val commands = order.mapNotNull { key ->
+            val (ev, energy) = groups[key] ?: return@mapNotNull null
+            val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
+            if (vol <= 0.0) null else commandOf(ev, vol, opt.syntax)
+        }
+        return listOf(head) + commands.take(limit)
     }
 
     /** 音符密度分桶（0..1，预览条用）：按游戏刻等分 bucketCount 段。 */
-    fun noteDensity(song: MidiSong, opt: ExportOptions, bucketCount: Int = 48): List<Float> {
-        val notes = effectiveNotes(song, opt)
+    fun noteDensity(song: MidiSong, opt: ExportOptions, bucketCount: Int = 48): List<Float> =
+        noteDensityFromNotes(effectiveNotes(song, opt), bucketCount)
+
+    private fun noteDensityFromNotes(
+        notes: List<NoteEvent>,
+        bucketCount: Int = 48,
+    ): List<Float> {
         if (notes.isEmpty() || bucketCount <= 0) return List(maxOf(1, bucketCount)) { 0f }
         val maxTick = maxOf(1, notes.maxOf { it.gameTick })
         val buckets = FloatArray(bucketCount)
@@ -873,23 +1064,42 @@ object MusicExporter {
         val (sx, sy, sz) = Triple(size[0], size[1], size[2])
         val buttonFacing = if (opt.layout == LayoutKind.DENSE) 2 else 1
 
-        val facingOf = mapOf(
-            Triple(0, 1, 0) to 1, Triple(0, 0, -1) to 2, Triple(0, 0, 1) to 3,
-            Triple(-1, 0, 0) to 4, Triple(1, 0, 0) to 5,
-        )
+        // 朝向 when 直算、调色板键打包 Int（种类*8+朝向）：
+        // 旧版逐块分配 Triple 查表 + Pair 键，十万块纯开销。
         val facings = IntArray(blocks.size) { i ->
-            if (i + 1 < blocks.size) {
+            if (i + 1 >= blocks.size) {
+                5
+            } else {
                 val a = positions[i]; val b = positions[i + 1]
-                facingOf[Triple(b.x - a.x, b.y - a.y, b.z - a.z)] ?: 5
-            } else 5
+                when {
+                    b.y - a.y == 1 -> 1
+                    b.z - a.z == -1 -> 2
+                    b.z - a.z == 1 -> 3
+                    b.x - a.x == -1 -> 4
+                    else -> 5
+                }
+            }
         }
 
         val palette = ArrayList<Pair<String, Int>>()
-        val paletteIndex = HashMap<Pair<String, Int>, Int>()
+        val paletteIndex = HashMap<Int, Int>()
         fun paletteId(blockName: String, facing: Int): Int {
-            val key = blockName to facing
-            return paletteIndex.getOrPut(key) {
-                palette.add(key)
+            val kind = when (blockName) {
+                "minecraft:command_block" -> 0
+                "minecraft:chain_command_block" -> 1
+                "minecraft:stone_button" -> 2
+                else -> -1
+            }
+            if (kind < 0) {
+                val existing = palette.indexOfFirst {
+                    it.first == blockName && it.second == facing
+                }
+                if (existing >= 0) return existing
+                palette.add(blockName to facing)
+                return palette.size - 1
+            }
+            return paletteIndex.getOrPut(kind * 8 + facing) {
+                palette.add(blockName to facing)
                 palette.size - 1
             }
         }

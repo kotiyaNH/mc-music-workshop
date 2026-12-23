@@ -56,8 +56,9 @@ object ShellTokens {
     const val TabletMinWidthDp = 600f
     const val TabletLandscapeWidthDp = 840f
     const val LargeTabletWidthDp = 1200f
-    val StartMenuMaxWidth = 760.dp
-    val StartMenuCorner = 32.dp
+    /** 开始菜单最大宽：原 760 几乎铺满大屏，收到 620。 */
+    val StartMenuMaxWidth = 620.dp
+    val StartMenuCorner = 28.dp
 
     /** 玻璃底色不透明度：白字压最亮环境光时保 4.5:1（黑底 >=54%）。 */
     const val GlassTintAlphaFocused = 0.62f

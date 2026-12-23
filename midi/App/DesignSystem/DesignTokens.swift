@@ -45,7 +45,8 @@ enum DesignTokens {
     /// 卡片面（更实）：深白 12% / 浅白
     static let cardStrong = adaptive(
         dark: UIColor.white.withAlphaComponent(0.12),
-        light: .white)
+        light: UIColor(red: 236 / 255, green: 238 / 255,
+                       blue: 241 / 255, alpha: 1))
     /// 玻璃极细高光内描边：深白 18% / 浅黑 12%
     static let glassStroke = adaptive(
         dark: UIColor.white.withAlphaComponent(0.18),
@@ -63,15 +64,15 @@ enum DesignTokens {
         light: UIColor.white.withAlphaComponent(0.55))
     /// 选中滑块渐变两端
     static let selectionTop = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.38),
-        light: UIColor.black.withAlphaComponent(0.14))
+        dark: UIColor.white.withAlphaComponent(0.46),
+        light: UIColor.black.withAlphaComponent(0.22))
     static let selectionBottom = adaptive(
         dark: UIColor.white.withAlphaComponent(0.14),
         light: UIColor.black.withAlphaComponent(0.06))
     /// 玻璃描边渐变高光端
     static let glassHighlight = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.55),
-        light: UIColor.white.withAlphaComponent(0.90))
+        dark: UIColor.white.withAlphaComponent(0.35),
+        light: UIColor.white.withAlphaComponent(0.60))
     static let glassHighlightLow = adaptive(
         dark: UIColor.white.withAlphaComponent(0.10),
         light: UIColor.black.withAlphaComponent(0.08))
@@ -205,7 +206,8 @@ final class UI2ThemeStore: ObservableObject {
             $0.id == savedAccent
         } ? (savedAccent ?? MonetAccent.fallback.id)
             : MonetAccent.fallback.id
-        monoCoverGray = d.bool(forKey: "ui2MonoCoverGray")
+        monoCoverGray = d.object(forKey: "ui2MonoCoverGray")
+            as? Bool ?? true
     }
 
     var isMono: Bool { style == .mono }

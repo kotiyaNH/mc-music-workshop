@@ -222,19 +222,14 @@ final class WCWorkshopSession: ObservableObject {
         derivedTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
+            // 单遍同源：估算/预览/样例共用同一批 effectiveNotes
+            //（超限不建预览的口径在 WCEngine.derived 内）。
             let result = await Task.detached(
                 priority: .userInitiated
             ) { () -> (WCEstimate, WCPreview?, [String]) in
-                let estimate = WCEngine.estimate(song, opt)
-                // 超限（150k/体积/塔高）不建预览：
-                // buildCommandBlocks 会先把全部命令字符串
-                // 建出来才在 layout 抛错，正是上限要防的
-                // 内存峰值。估算数字已足够提示。
-                let preview = estimate.limitError == nil
-                    ? try? WCEngine.preview(
-                        song, opt, estimate: estimate) : nil
-                let samples = WCEngine.commandPreview(song, opt)
-                return (estimate, preview, samples)
+                let derived = WCEngine.derived(song, opt)
+                return (derived.estimate, derived.preview,
+                        derived.samples)
             }.value
             guard let self,
                   generation == self.derivedGeneration else {

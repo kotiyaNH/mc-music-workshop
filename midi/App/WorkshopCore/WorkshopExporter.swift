@@ -233,9 +233,25 @@ enum WCExporter {
             positions: layout.positions)
 
         var palette: [(String, Int)] = []
-        var paletteIndex: [String: Int] = [:]
+        var paletteIndex: [Int: Int] = [:]
+        // 调色板键打包成 Int（种类*8+朝向）：旧版逐块拼
+        // "\(name)|\(facing)" 字符串查表，十万块纯分配。
+        // 未知方块名回落种类 3+哈希仍可能撞键，故未知走
+        // 线性比对 palette（实际只有命令/连锁/按钮三类）。
         func paletteId(_ blockName: String, _ facing: Int) -> Int {
-            let key = "\(blockName)|\(facing)"
+            let kind: Int
+            switch blockName {
+            case "minecraft:command_block": kind = 0
+            case "minecraft:chain_command_block": kind = 1
+            case "minecraft:stone_button": kind = 2
+            default:
+                if let existing = palette.firstIndex(where: {
+                    $0.0 == blockName && $0.1 == facing
+                }) { return existing }
+                palette.append((blockName, facing))
+                return palette.count - 1
+            }
+            let key = kind * 8 + facing
             if let existing = paletteIndex[key] { return existing }
             palette.append((blockName, facing))
             paletteIndex[key] = palette.count - 1

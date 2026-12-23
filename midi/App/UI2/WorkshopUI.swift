@@ -494,6 +494,8 @@ struct UI2WorkshopView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("MC 工坊")
                     .font(DesignTokens.titleFont(24))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(DesignTokens.ink)
                 Text(tab == 0
                      ? "流水线 · 6 步"
@@ -654,7 +656,7 @@ struct UI2WorkshopView: View {
                             .cardBottomMeltColor,
                         glow: ambient.effectivePalette
                             .ambientGlowColor,
-                        start: 0.45, strength: 0.65)
+                        start: 0.6, strength: 0.4)
                         .clipShape(RoundedRectangle(
                             cornerRadius:
                                 DesignTokens.cardRadius,
@@ -780,7 +782,8 @@ struct UI2WorkshopView: View {
                             .foregroundStyle(.white)
                         Spacer()
                     }
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 60)
                     .background(Color.white.opacity(
                         selectedTrackID.isEmpty ? 0.20 : 0.08),
                         in: RoundedRectangle(cornerRadius: 16,
@@ -809,7 +812,8 @@ struct UI2WorkshopView: View {
                             }
                             Spacer()
                             if effectiveTrack?.id == track.id {
-                                Image(systemName: "checkmark")
+                                Image(systemName: selectedTrackID.isEmpty
+                                      ? "play.fill" : "checkmark")
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(.white)
                             }
@@ -1049,7 +1053,7 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(muted
                                          ? DesignTokens.themed(hex: 0xFF9D94)
                                          : .white)
-                        .frame(width: 34, height: 30)
+                        .frame(width: 44, height: 36)
                         .background(Color.white.opacity(0.12),
                                     in: Capsule())
                         .contentShape(Capsule())
@@ -1153,7 +1157,7 @@ struct UI2WorkshopView: View {
                     session.side = min(2048, max(8,
                         Int((value / 2).rounded()) * 2))
                 }),
-                   in: 8...Double(max(64, session.side)), step: 2)
+                   in: 8...256, step: 2)
                 .tint(DesignTokens.accentOnDark)
                 .controlSize(.small)
                 .disabled(session.autoSide)
@@ -1704,6 +1708,11 @@ struct UI2WorkshopView: View {
                               systemImage: "square.and.arrow.up")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Color.white.opacity(0.14),
+                                        in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     Text(receipt.fileName)

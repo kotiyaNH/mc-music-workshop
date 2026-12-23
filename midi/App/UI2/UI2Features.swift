@@ -239,7 +239,7 @@ struct UI2FeaturesView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DesignTokens.ink)
                         .padding(.horizontal, 16)
-                        .frame(height: 36)
+                        .frame(height: 44)
                         .liquidGlassSurface(
                             in: Capsule(), interactive: true)
                         .buttonStyle(PressScaleButtonStyle())
@@ -640,7 +640,7 @@ func featureChip(_ title: String, _ selected: Bool,
         Text(title)
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(
-                danger ? Color.red
+                danger ? DesignTokens.themed(.red)
                     : selected ? DesignTokens.primaryInk
                     : DesignTokens.ink)
             .padding(.horizontal, 14)
@@ -720,6 +720,8 @@ struct UI2BatchExportView: View {
                             kind = item
                             confirmMismatch = false
                         }
+                        .disabled(exporting)
+                        .opacity(exporting ? 0.5 : 1)
                     }
                 }
             }
@@ -759,20 +761,26 @@ struct UI2BatchExportView: View {
                 Text(progressText)
                     .font(.system(size: 13))
                     .foregroundStyle(mismatch && confirmMismatch
-                                     ? Color.red
+                                     ? DesignTokens.themed(.red)
                                      : DesignTokens.inkSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !receipts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(receipts) { receipt in
+                    ForEach(Array(receipts.prefix(8))) { receipt in
                         Text((receipt.ok ? "✓ " : "✗ ")
                              + "\(receipt.title)：\(receipt.detail)")
                             .font(.system(size: 12))
                             .foregroundStyle(receipt.ok
                                              ? DesignTokens.ink
-                                             : Color.red)
+                                             : DesignTokens.themed(.red))
                     }
+                }
+                if receipts.count > 8 {
+                    Text("…另有 \(receipts.count - 8) 条回执")
+                        .font(.system(size: 12))
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -953,7 +961,10 @@ struct UI2BatchExportView: View {
                 if estimate.limitError != nil,
                    estimate.blocks <= WCEngine.maxExportBlocks {
                     options.layout = .dense
-                    estimate = WCEngine.estimate(song, options)
+                    // 布局不影响去重计数，只重算尺寸公式
+                    estimate = WCEngine.estimateFromCounts(
+                        events: estimate.events,
+                        baseEvents: estimate.baseEvents, options)
                     layoutNote = " · 紧凑布局"
                 }
                 if let limitError = estimate.limitError {
@@ -1274,9 +1285,9 @@ struct UI2ToolsView: View {
                         Circle()
                             .fill(beat == index
                                   ? (index == 0
-                                     ? DesignTokens.primaryFill
+                                     ? DesignTokens.accent
                                      : DesignTokens.ink)
-                                  : DesignTokens.cardStrong)
+                                  : DesignTokens.ink.opacity(0.18))
                             .frame(width: index == 0 ? 16 : 12,
                                    height: index == 0 ? 16 : 12)
                     }
@@ -1286,6 +1297,7 @@ struct UI2ToolsView: View {
                 get: { Double(bpm) },
                 set: { bpm = min(max(Int($0), 30), 240) }),
                    in: 30...240, step: 1)
+                .tint(DesignTokens.accent)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach([60, 80, 100, 120, 140, 160],
@@ -1321,7 +1333,7 @@ struct UI2ToolsView: View {
             if let audioStatus {
                 Text(audioStatus)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(DesignTokens.themed(.red))
             }
         }
         .padding(16)

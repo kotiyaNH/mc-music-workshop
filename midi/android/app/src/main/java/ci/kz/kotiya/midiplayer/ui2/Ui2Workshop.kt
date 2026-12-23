@@ -87,6 +87,7 @@ import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
 import ci.kz.kotiya.midiplayer.workshop.Sound
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -633,32 +634,22 @@ internal fun Ui2WorkshopPanel(
         estimating = true
         estimate = null
         try {
+            // 防抖 200ms（同 iOS）：标题逐字/音量滑杆拖动曾每步
+            // 触发整轮估算+样例+密度，后台叠排队；LaunchedEffect
+            // 键变自动取消旧协程，只算最后一次。
+            delay(200)
+            // 单遍同源：估算/样例/密度共用同一批 effectiveNotes，
+            // 自动边长只重算尺寸公式（旧流程最多六遍全曲变换）。
             val result = withContext(Dispatchers.Default) {
-                val rough = MusicExporter.estimate(current, optionsFor(16))
-                if (rough.blocks > 150_000) {
-                    // 超限保留真块数走界面拦截，不 autoSide 到
-                    // 非法边长把估算打成失败误报
-                    val opts = optionsFor(16)
-                    Triple(
-                        rough to 16,
-                        MusicExporter.commandPreview(current, opts),
-                        MusicExporter.noteDensity(current, opts),
-                    )
-                } else {
-                    val s = MusicExporter.autoSide(rough.blocks, layout)
-                    val opts = optionsFor(s)
-                    Triple(
-                        MusicExporter.estimate(current, opts) to s,
-                        MusicExporter.commandPreview(current, opts),
-                        MusicExporter.noteDensity(current, opts),
-                    )
-                }
+                MusicExporter.workshopPreview(
+                    current, optionsFor(16), autoSideEnabled = true,
+                )
             }
             if (generation != estimateGeneration) return@LaunchedEffect
-            estimate = result.first.first
-            side = result.first.second
-            samples = result.second
-            density = result.third
+            estimate = result.estimate
+            side = result.side
+            samples = result.samples
+            density = result.density
             estimating = false
         } catch (e: CancellationException) {
             throw e

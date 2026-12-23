@@ -137,8 +137,12 @@ enum WCEngine {
     }
 
     static func formatPitch(_ note: WCNote) -> String {
+        // 非鼓钳 0.5..2.0（音符盒有效域，同安卓 fmtPitch）：
+        // 存量音符 pitch 未钳时命令也不超域，去重键同口径。
         let pitch = note.pitch.isFinite
-            ? min(1000.0, max(0.0, note.pitch)) : 1.0
+            ? (note.sound == .drums
+                ? min(1000.0, max(0.0, note.pitch))
+                : min(2.0, max(0.5, note.pitch))) : 1.0
         if note.sound == .drums {
             return pitch == Double(Int64(pitch))
                 ? "\(Int64(pitch))" : "\(pitch)"
@@ -253,11 +257,16 @@ enum WCEngine {
     /// 长曲样例不再全曲去重。
     static func commandPreview(_ song: WCSong, _ opt: WCOptions,
                                limit: Int = 5) -> [String] {
+        commandPreview(notes: effectiveNotes(song, opt),
+                       opt, limit: limit)
+    }
+
+    static func commandPreview(notes: [WCNote], _ opt: WCOptions,
+                               limit: Int = 5) -> [String] {
         guard limit > 0 else { return [] }
         let head = opt.syntax == .international
             ? "gamerule commandblockoutput false"
             : "gamerule commandBlockOutput false"
-        let notes = effectiveNotes(song, opt)
         struct Key: Hashable {
             var tick: Int
             var sound: String
@@ -312,8 +321,12 @@ enum WCEngine {
 
     static func buildCommandBlocks(_ song: WCSong,
                                    _ opt: WCOptions) -> [CommandBlock] {
-        let commands = dedupCommands(effectiveNotes(song, opt),
-                                     syntax: opt.syntax)
+        buildCommandBlocks(notes: effectiveNotes(song, opt), opt)
+    }
+
+    static func buildCommandBlocks(notes: [WCNote],
+                                   _ opt: WCOptions) -> [CommandBlock] {
+        let commands = dedupCommands(notes, syntax: opt.syntax)
         var blocks: [CommandBlock] = []
         blocks.reserveCapacity(commands.count + 3)
         blocks.append(CommandBlock(
@@ -652,16 +665,29 @@ enum WCEngine {
     /// 廉价估算：去重计数 + 尺寸公式，不生成结构。
     /// 超限不抛错，limitError 带原因，导出入口同口径拦截。
     static func estimate(_ song: WCSong, _ opt: WCOptions) -> WCEstimate {
+        estimate(song, notes: effectiveNotes(song, opt), opt)
+    }
+
+    static func estimate(_ song: WCSong, notes: [WCNote],
+                         _ opt: WCOptions) -> WCEstimate {
         // 计数型去重：不拼十万条命令串，超 150k 早停
-        let events = countDeduped(effectiveNotes(song, opt))
+        let events = countDeduped(notes)
         let baseEvents: Int
-        if opt.layerEnabled {
+        if opt.layerEnabled, opt.layerSound != .drums {
             var baseOpt = opt
             baseOpt.layerEnabled = false
             baseEvents = countDeduped(effectiveNotes(song, baseOpt))
         } else {
             baseEvents = events
         }
+        return estimateFromCounts(events: events,
+                                  baseEvents: baseEvents, opt)
+    }
+
+    /// 已有去重计数时只算尺寸/超限（换布局/边长不重数全曲，
+    /// 批量导出螺旋超限切紧凑时复用）。
+    static func estimateFromCounts(events: Int, baseEvents: Int,
+                                   _ opt: WCOptions) -> WCEstimate {
         let blocks = events + 3
         let side = min(effectiveSide(blocks: blocks, opt: opt),
                        maxLayoutSide)
@@ -678,7 +704,15 @@ enum WCEngine {
                         _ opt: WCOptions,
                         estimate precomputed: WCEstimate? = nil
     ) throws -> WCPreview {
-        let blocks = buildCommandBlocks(song, opt)
+        try preview(song, notes: effectiveNotes(song, opt), opt,
+                    estimate: precomputed)
+    }
+
+    static func preview(_ song: WCSong, notes: [WCNote],
+                        _ opt: WCOptions,
+                        estimate precomputed: WCEstimate? = nil
+    ) throws -> WCPreview {
+        let blocks = buildCommandBlocks(notes: notes, opt)
         let layout = try layout(blocks: blocks.count, opt: opt)
         var tick = 0
         var previewBlocks: [WCPreviewBlock] = []
@@ -692,14 +726,28 @@ enum WCEngine {
                 tick: tick, delay: block.delay,
                 notes: block.note.map { [$0] } ?? []))
         }
-        let occupied = Set(layout.positions)
+        // 表面判定用扁平占用网格（体积已封顶 800 万）：旧版
+        // Set<Pos> 逐块 6 次哈希查找，十万块纯开销。
+        let sx = layout.sizeX, sy = layout.sizeY, sz = layout.sizeZ
+        var occupied = [Bool](repeating: false, count: sx * sy * sz)
+        func gridIndex(_ x: Int, _ y: Int, _ z: Int) -> Int {
+            (x * sy + y) * sz + z
+        }
+        for pos in layout.positions {
+            occupied[gridIndex(pos.x, pos.y, pos.z)] = true
+        }
         let dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0),
                     (0, -1, 0), (0, 0, 1), (0, 0, -1)]
         let surface = previewBlocks.filter { block in
             dirs.contains { d in
-                !occupied.contains(Pos(x: block.x + d.0,
-                                       y: block.y + d.1,
-                                       z: block.z + d.2))
+                let nx = block.x + d.0
+                let ny = block.y + d.1
+                let nz = block.z + d.2
+                if nx < 0 || nx >= sx || ny < 0 || ny >= sy
+                    || nz < 0 || nz >= sz {
+                    return true
+                }
+                return !occupied[gridIndex(nx, ny, nz)]
             }
         }
         return WCPreview(
@@ -710,6 +758,31 @@ enum WCEngine {
             sizeZ: layout.sizeZ, totalTicks: tick,
             syntax: opt.syntax, layout: opt.layout,
             // 调用方已有同口径估算时复用，不再全曲重数一遍
-            estimate: precomputed ?? estimate(song, opt))
+            estimate: precomputed ?? estimate(song, notes: notes, opt))
+    }
+
+    /// 工坊派生数据一包：估算+预览+命令样例。
+    struct Derived {
+        var estimate: WCEstimate
+        var preview: WCPreview?
+        var samples: [String]
+    }
+
+    /// 单遍同源：effectiveNotes 只算一次（叠加时估算另算
+    /// 未叠加计数），三者共用同一批音符。旧流程估算/预览/
+    /// 样例各变换一遍，滑杆拖动时叠排队烧 CPU 与内存。
+    /// 超限不建预览（命令串内存峰值正是上限要防的），
+    /// 估算数字已足够提示；preview 为 nil 时调用方看
+    /// estimate.limitError。
+    static func derived(_ song: WCSong, _ opt: WCOptions) -> Derived {
+        let notes = effectiveNotes(song, opt)
+        let estimate = estimate(song, notes: notes, opt)
+        let preview = estimate.limitError == nil
+            ? try? preview(song, notes: notes, opt,
+                           estimate: estimate) : nil
+        return Derived(
+            estimate: estimate,
+            preview: preview,
+            samples: commandPreview(notes: notes, opt))
     }
 }

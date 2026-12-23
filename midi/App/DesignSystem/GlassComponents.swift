@@ -42,7 +42,7 @@ extension View {
                              DesignTokens.glassStroke],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing),
-                lineWidth: 0.8)
+                lineWidth: 0.5)
                 .allowsHitTesting(false))
             .shadow(color: DesignTokens.shadow,
                     radius: 14, y: 6)

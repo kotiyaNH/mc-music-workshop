@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,6 +20,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -411,7 +412,6 @@ private fun Ui2SettingsCats(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Ui2SettingsDetail(
     category: Ui2SettingsCat,
@@ -437,27 +437,52 @@ private fun Ui2SettingsDetail(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val config = DesktopStore.config
-    // 宽窗详情双列卡（窗口模块单卡长列表保持整宽防挤），窄窗单列
-    val cardMod = if (columns >= 2 && category != Ui2SettingsCat.MODULES) {
-        Modifier.fillMaxWidth(0.49f)
-    } else {
-        Modifier.fillMaxWidth()
+    // 各分类状态提到网格外：瀑布流内容区不是 composable
+    // 上下文，remember/collectAsState 必须在这里。
+    var hiddenKinds by remember {
+        mutableStateOf(loadUi2HiddenKinds(context))
     }
-    FlowRow(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+    var fileStatus by remember { mutableStateOf<String?>(null) }
+    var fileStatusError by remember { mutableStateOf(false) }
+    val trash by library.trash.collectAsState()
+    val displayNames by library.displayTitles.collectAsState()
+    LaunchedEffect(library, category) {
+        if (category == Ui2SettingsCat.FILES) {
+            withContext(Dispatchers.IO) { library.trashFiles() }
+        }
+    }
+    var syntaxTick by remember { mutableIntStateOf(0) }
+    val style = remember(syntaxTick) {
+        CommandStyle.entries.firstOrNull {
+            it.name == WorkshopPrefs.styleName(context)
+        } ?: CommandStyle.NETEASE
+    }
+    var recordTick by remember { mutableIntStateOf(0) }
+    val records = remember(recordTick) {
+        ExportHistoryStore.load(context)
+    }
+    var logTick by remember { mutableIntStateOf(0) }
+    val entries = remember(logTick) {
+        AppLog.entries().takeLast(60)
+    }
+    // 瀑布流自适应网格：列数按详情实际宽算（格 >=320dp），
+    // 卡高各算各的紧贴排布。旧 FlowRow 按行取最高卡，
+    // 短卡下方整块留空、宽窗也只有固定两列，浪费空间。
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Adaptive(320.dp),
+        modifier = Modifier.fillMaxSize()
             .padding(if (columns >= 2) 20.dp else 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        maxItemsInEachRow = columns.coerceAtLeast(1),
+        verticalItemSpacing = 12.dp,
     ) {
         when (category) {
             Ui2SettingsCat.APPEARANCE -> {
-                Ui2Card(cardMod.ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader("01", "深浅模式")
                     Spacer(Modifier.height(10.dp))
                     Ui2SetThemeGrid(themeMode) { onThemeModeChange(it) }
-                }
-                Ui2Card(cardMod.ui2Enter(1)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
                     Ui2SectionHeader(
                         "02", "窗口模糊",
                         "当前 ${config.blurPercent.toInt()}%",
@@ -503,8 +528,8 @@ private fun Ui2SettingsDetail(
                         "桌面小部件", "正在播放小部件",
                         config.showWidget,
                     ) { DesktopStore.setShowWidget(it) }
-                }
-                Ui2Card(cardMod.ui2Enter(2)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(2)) {
                     Ui2SectionHeader("03", "窗口")
                     Spacer(Modifier.height(6.dp))
                     Ui2SwitchRow("全屏", null, fullscreen) {
@@ -512,13 +537,13 @@ private fun Ui2SettingsDetail(
                     }
                     Spacer(Modifier.height(8.dp))
                     Ui2GhostButton("重置窗口布局") { onResetLayout() }
-                }
+                } }
                 // 桌面壁纸（相册选图/模糊/压暗/恢复默认，
                 // 实现见 Ui2Wallpaper.kt）
-                Ui2WallpaperSettingsCard(cardMod.ui2Enter(3))
+                item { Ui2WallpaperSettingsCard(Modifier.fillMaxWidth().ui2Enter(3)) }
             }
             Ui2SettingsCat.PLAYBACK -> {
-                Ui2Card(cardMod.ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader("01", "播放")
                     Spacer(Modifier.height(10.dp))
                     Row(
@@ -574,8 +599,8 @@ private fun Ui2SettingsDetail(
                         "练习提速", "AB 循环每圈 +0.05，上限 1.5×",
                         state.practiceSpeedUp,
                     ) { CorePlayer.setPracticeSpeedUp(it) }
-                }
-                Ui2Card(cardMod.ui2Enter(1)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
                     Ui2SectionHeader(
                         "02", "睡眠定时",
                         state.sleepMinutes?.let { "剩 $it 分钟" } ?: "未开",
@@ -594,10 +619,10 @@ private fun Ui2SettingsDetail(
                             }
                         }
                     }
-                }
+                } }
             }
             Ui2SettingsCat.SOUND -> {
-                Ui2Card(cardMod.ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader("01", "音色模式")
                     Spacer(Modifier.height(10.dp))
                     Ui2SetSoundModeGrid(state.soundMode) {
@@ -608,8 +633,8 @@ private fun Ui2SettingsDetail(
                         Text("音色库加载中…", color = Win.TextDim,
                             fontSize = 12.sp)
                     }
-                }
-                Ui2Card(cardMod.ui2Enter(1)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
                     Ui2SectionHeader(
                         "02", "音色库", "当前 ${state.soundFontName}",
                     )
@@ -650,13 +675,12 @@ private fun Ui2SettingsDetail(
                     Ui2GhostButton("打开音色窗口") {
                         onOpenWindow(Win2Kind.SOUND)
                     }
-                }
+                } }
             }
             Ui2SettingsCat.MODULES -> {
-                var hiddenKinds by remember {
-                    mutableStateOf(loadUi2HiddenKinds(context))
-                }
-                Ui2Card(cardMod.ui2Enter(0)) {
+                // 模块网格整行跨列，防窄列挤压
+                item(span = StaggeredGridItemSpan.FullLine) {
+                    Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader("01", "窗口与模块", "点卡片切换显示/隐藏")
                     Spacer(Modifier.height(8.dp))
                     Ui2SetModuleGrid(
@@ -684,18 +708,16 @@ private fun Ui2SettingsDetail(
                         hiddenKinds = emptySet()
                         saveUi2HiddenKinds(context, hiddenKinds)
                     }
+                    }
                 }
             }
             Ui2SettingsCat.FILES -> {
-                var fileStatus by remember { mutableStateOf<String?>(null) }
-                var fileStatusError by remember { mutableStateOf(false) }
-                val trash by library.trash.collectAsState()
-                val displayNames by library.displayTitles.collectAsState()
-                LaunchedEffect(library) {
-                    withContext(Dispatchers.IO) { library.trashFiles() }
+                fileStatus?.let {
+                    item(span = StaggeredGridItemSpan.FullLine) {
+                        Ui2StatusLine(it, fileStatusError)
+                    }
                 }
-                fileStatus?.let { Ui2StatusLine(it, fileStatusError) }
-                Ui2Card(cardMod.ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader(
                         "01", "曲库文件", "${songs.size} 首",
                     )
@@ -757,8 +779,8 @@ private fun Ui2SettingsDetail(
                                 fontSize = 13.sp)
                         }
                     }
-                }
-                Ui2Card(cardMod.ui2Enter(1)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
                     Ui2SectionHeader(
                         "02", "回收站", "${trash.size} 个文件",
                     )
@@ -803,8 +825,8 @@ private fun Ui2SettingsDetail(
                             }
                         }
                     }
-                }
-                Ui2Card(cardMod.ui2Enter(2)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(2)) {
                     Ui2SectionHeader("03", "同步包", "v2 内容指纹键")
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -815,16 +837,10 @@ private fun Ui2SettingsDetail(
                         Spacer(Modifier.height(10.dp))
                         Ui2StatusLine(syncStatus)
                     }
-                }
+                } }
             }
             Ui2SettingsCat.WORKSHOP -> {
-                var syntaxTick by remember { mutableIntStateOf(0) }
-                val style = remember(syntaxTick) {
-                    CommandStyle.entries.firstOrNull {
-                        it.name == WorkshopPrefs.styleName(context)
-                    } ?: CommandStyle.NETEASE
-                }
-                Ui2Card(cardMod.ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader("01", "工坊默认语法", "三档不强制")
                     Spacer(Modifier.height(10.dp))
                     Ui2SetSyntaxGrid(style) { next ->
@@ -835,12 +851,8 @@ private fun Ui2SettingsDetail(
                     Ui2PrimaryButton("打开 MC 工坊") {
                         onOpenWindow(Win2Kind.WORKSHOP)
                     }
-                }
-                var recordTick by remember { mutableIntStateOf(0) }
-                val records = remember(recordTick) {
-                    ExportHistoryStore.load(context)
-                }
-                Ui2Card(cardMod.ui2Enter(1)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
                     Ui2SectionHeader(
                         "02", "导出记录", "${records.size} 条",
                     )
@@ -860,10 +872,10 @@ private fun Ui2SettingsDetail(
                             recordTick++
                         }
                     }
-                }
+                } }
             }
             Ui2SettingsCat.ABOUT -> {
-                Ui2Card(cardMod.ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
                     Ui2SectionHeader("01", "关于 MC音乐工坊")
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -880,12 +892,8 @@ private fun Ui2SettingsDetail(
                             onOpenWindow(Win2Kind.LICENSE)
                         }
                     }
-                }
-                var logTick by remember { mutableIntStateOf(0) }
-                val entries = remember(logTick) {
-                    AppLog.entries().takeLast(60)
-                }
-                Ui2Card(cardMod.ui2Enter(1)) {
+                } }
+                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
                     Ui2SectionHeader(
                         "02", "诊断日志",
                         "${AppLog.entryCount} 条 · " +
@@ -925,10 +933,9 @@ private fun Ui2SettingsDetail(
                                 fontSize = 12.sp)
                         }
                     }
-                }
+                } }
             }
         }
-        Spacer(Modifier.fillMaxWidth().height(2.dp))
     }
 }
 

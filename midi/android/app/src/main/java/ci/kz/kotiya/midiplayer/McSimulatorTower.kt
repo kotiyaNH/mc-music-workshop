@@ -132,18 +132,26 @@ internal fun SimTower3D(
     // 只渲染表面（用户定版）：占用集含按钮；表面块 = 任一
     // 邻格为空（底面贴地不算露出）。内部块整块不画、表面
     // 块的隐藏面逐面剔除，计数/导出仍走 sim 全量不受影响。
+    // 排序 LongArray + 二分（同 3D 空间索引）：HashSet<Long>
+    // 逐块装箱，十万块预览建塔纯开销。
     val occupied = remember(sim) {
-        HashSet<Long>(sim.blocks.size * 2).apply {
-            for (b in sim.blocks) add(simPackCoord(b.x, b.y, b.z))
-            add(simPackCoord(sim.buttonX, sim.buttonY, sim.buttonZ))
+        val arr = LongArray(sim.blocks.size + 1)
+        for ((i, b) in sim.blocks.withIndex()) {
+            arr[i] = simPackCoord(b.x, b.y, b.z)
         }
+        arr[sim.blocks.size] =
+            simPackCoord(sim.buttonX, sim.buttonY, sim.buttonZ)
+        arr.sort()
+        arr
     }
     val surfaceIdx = remember(sim, occupied) {
         val out = ArrayList<Int>()
         for ((i, b) in sim.blocks.withIndex()) {
             val exposed = SIM_FACE_NEIGHBOR.any { d ->
                 !(d[1] == -1 && b.y <= 0) &&
-                    simPackCoord(b.x + d[0], b.y + d[1], b.z + d[2]) !in occupied
+                    occupied.binarySearch(
+                        simPackCoord(b.x + d[0], b.y + d[1], b.z + d[2]),
+                    ) < 0
             }
             if (exposed) out.add(i)
         }
@@ -261,7 +269,9 @@ internal fun SimTower3D(
                 if (!stroke) {
                     val d = SIM_FACE_NEIGHBOR[fi]
                     if ((d[1] == -1 && y <= 0) ||
-                        simPackCoord(x + d[0], y + d[1], z + d[2]) in occupied
+                        occupied.binarySearch(
+                            simPackCoord(x + d[0], y + d[1], z + d[2]),
+                        ) >= 0
                     ) {
                         continue
                     }

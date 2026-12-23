@@ -464,9 +464,10 @@ struct UI2SettingsSheet: View {
                            subtitle: String) -> some View {
         let selected = themeStore.style == style
         let swatches: [Color] = style == .monet
-            ? MonetAccent.all.prefix(4).map(\.color)
+            ? [themeStore.accent.color]
+                + MonetAccent.all.prefix(3).map(\.color)
             : [DesignTokens.ink, DesignTokens.inkSecondary,
-               DesignTokens.inkTertiary, DesignTokens.glassStroke]
+               DesignTokens.inkTertiary, DesignTokens.cardStrong]
         return Button {
             themeStore.style = style
         } label: {
@@ -537,9 +538,7 @@ struct UI2SettingsSheet: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(
-                                accent.id == "neutral"
-                                    ? DesignTokens.primaryInk
-                                    : Color.white)
+                                DesignTokens.primaryInk)
                             .shadow(color: .black.opacity(0.25),
                                     radius: 2, y: 1)
                     }
@@ -1219,7 +1218,7 @@ struct UI2OnboardingView: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity,
-                   minHeight: tall ? 252 : 120,
+                   minHeight: tall ? 220 : 110,
                    alignment: .leading)
             .background(isSelected ? DesignTokens.cardStrong
                             : DesignTokens.card,

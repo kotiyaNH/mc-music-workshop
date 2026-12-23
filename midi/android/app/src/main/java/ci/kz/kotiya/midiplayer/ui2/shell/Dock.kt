@@ -414,7 +414,8 @@ fun StartMenu(
                 // 高度随屏高封顶：矮屏（横屏手机）搜索框不被顶出屏外
                 .heightIn(
                     max = minOf(
-                        780f,
+                        640f,
+                        desktopHeightDp * 0.82f,
                         desktopHeightDp - ShellTokens.BottomSafeInset.value - 32f,
                     ).coerceAtLeast(280f).dp,
                 )
@@ -437,13 +438,13 @@ fun StartMenu(
                 desktopWidthDp >= 400f -> 4
                 else -> 3
             }
-            val panelPaddingH = if (panelWidth < 480.dp) 20.dp else 28.dp
+            val panelPaddingH = if (panelWidth < 480.dp) 16.dp else 22.dp
             val twoColumnRecommend = panelWidth >= 600.dp
             Column(
                 Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = panelPaddingH, vertical = 20.dp),
+                    .padding(horizontal = panelPaddingH, vertical = 16.dp),
             ) {
                 StartSearchField(
                     query = query,
@@ -693,7 +694,7 @@ fun StartMenu(
                                 manager.open(Win2Kind.ABOUT)
                                 onDismiss()
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
@@ -765,8 +766,8 @@ private fun StartSearchField(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(23.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.10f))
             .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(23.dp))
             .padding(horizontal = 16.dp),
@@ -872,7 +873,7 @@ private fun PinnedTile(
     val interaction = remember(kind) { MutableInteractionSource() }
     Column(
         modifier
-            .height(84.dp)
+            .height(72.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(16.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
@@ -883,8 +884,8 @@ private fun PinnedTile(
         Box(contentAlignment = Alignment.BottomCenter) {
             Box(
                 Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
                     .background(kind.tileColor()),
                 contentAlignment = Alignment.Center,
             ) {
@@ -892,7 +893,7 @@ private fun PinnedTile(
                     kind.icon(),
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(23.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
             if (running) {
@@ -950,13 +951,13 @@ private fun RecommendRow(
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
                 .background(accent),
             contentAlignment = Alignment.Center,
         ) {
@@ -992,9 +993,9 @@ private fun ImportChip(
     val interaction = remember(title) { MutableInteractionSource() }
     Row(
         modifier
-            .height(44.dp)
+            .height(40.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(13.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))
             .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }

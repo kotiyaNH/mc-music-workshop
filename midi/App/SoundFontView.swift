@@ -683,7 +683,7 @@ struct SoundFontView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 ModuleCard(number: "01", title: "音色模式", pal: pal,
                            entranceIndex: 0) {

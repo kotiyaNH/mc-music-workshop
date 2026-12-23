@@ -95,6 +95,8 @@ struct UI2SearchSoundView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(DesignTokens.inkTertiary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("清除搜索")
@@ -300,10 +302,11 @@ struct UI2ControlView: View {
     private var statsBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("\(library.tracks.count)")
+                .monospacedDigit()
                 .font(DesignTokens.titleFont(64))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            Text("首曲目 · \(totalNotes) 音符")
+            Text("首曲目 · \(totalNotes.formatted()) 音符")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
         }

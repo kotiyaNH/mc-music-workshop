@@ -283,7 +283,8 @@ fun ShellRoot(
         }
 
         // Win11 开始菜单：底部居中，宽度随屏宽分档
-        // 手机近全宽 / 平板竖 640 / 横屏 680 / 大平板 760。
+        // 手机留边 / 平板竖 540 / 横屏 580 / 大平板 620，
+        // 不再近乎铺满整屏。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -310,9 +311,9 @@ fun ShellRoot(
                         max = when {
                             desktopW >= ShellTokens.LargeTabletWidthDp ->
                                 ShellTokens.StartMenuMaxWidth
-                            desktopW >= ShellTokens.TabletLandscapeWidthDp -> 680.dp
-                            desktopW >= ShellTokens.TabletMinWidthDp -> 640.dp
-                            else -> (desktopW - 24f).coerceAtLeast(280f).dp
+                            desktopW >= ShellTokens.TabletLandscapeWidthDp -> 580.dp
+                            desktopW >= ShellTokens.TabletMinWidthDp -> 540.dp
+                            else -> (desktopW - 40f).coerceAtLeast(280f).dp
                         },
                     ),
                 desktopWidthDp = desktopW,

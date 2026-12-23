@@ -147,6 +147,7 @@ struct UI2WallpaperBackdropLayer: View {
                     .frame(width: geo.size.width,
                            height: geo.size.height)
                     .clipped()
+                    .saturation(DesignTokens.isMono ? 0 : 1)
                     .blur(radius: store.blurPercent * 0.6)
                     .scaleEffect(
                         1 + store.blurPercent / 100 * 0.12)
@@ -242,9 +243,13 @@ struct UI2WallpaperSettingsSection: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+                    .frame(maxWidth: .infinity)
                     .frame(height: 110)
                     .clipped()
+                    .saturation(DesignTokens.isMono ? 0 : 1)
                     .blur(radius: store.blurPercent * 0.25)
+                    .scaleEffect(
+                        1 + store.blurPercent / 100 * 0.12)
                     .overlay(Color.black.opacity(
                         store.dimPercent / 100 * 0.85))
             } else {

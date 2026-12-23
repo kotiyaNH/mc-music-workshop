@@ -153,9 +153,12 @@ private class SimAudio {
                     val semis = 12.0 * kotlin.math.log2(
                         ev.pitch.coerceIn(0.5, 2.0),
                     )
-                    (ev.sound.base + semis).toInt().coerceIn(0, 127)
+                    // 四舍五入（旧 toInt 截断负半音偏低一格，与 iOS 不一致）
+                    kotlin.math.round(ev.sound.base + semis)
+                        .toInt().coerceIn(0, 127)
                 }
-                val velocity = (ev.volume * 127).toInt().coerceIn(1, 127)
+                val velocity = kotlin.math.round(ev.volume * 127)
+                    .toInt().coerceIn(1, 127)
                 val channel = ev.channel.coerceIn(0, 15)
                 // 同音重触发先 noteOff，防旧 off 掐断新音/挂音
                 pendingOffs.removeAll {

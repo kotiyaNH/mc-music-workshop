@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -52,6 +54,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -302,10 +306,50 @@ private fun SearchField(
     }
 }
 
+/** 曲目行图标钮：36dp 圆，触控区不缩水，横向只占图标宽。 */
+@Composable
+private fun TrackRowIconButton(
+    glyph: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(36.dp)
+            .clip(CircleShape)
+            .background(
+                if (selected) {
+                    if (Win.isDark) Color.White else Color(0xFF101418)
+                } else {
+                    Ui2.CardFillSoft
+                },
+            )
+            .border(
+                0.5.dp,
+                if (selected) Color.Transparent else Ui2.Highlight,
+                CircleShape,
+            )
+            .semantics { contentDescription = description }
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            glyph,
+            color = if (selected) Win.OnAccent else Win.TextMain,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
 /**
  * 曲目行：封面 + 显示名（displayTitles 防哈希）+ 副标题，
- * 当前曲高亮并标播放状态，收藏星、删除（进回收站）真动作。
- * [onDelete] 为 null 时不显示删除键（搜索干净列表）。
+ * 当前曲高亮并标播放状态。操作收成图标：收藏星 + 「···」
+ * 菜单（改名/删除进回收站），不再用文字胶囊挤标题——
+ * 三列网格里标题此前只剩约 60dp 被截成「未…」。
+ * 标题/副标题允许两行完整显示。
+ * [onDelete] 为 null 时菜单不显示删除（搜索干净列表）。
  */
 @Composable
 private fun TrackRow(
@@ -343,7 +387,7 @@ private fun TrackRow(
                     } else {
                         FontWeight.SemiBold
                     },
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
@@ -357,21 +401,51 @@ private fun TrackRow(
                     },
                     color = if (isCurrent) Win.AccentBright else Win.TextDim,
                     fontSize = metrics.subSp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            Ui2Chip(if (isFavorite) "★" else "☆", selected = isFavorite) {
-                onToggleFavorite()
-            }
-            if (onRename != null) {
-                Spacer(Modifier.width(6.dp))
-                Ui2GhostButton("改名") { onRename() }
-            }
-            if (onDelete != null) {
-                Spacer(Modifier.width(6.dp))
-                Ui2GhostButton("删除", danger = true) { onDelete() }
+            Spacer(Modifier.width(6.dp))
+            TrackRowIconButton(
+                glyph = if (isFavorite) "★" else "☆",
+                description = if (isFavorite) "取消收藏" else "收藏",
+                selected = isFavorite,
+            ) { onToggleFavorite() }
+            if (onRename != null || onDelete != null) {
+                Spacer(Modifier.width(4.dp))
+                Box {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    TrackRowIconButton(
+                        glyph = "···",
+                        description = "更多操作",
+                        selected = false,
+                    ) { menuOpen = true }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        if (onRename != null) {
+                            DropdownMenuItem(
+                                text = { Text("改名") },
+                                onClick = {
+                                    menuOpen = false
+                                    onRename()
+                                },
+                            )
+                        }
+                        if (onDelete != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text("删除", color = Win.Danger)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -589,7 +663,9 @@ internal fun Ui2LibraryPanel(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(m.columns),
+                    // 列数按最小格宽自适应：格太窄自动减列，
+                    // 不再固定三列把标题挤没
+                    columns = GridCells.Adaptive(330.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(m.gap),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
@@ -1183,7 +1259,9 @@ internal fun Ui2SearchPanel(
                         )
                     }
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(m.columns),
+                        // 列数按最小格宽自适应：格太窄自动减列，
+                    // 不再固定三列把标题挤没
+                    columns = GridCells.Adaptive(330.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         horizontalArrangement =
                             Arrangement.spacedBy(m.gap),

@@ -552,7 +552,7 @@ extension UI2StudioView {
                 }
             }
         } label: {
-            Text(String(format: "%.2g×", engine.rate))
+            Text(String(format: "%.2f×", engine.rate))
                 .font(.system(size: 14, weight: .semibold,
                               design: .monospaced))
                 .foregroundStyle(DesignTokens.ink)

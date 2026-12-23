@@ -162,7 +162,7 @@ struct UI2Backdrop: View {
     /// 生效强度：浅色降 alpha（×0.45），深色原强度
     private var intensity: Double {
         ambient.effectiveIntensity
-            * (colorScheme == .light ? 0.72 : 1)
+            * (colorScheme == .light ? 0.45 : 1)
     }
 
     /// 窗口模糊设置（0...100%，默认 25）：0 = 静态画布无环境光，
@@ -458,6 +458,9 @@ struct UI2DockCoverButton: View {
 
     private var progressRing: some View {
         ZStack {
+            Circle()
+                .stroke(DesignTokens.canvas.opacity(0.55),
+                        lineWidth: 4)
             Circle()
                 .stroke(DesignTokens.ink.opacity(0.22),
                         lineWidth: 2)
