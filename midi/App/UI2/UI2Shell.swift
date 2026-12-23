@@ -2,15 +2,17 @@ import SwiftUI
 
 // MARK: - UI2 外壳（全重写路3-甲）
 //
-// 规范：OLED #08090C 画布、真 Liquid Glass
+// 规范：双态画布（深 OLED #08090C / 浅近白 #F2F3F5，
+// DesignTokens.canvas 动态色）、真 Liquid Glass
 // （.glassEffect + GlassEffectContainer）、底栏纯图标
 // 无文字、一屏一层玻璃（Dock 为唯一玻璃层，页面内
-// 勿再叠玻璃）、白字压亮底靠 Backdrop 60% 黑遮罩
-// 保 ≥4.5:1 对比。
+// 勿再叠玻璃）。环境光两态都在：浅色强度降至 45%，
+// Backdrop 遮罩走 ambientVeil（深黑 60% / 浅白 55%）
+// 保 ink 文字 ≥4.5:1；黑白单色模式环境光转灰阶。
 //
 // 集成契约（集成方负责）：
-// 1. 祖先注入 .environmentObject(PlayerEngine) 与
-//    .environmentObject(LibraryStore)，Dock 依赖二者。
+// 1. 祖先注入 .environmentObject(CorePlayer) 与
+//    .environmentObject(CoreLibrary)，Dock 依赖二者。
 // 2. 曲库页居中大卡 CoverArtView.onPalette 回调里调
 //    UI2AmbientStore.shared.setExplore(_:)；离开曲库
 //    由 UI2RootView 切 tab 时自动 clearExplore()，
@@ -41,6 +43,18 @@ enum UI2Tab: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
+    /// 模块隐藏映射（设置页 WindowKind 口径）：
+    /// 曲库/工坊/音色三 tab 可隐藏，中控台恒显
+    /// （设置入口在此，防全部藏没锁死）。
+    var windowKind: WindowKind? {
+        switch self {
+        case .explore: return .library
+        case .workshop: return .workshop
+        case .searchSound: return .soundFont
+        case .control: return nil
+        }
+    }
+
     var accessibilityTitle: String {
         switch self {
         case .explore: return "曲库"
@@ -59,12 +73,12 @@ enum UI2AmbientSource {
     case explore
     /// 播放随当前曲，弱光
     case playback
-    /// 无来源，fallback 暗底
+    /// 无来源，fallback 中性底
     case idle
 }
 
 /// 环境光优先级中枢（单例）：
-/// explore 强（0.78）> playback 弱（0.38）> fallback 暗。
+/// explore 强（0.78）> playback 弱（0.38）> fallback 中性。
 /// 曲库页上报居中卡 palette，播放上报当前曲 palette，
 /// Backdrop 只读 effectivePalette / effectiveIntensity。
 @MainActor
@@ -80,7 +94,7 @@ final class UI2AmbientStore: ObservableObject {
     static let exploreIntensity: Double = 0.78
     /// playback 弱光强度
     static let playbackIntensity: Double = 0.38
-    /// 无来源时 fallback 暗底强度（只留一丝色相不死黑）
+    /// 无来源时 fallback 强度（只留一丝色相）
     static let idleIntensity: Double = 0.12
 
     private init() {}
@@ -93,13 +107,13 @@ final class UI2AmbientStore: ObservableObject {
         explorePalette = palette
     }
 
-    /// 离开曲库页清除，回落播放弱光 / 暗底
+    /// 离开曲库页清除，回落播放弱光 / 中性底
     func clearExplore() {
         guard explorePalette != nil else { return }
         explorePalette = nil
     }
 
-    /// 当前曲 palette 上报；传 nil 表示停止播放清回暗底
+    /// 当前曲 palette 上报；传 nil 表示停止播放清回中性底
     func setPlayback(_ palette: CoverPalette?) {
         guard playbackPalette != palette else { return }
         playbackPalette = palette
@@ -128,46 +142,70 @@ final class UI2AmbientStore: ObservableObject {
 
 // MARK: - 环境光底布
 
-/// OLED 画布 + ambientGlow 大半径径向柔光 +
-/// accent 辅光 + 60% 黑遮罩（白字对比 ≥4.5:1）。
+/// 双态画布（canvas）+ ambientGlow 大半径径向柔光 +
+/// accent 辅光 + ambientVeil 遮罩（ink 对比 ≥4.5:1）。
+/// 浅色环境光强度 ×0.45（近白底上不抢黑字），
+/// 黑白单色模式柔光经 themed() 转灰阶。
 /// palette / 强度变化 0.45s easeInOut 过渡；
 /// 不拦截触摸，铺满含安全区外。
 struct UI2Backdrop: View {
     @ObservedObject private var ambient = UI2AmbientStore.shared
+    @ObservedObject private var desktop = DesktopStore.shared
+    /// 观察主题中枢：单色/强调色切换即时重绘柔光
+    @ObservedObject private var theme = UI2ThemeStore.shared
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
     private var palette: CoverPalette { ambient.effectivePalette }
-    private var intensity: Double { ambient.effectiveIntensity }
+    /// 生效强度：浅色降 alpha（×0.45），深色原强度
+    private var intensity: Double {
+        ambient.effectiveIntensity
+            * (colorScheme == .light ? 0.45 : 1)
+    }
+
+    /// 背景模糊设置（0...30%）：0 = 静态画布无环境光，
+    /// 越大柔光越散越亮，滑杆实时生效。
+    private var blurPercent: Double {
+        desktop.config.blurPercent
+    }
 
     var body: some View {
         ZStack {
             DesignTokens.canvas
-            mainGlow
-            accentGlow
-            // 60% 暗遮罩：压住亮色柔光，白字压上去
-            // 仍保 4.5:1；柔光色相穿透后肉眼可见。
-            Color.black.opacity(0.6)
+            if blurPercent > 0.5 {
+                Group {
+                    mainGlow
+                    accentGlow
+                }
+                .blur(radius: blurPercent * 0.9)
+                .opacity(0.35 + blurPercent / 30 * 0.65)
+            }
+            // 双态遮罩：深黑 60% 压亮保白字 / 浅白 55%
+            // 提亮保黑字，均 ≥4.5:1，柔光色相仍可见。
+            DesignTokens.ambientVeil
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .animation(transition, value: palette)
         .animation(transition, value: intensity)
+        .animation(transition, value: blurPercent)
     }
 
     private var transition: Animation? {
-        reduceMotion
-            ? nil
-            : .easeInOut(
-                duration: DesignTokens.ambientTransition)
+        UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(
+                duration: DesignTokens.ambientTransition))
     }
 
     /// 主柔光：顶部居中大半径径向衰减
     private var mainGlow: some View {
         RadialGradient(
             colors: [
-                palette.ambientGlowColor.opacity(intensity),
-                palette.ambientGlowColor
+                DesignTokens.themed(palette.ambientGlowColor)
+                    .opacity(intensity),
+                DesignTokens.themed(palette.ambientGlowColor)
                     .opacity(intensity * 0.42),
                 .clear,
             ],
@@ -180,7 +218,8 @@ struct UI2Backdrop: View {
     private var accentGlow: some View {
         RadialGradient(
             colors: [
-                palette.accentColor.opacity(intensity * 0.30),
+                DesignTokens.themed(palette.accentColor)
+                    .opacity(intensity * 0.30),
                 .clear,
             ],
             center: UnitPoint(x: 0.86, y: 0.74),
@@ -209,13 +248,26 @@ struct UI2Dock: View {
     @Namespace private var dockNS
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @ObservedObject private var desktop = DesktopStore.shared
+
+    /// 模块隐藏消费：被隐藏的 tab 不进 Dock；
+    /// 走带（transport）隐藏时右封面钮一并移除，
+    /// 中控台恒显保设置恢复入口。
+    private var visibleTabs: [UI2Tab] {
+        UI2Tab.allCases.filter { item in
+            guard let kind = item.windowKind else { return true }
+            return !desktop.isHidden(kind)
+        }
+    }
 
     var body: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 importMenuButton
                 tabCapsule
-                UI2DockCoverButton(action: onOpenStudio)
+                if !desktop.isHidden(.transport) {
+                    UI2DockCoverButton(action: onOpenStudio)
+                }
             }
         }
         .padding(.horizontal, DesignTokens.margin)
@@ -239,7 +291,7 @@ struct UI2Dock: View {
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
                 .frame(width: DesignTokens.dockRoundSize,
                        height: DesignTokens.dockRoundSize)
                 .liquidGlassSurface(in: Circle(),
@@ -247,7 +299,7 @@ struct UI2Dock: View {
                                     clear: true)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("导入：MIDI、音色、同步包")
     }
 
@@ -255,7 +307,7 @@ struct UI2Dock: View {
 
     private var tabCapsule: some View {
         HStack(spacing: 2) {
-            ForEach(UI2Tab.allCases) { item in
+            ForEach(visibleTabs) { item in
                 tabButton(item)
             }
         }
@@ -270,9 +322,9 @@ struct UI2Dock: View {
 
     private func tabButton(_ item: UI2Tab) -> some View {
         Button {
-            withAnimation(reduceMotion
-                          ? nil
-                          : .snappy(duration: 0.28)) {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.28))) {
                 tab = item
             }
         } label: {
@@ -280,8 +332,8 @@ struct UI2Dock: View {
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(
                     tab == item
-                        ? Color.white
-                        : Color.white.opacity(0.62))
+                        ? DesignTokens.ink
+                        : DesignTokens.inkSecondary)
                 .frame(maxWidth: .infinity)
                 .frame(height: DesignTokens.dockCapsuleHeight - 8)
                 .background {
@@ -291,7 +343,7 @@ struct UI2Dock: View {
                 }
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(item.accessibilityTitle)
         .accessibilityAddTraits(tab == item ? .isSelected : [])
     }
@@ -308,21 +360,21 @@ struct UI2Dock: View {
 
 // MARK: - Dock 右圆钮（封面 + 进度环）
 
-/// 右 48 圆钮：currentSong ?? 曲库首曲封面
+/// 右 48 圆钮：currentTrack ?? 曲库首曲封面
 /// （未播放显首曲，不退音符）；曲库全空才显音符占位。
 /// 外圈 2pt 进度环 = position / duration。
 /// 独立叶子订阅 engine，position 高频发布只重绘本钮。
 struct UI2DockCoverButton: View {
     let action: () -> Void
 
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var library: CoreLibrary
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
     /// 展示曲：当前曲优先，未播放显曲库首曲
-    private var displaySong: Song? {
-        engine.currentSong ?? library.songs.first
+    private var displayTrack: CoreTrack? {
+        engine.currentTrack ?? library.tracks.first
     }
 
     var body: some View {
@@ -335,10 +387,10 @@ struct UI2DockCoverButton: View {
                    height: DesignTokens.dockRoundSize)
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(accessibilityText)
-        .onChange(of: engine.currentSong?.id) { _, id in
-            // 停止播放清回暗底，避免残留上一曲弱光
+        .onChange(of: engine.currentTrack?.id) { _, id in
+            // 停止播放清回中性底，避免残留上一曲弱光
             if id == nil {
                 UI2AmbientStore.shared.setPlayback(nil)
             }
@@ -349,12 +401,13 @@ struct UI2DockCoverButton: View {
 
     @ViewBuilder
     private var coverContent: some View {
-        if let song = displaySong {
-            CoverArtView(song: song,
+        if let track = displayTrack {
+            CoverArtView(track: track,
                          onPalette: { palette in
-                             reportPlayback(palette, for: song)
+                             reportPlayback(palette, for: track)
                          },
                          menuEnabled: false)
+                .equatable()
                 .frame(width: coverDiameter,
                        height: coverDiameter)
                 .clipShape(Circle())
@@ -364,7 +417,7 @@ struct UI2DockCoverButton: View {
         } else {
             Image(systemName: "music.note")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(DesignTokens.inkSecondary)
                 .frame(width: DesignTokens.dockRoundSize,
                        height: DesignTokens.dockRoundSize)
                 .liquidGlassSurface(in: Circle(),
@@ -379,10 +432,10 @@ struct UI2DockCoverButton: View {
     }
 
     /// 仅当前曲封面 palette 上报播放弱光；
-    /// 未播放时展示的首曲不上报，保持暗底。
+    /// 未播放时展示的首曲不上报，保持中性底。
     private func reportPlayback(_ palette: CoverPalette,
-                                for song: Song) {
-        guard engine.currentSong?.id == song.id else { return }
+                                for track: CoreTrack) {
+        guard engine.currentTrack?.id == track.id else { return }
         UI2AmbientStore.shared.setPlayback(palette)
     }
 
@@ -391,30 +444,30 @@ struct UI2DockCoverButton: View {
     private var progressRing: some View {
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.22),
+                .stroke(DesignTokens.ink.opacity(0.22),
                         lineWidth: 2)
             Circle()
                 .trim(from: 0, to: progress)
-                .stroke(Color.white.opacity(0.95),
+                .stroke(DesignTokens.ink,
                         style: StrokeStyle(lineWidth: 2,
                                            lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: DesignTokens.dockRoundSize - 2,
                height: DesignTokens.dockRoundSize - 2)
-        .animation(reduceMotion
-                   ? nil
-                   : .linear(duration: 0.2),
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .linear(duration: 0.2)),
                    value: progress)
         .allowsHitTesting(false)
     }
 
     /// 0...1 钳制；无当前曲恒 0（首曲不冒充进度）
     private var progress: Double {
-        guard engine.currentSong != nil else { return 0 }
+        guard engine.currentTrack != nil else { return 0 }
         let total = engine.duration > 0
             ? engine.duration
-            : (engine.currentSong?.duration ?? 0)
+            : (engine.currentTrack?.duration ?? 0)
         guard total > 0, total.isFinite,
               engine.position.isFinite else { return 0 }
         return min(max(engine.position / total, 0), 1)
@@ -423,12 +476,11 @@ struct UI2DockCoverButton: View {
     // MARK: 无障碍
 
     private var accessibilityText: String {
-        guard let song = displaySong else {
+        guard let track = displayTrack else {
             return "打开播放页，暂无歌曲"
         }
-        let name = SongTitleFormatter.title(
-            for: song, in: library.songs)
-        let state = engine.currentSong?.id == song.id
+        let name = library.displayTitle(for: track)
+        let state = engine.currentTrack?.id == track.id
             ? (engine.isPlaying ? "正在播放" : "已暂停")
             : "未播放"
         return "打开播放页，\(state)：\(name)"
@@ -440,7 +492,11 @@ struct UI2DockCoverButton: View {
 /// UI2 根视图：Backdrop + 按 tab 切换的内容 +
 /// 悬浮 Dock；内容底部留 dockClearance(84) 避让；
 /// 播放页 fullScreenCover 由父级 showStudio 绑定控制，
-/// Dock 右圆钮点击即置 true。强制深色。
+/// Dock 右圆钮点击即置 true。主题跟随设置
+/// （App 根 preferredColorScheme），本壳不强制深色：
+/// 画布/文字/玻璃全走 DesignTokens 双态动态色
+/// （深 OLED 近黑白字 / 浅近白底黑字），单色模式
+/// 环境光转灰阶、强调色恒黑白。
 /// 页面视图由集成方以 @ViewBuilder 注入，
 /// 只构建当前 tab 页（切页销毁旧页状态）。
 struct UI2RootView: View {
@@ -450,6 +506,10 @@ struct UI2RootView: View {
     private let onImportMidi: () -> Void
     private let onImportSoundFont: () -> Void
     private let onImportSync: () -> Void
+
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @ObservedObject private var desktop = DesktopStore.shared
 
     private let explore: () -> AnyView
     private let workshop: () -> AnyView
@@ -488,17 +548,22 @@ struct UI2RootView: View {
             content
             dockLayer
         }
-        .preferredColorScheme(.dark)
         .fullScreenCover(isPresented: $showStudio) {
             studio()
-                .preferredColorScheme(.dark)
         }
         .onChange(of: tab) { _, newTab in
-            // 离开曲库清强光，回落播放弱光 / 暗底
+            // 离开曲库清强光，回落播放弱光 / 中性底
             if newTab != .explore {
                 UI2AmbientStore.shared.clearExplore()
             }
+            // 回调切到已被隐藏的页（如设置里打开工坊）也切走
+            ensureVisibleTab()
         }
+        .onChange(of: DesktopStore.shared.config.hiddenKinds) {
+            _, _ in
+            ensureVisibleTab()
+        }
+        .onAppear { ensureVisibleTab() }
     }
 
     /// 当前 tab 页面；底部 84pt 间距避悬浮 Dock
@@ -514,7 +579,21 @@ struct UI2RootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, DesignTokens.dockClearance)
         .transition(.opacity)
-        .animation(.easeInOut(duration: 0.22), value: tab)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.22)), value: tab)
+    }
+
+    /// 当前 tab 被模块隐藏时切到首个可见 tab，
+    /// 防 Dock 无选中、内容停在已隐藏页。
+    private func ensureVisibleTab() {
+        guard let kind = tab.windowKind,
+              desktop.isHidden(kind) else { return }
+        tab = UI2Tab.allCases.first { item in
+            guard let itemKind = item.windowKind
+            else { return true }
+            return !desktop.isHidden(itemKind)
+        } ?? .control
     }
 
     private var dockLayer: some View {

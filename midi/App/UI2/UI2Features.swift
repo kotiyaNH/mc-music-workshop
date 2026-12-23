@@ -1,0 +1,1168 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+
+// MARK: - 27.1 新功能：歌单 / 智能列表 / 批量导出 / 节拍器·调音器
+//
+// 独立文件挂根容器入口，不动并行路文件。全部真接线：
+// 歌单落盘 UserDefaults `playlists.v1`（与安卓同字段口径），
+// 播放走 CorePlayer 队列，批量导出走 WCExporter 逐首真回执
+// 打包 zip 分享，节拍器/参考音走 AVAudioEngine 真发声。
+
+struct UI2Playlist: Identifiable, Codable, Equatable {
+    var id: String
+    var name: String
+    var trackIDs: [String]
+    var createdAt: Double
+}
+
+@MainActor
+final class UI2PlaylistStore: ObservableObject {
+    static let shared = UI2PlaylistStore()
+    static let maxPlaylists = 100
+    static let maxTracks = 1000
+    static let maxName = 60
+
+    @Published private(set) var playlists: [UI2Playlist] = []
+    private let key = "playlists.v1"
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder()
+               .decode([UI2Playlist].self, from: data) {
+            playlists = Array(decoded.prefix(Self.maxPlaylists))
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(playlists) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    @discardableResult
+    func create(name: String) -> UI2Playlist? {
+        guard playlists.count < Self.maxPlaylists else { return nil }
+        let clean = String(name.trimmingCharacters(
+            in: .whitespacesAndNewlines).prefix(Self.maxName))
+        let playlist = UI2Playlist(
+            id: UUID().uuidString,
+            name: clean.isEmpty
+                ? "我的歌单 \(playlists.count + 1)" : clean,
+            trackIDs: [],
+            createdAt: Date().timeIntervalSince1970)
+        playlists.append(playlist)
+        save()
+        return playlist
+    }
+
+    @discardableResult
+    func rename(id: String, name: String) -> Bool {
+        let clean = String(name.trimmingCharacters(
+            in: .whitespacesAndNewlines).prefix(Self.maxName))
+        guard !clean.isEmpty,
+              let index = playlists.firstIndex(where: { $0.id == id })
+        else { return false }
+        playlists[index].name = clean
+        save()
+        return true
+    }
+
+    func delete(id: String) {
+        playlists.removeAll { $0.id == id }
+        save()
+    }
+
+    @discardableResult
+    func addTrack(playlistID: String, trackID: String) -> Bool {
+        guard let index = playlists
+            .firstIndex(where: { $0.id == playlistID }),
+            !playlists[index].trackIDs.contains(trackID),
+            playlists[index].trackIDs.count < Self.maxTracks
+        else { return false }
+        playlists[index].trackIDs.append(trackID)
+        save()
+        return true
+    }
+
+    func removeTrack(playlistID: String, trackID: String) {
+        guard let index = playlists
+            .firstIndex(where: { $0.id == playlistID })
+        else { return }
+        playlists[index].trackIDs.removeAll { $0 == trackID }
+        save()
+    }
+
+    func moveTrack(playlistID: String, from: Int, to: Int) {
+        guard let index = playlists
+            .firstIndex(where: { $0.id == playlistID }),
+            playlists[index].trackIDs.indices.contains(from),
+            playlists[index].trackIDs.indices.contains(to),
+            from != to
+        else { return }
+        let id = playlists[index].trackIDs.remove(at: from)
+        playlists[index].trackIDs.insert(id, at: to)
+        save()
+    }
+
+    /// 保序解析，缺失曲目计数明示不静默改单。
+    func resolve(_ playlist: UI2Playlist,
+                 tracks: [CoreTrack]) -> ([CoreTrack], Int) {
+        let byID = Dictionary(uniqueKeysWithValues:
+            tracks.map { ($0.id, $0) })
+        let resolved = playlist.trackIDs.compactMap { byID[$0] }
+        return (resolved, playlist.trackIDs.count - resolved.count)
+    }
+}
+
+enum UI2SmartList: String, CaseIterable, Identifiable {
+    case recent, favorites, neverPlayed, longest, mostNotes
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .recent: return "最近播放"
+        case .favorites: return "收藏"
+        case .neverPlayed: return "从未播放"
+        case .longest: return "最长曲目"
+        case .mostNotes: return "音符最多"
+        }
+    }
+
+    func tracks(from library: CoreLibrary) -> [CoreTrack] {
+        let all = library.tracks
+        let result: [CoreTrack]
+        switch self {
+        case .recent:
+            result = library.recentTracks
+        case .favorites:
+            result = all.filter { library.favorites.contains($0.id) }
+                .sorted {
+                    (library.lastPlayed[$0.id] ?? 0)
+                        > (library.lastPlayed[$1.id] ?? 0)
+                }
+        case .neverPlayed:
+            result = all.filter { library.lastPlayed[$0.id] == nil }
+        case .longest:
+            result = all.sorted { $0.duration > $1.duration }
+        case .mostNotes:
+            result = all.sorted { $0.noteCount > $1.noteCount }
+        }
+        return Array(result.prefix(50))
+    }
+}
+
+// MARK: 入口
+
+struct UI2FeaturesEntryButton: View {
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "music.note.list")
+                Text("歌单 · 工具")
+                    .font(.system(size: 13, weight: .bold))
+            }
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .liquidGlassSurface(in: Capsule(), interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .sheet(isPresented: $open) {
+            UI2FeaturesView(onClose: { open = false })
+                .presentationBackground(DesignTokens.canvas)
+        }
+    }
+}
+
+private enum UI2FeatureTab: String, CaseIterable, Identifiable {
+    case playlists, smart, batch, tools
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .playlists: return "歌单"
+        case .smart: return "智能列表"
+        case .batch: return "批量导出"
+        case .tools: return "节拍器·调音器"
+        }
+    }
+}
+
+struct UI2FeaturesView: View {
+    @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var player: CorePlayer
+    @StateObject private var store = UI2PlaylistStore.shared
+    @State private var tab: UI2FeatureTab = .playlists
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("歌单与工具")
+                    .font(.system(size: 22, weight: .heavy))
+                    .foregroundStyle(DesignTokens.ink)
+                Spacer()
+                Button("关闭") { onClose() }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .liquidGlassSurface(
+                        in: Capsule(), interactive: true)
+                    .buttonStyle(PressScaleButtonStyle())
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(UI2FeatureTab.allCases) { item in
+                        featureChip(item.label, tab == item) {
+                            tab = item
+                        }
+                    }
+                }
+            }
+            switch tab {
+            case .playlists:
+                playlistsTab
+            case .smart:
+                smartTab
+            case .batch:
+                UI2BatchExportView()
+            case .tools:
+                UI2ToolsView()
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .top)
+        .background(DesignTokens.canvas)
+    }
+
+    private func playQueue(_ queue: [CoreTrack],
+                           start: CoreTrack) {
+        guard !queue.isEmpty,
+              let index = queue.firstIndex(where: { $0.id == start.id })
+        else { return }
+        player.setQueue(queue, startAt: index, autoplay: true)
+        library.recordPlayed(start)
+    }
+
+    // MARK: 歌单
+
+    @State private var newName = ""
+    @State private var expandedID: String?
+    @State private var addingToID: String?
+    @State private var renamingID: String?
+    @State private var renameText = ""
+    @State private var status: String?
+
+    private var playlistsTab: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    featureField($newName, hint: "新歌单名称")
+                    Button("新建歌单") {
+                        if let created = store.create(name: newName) {
+                            newName = ""
+                            expandedID = created.id
+                            status = "已创建歌单「\(created.name)」"
+                        } else {
+                            status = "歌单已达上限 "
+                                + "\(UI2PlaylistStore.maxPlaylists) 个"
+                        }
+                    }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DesignTokens.primaryInk)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
+                    .background(Capsule()
+                        .fill(DesignTokens.primaryFill))
+                    .buttonStyle(PressScaleButtonStyle())
+                }
+                if let status {
+                    Text(status)
+                        .font(.system(size: 13))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if store.playlists.isEmpty {
+                    Text("还没有歌单。新建一个，把曲库里的曲加进来整单播放。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+                ForEach(store.playlists) { playlist in
+                    playlistCard(playlist)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playlistCard(_ playlist: UI2Playlist) -> some View {
+        let (resolved, missing) = store.resolve(
+            playlist, tracks: library.tracks)
+        let expanded = expandedID == playlist.id
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.name)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(1)
+                    Text("\(resolved.count) 首"
+                         + (missing > 0
+                            ? " · \(missing) 首已不在曲库" : ""))
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+                Spacer()
+                featureChip("播放全部", false) {
+                    if let first = resolved.first {
+                        playQueue(resolved, start: first)
+                    }
+                }
+                .disabled(resolved.isEmpty)
+                .opacity(resolved.isEmpty ? 0.4 : 1)
+                featureChip(expanded ? "收起" : "展开", expanded) {
+                    expandedID = expanded ? nil : playlist.id
+                }
+            }
+            if expanded {
+                HStack(spacing: 8) {
+                    featureChip("添加曲目", addingToID == playlist.id) {
+                        addingToID = addingToID == playlist.id
+                            ? nil : playlist.id
+                    }
+                    featureChip("重命名", renamingID == playlist.id) {
+                        renamingID = playlist.id
+                        renameText = playlist.name
+                    }
+                    featureChip("删除歌单", false, danger: true) {
+                        store.delete(id: playlist.id)
+                        status = "已删除歌单「\(playlist.name)」"
+                    }
+                }
+                if renamingID == playlist.id {
+                    HStack(spacing: 8) {
+                        featureField($renameText, hint: "歌单名称")
+                        featureChip("保存", true) {
+                            if store.rename(id: playlist.id,
+                                            name: renameText) {
+                                renamingID = nil
+                                status = "已重命名"
+                            } else {
+                                status = "名称不能为空"
+                            }
+                        }
+                    }
+                }
+                if addingToID == playlist.id {
+                    Text("点曲目加入歌单（已在单内的不再重复）")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                    if library.tracks.isEmpty {
+                        Text("曲库是空的，先导入 MIDI。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                    }
+                    ForEach(library.tracks) { track in
+                        let inside = playlist.trackIDs.contains(track.id)
+                        trackRow(track, trailing: inside
+                                 ? "已在单内" : "＋ 加入") {
+                            status = store.addTrack(
+                                playlistID: playlist.id,
+                                trackID: track.id)
+                                ? "已加入「\(library.displayTitle(for: track))」"
+                                : "已在歌单内"
+                        }
+                    }
+                }
+                if resolved.isEmpty {
+                    Text("歌单是空的，点「添加曲目」选曲。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+                ForEach(Array(resolved.enumerated()),
+                        id: \.element.id) { index, track in
+                    HStack(spacing: 6) {
+                        trackRow(track, trailing: "▶") {
+                            playQueue(resolved, start: track)
+                        }
+                        featureChip("↑", false) {
+                            store.moveTrack(playlistID: playlist.id,
+                                            from: index, to: index - 1)
+                        }
+                        .disabled(index == 0)
+                        .opacity(index == 0 ? 0.4 : 1)
+                        featureChip("↓", false) {
+                            store.moveTrack(playlistID: playlist.id,
+                                            from: index, to: index + 1)
+                        }
+                        .disabled(index >= resolved.count - 1)
+                        .opacity(index >= resolved.count - 1 ? 0.4 : 1)
+                        featureChip("移除", false, danger: true) {
+                            store.removeTrack(
+                                playlistID: playlist.id,
+                                trackID: track.id)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius, style: .continuous)
+            .fill(DesignTokens.card))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius, style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth))
+    }
+
+    // MARK: 智能列表
+
+    @State private var smartKind: UI2SmartList = .recent
+
+    private var smartTab: some View {
+        let list = smartKind.tracks(from: library)
+        return VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(UI2SmartList.allCases) { item in
+                        featureChip(item.label, smartKind == item) {
+                            smartKind = item
+                        }
+                    }
+                    featureChip("播放全部", false) {
+                        if let first = list.first {
+                            playQueue(list, start: first)
+                        }
+                    }
+                    .disabled(list.isEmpty)
+                    .opacity(list.isEmpty ? 0.4 : 1)
+                }
+            }
+            if list.isEmpty {
+                Text(smartEmptyText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(list) { track in
+                        HStack(spacing: 6) {
+                            trackRow(track, trailing: "▶") {
+                                playQueue(list, start: track)
+                            }
+                            featureChip(
+                                library.isFavorite(track)
+                                    ? "♥ 已收藏" : "♡ 收藏",
+                                library.isFavorite(track)) {
+                                library.toggleFavorite(track)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var smartEmptyText: String {
+        switch smartKind {
+        case .recent: return "还没有播放记录，播一首就会出现在这里。"
+        case .favorites: return "还没有收藏曲目。"
+        case .neverPlayed: return "曲库里的曲都播过了。"
+        case .longest, .mostNotes: return "曲库是空的，先导入 MIDI。"
+        }
+    }
+
+    // MARK: 共用件
+
+    private func trackRow(_ track: CoreTrack, trailing: String,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(library.displayTitle(for: track))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(1)
+                    Text(track.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text(trailing)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous)
+                .fill(DesignTokens.cardStrong))
+            .contentShape(RoundedRectangle(cornerRadius: 16,
+                                           style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+    }
+
+    private func featureField(_ text: Binding<String>,
+                              hint: String) -> some View {
+        TextField(hint, text: text)
+            .font(.system(size: 14))
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous)
+                .fill(DesignTokens.cardStrong))
+    }
+}
+
+func featureChip(_ title: String, _ selected: Bool,
+                 danger: Bool = false,
+                 action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(
+                danger ? Color.red
+                    : selected ? DesignTokens.primaryInk
+                    : DesignTokens.ink)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(Capsule().fill(
+                selected ? DesignTokens.primaryFill
+                    : DesignTokens.cardStrong))
+            .contentShape(Capsule())
+    }
+    .buttonStyle(PressScaleButtonStyle())
+}
+
+// MARK: 批量导出（WCExporter 逐首真回执打包 zip）
+
+private struct UI2BatchReceipt: Identifiable {
+    var id = UUID()
+    var title: String
+    var ok: Bool
+    var detail: String
+}
+
+private struct UI2ShareItem: Identifiable {
+    var id = UUID()
+    var url: URL
+}
+
+private struct UI2ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(
+        context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url],
+                                 applicationActivities: nil)
+    }
+    func updateUIViewController(
+        _ vc: UIActivityViewController, context: Context) {}
+}
+
+struct UI2BatchExportView: View {
+    @EnvironmentObject private var library: CoreLibrary
+    @State private var selected: Set<String> = []
+    @State private var kind: WCExportKind = .structure
+    @State private var exporting = false
+    @State private var progressText: String?
+    @State private var receipts: [UI2BatchReceipt] = []
+    @State private var confirmMismatch = false
+    @State private var shareItem: UI2ShareItem?
+    @State private var task: Task<Void, Never>?
+
+    private var style: WCCommandStyle {
+        WCWorkshopSession.shared.commandStyle
+    }
+    private var syntax: WCCommandSyntax {
+        style.resolve(suggested: kind.suggestedSyntax)
+    }
+    private var mismatch: Bool {
+        style != .follow && syntax != kind.suggestedSyntax
+    }
+    private var kinds: [WCExportKind] {
+        [.structure, .flatWorld, .mcworld]
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(kinds) { item in
+                        featureChip(item.label, kind == item) {
+                            kind = item
+                            confirmMismatch = false
+                        }
+                    }
+                }
+            }
+            Text("语法跟随工坊设置：\(syntax.label) · 已选 "
+                 + "\(selected.count) 首 · 逐首真导出打包一个 zip，"
+                 + "超限单首失败不拖累整批")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                featureChip("全选", false) {
+                    selected = Set(library.tracks.map(\.id))
+                }
+                .disabled(exporting)
+                featureChip("清空", false) { selected = [] }
+                    .disabled(exporting)
+                Spacer()
+                if exporting {
+                    featureChip("取消导出", false, danger: true) {
+                        task?.cancel()
+                    }
+                } else {
+                    featureChip(
+                        confirmMismatch
+                            ? "确认按\(syntax.label)导出"
+                            : "批量导出 \(selected.count) 首",
+                        true) { startExport() }
+                    .disabled(selected.isEmpty)
+                    .opacity(selected.isEmpty ? 0.4 : 1)
+                }
+            }
+            if let progressText {
+                Text(progressText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(mismatch && confirmMismatch
+                                     ? Color.red
+                                     : DesignTokens.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !receipts.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(receipts) { receipt in
+                        Text((receipt.ok ? "✓ " : "✗ ")
+                             + "\(receipt.title)：\(receipt.detail)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(receipt.ok
+                                             ? DesignTokens.ink
+                                             : Color.red)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if library.tracks.isEmpty {
+                Text("曲库是空的，先导入 MIDI。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(library.tracks) { track in
+                        let checked = selected.contains(track.id)
+                        Button {
+                            guard !exporting else { return }
+                            if checked {
+                                selected.remove(track.id)
+                            } else {
+                                selected.insert(track.id)
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(library.displayTitle(for: track))
+                                        .font(.system(
+                                            size: 14, weight: .semibold))
+                                        .foregroundStyle(DesignTokens.ink)
+                                        .lineLimit(1)
+                                    Text(track.subtitle)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(
+                                            DesignTokens.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Text(checked ? "☑ 已选" : "☐ 选择")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(checked
+                                                     ? DesignTokens.ink
+                                                     : DesignTokens
+                                                        .inkSecondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(
+                                cornerRadius: 16, style: .continuous)
+                                .fill(DesignTokens.cardStrong))
+                            .contentShape(RoundedRectangle(
+                                cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                    }
+                }
+            }
+        }
+        .sheet(item: $shareItem) { item in
+            UI2ShareSheet(url: item.url)
+        }
+    }
+
+    private func startExport() {
+        let chosen = library.tracks.filter { selected.contains($0.id) }
+        guard !chosen.isEmpty, !exporting else { return }
+        if mismatch && !confirmMismatch {
+            confirmMismatch = true
+            progressText = "警告：你选的是\(syntax.label)，与该格式"
+                + "通常用的语法不一致，进游戏可能无声。"
+                + "再点一次按\(syntax.label)继续。"
+            return
+        }
+        exporting = true
+        receipts = []
+        let exportKind = kind
+        let exportSyntax = syntax
+        let titles = Dictionary(uniqueKeysWithValues:
+            chosen.map { ($0.id, library.displayTitle(for: $0)) })
+        task = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.runBatch(chosen: chosen, titles: titles,
+                              kind: exportKind, syntax: exportSyntax)
+            }.value
+            receipts = result.receipts
+            exporting = false
+            confirmMismatch = false
+            if Task.isCancelled {
+                progressText = "批量导出已取消。"
+            } else if let url = result.zipURL {
+                progressText = "批量导出完成：成功 "
+                    + "\(result.receipts.filter(\.ok).count) 首，失败 "
+                    + "\(result.receipts.filter { !$0.ok }.count) 首，"
+                    + "已打包 zip。"
+                shareItem = UI2ShareItem(url: url)
+            } else {
+                progressText = "批量导出全部失败，没有生成文件，"
+                    + "原因见上方回执。"
+            }
+        }
+    }
+
+    /// 后台逐首导出：解析→WCSong→WCExporter.exportToFile
+    /// （原子落盘+回读校验真回执）→WCZip 打包。
+    private nonisolated static func runBatch(
+        chosen: [CoreTrack], titles: [String: String],
+        kind: WCExportKind, syntax: WCCommandSyntax
+    ) -> (zipURL: URL?, receipts: [UI2BatchReceipt]) {
+        var receipts: [UI2BatchReceipt] = []
+        var entries: [WCZip.Entry] = []
+        var usedNames: Set<String> = []
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "batch-export-\(Int(Date().timeIntervalSince1970))",
+                isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for track in chosen {
+            if Task.isCancelled { break }
+            let title = titles[track.id] ?? track.title
+            do {
+                let parsed = try CoreLibrary.parse(track: track)
+                let song = makeSong(track: track, title: title,
+                                    parsed: parsed)
+                let options = WCOptions(
+                    title: title, layout: .spiral, autoSide: true,
+                    syntax: syntax)
+                let base = WCEngine.sanitizeFileBase(
+                    title.isEmpty ? "音乐" : title, fallback: "音乐")
+                var fileName = kind.fileName(base: base, syntax: syntax)
+                var suffix = 2
+                while usedNames.contains(fileName) {
+                    let ext = (fileName as NSString).pathExtension
+                    let stem = (fileName as NSString)
+                        .deletingPathExtension
+                    fileName = "\(stem)-\(suffix).\(ext)"
+                    suffix += 1
+                }
+                usedNames.insert(fileName)
+                let destination = dir.appendingPathComponent(fileName)
+                let receipt = try WCExporter.exportToFile(
+                    kind: kind, song: song, opt: options,
+                    destination: destination, fileName: fileName,
+                    levelDatTemplate: kind == .structure
+                        ? nil : try? WCLevelDatTemplate.data())
+                let data = try Data(contentsOf: destination)
+                guard data.count == receipt.byteCount else {
+                    throw WCError("导出回读字节不一致")
+                }
+                entries.append(WCZip.Entry(name: fileName, data: data))
+                receipts.append(UI2BatchReceipt(
+                    title: title, ok: true,
+                    detail: "\(fileName) · \(receipt.blocks) 块 · "
+                        + "\(receipt.byteCount / 1024) KB"
+                        + (receipt.warning.map { " · \($0)" } ?? "")))
+            } catch {
+                receipts.append(UI2BatchReceipt(
+                    title: title, ok: false,
+                    detail: error.localizedDescription))
+            }
+        }
+        guard !entries.isEmpty, !Task.isCancelled else {
+            return (nil, receipts)
+        }
+        do {
+            let zipData = try WCZip.write(entries: entries)
+            let stamp = Int(Date().timeIntervalSince1970)
+            let zipURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("批量导出-\(stamp).zip")
+            try zipData.write(to: zipURL, options: .atomic)
+            let size = (try? FileManager.default
+                .attributesOfItem(atPath: zipURL.path)[.size]
+                as? Int) ?? nil
+            guard size == zipData.count, zipData.count > 0 else {
+                try? FileManager.default.removeItem(at: zipURL)
+                return (nil, receipts + [UI2BatchReceipt(
+                    title: "打包", ok: false,
+                    detail: "zip 写入不完整，请重试")])
+            }
+            return (zipURL, receipts)
+        } catch {
+            return (nil, receipts + [UI2BatchReceipt(
+                title: "打包", ok: false,
+                detail: error.localizedDescription)])
+        }
+    }
+
+    /// CoreParsedMIDI -> WCSong（与工坊同口径：
+    /// gameTick = 5 + round(秒*20)，program 按时间线二分）。
+    private nonisolated static func makeSong(
+        track: CoreTrack, title: String,
+        parsed: CoreParsedMIDI) -> WCSong {
+        var timelines: [Int: [(tick: Int64, program: Int)]] = [:]
+        for event in parsed.events where event.kind == 0xC0 {
+            timelines[event.channel, default: []]
+                .append((event.tick, Int(event.data1)))
+        }
+        func program(channel: Int, atTick tick: Int64) -> Int {
+            guard let line = timelines[channel], !line.isEmpty
+            else {
+                return parsed.channels
+                    .first { $0.channel == channel }?.program ?? 0
+            }
+            var lo = 0
+            var hi = line.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if line[mid].tick <= tick { lo = mid + 1 }
+                else { hi = mid }
+            }
+            return lo > 0 ? line[lo - 1].program : line[0].program
+        }
+        let notes = parsed.notes.map { note in
+            WCNote(
+                gameTick: 5 + Int((note.start * 20).rounded()),
+                channel: note.channel,
+                midi: note.pitch,
+                velocity: note.velocity,
+                sound: note.channel == 9
+                    ? .drums
+                    : WCSound.forProgram(
+                        program(channel: note.channel,
+                                atTick: note.startTick)))
+        }
+        var byChannel: [Int: [WCNote]] = [:]
+        for note in notes {
+            byChannel[note.channel, default: []].append(note)
+        }
+        let channels = parsed.channels.map { info in
+            let list = byChannel[info.channel] ?? []
+            return WCChannel(
+                channel: info.channel,
+                program: info.program,
+                noteCount: list.count,
+                minMidi: list.map(\.midi).min() ?? 0,
+                maxMidi: list.map(\.midi).max() ?? 0,
+                defaultSound: info.channel == 9
+                    ? .drums : WCSound.forProgram(info.program))
+        }
+        return WCSong(id: track.id, title: title,
+                      fileName: track.id, notes: notes,
+                      channels: channels,
+                      durationSec: parsed.duration)
+    }
+}
+
+// MARK: 节拍器 · 调音器（AVAudioEngine 真发声）
+
+@MainActor
+final class UI2ToneEngine: ObservableObject {
+    static let shared = UI2ToneEngine()
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private var started = false
+    @Published private(set) var referenceName: String?
+
+    private init() {
+        engine.attach(player)
+        let format = AVAudioFormat(
+            standardFormatWithSampleRate: 44100, channels: 1)!
+        engine.connect(player, to: engine.mainMixerNode,
+                       format: format)
+    }
+
+    private func ensureRunning() {
+        guard !started else {
+            if !engine.isRunning { try? engine.start() }
+            return
+        }
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        try? engine.start()
+        started = true
+    }
+
+    private func toneBuffer(freq: Double, seconds: Double,
+                            decay: Bool) -> AVAudioPCMBuffer? {
+        let rate = 44100.0
+        let frames = AVAudioFrameCount(rate * seconds)
+        guard let format = AVAudioFormat(
+            standardFormatWithSampleRate: rate, channels: 1),
+            let buffer = AVAudioPCMBuffer(
+                pcmFormat: format, frameCapacity: frames),
+            let channel = buffer.floatChannelData?[0]
+        else { return nil }
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) {
+            let t = Double(i) / rate
+            let env = decay ? 1.0 - Double(i) / Double(frames) : 1.0
+            let value = sin(2 * Double.pi * freq * t) * 0.75
+                + sin(4 * Double.pi * freq * t) * 0.2
+            channel[i] = Float(value * env * 0.55)
+        }
+        return buffer
+    }
+
+    /// 节拍点击：强拍 1568Hz 弱拍 1046Hz，60ms 衰减。
+    func click(accent: Bool) {
+        ensureRunning()
+        guard let buffer = toneBuffer(
+            freq: accent ? 1568 : 1046, seconds: 0.06, decay: true)
+        else { return }
+        if !player.isPlaying { player.play() }
+        player.scheduleBuffer(buffer, at: nil, options: [])
+    }
+
+    /// 参考音持续发声（1 秒缓冲无缝循环），再点同名停。
+    func toggleReference(name: String, freq: Double) {
+        if referenceName == name {
+            stopReference()
+            return
+        }
+        ensureRunning()
+        guard let buffer = toneBuffer(
+            freq: freq, seconds: 1.0, decay: false)
+        else { return }
+        player.stop()
+        player.scheduleBuffer(buffer, at: nil, options: [.loops])
+        player.play()
+        referenceName = name
+    }
+
+    func stopReference() {
+        player.stop()
+        referenceName = nil
+    }
+}
+
+struct UI2ToolsView: View {
+    @StateObject private var tone = UI2ToneEngine.shared
+    @State private var bpm = 100
+    @State private var beatsPerBar = 4
+    @State private var running = false
+    @State private var beat = -1
+    @State private var task: Task<Void, Never>?
+    @State private var lastTap: Date?
+    @State private var tapCount = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                metronomeCard
+                tunerCard
+            }
+        }
+        .onDisappear {
+            stopMetronome()
+            tone.stopReference()
+        }
+    }
+
+    private var metronomeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("节拍器")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(DesignTokens.ink)
+            HStack {
+                Text("\(bpm) BPM")
+                    .font(.system(size: 30, weight: .heavy))
+                    .foregroundStyle(DesignTokens.ink)
+                Spacer()
+                HStack(spacing: 6) {
+                    ForEach(0..<beatsPerBar, id: \.self) { index in
+                        Circle()
+                            .fill(beat == index
+                                  ? (index == 0
+                                     ? DesignTokens.primaryFill
+                                     : DesignTokens.ink)
+                                  : DesignTokens.cardStrong)
+                            .frame(width: index == 0 ? 16 : 12,
+                                   height: index == 0 ? 16 : 12)
+                    }
+                }
+            }
+            Slider(value: Binding(
+                get: { Double(bpm) },
+                set: { bpm = min(max(Int($0), 30), 240) }),
+                   in: 30...240, step: 1)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([60, 80, 100, 120, 140, 160],
+                            id: \.self) { preset in
+                        featureChip("\(preset)", bpm == preset) {
+                            bpm = preset
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Text("每小节")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                ForEach(2...6, id: \.self) { count in
+                    featureChip("\(count) 拍", beatsPerBar == count) {
+                        beatsPerBar = count
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                featureChip(running ? "停止" : "开始", true) {
+                    if running { stopMetronome() }
+                    else { startMetronome() }
+                }
+                featureChip("点按测速", false) { tapTempo() }
+            }
+            Text("强拍高音、弱拍低音；改 BPM/拍数下一拍生效。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+        }
+        .padding(16)
+        .background(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius, style: .continuous)
+            .fill(DesignTokens.card))
+    }
+
+    private func startMetronome() {
+        stopMetronome()
+        running = true
+        task = Task { @MainActor in
+            var current = 0
+            var next = ContinuousClock.now
+            while !Task.isCancelled {
+                beat = current
+                tone.click(accent: current == 0)
+                let interval = Duration.seconds(
+                    60.0 / Double(min(max(bpm, 30), 240)))
+                next += interval
+                let wait = next - ContinuousClock.now
+                if wait > .zero {
+                    try? await Task.sleep(for: wait)
+                } else {
+                    next = ContinuousClock.now
+                }
+                current = (current + 1) % min(max(beatsPerBar, 2), 6)
+            }
+        }
+    }
+
+    private func stopMetronome() {
+        task?.cancel()
+        task = nil
+        running = false
+        beat = -1
+    }
+
+    private func tapTempo() {
+        let now = Date()
+        if let lastTap {
+            let gap = now.timeIntervalSince(lastTap)
+            if gap >= 0.25 && gap <= 2.0 {
+                let measured = Int(60.0 / gap)
+                bpm = tapCount == 0
+                    ? measured
+                    : min(max((bpm + measured) / 2, 30), 240)
+                tapCount += 1
+            } else {
+                tapCount = 0
+            }
+        }
+        lastTap = now
+    }
+
+    private var tunerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("调音器 · 参考音")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(DesignTokens.ink)
+            Text("点音名持续发参考音，再点一次停。A4 = 440Hz。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            Text("吉他标准调弦")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            noteChips([
+                ("E2 ⑥", 40), ("A2 ⑤", 45), ("D3 ④", 50),
+                ("G3 ③", 55), ("B3 ②", 59), ("E4 ①", 64),
+            ], showFreq: true)
+            Text("半音阶 C4–C5")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            noteChips(
+                ["C4", "C#4", "D4", "D#4", "E4", "F4", "F#4",
+                 "G4", "G#4", "A4", "A#4", "B4", "C5"]
+                    .enumerated().map { ($0.element, 60 + $0.offset) },
+                showFreq: false)
+            if let name = tone.referenceName {
+                featureChip("停止参考音（\(name)）", false,
+                            danger: true) {
+                    tone.stopReference()
+                }
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius, style: .continuous)
+            .fill(DesignTokens.card))
+    }
+
+    private func noteChips(_ notes: [(String, Int)],
+                           showFreq: Bool) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92),
+                                     spacing: 8)],
+                  alignment: .leading, spacing: 8) {
+            ForEach(notes, id: \.0) { name, midi in
+                let freq = 440.0 * pow(2.0, Double(midi - 69) / 12.0)
+                featureChip(
+                    showFreq
+                        ? "\(name) · \(String(format: "%.1f", freq))Hz"
+                        : name,
+                    tone.referenceName == name) {
+                    tone.toggleReference(name: name, freq: freq)
+                }
+            }
+        }
+    }
+}

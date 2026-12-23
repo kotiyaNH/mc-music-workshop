@@ -2,34 +2,81 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // MARK: - UI2 设置 Sheet + 引导页（全重写路4）
-// 深色玻璃 Sheet，右上纯白圆形 ✓ 关闭，高圆角分组卡：
+// 双态玻璃 Sheet（浅真浅底/深 OLED），右上主色圆形 ✓ 关闭：
 // 外观 / 播放 / 语法 / 模块 / 曲库文件 / 关于 / 诊断。
 // 每行真实接线（主题、模糊、动画、循环、倍速、移调、音量、
 // 歌词、睡眠、语法、模块隐藏、重命名、回收站、同步包、
 // 日志查看/导出/清空），无摆设行。玻璃一屏一层：分组卡用
-// 暗底实色+细描边，不叠透文字压文字；白字底色压暗保对比。
+// 分组卡 card 实色+glassStroke 细描边，文字走 ink 双态保对比；
+// 外观区含风格双卡/莫奈强调色板/封面灰度，写 UI2ThemeStore。
 
-/// 设置引擎接口协议占位（新逻辑层实现后替换适配器）。
-protocol UI2SettingsEngine: AnyObject {
-    var desktop: DesktopStore { get }
-    var workshop: WorkshopStore { get }
+/// 设置页模块清单（rawValue/标题/图标与 WindowKind 一致）。
+/// 隐藏/模糊/动画一律读写 DesktopStore.shared（壳层同一
+/// 数据源）：曾本地 AppStorage 双写 desktopConfigV1，
+/// Shell 内存态不刷新，改了不生效且会被反覆盖。
+private enum SettingsModuleKind: String, CaseIterable, Identifiable {
+    case transport, project, roll, score, mixer, library
+    case soundFont, settings, workshop
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .transport: return "走带"
+        case .project: return "音轨"
+        case .roll: return "钢琴卷帘"
+        case .score: return "五线谱"
+        case .mixer: return "混音台"
+        case .library: return "曲库"
+        case .soundFont: return "音色"
+        case .settings: return "设置"
+        case .workshop: return "MC 工坊"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .transport: return "play.rectangle"
+        case .project: return "square.stack.3d.up"
+        case .roll: return "pianokeys"
+        case .score: return "music.note.list"
+        case .mixer: return "slider.vertical.3"
+        case .library: return "folder"
+        case .soundFont: return "waveform"
+        case .settings: return "gearshape"
+        case .workshop: return "cube.box"
+        }
+    }
 }
 
-final class UI2SettingsEngineAdapter: UI2SettingsEngine {
-    static let shared = UI2SettingsEngineAdapter()
-    var desktop: DesktopStore { DesktopStore.shared }
-    var workshop: WorkshopStore { WorkshopStore.shared }
+private struct SettingsShareFile: Identifiable {
+    let url: URL
+    var id: String { url.path }
 }
 
 struct UI2SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var soundFonts: SoundFontStore
-    @ObservedObject private var desktop = DesktopStore.shared
-    @ObservedObject private var workshop = WorkshopStore.shared
+    @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var catalog = CoreSoundFontCatalog.shared
+    @ObservedObject private var workshop = WCWorkshopSession.shared
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
     @AppStorage("themeModeV3") private var themeModeRaw =
         ThemeMode.system.rawValue
+    @ObservedObject private var desktop = DesktopStore.shared
+    /// 显示歌词（同旧键，播放页读同一 AppStorage）
+    @AppStorage("showLyrics") private var showLyrics = true
+    /// 主音量拖动预览：松手才提交（真实乐器重建防逐帧）。
+    @State private var previewMasterVolume: Float?
+
+    private func isModuleHidden(_ kind: SettingsModuleKind) -> Bool {
+        desktop.config.hiddenKinds.contains(kind.rawValue)
+    }
+
+    private func setModuleHidden(_ kind: SettingsModuleKind,
+                                 hidden: Bool) {
+        guard kind != .settings,
+              let windowKind = WindowKind(rawValue: kind.rawValue)
+        else { return }
+        desktop.setHidden(windowKind, hidden: hidden)
+    }
 
     /// 父级导航回调（打开工坊/音色页/说明）；未传时用内建
     /// 说明 Sheet 与音色分组兜底，按钮永不落空。
@@ -37,9 +84,9 @@ struct UI2SettingsSheet: View {
     var onOpenSoundFont: (() -> Void)? = nil
     var onOpenHelp: (() -> Void)? = nil
 
-    @State private var renameTarget: Song?
+    @State private var renameTarget: CoreTrack?
     @State private var renameText = ""
-    @State private var deleteTarget: Song?
+    @State private var deleteTarget: CoreTrack?
     @State private var statusText: String?
     @State private var trashTick = 0
     @State private var emptyTrashConfirm = false
@@ -54,7 +101,7 @@ struct UI2SettingsSheet: View {
 
     private var trashFiles: [URL] {
         _ = trashTick
-        return library.trashFiles()
+        return library.trashTracks
     }
 
     var body: some View {
@@ -63,7 +110,7 @@ struct UI2SettingsSheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     Text("设置")
                         .font(DesignTokens.titleFont(30))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .padding(.top, 8)
                     appearanceGroup
                     playbackGroup
@@ -75,7 +122,7 @@ struct UI2SettingsSheet: View {
                     if let statusText {
                         Text(statusText)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color(hex: 0x7EE2A8))
+                            .foregroundStyle(DesignTokens.themed(hex: 0x1F8A4C))
                     }
                 }
                 .padding(.horizontal, DesignTokens.margin)
@@ -91,21 +138,26 @@ struct UI2SettingsSheet: View {
             .padding(.trailing, DesignTokens.margin)
         }
         .background(DesignTokens.canvas)
-        .preferredColorScheme(.dark)
+        .tint(themeStore.accentColor)
         .alert("重命名曲目", isPresented: Binding(
             get: { renameTarget != nil },
             set: { if !$0 { renameTarget = nil } })) {
             TextField("新名称", text: $renameText)
             Button("取消", role: .cancel) { renameTarget = nil }
             Button("保存") {
-                if let song = renameTarget {
-                    let wasCurrent = engine.currentSong?.id == song.id
-                    if let renamed = library.rename(
-                        song: song, newTitle: renameText), wasCurrent {
-                        engine.load(song: renamed,
-                                    autoplay: engine.isPlaying)
+                if let track = renameTarget {
+                    let wasCurrent = engine.currentTrack?.id == track.id
+                    if let renamed = library.renameFile(
+                        track: track, newTitle: renameText) {
+                        if wasCurrent, renamed.id != track.id {
+                            engine.load(track: renamed,
+                                        autoplay: engine.isPlaying)
+                        }
+                        statusText = renamed.id != track.id
+                            ? "已重命名" : "名称未改动"
+                    } else {
+                        statusText = "重命名失败，文件保留原名"
                     }
-                    statusText = "已重命名"
                 }
                 renameTarget = nil
             }
@@ -115,8 +167,9 @@ struct UI2SettingsSheet: View {
             set: { if !$0 { deleteTarget = nil } }),
                             titleVisibility: .visible) {
             Button("移入回收站", role: .destructive) {
-                if let song = deleteTarget {
-                    library.delete(song: song)
+                if let track = deleteTarget {
+                    engine.removeFromQueue(trackID: track.id)
+                    library.delete(track: track)
                     trashTick += 1
                     statusText = "已移入回收站，可在曲库文件里恢复"
                 }
@@ -125,7 +178,7 @@ struct UI2SettingsSheet: View {
             Button("取消", role: .cancel) { deleteTarget = nil }
         } message: {
             Text(deleteTarget.map {
-                "「\($0.displayTitle(in: library.songs))」将移入"
+                "「\(library.displayTitle(for: $0))」将移入"
                     + "回收站，可恢复或清空。"
             } ?? "")
         }
@@ -146,7 +199,6 @@ struct UI2SettingsSheet: View {
                             isPresented: $clearRecordsConfirm,
                             titleVisibility: .visible) {
             Button("清空", role: .destructive) {
-                ExportRecordStore.clear()
                 workshop.clearExportRecords()
                 statusText = "导出记录已清空"
             }
@@ -169,16 +221,16 @@ struct UI2SettingsSheet: View {
         }
         .sheet(isPresented: $showHelp) { helpSheet }
         .sheet(item: Binding(
-            get: { syncShareURL.map { WorkshopShareFile(url: $0) } },
+            get: { syncShareURL.map { SettingsShareFile(url: $0) } },
             set: { if $0 == nil { syncShareURL = nil } })) { file in
             ShareSheet(items: [file.url])
         }
         .sheet(item: Binding(
-            get: { logShareURL.map { WorkshopShareFile(url: $0) } },
+            get: { logShareURL.map { SettingsShareFile(url: $0) } },
             set: { if $0 == nil { logShareURL = nil } })) { file in
             ShareSheet(items: [file.url])
         }
-        .onAppear { AppLog.install() }
+        .onAppear { AppLog.install(); catalog.reload() }
     }
 
     // MARK: 分组卡骨架
@@ -197,14 +249,14 @@ struct UI2SettingsSheet: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.white.opacity(0.06),
+            .background(DesignTokens.card,
                         in: RoundedRectangle(
                             cornerRadius: DesignTokens.cardRadius,
                             style: .continuous))
             .overlay(RoundedRectangle(
                 cornerRadius: DesignTokens.cardRadius,
                 style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+                .stroke(DesignTokens.glassStroke, lineWidth: DesignTokens.glassStrokeWidth))
         }
     }
 
@@ -214,15 +266,15 @@ struct UI2SettingsSheet: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Text(subtitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
             Spacer()
             Toggle(title, isOn: isOn)
                 .labelsHidden()
-                .tint(Color(hex: 0x2DD4BF))
+                .tint(DesignTokens.accent)
         }
     }
 
@@ -239,13 +291,13 @@ struct UI2SettingsSheet: View {
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.4))
+                    .foregroundStyle(DesignTokens.inkTertiary)
             }
             .foregroundStyle(destructive
-                             ? Color(hex: 0xFF9D94) : .white)
+                             ? DesignTokens.themed(hex: 0xE5484D) : DesignTokens.ink)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
 
     private func chipRow<T: Hashable>(
@@ -261,17 +313,17 @@ struct UI2SettingsSheet: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(
                                 selection.wrappedValue == option.0
-                                    ? .black : .white)
+                                    ? DesignTokens.primaryInk : DesignTokens.ink)
                             .padding(.horizontal, 15)
                             .padding(.vertical, 9)
                             .background(
                                 selection.wrappedValue == option.0
-                                    ? Color.white
-                                    : Color.white.opacity(0.12),
+                                    ? DesignTokens.primaryFill
+                                    : DesignTokens.cardStrong,
                                 in: Capsule())
                             .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                     .accessibilityAddTraits(
                         selection.wrappedValue == option.0
                             ? .isSelected : [])
@@ -284,46 +336,186 @@ struct UI2SettingsSheet: View {
 
     private var appearanceGroup: some View {
         group("外观", icon: "paintpalette",
-              color: Color(hex: 0xF0ABFC)) {
+              color: DesignTokens.themed(hex: 0xC026D3)) {
             chipRow(options: ThemeMode.allCases.map {
                 ($0.rawValue, $0.label)
             }, selection: $themeModeRaw)
+            Text("浅色为真浅底、深色为 OLED 深底，随上方"
+                 + "明暗切换；下方风格与强调色即时生效。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            // 主题风格双卡（预览色块可视化选择）
+            HStack(spacing: 12) {
+                styleCard(.monet, subtitle: "彩色图标与环境光")
+                styleCard(.mono, subtitle: "纯黑白灰阶")
+            }
+            // 强调色莫奈色板（单色时禁用并注明）
+            VStack(alignment: .leading, spacing: 8) {
+                Text("强调色")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DesignTokens.ink)
+                LazyVGrid(columns: [GridItem(
+                    .adaptive(minimum: 56), spacing: 12)],
+                          spacing: 14) {
+                    ForEach(MonetAccent.all) { accent in
+                        accentSwatch(accent)
+                    }
+                }
+                .opacity(themeStore.isMono ? 0.45 : 1)
+                .disabled(themeStore.isMono)
+                Text(themeStore.isMono
+                     ? "黑白单色下强调色恒为中性黑白，"
+                       + "切回莫奈彩色后可换。"
+                     : "全 App 按钮、开关与选中态统一走此色。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            toggleRow("单色封面灰度",
+                      subtitle: "黑白单色时封面转灰度；"
+                          + "关则封面保留彩色",
+                      isOn: $themeStore.monoCoverGray)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("背景模糊")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                     Spacer()
                     Text("\(Int(desktop.config.blurPercent))%")
                         .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 Slider(value: Binding(
                     get: { desktop.config.blurPercent },
                     set: { desktop.setBlurPercent($0) }),
                        in: 0...30, step: 1)
-                    .tint(Color(hex: 0xF0ABFC))
-                Text("0% 为静态深底，默认 12%")
+                    .tint(DesignTokens.accent)
+                Text("0% 关闭环境光为静态底色；越大柔光越散，默认 12%")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
             toggleRow("优雅动画",
-                      subtitle: "环境光流动与页面过渡动画",
+                      subtitle: "环境光过渡、页签滑块与展开动画；关为瞬时",
                       isOn: Binding(
                         get: { desktop.config.elegantMotion },
                         set: { desktop.setElegantMotion($0) }))
         }
     }
 
+    /// 主题风格预览卡：莫奈 = 强调色块，单色 = 灰阶块；
+    /// 选中描边走 accent（单色时即 ink）+ 右上对勾。
+    private func styleCard(_ style: UI2ThemeStyle,
+                           subtitle: String) -> some View {
+        let selected = themeStore.style == style
+        let swatches: [Color] = style == .monet
+            ? MonetAccent.all.prefix(4).map(\.color)
+            : [DesignTokens.ink, DesignTokens.inkSecondary,
+               DesignTokens.inkTertiary, DesignTokens.glassStroke]
+        return Button {
+            themeStore.style = style
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    ForEach(Array(swatches.enumerated()),
+                            id: \.offset) { _, color in
+                        Circle().fill(color)
+                            .frame(width: 20, height: 20)
+                            .overlay(Circle().stroke(
+                                DesignTokens.glassStroke,
+                                lineWidth:
+                                    DesignTokens.glassStrokeWidth))
+                    }
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(DesignTokens.primaryInk)
+                            .frame(width: 22, height: 22)
+                            .background(DesignTokens.primaryFill,
+                                        in: Circle())
+                    }
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(style.label)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DesignTokens.ink)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.card,
+                        in: RoundedRectangle(
+                            cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20,
+                                      style: .continuous)
+                .stroke(selected ? DesignTokens.accent
+                                 : DesignTokens.glassStroke,
+                        lineWidth: selected ? 2
+                            : DesignTokens.glassStrokeWidth))
+            .contentShape(RoundedRectangle(cornerRadius: 20,
+                                           style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("主题风格 \(style.label)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// 强调色圆形色板：选中外描边 + 对勾，写 store.accentID。
+    private func accentSwatch(_ accent: MonetAccent) -> some View {
+        let selected = themeStore.accentID == accent.id
+        return Button {
+            themeStore.accentID = accent.id
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle().fill(accent.color)
+                        .frame(width: 44, height: 44)
+                        .overlay(Circle().stroke(
+                            DesignTokens.glassStroke,
+                            lineWidth: DesignTokens.glassStrokeWidth))
+                    if selected {
+                        // 彩底白勾；中性黑白底随明暗反转
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(
+                                accent.id == "neutral"
+                                    ? DesignTokens.primaryInk
+                                    : Color.white)
+                            .shadow(color: .black.opacity(0.25),
+                                    radius: 2, y: 1)
+                    }
+                }
+                .overlay(Circle()
+                    .stroke(DesignTokens.accent, lineWidth: 2.5)
+                    .frame(width: 52, height: 52)
+                    .opacity(selected ? 1 : 0))
+                .frame(width: 52, height: 52)
+                Text(accent.name)
+                    .font(.system(size: 11,
+                                  weight: selected ? .bold : .medium))
+                    .foregroundStyle(selected
+                                     ? DesignTokens.ink
+                                     : DesignTokens.inkSecondary)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("强调色 \(accent.name)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     // MARK: 播放
 
     private var playbackGroup: some View {
         group("播放", icon: "play.circle",
-              color: Color(hex: 0x7EE2A8)) {
-            chipRow(options: LoopMode.allCases.map {
+              color: DesignTokens.themed(hex: 0x1F8A4C)) {
+            chipRow(options: CoreLoopMode.allCases.map {
                 ($0, $0.label)
             }, selection: $engine.loopMode)
-            chipRow(options: PlayerEngine.speeds.map {
+            chipRow(options: CorePlayer.speeds.map {
                 ($0, String(format: "%.2g×", $0))
             }, selection: Binding(get: { engine.rate },
                                    set: { engine.setRate($0) }))
@@ -333,29 +525,29 @@ struct UI2SettingsSheet: View {
                                    set: { engine.setTranspose($0) }),
                     in: -12...12)
                 .font(.system(size: 15))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
             HStack(spacing: 12) {
                 Text("主音量")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Slider(value: Binding(
-                    get: { Double(engine.masterVolume) },
-                    set: { engine.setMasterVolume(Float($0),
-                                                  commit: false) }),
+                    get: { Double(previewMasterVolume
+                                  ?? engine.masterVolume) },
+                    set: { previewMasterVolume = Float($0) }),
                        in: 0...1, onEditingChanged: { editing in
-                    if !editing {
-                        engine.setMasterVolume(engine.masterVolume,
-                                               commit: true)
+                    if !editing, let previewMasterVolume {
+                        engine.setMasterVolume(previewMasterVolume)
+                        self.previewMasterVolume = nil
                     }
                 })
-                    .tint(Color(hex: 0x7EE2A8))
-                Text("\(Int(engine.masterVolume * 100))%")
+                    .tint(DesignTokens.accent)
+                Text("\(Int((previewMasterVolume ?? engine.masterVolume) * 100))%")
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .frame(width: 42, alignment: .trailing)
             }
-            toggleRow("显示歌词", subtitle: "播放页歌词条",
-                      isOn: $engine.showLyrics)
+            toggleRow("显示歌词", subtitle: "播放页歌词面板入口",
+                      isOn: $showLyrics)
             toggleRow("练习提速",
                       subtitle: "AB 循环每圈 +0.05×",
                       isOn: $engine.practiceSpeedUp)
@@ -370,12 +562,12 @@ struct UI2SettingsSheet: View {
                 }
             }
             .pickerStyle(.menu)
-            .tint(.white)
+            .tint(DesignTokens.accent)
             .font(.system(size: 15))
-            .foregroundStyle(.white)
+            .foregroundStyle(DesignTokens.ink)
             Text("后台播放与锁屏、控制中心控制可用。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
         }
     }
 
@@ -383,13 +575,13 @@ struct UI2SettingsSheet: View {
 
     private var syntaxGroup: some View {
         group("工坊默认语法", icon: "textformat",
-              color: Color(hex: 0xFCD34D)) {
-            chipRow(options: CommandStyle.allCases.map {
+              color: DesignTokens.themed(hex: 0xC77400)) {
+            chipRow(options: WCCommandStyle.allCases.map {
                 ($0, $0.label)
             }, selection: $workshop.commandStyle)
             Text(workshop.commandStyle.detail)
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(DesignTokens.inkSecondary)
             actionRow("打开 MC 工坊", icon: "cube.box") {
                 dismiss()
                 onOpenWorkshop?()
@@ -401,36 +593,35 @@ struct UI2SettingsSheet: View {
 
     private var modulesGroup: some View {
         group("模块", icon: "square.grid.2x2",
-              color: Color(hex: 0x93C5FD)) {
-            Text("隐藏后从导航移除，可随时恢复；设置不可隐藏。")
+              color: DesignTokens.themed(hex: 0x2F6FBE)) {
+            Text("曲库/工坊/音色隐藏后从底栏移除，走带隐藏后移除右下封面钮，音轨/卷帘等隐藏后撤播放页对应面板；中控台与设置恒显保恢复入口。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.55))
-            ForEach(WindowKind.allCases) { kind in
+                .foregroundStyle(DesignTokens.inkSecondary)
+            ForEach(SettingsModuleKind.allCases) { kind in
                 HStack(spacing: 10) {
                     Image(systemName: kind.icon)
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(DesignTokens.ink.opacity(0.7))
                         .frame(width: 24)
                     Text(kind.title)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
-                    if desktop.isHidden(kind) {
+                        .foregroundStyle(DesignTokens.ink)
+                    if isModuleHidden(kind) {
                         Text("已隐藏")
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(DesignTokens.inkTertiary)
                     }
                     Spacer()
                     if kind != .settings {
-                        Button(desktop.isHidden(kind)
+                        Button(isModuleHidden(kind)
                                ? "恢复" : "隐藏") {
-                            desktop.setHidden(
-                                kind,
-                                hidden: !desktop.isHidden(kind))
+                            setModuleHidden(
+                                kind, hidden: !isModuleHidden(kind))
                         }
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(desktop.isHidden(kind)
-                                         ? .white
-                                         : Color(hex: 0xFF9D94))
-                        .buttonStyle(.plain)
+                        .foregroundStyle(isModuleHidden(kind)
+                                         ? DesignTokens.ink
+                                         : DesignTokens.themed(hex: 0xE5484D))
+                        .buttonStyle(PressScaleButtonStyle())
                     }
                 }
             }
@@ -439,32 +630,33 @@ struct UI2SettingsSheet: View {
                 dismiss()
                 onOpenSoundFont?()
             }
-            ForEach(soundFonts.items) { item in
+            ForEach(catalog.items) { item in
                 HStack(spacing: 10) {
                     Image(systemName: item.isDownloadable
                           && !item.isDownloaded
                           ? "arrow.down.circle" : "music.note")
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.shortName)
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Text(item.isDownloadable && !item.isDownloaded
                              ? "未下载 · \(item.sizeText)"
                              : item.sizeText)
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(DesignTokens.inkSecondary)
                     }
                     Spacer()
-                    if soundFonts.selectedID == item.id {
+                    if CoreSoundFontCatalog.normalizedCoreID(
+                        engine.soundFontID) == item.id {
                         Text("默认")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(DesignTokens.primaryInk)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(.white))
+                            .background(Capsule().fill(DesignTokens.primaryFill))
                     }
                 }
             }
@@ -475,57 +667,60 @@ struct UI2SettingsSheet: View {
 
     private var libraryGroup: some View {
         group("曲库文件", icon: "folder",
-              color: Color(hex: 0xFDBA74)) {
-            if library.songs.isEmpty {
+              color: DesignTokens.themed(hex: 0xC25E10)) {
+            if library.tracks.isEmpty {
                 Text("曲库是空的，导入 MIDI 后在这里管理。")
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
-            ForEach(library.songs) { song in
+            ForEach(library.tracks) { track in
                 HStack(spacing: 10) {
-                    CoverArtView(song: song, menuEnabled: false)
-                        .frame(width: 40, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 11,
-                                                    style: .continuous))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11,
+                                         style: .continuous)
+                            .fill(DesignTokens.cardStrong)
+                        Image(systemName: "music.note")
+                            .foregroundStyle(DesignTokens.ink.opacity(0.75))
+                    }
+                    .frame(width: 40, height: 40)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(song.displayTitle(in: library.songs))
+                        Text(library.displayTitle(for: track))
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
-                        Text(song.subtitle)
+                        Text(track.subtitle)
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(DesignTokens.inkSecondary)
                     }
                     Spacer()
                     Button("重命名") {
-                        renameTarget = song
-                        renameText = song.displayTitle(
-                            in: library.songs)
+                        renameTarget = track
+                        renameText = library.displayTitle(for: track)
                     }
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .buttonStyle(.plain)
+                    .foregroundStyle(DesignTokens.ink)
+                    .buttonStyle(PressScaleButtonStyle())
                     Button(role: .destructive) {
-                        deleteTarget = song
+                        deleteTarget = track
                     } label: {
                         Image(systemName: "trash")
-                            .foregroundStyle(Color(hex: 0xFF9D94))
+                            .foregroundStyle(DesignTokens.themed(hex: 0xE5484D))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel(
-                        "删除 \(song.displayTitle(in: library.songs))")
+                        "删除 \(library.displayTitle(for: track))")
                 }
             }
             if !trashFiles.isEmpty {
-                Divider().overlay(Color.white.opacity(0.15))
+                Divider().overlay(DesignTokens.glassStroke)
                 Text("回收站（\(trashFiles.count) 首）")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(DesignTokens.ink.opacity(0.8))
                 ForEach(trashFiles, id: \.path) { trashed in
                     HStack(spacing: 10) {
                         Text(library.trashTitle(trashed))
                             .font(.system(size: 14))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Spacer()
                         Button("恢复") {
@@ -536,8 +731,8 @@ struct UI2SettingsSheet: View {
                             trashTick += 1
                         }
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .buttonStyle(.plain)
+                        .foregroundStyle(DesignTokens.ink)
+                        .buttonStyle(PressScaleButtonStyle())
                     }
                 }
                 actionRow("清空回收站", icon: "trash",
@@ -545,7 +740,7 @@ struct UI2SettingsSheet: View {
                     emptyTrashConfirm = true
                 }
             }
-            Divider().overlay(Color.white.opacity(0.15))
+            Divider().overlay(DesignTokens.glassStroke)
             actionRow("导出同步包", icon: "square.and.arrow.up") {
                 exportSync()
             }
@@ -555,7 +750,7 @@ struct UI2SettingsSheet: View {
             if !syncStatus.isEmpty {
                 Text(syncStatus)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(DesignTokens.ink.opacity(0.7))
             }
             actionRow("清空导出记录", icon: "clock.arrow.circlepath",
                       destructive: true) {
@@ -566,8 +761,9 @@ struct UI2SettingsSheet: View {
 
     private func exportSync() {
         do {
+            library.flushMemory()
             let json = try LibrarySyncStore.exportJSON(
-                songs: library.songs)
+                tracks: library.tracks)
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent(librarySyncFileName())
             try json.write(to: url, atomically: true,
@@ -593,10 +789,12 @@ struct UI2SettingsSheet: View {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 do {
+                    library.flushMemory()
                     let report = try LibrarySyncStore.importJSON(
                         try readLibrarySyncFile(at: url),
-                        songs: library.songs,
-                        localFontIDs: Set(soundFonts.items.map(\.id)))
+                        tracks: library.tracks,
+                        localFontIDs: Set(catalog.items.map(\.id)))
+                    library.reloadAfterSyncImport()
                     syncStatus = "导入合并完成：收藏 "
                         + "\(report.favoritesApplied)、播放列表 "
                         + "\(report.playlistsAlive)、每轨音色 "
@@ -614,24 +812,24 @@ struct UI2SettingsSheet: View {
 
     private var aboutGroup: some View {
         group("关于", icon: "info.circle",
-              color: Color(hex: 0xC4B5FD)) {
+              color: DesignTokens.themed(hex: 0x7C5CD6)) {
             HStack {
                 Text("MC音乐工坊")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Text(AppInfo.version)
                     .font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
             HStack {
                 Text("曲库")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Spacer()
-                Text("\(library.songs.count) 首")
+                Text("\(library.tracks.count) 首")
                     .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
             actionRow("使用说明", icon: "questionmark.circle") {
                 if let onOpenHelp {
@@ -645,19 +843,19 @@ struct UI2SettingsSheet: View {
                  + "FluidR3 Mono 按需下载并校验 SHA-256，许可证"
                  + "随包附带。音符块音色为自研合成，不含游戏采样。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.6))
+                .foregroundStyle(DesignTokens.inkSecondary)
         }
     }
 
     private var diagnosticsGroup: some View {
         group("诊断日志", icon: "doc.text.magnifyingglass",
-              color: Color(hex: 0x94A3B8)) {
+              color: DesignTokens.themed(hex: 0x64748B)) {
             Text(logSummary)
                 .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(DesignTokens.ink.opacity(0.7))
             Text("记录崩溃、错误与关键操作，只存本机不自动上传。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
             HStack(spacing: 18) {
                 Button {
                     showLogs.toggle()
@@ -669,44 +867,44 @@ struct UI2SettingsSheet: View {
                     Label(showLogs ? "收起" : "查看",
                           systemImage: "doc.text.magnifyingglass")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 Button {
                     exportLogs()
                 } label: {
                     Label("导出", systemImage: "square.and.arrow.up")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 Button(role: .destructive) {
                     clearLogsConfirm = true
                 } label: {
                     Label("清空", systemImage: "trash")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xFF9D94))
+                        .foregroundStyle(DesignTokens.themed(hex: 0xE5484D))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
             }
             if showLogs {
                 HStack {
                     Spacer()
                     Button("刷新") { logTick += 1 }
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .buttonStyle(.plain)
+                        .foregroundStyle(DesignTokens.ink)
+                        .buttonStyle(PressScaleButtonStyle())
                 }
                 ScrollView(.vertical, showsIndicators: true) {
                     Text(logText)
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(DesignTokens.ink.opacity(0.75))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: 240)
                 .padding(12)
-                .background(Color.black.opacity(0.45),
+                .background(DesignTokens.card,
                             in: RoundedRectangle(cornerRadius: 14,
                                                  style: .continuous))
             }
@@ -744,7 +942,7 @@ struct UI2SettingsSheet: View {
             HStack {
                 Text("使用说明")
                     .font(DesignTokens.titleFont(24))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 WhiteCircleButton(systemImage: "checkmark", size: 44) {
                     showHelp = false
@@ -777,22 +975,25 @@ struct UI2SettingsSheet: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(DesignTokens.headingFont(16))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
             Text(body)
                 .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(DesignTokens.ink.opacity(0.72))
         }
     }
 }
 
 // MARK: - 首次引导页
-// 暗黑青蓝顶部背光 + 不对称 Bento 玻璃网格（左高主卡高亮
-// 细描边，右/下暗玻璃卡，每卡左上白图标+左下粗体短文案）
-// + 底部纯白胶囊「开始使用」。每卡可点：选中高亮并显示一句
+// accent 顶部背光（单色自动中性）+ 不对称 Bento 网格（左高主卡
+// accent 描边，右/下 card 卡，每卡左上 ink 图标+左下粗体短文案）
+// + 底部主色胶囊「开始使用」。每卡可点：选中高亮并显示一句
 // 说明（真交互非摆设），开始使用回调父级并落盘已引导标记。
 
 struct UI2OnboardingView: View {
     var onStart: () -> Void
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     @AppStorage("ui2OnboardingDone") private var onboardingDone = false
     @State private var selected = 0
 
@@ -821,8 +1022,8 @@ struct UI2OnboardingView: View {
             DesignTokens.canvas.ignoresSafeArea()
             // 青蓝顶部背光（引导页专属，非通用底）
             RadialGradient(
-                colors: [Color(hex: 0x0E7490).opacity(0.85),
-                         Color(hex: 0x155E9C).opacity(0.35),
+                colors: [themeStore.accentColor.opacity(0.38),
+                         themeStore.accentColor.opacity(0.16),
                          Color.clear],
                 center: .top, startRadius: 0, endRadius: 520)
                 .ignoresSafeArea()
@@ -830,10 +1031,10 @@ struct UI2OnboardingView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("MC音乐工坊")
                         .font(DesignTokens.titleFont(34))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                     Text("把 MIDI 变成游戏里能响的音乐")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(DesignTokens.ink.opacity(0.7))
                 }
                 .padding(.top, 18)
 
@@ -853,9 +1054,11 @@ struct UI2OnboardingView: View {
 
                 Text(tiles[selected].detail)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(DesignTokens.ink.opacity(0.85))
                     .frame(minHeight: 40, alignment: .topLeading)
-                    .animation(.easeInOut(duration: 0.2),
+                    .animation(UI2Motion.resolve(
+                                   reduceMotion: reduceMotion,
+                                   .easeInOut(duration: 0.2)),
                                value: selected)
 
                 Spacer(minLength: 0)
@@ -867,43 +1070,46 @@ struct UI2OnboardingView: View {
             .padding(.horizontal, DesignTokens.margin)
             .padding(.bottom, 24)
         }
-        .preferredColorScheme(.dark)
     }
 
     private func tileView(_ tile: Tile, tall: Bool) -> some View {
         let isSelected = selected == tile.id
         return Button {
-            withAnimation(.snappy(duration: 0.25)) {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.25))) {
                 selected = tile.id
             }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Image(systemName: tile.icon)
                     .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Spacer(minLength: 14)
                 Text(tile.title)
                     .font(DesignTokens.headingFont(18))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
             }
             .padding(18)
             .frame(maxWidth: .infinity,
                    minHeight: tall ? 252 : 120,
                    alignment: .leading)
-            .background(Color.white.opacity(isSelected ? 0.16 : 0.07),
+            .background(isSelected ? DesignTokens.cardStrong
+                            : DesignTokens.card,
                         in: RoundedRectangle(
                             cornerRadius: DesignTokens.cardRadius,
                             style: .continuous))
             .overlay(RoundedRectangle(
                 cornerRadius: DesignTokens.cardRadius,
                 style: .continuous)
-                .stroke(Color.white.opacity(isSelected ? 0.75 : 0.22),
+                .stroke(isSelected ? DesignTokens.accent
+                            : DesignTokens.glassStroke,
                         lineWidth: isSelected ? 1 : 0.5))
             .contentShape(RoundedRectangle(
                 cornerRadius: DesignTokens.cardRadius,
                 style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

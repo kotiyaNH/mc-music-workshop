@@ -1,34 +1,117 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - UI2 工坊（全重写路4）
+// MARK: - UI2 工坊（新引擎接线）
 // Wallet 层叠彩色步骤卡 + 双段玻璃胶囊（流水线/导出记录）。
-// 状态常驻：WorkshopStore.shared 单例 + 展开步/页签 @AppStorage，
-// 切页回来选曲/语法/布局/展开位置全不丢。
-// 每个按钮真实接线：选曲/语法/声部/布局/模拟器/导出/注入/记录
-// 全部调用现有引擎，无摆设按钮、无 6 宫格死空态。
+// 双态：画布/顶栏/记录/状态走 DesignTokens 动态色
+// （浅色真浅底黑字）；步骤卡两态恒深色渐变，卡上白字
+// 保留，渐变经 themed() 使黑白单色模式转灰阶；
+// tint 统一 DesignTokens.accent（用户选莫奈强调色）。
+// 状态常驻：WCWorkshopSession.shared 单例 + 展开步/页签/
+// 手选曲 @AppStorage，切页回来选曲/语法/布局/展开位置全不丢。
+// 曲库/播放走 CoreLibrary/CorePlayer/CoreTrack，解析走
+// CoreParsedMIDI 转 WCSong，估算/预览/导出/注入/记录
+// 全走 WCWorkshopSession，预览/模拟器吃 WCPreview。
 
-/// 引擎接口协议占位（新逻辑层落地时实现此协议替换适配器，
-/// UI 只依赖协议面：选曲、语法、估算、导出、记录）。
-protocol UI2WorkshopEngine: AnyObject {
-    var store: WorkshopStore { get }
-    func load(song: Song?)
-    func refreshEstimate(muted: Set<Int>, transpose: Int,
-                         volumes: [Int: Double],
-                         syntax: CommandSyntax)
+/// CoreParsedMIDI -> WCSong：gameTick = 5 + round(秒*20)，
+/// 音色按音符时刻该通道 program 分组（鼓通道固定鼓组），
+/// 与 WCNote 约定一致。program 中途切换按 events 时间线
+/// 二分取音符 startTick 时刻的值，不用首个 program 糊弄。
+private enum WCWorkshopSongFactory {
+    static func make(track: CoreTrack, title: String,
+                     parsed: CoreParsedMIDI) -> WCSong {
+        var timelines: [Int: [(tick: Int64, program: Int)]] = [:]
+        for event in parsed.events where event.kind == 0xC0 {
+            timelines[event.channel, default: []]
+                .append((event.tick, Int(event.data1)))
+        }
+        func program(channel: Int, atTick tick: Int64) -> Int {
+            guard let line = timelines[channel], !line.isEmpty
+            else {
+                return parsed.channels
+                    .first { $0.channel == channel }?.program ?? 0
+            }
+            var lo = 0
+            var hi = line.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if line[mid].tick <= tick {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            return lo > 0 ? line[lo - 1].program : line[0].program
+        }
+        let notes = parsed.notes.map { note in
+            WCNote(
+                gameTick: 5 + Int((note.start * 20).rounded()),
+                channel: note.channel,
+                midi: note.pitch,
+                velocity: note.velocity,
+                sound: note.channel == 9
+                    ? .drums
+                    : WCSound.forProgram(
+                        program(channel: note.channel,
+                                atTick: note.startTick)))
+        }
+        var byChannel: [Int: [WCNote]] = [:]
+        for note in notes {
+            byChannel[note.channel, default: []].append(note)
+        }
+        let channels = parsed.channels.map { info in
+            let list = byChannel[info.channel] ?? []
+            return WCChannel(
+                channel: info.channel,
+                program: info.program,
+                noteCount: list.count,
+                minMidi: list.map(\.midi).min() ?? 0,
+                maxMidi: list.map(\.midi).max() ?? 0,
+                defaultSound: info.channel == 9
+                    ? .drums : WCSound.forProgram(info.program))
+        }
+        return WCSong(id: track.id, title: title,
+                      fileName: track.id, notes: notes,
+                      channels: channels,
+                      durationSec: parsed.duration)
+    }
 }
 
-/// 现有引擎适配器：直连 WorkshopStore.shared（已审计逻辑）。
-@MainActor final class UI2WorkshopEngineAdapter: UI2WorkshopEngine {
-    static let shared = UI2WorkshopEngineAdapter()
-    var store: WorkshopStore { WorkshopStore.shared }
-    func load(song: Song?) { store.load(song: song) }
-    func refreshEstimate(muted: Set<Int>, transpose: Int,
-                         volumes: [Int: Double],
-                         syntax: CommandSyntax) {
-        store.refreshEstimate(muted: muted, transpose: transpose,
-                              volumes: volumes, syntax: syntax)
+/// 带完成回调的分享面板：真正存/发出去才落导出记录
+/// （session.markShared），取消不记。
+private struct WCShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onCompleted: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    func makeUIViewController(
+        context: Context
+    ) -> UIActivityViewController {
+        let vc = UIActivityViewController(
+            activityItems: [url], applicationActivities: nil)
+        vc.overrideUserInterfaceStyle =
+            scheme == .dark ? .dark : .light
+        vc.completionWithItemsHandler = { _, completed, _, _ in
+            if completed {
+                DispatchQueue.main.async { onCompleted() }
+            }
+        }
+        return vc
     }
+    func updateUIViewController(
+        _ controller: UIActivityViewController, context: Context
+    ) {
+        controller.overrideUserInterfaceStyle =
+            scheme == .dark ? .dark : .light
+    }
+}
+
+/// 待分享回执：url 已对齐 receipt.fileName（注入实际
+/// 语法与预测不一致时改名），记录绑定回执本身。
+private struct WCShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+    let receipt: WCReceipt
 }
 
 enum UI2WorkshopStep: String, CaseIterable, Identifiable {
@@ -64,21 +147,28 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .export: return "square.and.arrow.up"
         }
     }
-    /// Wallet 彩色卡：每步一色（低饱和唱片色，非随机）
+    /// Wallet 彩色卡：每步一色（低饱和唱片色，非随机）；
+    /// themed() 使黑白单色模式同明度转灰阶
     var colors: [Color] {
         switch self {
         case .song:
-            return [Color(hex: 0x7A1F2B), Color(hex: 0x3D0E18)]
+            return [DesignTokens.themed(hex: 0x7A1F2B),
+                        DesignTokens.themed(hex: 0x3D0E18)]
         case .syntax:
-            return [Color(hex: 0x8A5A14), Color(hex: 0x3E2808)]
+            return [DesignTokens.themed(hex: 0x8A5A14),
+                        DesignTokens.themed(hex: 0x3E2808)]
         case .voices:
-            return [Color(hex: 0x0E4D4A), Color(hex: 0x062826)]
+            return [DesignTokens.themed(hex: 0x0E4D4A),
+                        DesignTokens.themed(hex: 0x062826)]
         case .layout:
-            return [Color(hex: 0x1D3A7A), Color(hex: 0x0C1A3D)]
+            return [DesignTokens.themed(hex: 0x1D3A7A),
+                        DesignTokens.themed(hex: 0x0C1A3D)]
         case .simulator:
-            return [Color(hex: 0x3D2A6B), Color(hex: 0x1B1233)]
+            return [DesignTokens.themed(hex: 0x3D2A6B),
+                        DesignTokens.themed(hex: 0x1B1233)]
         case .export:
-            return [Color(hex: 0x14532D), Color(hex: 0x07281A)]
+            return [DesignTokens.themed(hex: 0x14532D),
+                        DesignTokens.themed(hex: 0x07281A)]
         }
     }
     var help: String {
@@ -91,9 +181,9 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
                 + "不强制固定；跟随格式为自动档。不匹配只警告，"
                 + "再点一次导出按你的选择继续。"
         case .voices:
-            return "逐通道覆盖音符盒音色；多音色叠加给每个非鼓"
-                + "音符再叠一层；混音台带入默认关，显式开才带入"
-                + "静音/独奏/音量/移调。"
+            return "逐通道静音/音量/覆盖音符盒音色；多音色叠加"
+                + "给每个非鼓音符再叠一层；混音台带入默认关，"
+                + "显式开才带入静音/独奏/音量/移调。"
         case .layout:
             return "紧凑满铺占地小塔更矮；螺旋外观好看。边长自动"
                 + "按曲长放大，塔高不超上限；手动边长太小时导出"
@@ -111,77 +201,98 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
 }
 
 struct UI2WorkshopView: View {
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var engine: PlayerEngine
-    @ObservedObject private var store = WorkshopStore.shared
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    /// 观察主题中枢：单色/强调色切换即时重绘彩卡与 tint
+    @ObservedObject private var theme = UI2ThemeStore.shared
+    @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var player: CorePlayer
+    @ObservedObject private var session = WCWorkshopSession.shared
     /// 0=流水线 1=导出记录（常驻）
     @AppStorage("ui2WorkshopTab") private var tab = 0
     @AppStorage("ui2WorkshopStep") private var stepRaw =
         UI2WorkshopStep.song.rawValue
+    /// 手选曲目 id（空=跟随当前播放，常驻）
+    @AppStorage("ui2WorkshopSelectedTrackID")
+    private var selectedTrackID = ""
     @State private var helpStep: UI2WorkshopStep?
+    @State private var isParsing = false
+    @State private var parseError: String?
+    @State private var loadGeneration = 0
+    @State private var showAllExports = false
+    @State private var shareItem: WCShareItem?
+    @State private var recordedShareIDs: Set<UUID> = []
+    /// 混音台警告确认指纹：同 kind+同设置再点才放行。
+    @State private var mixerConfirmedKey: String?
 
     private var expanded: UI2WorkshopStep {
         UI2WorkshopStep(rawValue: stepRaw) ?? .song
     }
 
-    private var effectiveSong: Song? {
-        if let id = store.selectedSongID,
-           let song = library.songs.first(where: { $0.id == id }) {
-            return song
-        }
-        return engine.currentSong ?? library.songs.first
+    /// 画布上状态色：深色用浅色值、浅色用深色值
+    /// （浅粉/浅绿压近白底仅 ~1.5:1，必须换深值），
+    /// 再经 themed() 使单色模式转灰阶。卡内状态色
+    /// 恒深卡底，直接 themed(hex:) 浅值即可。
+    private func canvasStatusColor(dark: UInt32,
+                                   light: UInt32) -> Color {
+        DesignTokens.themed(
+            hex: colorScheme == .dark ? dark : light)
+    }
+    private var canvasError: Color {
+        canvasStatusColor(dark: 0xFF9D94, light: 0xC0392B)
+    }
+    private var canvasSuccess: Color {
+        canvasStatusColor(dark: 0x7EE2A8, light: 0x1E7A46)
+    }
+    private var canvasWarning: Color {
+        canvasStatusColor(dark: 0xFF9500, light: 0xB45309)
     }
 
-    private var sameSongAsPlaying: Bool {
-        guard let song = effectiveSong else { return false }
-        return engine.currentSong?.id == song.id
+    private var effectiveTrack: CoreTrack? {
+        if !selectedTrackID.isEmpty,
+           let track = library.track(id: selectedTrackID) {
+            return track
+        }
+        return player.currentTrack ?? library.tracks.first
+    }
+
+    private var sameTrackAsPlaying: Bool {
+        guard let track = effectiveTrack else { return false }
+        return player.currentTrack?.id == track.id
     }
 
     private var mixerApplies: Bool {
-        store.applyMixer && sameSongAsPlaying
+        session.applyMixer && sameTrackAsPlaying && session.song != nil
     }
 
     private var mixerZeroVolumeCount: Int {
-        engine.channelVolumes.values.filter { $0 <= 0.01 }.count
+        player.channelVolumes.values.filter { $0 <= 0.01 }.count
     }
 
-    private var effectiveMuted: Set<Int> {
-        guard mixerApplies, let parsed = store.parsed else { return [] }
-        var result = engine.mutedChannels
-        if !engine.soloChannels.isEmpty {
-            for info in parsed.channels
-            where !engine.soloChannels.contains(info.channel) {
-                result.insert(info.channel)
-            }
-        }
-        return result
+    private var primaryExportKind: WCExportKind {
+        session.commandStyle == .international
+            ? .mcworld : .flatWorld
     }
 
-    private var effectiveTranspose: Int {
-        mixerApplies ? engine.transpose : 0
-    }
-
-    private var effectiveVolumes: [Int: Double] {
-        mixerApplies
-            ? engine.channelVolumes.mapValues { Double($0) } : [:]
-    }
-
-    private var primaryExportKind: WorkshopExportKind {
-        store.commandStyle == .international ? .mcworld : .flatWorld
-    }
-
-    private var estimateKey: String {
-        let muted = effectiveMuted.sorted().map(String.init)
+    /// 模拟器重置指纹：曲目+影响塔形的设置（不含标题/
+    /// 结构名，打字不重置模拟器）。
+    private var resetKey: String {
+        let muted = session.mutedChannels.sorted()
+            .map(String.init).joined(separator: ",")
+        let overrides = session.soundOverrides.keys.sorted()
+            .map { "\($0)=\(session.soundOverrides[$0]?.rawValue ?? "")" }
             .joined(separator: ",")
-        let overrides = store.soundOverrides.keys.sorted()
-            .map { "\($0)=\(store.soundOverrides[$0]?.rawValue ?? "")" }
+        let volumes = session.channelVolumes.keys.sorted()
+            .map { "\($0)=\(session.channelVolumes[$0] ?? 1)" }
             .joined(separator: ",")
-        return "\(store.parsedSongID ?? "-")|\(store.parsed != nil)|"
-            + "\(store.commandStyle.rawValue)|\(store.layoutKind)|"
-            + "\(store.sideManual ? store.side : 0)|\(muted)|"
-            + "\(effectiveTranspose)|\(overrides)|"
-            + "\(store.layerEnabled)|"
-            + "\(store.layerEnabled ? store.layerSound.rawValue : "-")"
+        return "\(session.song?.id ?? "-")"
+            + "|\(session.commandStyle.rawValue)"
+            + "|\(session.layout.rawValue)"
+            + "|\(session.autoSide ? 0 : session.side)"
+            + "|\(muted)|\(session.transpose)|\(overrides)"
+            + "|\(volumes)|\(session.layerEnabled)"
+            + "|\(session.layerEnabled ? session.layerSound.rawValue : "-")"
     }
 
     var body: some View {
@@ -195,35 +306,116 @@ struct UI2WorkshopView: View {
         }
         .background(DesignTokens.canvas)
         .onAppear {
-            UI2WorkshopEngineAdapter.shared.load(song: effectiveSong)
+            loadEffective()
+            // 离开期间混音台改动不触发本页 onChange，
+            // 回工坊时按常驻开关重同步，防导出带旧混音。
+            if mixerApplies { syncMixerToSession() }
         }
-        .onChange(of: effectiveSong?.id) { _, _ in
-            store.load(song: effectiveSong)
+        .onChange(of: effectiveTrack?.id) { _, _ in
+            loadEffective()
         }
-        .onChange(of: library.songs.map(\.id)) { _, ids in
-            if let id = store.selectedSongID, !ids.contains(id) {
-                store.selectedSongID = nil
-                store.setStatus("手选曲目已被删除，已切回跟随当前播放。",
-                                .warning)
+        .onChange(of: library.tracks.map(\.id)) { _, ids in
+            if !selectedTrackID.isEmpty,
+               !ids.contains(selectedTrackID) {
+                selectedTrackID = ""
+                session.setStatus(
+                    "手选曲目已被删除，已切回跟随当前播放。",
+                    .warning)
             }
         }
-        .task(id: estimateKey) {
-            UI2WorkshopEngineAdapter.shared.refreshEstimate(
-                muted: effectiveMuted,
-                transpose: effectiveTranspose,
-                volumes: effectiveVolumes,
-                syntax: primaryExportKind.syntax(
-                    style: store.commandStyle))
+        .onChange(of: sameTrackAsPlaying) { _, _ in
+            if mixerApplies { syncMixerToSession() }
         }
-        .sheet(item: $store.shareFile) { file in
-            WorkshopShareSheet(url: file.url) {
-                store.shareCompleted(file)
+        .onChange(of: player.mutedChannels) { _, _ in
+            if mixerApplies { syncMixerToSession() }
+        }
+        .onChange(of: player.soloChannels) { _, _ in
+            if mixerApplies { syncMixerToSession() }
+        }
+        .onChange(of: player.channelVolumes) { _, _ in
+            if mixerApplies { syncMixerToSession() }
+        }
+        .onChange(of: player.transpose) { _, _ in
+            if mixerApplies { syncMixerToSession() }
+        }
+        .onChange(of: session.lastReceipt?.id) { _, _ in
+            if let receipt = session.lastReceipt {
+                presentShare(receipt)
             }
-            .id(file.id)
+        }
+        .sheet(item: $shareItem) { item in
+            WCShareSheet(url: item.url) {
+                if recordedShareIDs.insert(item.id).inserted {
+                    session.markShared(item.receipt)
+                }
+            }
+            .id(item.id)
         }
         .sheet(item: $helpStep) { step in
             helpSheet(step)
         }
+    }
+
+    // MARK: 选曲加载（CoreParsedMIDI -> WCSong -> session）
+
+    private func loadEffective(force: Bool = false) {
+        guard let track = effectiveTrack else {
+            loadGeneration += 1
+            isParsing = false
+            if session.song != nil { session.select(song: nil) }
+            return
+        }
+        if !force, session.song?.id == track.id { return }
+        loadGeneration += 1
+        let generation = loadGeneration
+        isParsing = true
+        parseError = nil
+        let title = library.displayTitle(for: track)
+        // 正在播放同一首时复用播放器已解析结果，免重读文件
+        let playingParsed = player.currentTrack?.id == track.id
+            ? player.parsed : nil
+        Task.detached(priority: .userInitiated) {
+            let result = Result { () -> WCSong in
+                let parsed = try playingParsed
+                    ?? CoreLibrary.parse(track: track)
+                return WCWorkshopSongFactory.make(
+                    track: track, title: title, parsed: parsed)
+            }
+            await MainActor.run {
+                guard generation == loadGeneration,
+                      effectiveTrack?.id == track.id else { return }
+                isParsing = false
+                switch result {
+                case .success(let song):
+                    session.select(song: song)
+                    if mixerApplies { syncMixerToSession() }
+                case .failure(let error):
+                    // 解析失败不留旧曲冒充当前曲导出
+                    session.select(song: nil)
+                    parseError = error.localizedDescription
+                    session.setStatus(
+                        "解析失败：\(error.localizedDescription)",
+                        .error)
+                }
+            }
+        }
+    }
+
+    /// 混音台带入：静音（含独奏反选）/音量/移调写进
+    /// session，估算/预览/导出同源生效。
+    private func syncMixerToSession() {
+        guard mixerApplies, let song = session.song else { return }
+        var muted = player.mutedChannels
+        if !player.soloChannels.isEmpty {
+            for channel in song.channels
+            where !player.soloChannels.contains(channel.channel) {
+                muted.insert(channel.channel)
+            }
+        }
+        session.mutedChannels = muted
+        session.channelVolumes = player.channelVolumes
+            .mapValues { Double($0) }
+        session.transpose = player.transpose
     }
 
     // MARK: 顶栏（安全区内，不贴灵动岛）
@@ -233,12 +425,12 @@ struct UI2WorkshopView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("MC 工坊")
                     .font(DesignTokens.titleFont(24))
-                    .foregroundStyle(.white)
-                Text(effectiveSong.map {
-                    $0.displayTitle(in: library.songs)
+                    .foregroundStyle(DesignTokens.ink)
+                Text(effectiveTrack.map {
+                    library.displayTitle(for: $0)
                 } ?? "未选曲目")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
             }
             Spacer()
@@ -280,7 +472,9 @@ struct UI2WorkshopView: View {
         let isOpen = step == expanded
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy(duration: 0.32)) {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .snappy(duration: 0.32))) {
                     stepRaw = step.rawValue
                 }
             } label: {
@@ -308,7 +502,7 @@ struct UI2WorkshopView: View {
                 .frame(height: 74)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("\(step.title)步骤")
             .accessibilityAddTraits(isOpen ? .isSelected : [])
 
@@ -322,7 +516,7 @@ struct UI2WorkshopView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.75))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 30)
@@ -331,6 +525,10 @@ struct UI2WorkshopView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
+            // 卡两态恒深色：白字保留。顶部加 30% 黑罩
+            // （渐变至底部 16%）：最浅琥珀卡顶白 62%
+            // 次级字由 3.3:1 提到 4.75:1，标题 >7:1；
+            // 罩更重会把彩卡压成近黑，故不用 54%。
             RoundedRectangle(cornerRadius: DesignTokens.largeCardRadius,
                              style: .continuous)
                 .fill(LinearGradient(colors: step.colors,
@@ -339,42 +537,53 @@ struct UI2WorkshopView: View {
                 .overlay(RoundedRectangle(
                     cornerRadius: DesignTokens.largeCardRadius,
                     style: .continuous)
-                    .stroke(Color.white.opacity(0.18), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+                    .fill(LinearGradient(
+                        colors: [.black.opacity(0.30),
+                                 .black.opacity(0.16)],
+                        startPoint: .top,
+                        endPoint: .bottom)))
+                .overlay(RoundedRectangle(
+                    cornerRadius: DesignTokens.largeCardRadius,
+                    style: .continuous)
+                    .stroke(DesignTokens.glassStroke,
+                            lineWidth: DesignTokens.glassStrokeWidth))
+                .shadow(color: DesignTokens.shadow,
+                        radius: 16, y: 8)
         }
     }
 
     private func stepSummary(_ step: UI2WorkshopStep) -> String {
         switch step {
         case .song:
-            return effectiveSong.map {
-                $0.displayTitle(in: library.songs)
+            return effectiveTrack.map {
+                library.displayTitle(for: $0)
             } ?? "曲库是空的，先导入 MIDI"
         case .syntax:
-            return store.commandStyle.label
+            return session.commandStyle.label
         case .voices:
-            if let parsed = store.parsed {
-                return "\(parsed.channels.count) 个声部"
-                    + (store.layerEnabled ? " · 叠加开" : "")
+            if let song = session.song {
+                return "\(song.channels.count) 个声部"
+                    + (session.layerEnabled ? " · 叠加开" : "")
                     + (mixerApplies ? " · 混音带入" : "")
             }
-            return store.isParsing ? "解析中…" : "选曲后解析声部"
+            return isParsing ? "解析中…" : "选曲后解析声部"
         case .layout:
-            let kind = store.layoutKind == .spiral
-                ? "螺旋" : "紧凑满铺"
-            if let estimate = store.estimate {
+            let kind = session.layout.label
+            if let estimate = session.estimate {
                 return "\(kind) · 占地 \(estimate.sizeX)×"
                     + "\(estimate.sizeZ) · 塔高 \(estimate.sizeY)"
             }
-            return "\(kind) · 边长 \(store.side)"
+            return "\(kind) · 边长 \(session.side)"
         case .simulator:
-            if let sim = store.simulation {
-                return "塔 \(sim.sizeX)×\(sim.sizeZ) · "
-                    + "\(sim.blocks.count) 块，与导出一一对应"
+            if let preview = session.preview {
+                return "塔 \(preview.sizeX)×\(preview.sizeZ) · "
+                    + "\(preview.blocks.count) 块，与导出一一对应"
             }
             return "选曲解析后生成塔形"
         case .export:
-            if let label = store.exportingLabel { return label }
+            if session.isExporting {
+                return "导出中 \(Int(session.exportProgress * 100))%"
+            }
             return "主推 \(primaryExportKind.label)"
         }
     }
@@ -393,18 +602,39 @@ struct UI2WorkshopView: View {
 
     // MARK: 01 选曲
 
+    /// 曲目色块（按 id 确定性取色，不冒充封面图）
+    private func trackBadge(_ track: CoreTrack) -> some View {
+        let palette: [Color] = [
+            DesignTokens.themed(hex: 0x7A1F2B),
+            DesignTokens.themed(hex: 0x8A5A14),
+            DesignTokens.themed(hex: 0x0E4D4A),
+            DesignTokens.themed(hex: 0x1D3A7A),
+            DesignTokens.themed(hex: 0x3D2A6B),
+            DesignTokens.themed(hex: 0x14532D),
+        ]
+        let seed = track.id.unicodeScalars
+            .reduce(0) { $0 + Int($1.value) }
+        return RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(palette[seed % palette.count])
+            .overlay(
+                Image(systemName: "music.note")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9)))
+            .frame(width: 44, height: 44)
+    }
+
     private var songContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if library.songs.isEmpty {
+            if library.tracks.isEmpty {
                 Text("曲库是空的。用左下角 + 导入 MIDI 后回来选曲。")
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.75))
             } else {
                 Button {
-                    store.selectedSongID = nil
+                    selectedTrackID = ""
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: store.selectedSongID == nil
+                        Image(systemName: selectedTrackID.isEmpty
                               ? "checkmark.circle.fill" : "play.circle")
                             .foregroundStyle(.white)
                         Text("跟随当前播放")
@@ -414,34 +644,31 @@ struct UI2WorkshopView: View {
                     }
                     .padding(12)
                     .background(Color.white.opacity(
-                        store.selectedSongID == nil ? 0.20 : 0.08),
+                        selectedTrackID.isEmpty ? 0.20 : 0.08),
                         in: RoundedRectangle(cornerRadius: 16,
                                              style: .continuous))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                ForEach(library.songs) { song in
+                .buttonStyle(PressScaleButtonStyle())
+                ForEach(library.tracks) { track in
                     Button {
-                        store.selectedSongID = song.id
+                        selectedTrackID = track.id
                     } label: {
                         HStack(spacing: 10) {
-                            CoverArtView(song: song, menuEnabled: false)
-                                .frame(width: 44, height: 44)
-                                .clipShape(RoundedRectangle(
-                                    cornerRadius: 12, style: .continuous))
+                            trackBadge(track)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(song.displayTitle(in: library.songs))
+                                Text(library.displayTitle(for: track))
                                     .font(.system(size: 14,
                                                   weight: .semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                Text(song.subtitle)
+                                Text(track.subtitle)
                                     .font(.system(size: 11))
                                     .foregroundStyle(
                                         .white.opacity(0.6))
                             }
                             Spacer()
-                            if effectiveSong?.id == song.id {
+                            if effectiveTrack?.id == track.id {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(.white)
@@ -449,51 +676,50 @@ struct UI2WorkshopView: View {
                         }
                         .padding(8)
                         .background(Color.white.opacity(
-                            effectiveSong?.id == song.id ? 0.16 : 0.05),
+                            effectiveTrack?.id == track.id
+                                ? 0.16 : 0.05),
                             in: RoundedRectangle(cornerRadius: 16,
                                                  style: .continuous))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                 }
             }
-            if store.isParsing {
+            if isParsing {
                 Label("正在解析 MIDI…", systemImage: "hourglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.75))
-            } else if let parseError = store.parseError {
+            } else if let parseError {
                 Text(parseError)
                     .font(.system(size: 12))
-                    .foregroundStyle(Color(hex: 0xFF9D94))
-                Button("重新解析") {
-                    if let song = effectiveSong {
-                        store.load(song: song, force: true)
-                    }
-                }
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-                .buttonStyle(.plain)
-            } else if let parsed = store.parsed {
-                Text("\(parsed.channels.count) 个声部 · "
-                     + "\(parsed.notes.count) 个音符")
+                    .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                Button("重新解析") { loadEffective(force: true) }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .buttonStyle(PressScaleButtonStyle())
+            } else if let song = session.song {
+                Text("\(song.channels.count) 个声部 · "
+                     + "\(song.notes.count) 个音符")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
             }
         }
     }
 
-    // MARK: 02 语法
+    // MARK: 02 语法（三档不强制）
 
     private var syntaxContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(CommandStyle.allCases) { style in
+            ForEach(WCCommandStyle.allCases) { style in
                 Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        store.commandStyle = style
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.22))) {
+                        session.commandStyle = style
                     }
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: store.commandStyle == style
+                        Image(systemName: session.commandStyle == style
                               ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 18))
                             .foregroundStyle(.white)
@@ -512,27 +738,28 @@ struct UI2WorkshopView: View {
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.white.opacity(
-                        store.commandStyle == style ? 0.22 : 0.08),
+                        session.commandStyle == style ? 0.22 : 0.08),
                         in: RoundedRectangle(cornerRadius: 18,
                                              style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 18,
                                               style: .continuous)
                         .stroke(Color.white.opacity(
-                            store.commandStyle == style ? 0.5 : 0.14),
+                            session.commandStyle == style
+                                ? 0.5 : 0.14),
                             lineWidth: 0.5))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityAddTraits(
-                    store.commandStyle == style ? .isSelected : [])
+                    session.commandStyle == style ? .isSelected : [])
             }
-            Text(store.commandStyle.detail)
+            Text(session.commandStyle.detail)
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.72))
         }
     }
 
-    private func syntaxSnippet(_ style: CommandStyle) -> String {
+    private func syntaxSnippet(_ style: WCCommandStyle) -> String {
         switch style {
         case .netease: return "execute @a ~ ~1.62 ~ playsound …"
         case .international:
@@ -545,144 +772,201 @@ struct UI2WorkshopView: View {
 
     private var voicesContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let parsed = store.parsed {
-                ForEach(parsed.channels, id: \.channel) { channel in
-                    HStack(spacing: 10) {
-                        Text("通道 \(channel.channel + 1)")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 64, alignment: .leading)
-                        Menu {
-                            ForEach(Sound.allCases, id: \.rawValue) { sound in
-                                Button {
-                                    if sound == channel.defaultSound {
-                                        store.soundOverrides[
-                                            channel.channel] = nil
-                                    } else {
-                                        store.soundOverrides[
-                                            channel.channel] = sound
-                                    }
-                                } label: {
-                                    if (store.soundOverrides[channel.channel]
-                                        ?? channel.defaultSound) == sound {
-                                        Label(sound.label,
-                                              systemImage: "checkmark")
-                                    } else {
-                                        Text(sound.label)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if store.soundOverrides[channel.channel]
-                                    != nil {
-                                    Circle().fill(Color(hex: 0x7EE2A8))
-                                        .frame(width: 6, height: 6)
-                                }
-                                Text((store.soundOverrides[channel.channel]
-                                      ?? channel.defaultSound).label)
-                                    .font(.system(size: 13,
-                                                  weight: .semibold))
-                                    .foregroundStyle(.white)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.white.opacity(0.6))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.14),
-                                        in: Capsule())
-                        }
-                        Text("\(channel.noteCount) 音符")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.6))
-                        Spacer()
-                    }
+            if let song = session.song {
+                ForEach(song.channels) { channel in
+                    channelRow(channel)
                 }
             } else {
-                Text(store.isParsing
+                Text(isParsing
                      ? "解析中，完成后逐通道选音色。"
                      : "先在 01 选一首曲目。")
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.75))
             }
             Divider().overlay(Color.white.opacity(0.18))
-            Toggle("多音色叠加（非鼓音符再叠一层）",
-                   isOn: $store.layerEnabled)
+            Stepper("移调 \(session.transpose > 0 ? "+" : "")"
+                    + "\(session.transpose) 半音",
+                    value: $session.transpose, in: -12...12)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-                .tint(Color(hex: 0x2DD4BF))
+                .disabled(mixerApplies)
+                .opacity(mixerApplies ? 0.45 : 1)
+            Toggle("多音色叠加（非鼓音符再叠一层）",
+                   isOn: $session.layerEnabled)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .tint(DesignTokens.accentOnDark)
             HStack(spacing: 8) {
-                ForEach([Sound.harp, .bell, .guitar, .bass, .flute],
-                        id: \.rawValue) { sound in
+                ForEach([WCSound.harp, .bell, .guitar, .bass, .flute]) {
+                    sound in
                     Button {
-                        store.layerSound = sound
+                        session.layerSound = sound
                     } label: {
                         Text(sound.label)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(
-                                store.layerSound == sound
+                                session.layerSound == sound
                                     ? .black : .white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(
-                                store.layerSound == sound
+                                session.layerSound == sound
                                     ? Color.white
                                     : Color.white.opacity(0.14),
                                 in: Capsule())
                             .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!store.layerEnabled)
-                    .opacity(store.layerEnabled ? 1 : 0.45)
+                    .buttonStyle(PressScaleButtonStyle())
+                    .disabled(!session.layerEnabled)
+                    .opacity(session.layerEnabled ? 1 : 0.45)
                 }
             }
             Divider().overlay(Color.white.opacity(0.18))
             Toggle("带入混音台设置（静音/独奏/音量/移调）",
-                   isOn: $store.applyMixer)
+                   isOn: Binding(
+                    get: { session.applyMixer },
+                    set: { on in
+                        session.applyMixer = on
+                        if on {
+                            if mixerApplies { syncMixerToSession() }
+                        } else {
+                            session.mutedChannels = []
+                            session.channelVolumes = [:]
+                            session.transpose = 0
+                        }
+                    }))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-                .tint(Color(hex: 0x2DD4BF))
-                .disabled(store.exportingLabel != nil)
+                .tint(DesignTokens.accentOnDark)
+                .disabled(session.isExporting)
             Text(mixerDetailText)
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
             if mixerApplies, mixerAnomaly {
                 Text(mixerWarnText)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(hex: 0xFF9D94))
+                    .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
             }
         }
     }
 
+    private func channelRow(_ channel: WCChannel) -> some View {
+        let muted = session.mutedChannels.contains(channel.channel)
+        let volume = session.channelVolumes[channel.channel] ?? 1
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("通道 \(channel.channel + 1)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 64, alignment: .leading)
+                Menu {
+                    ForEach(WCSound.allCases) { sound in
+                        Button {
+                            session.setSound(
+                                sound == channel.defaultSound
+                                    ? nil : sound,
+                                channel: channel.channel)
+                        } label: {
+                            if (session.soundOverrides[channel.channel]
+                                ?? channel.defaultSound) == sound {
+                                Label(sound.label,
+                                      systemImage: "checkmark")
+                            } else {
+                                Text(sound.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if session.soundOverrides[channel.channel]
+                            != nil {
+                            Circle().fill(DesignTokens.themed(hex: 0x7EE2A8))
+                                .frame(width: 6, height: 6)
+                        }
+                        Text((session.soundOverrides[channel.channel]
+                              ?? channel.defaultSound).label)
+                            .font(.system(size: 13,
+                                          weight: .semibold))
+                            .foregroundStyle(.white)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.white.opacity(0.14),
+                                in: Capsule())
+                }
+                Text("\(channel.noteCount) 音符")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+                Spacer()
+                Button {
+                    session.toggleMute(channel: channel.channel)
+                } label: {
+                    Image(systemName: muted
+                          ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(muted
+                                         ? DesignTokens.themed(hex: 0xFF9D94)
+                                         : .white)
+                        .frame(width: 34, height: 30)
+                        .background(Color.white.opacity(0.12),
+                                    in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel(muted ? "取消静音" : "静音")
+            }
+            HStack(spacing: 8) {
+                Text("音量")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.6))
+                Slider(value: Binding(
+                    get: { volume },
+                    set: {
+                        session.setVolume($0,
+                                          channel: channel.channel)
+                    }), in: 0...1)
+                    .tint(DesignTokens.accentOnDark)
+                Text("\(Int((volume * 100).rounded()))%")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 42, alignment: .trailing)
+            }
+        }
+        .opacity(muted ? 0.55 : 1)
+    }
+
     private var mixerAnomaly: Bool {
-        !engine.mutedChannels.isEmpty || !engine.soloChannels.isEmpty
+        !player.mutedChannels.isEmpty
+            || !player.soloChannels.isEmpty
             || mixerZeroVolumeCount > 0
     }
 
     private var mixerWarnText: String {
-        "⚠ 带入会让导出缺声部：静音 \(engine.mutedChannels.count) 轨"
-            + " · 独奏 \(engine.soloChannels.count) 轨"
+        "⚠ 带入会让导出缺声部：静音 \(player.mutedChannels.count) 轨"
+            + " · 独奏 \(player.soloChannels.count) 轨"
             + " · 音量归零 \(mixerZeroVolumeCount) 轨。不要就关掉上方开关。"
     }
 
     private var mixerDetailText: String {
-        if effectiveSong == nil { return "选曲后可带入混音台设置。" }
-        if !sameSongAsPlaying {
+        if effectiveTrack == nil { return "选曲后可带入混音台设置。" }
+        if !sameTrackAsPlaying {
             return "混音台设置属于正在播放的曲目，工坊曲目与播放"
                 + "曲目一致时才带入。"
         }
-        if !store.applyMixer { return "导出不带混音台设置（原曲全声部）。" }
+        if !session.applyMixer { return "导出不带混音台设置（原曲全声部）。" }
         var parts: [String] = []
-        if !engine.mutedChannels.isEmpty {
-            parts.append("静音 \(engine.mutedChannels.count) 轨")
+        if !player.mutedChannels.isEmpty {
+            parts.append("静音 \(player.mutedChannels.count) 轨")
         }
-        if !engine.soloChannels.isEmpty {
-            parts.append("独奏 \(engine.soloChannels.count) 轨")
+        if !player.soloChannels.isEmpty {
+            parts.append("独奏 \(player.soloChannels.count) 轨")
         }
-        if engine.transpose != 0 {
-            parts.append("移调 \(engine.transpose > 0 ? "+" : "")"
-                         + "\(engine.transpose)")
+        if player.transpose != 0 {
+            parts.append("移调 \(player.transpose > 0 ? "+" : "")"
+                         + "\(player.transpose)")
         }
         return parts.isEmpty
             ? "混音台无调整，导出与原曲一致。"
@@ -694,114 +978,155 @@ struct UI2WorkshopView: View {
     private var layoutContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                layoutChip(.dense, "紧凑满铺")
-                layoutChip(.spiral, "螺旋")
+                layoutChip(.dense)
+                layoutChip(.spiral)
             }
-            Text(store.layoutKind == .dense
+            Text(session.layout == .dense
                  ? "每层填满、层末升格反向，占地小、塔更矮。"
                  : "螺旋上升塔，外观好看；长曲自动放大边长。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
             HStack {
-                Text("占地边长 \(store.side)×\(store.side)"
-                     + (store.sideManual ? "（手动）" : "（自动）"))
+                Text(session.autoSide
+                     ? "占地边长 自动"
+                        + (session.estimate.map {
+                            "（当前 \($0.side)×\($0.side)）"
+                        } ?? "")
+                     : "占地边长 \(session.side)×\(session.side)（手动）")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
                 Text("自动")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
-                Toggle("自动", isOn: Binding(
-                    get: { !store.sideManual },
-                    set: { store.sideManual = !$0 }))
+                Toggle("自动", isOn: $session.autoSide)
                     .labelsHidden()
-                    .tint(Color(hex: 0x60A5FA))
+                    .tint(DesignTokens.accentOnDark)
             }
             Slider(value: Binding(
-                get: { Double(store.side) },
+                get: { Double(session.side) },
                 set: { value in
-                    store.sideManual = true
-                    store.side = min(2048, max(8,
+                    session.autoSide = false
+                    session.side = min(2048, max(8,
                         Int((value / 2).rounded()) * 2))
                 }),
-                   in: 8...Double(max(64, store.side)), step: 2)
-                .tint(Color(hex: 0x60A5FA))
-            if let estimate = store.estimate {
+                   in: 8...Double(max(64, session.side)), step: 2)
+                .tint(DesignTokens.accentOnDark)
+            if let estimate = session.estimate {
                 HStack(spacing: 8) {
                     statBox("\(estimate.sizeY) 层", "塔高")
-                    statBox("\(estimate.sizeX)×\(estimate.sizeZ)", "占地")
+                    statBox("\(estimate.sizeX)×\(estimate.sizeZ)",
+                            "占地")
                     statBox("\(estimate.events)", "音符命令")
                     statBox("\(estimate.blocks)", "命令方块")
                 }
-                if estimate.blocks > WorkshopStore.maxExportBlocks {
-                    Text("⚠ 超过 \(WorkshopStore.maxExportBlocks) 块上限，"
-                         + "导出会被拦截：换布局或关叠加。")
+                if let limitError = estimate.limitError {
+                    Text("⚠ \(limitError)")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xFF9D94))
+                        .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                } else if estimate.towerHeightWarning {
+                    Text("⚠ 塔高 \(estimate.sizeY) 层接近上限，"
+                         + "进游戏注意建筑高度。")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DesignTokens.themed(hex: 0xFF9500))
                 }
-            } else if let estimateError = store.estimateError {
-                Text("估算失败：\(estimateError)（不是无命令，"
+            } else if let previewError = session.previewError {
+                Text("估算失败：\(previewError)（不是无命令，"
                      + "换布局/边长重试）")
                     .font(.system(size: 12))
-                    .foregroundStyle(Color(hex: 0xFF9D94))
+                    .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
             } else {
-                Text(store.isEstimating ? "估算中…" : "选曲解析后显示估算")
+                Text(session.song == nil
+                     ? "选曲解析后显示估算" : "估算中…")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
             }
             Divider().overlay(Color.white.opacity(0.18))
-            TextField(effectiveSong.map {
-                $0.displayTitle(in: library.songs)
-            } ?? "歌名（留空用曲目标题）", text: $store.title)
+            TextField(effectiveTrack.map {
+                library.displayTitle(for: $0)
+            } ?? "歌名（留空用曲目标题）", text: $session.title)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
-            TextField("结构名", text: $store.structureName)
+            TextField("结构名", text: $session.structureName)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
             Toggle("导出世界时预置隐藏方块到背包",
-                   isOn: $store.presetEnabled)
+                   isOn: presetBinding(
+                    get: { $0.enabled },
+                    set: { preset, value in
+                        preset.enabled = value
+                    }))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-                .tint(Color(hex: 0x60A5FA))
-            if store.presetEnabled {
-                Picker("方块", selection: $store.presetBlockId) {
-                    ForEach(InventoryPreset.hiddenBlocks) { block in
+                .tint(DesignTokens.accentOnDark)
+            if session.inventoryPreset.enabled {
+                Picker("方块", selection: presetBinding(
+                    get: { $0.blockId },
+                    set: { preset, value in
+                        preset.blockId = value
+                    })) {
+                    ForEach(WCInventoryPreset.hiddenBlocks) { block in
                         Text(block.label).tag(block.id)
                     }
                 }
                 .pickerStyle(.menu)
                 .tint(.white)
-                Stepper("背包格 \(store.presetSlot)（0-8 快捷栏）",
-                        value: $store.presetSlot, in: 0...35)
+                Stepper("背包格 \(session.inventoryPreset.slot)"
+                        + "（0-8 快捷栏）",
+                        value: presetBinding(
+                            get: { $0.slot },
+                            set: { preset, value in
+                                preset.slot = value
+                            }),
+                        in: 0...35)
                     .font(.system(size: 13))
                     .foregroundStyle(.white)
-                Stepper("数量 \(store.presetCount)",
-                        value: $store.presetCount, in: 1...64)
+                Stepper("数量 \(session.inventoryPreset.count)",
+                        value: presetBinding(
+                            get: { $0.count },
+                            set: { preset, value in
+                                preset.count = value
+                            }),
+                        in: 1...64)
                     .font(.system(size: 13))
                     .foregroundStyle(.white)
             }
         }
     }
 
-    private func layoutChip(_ kind: LayoutKind,
-                            _ title: String) -> some View {
+    /// 背包预置绑定：改任一字段都整份写回 session，
+    /// 触发估算/预览刷新（直接改字段不触发 didSet）。
+    private func presetBinding<T>(
+        get: @escaping (WCInventoryPreset) -> T,
+        set: @escaping (inout WCInventoryPreset, T) -> Void
+    ) -> Binding<T> {
+        Binding(
+            get: { get(session.inventoryPreset) },
+            set: { value in
+                var preset = session.inventoryPreset
+                set(&preset, value)
+                session.inventoryPreset = preset.validated()
+            })
+    }
+
+    private func layoutChip(_ kind: WCLayout) -> some View {
         Button {
-            store.layoutKind = kind
+            session.layout = kind
         } label: {
-            Text(title)
+            Text(kind.label)
                 .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(store.layoutKind == kind
+                .foregroundStyle(session.layout == kind
                                  ? .black : .white)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
-                .background(store.layoutKind == kind
+                .background(session.layout == kind
                             ? Color.white
                             : Color.white.opacity(0.14),
                             in: Capsule())
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(store.layoutKind == kind
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityAddTraits(session.layout == kind
                                 ? .isSelected : [])
     }
 
@@ -828,18 +1153,18 @@ struct UI2WorkshopView: View {
     private var simulatorContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             WorkshopTowerPreview(
-                estimate: store.estimate,
-                simulation: store.simulation,
-                side: store.simulation?.sizeX
-                    ?? store.estimate?.sizeX ?? store.side,
-                layout: store.layoutKind,
-                layerEnabled: store.layerEnabled,
+                estimate: session.estimate,
+                preview: session.preview,
+                side: session.preview?.sizeX
+                    ?? session.estimate?.sizeX ?? session.side,
+                layout: session.layout,
+                layerEnabled: session.layerEnabled,
                 pal: Palette(isDark: true))
-            if !store.commandPreview.isEmpty {
+            if !session.commandPreview.isEmpty {
                 Text(commandSampleTitle)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.8))
-                ForEach(Array(store.commandPreview.enumerated()),
+                ForEach(Array(session.commandPreview.enumerated()),
                         id: \.offset) { _, command in
                     Text(command)
                         .font(.system(size: 10.5, design: .monospaced))
@@ -853,20 +1178,20 @@ struct UI2WorkshopView: View {
                                                          style: .continuous))
                 }
             }
-            McSimulatorModule(simulation: store.simulation,
-                              resetKey: estimateKey,
+            McSimulatorModule(preview: session.preview,
+                              resetKey: resetKey,
                               pal: Palette(isDark: true),
                               entranceIndex: 4)
-            McSimulator3DModule(simulation: store.simulation,
-                                resetKey: estimateKey,
+            McSimulator3DModule(preview: session.preview,
+                                resetKey: resetKey,
                                 pal: Palette(isDark: true),
                                 entranceIndex: 5)
         }
     }
 
     private var commandSampleTitle: String {
-        let label = store.commandStyle
-            .resolve(isMcWorld: false).label
+        let label = session.commandStyle
+            .resolve(suggested: .netease).label
         return "命令样例（\(label)）"
     }
 
@@ -874,44 +1199,43 @@ struct UI2WorkshopView: View {
 
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let label = store.exportingLabel {
-                Text(label)
+            if session.isExporting {
+                Text("导出中…")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                ProgressView(value: Double(store.exportProgress))
+                ProgressView(value: session.exportProgress)
                     .tint(.white)
                 HStack {
-                    Text(store.exportStage)
+                    Text(session.exportStage)
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.7))
                     Spacer()
-                    Text("\(Int(store.exportProgress * 100))%")
+                    Text("\(Int(session.exportProgress * 100))%")
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.white)
                 }
                 Button(role: .destructive) {
-                    store.cancelExport()
+                    session.cancelExport()
                 } label: {
-                    Label(store.exportCancelling
-                          ? "取消中…" : "取消导出",
-                          systemImage: "xmark.circle")
+                    Label("取消导出", systemImage: "xmark.circle")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color(hex: 0xFF9D94))
+                        .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
                 }
-                .buttonStyle(.plain)
-                .disabled(store.exportCancelling)
+                .buttonStyle(PressScaleButtonStyle())
             } else {
                 ForEach(visibleExportKinds) { kind in
                     exportButton(kind)
                 }
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        store.showAllExports.toggle()
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .easeInOut(duration: 0.2))) {
+                        showAllExports.toggle()
                     }
                 } label: {
-                    Label(store.showAllExports
+                    Label(showAllExports
                           ? "收起其他格式" : "其他导出格式…",
-                          systemImage: store.showAllExports
+                          systemImage: showAllExports
                               ? "chevron.up" : "chevron.down")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
@@ -921,18 +1245,18 @@ struct UI2WorkshopView: View {
                                     in: Capsule())
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                if let last = store.lastExport {
+                .buttonStyle(PressScaleButtonStyle())
+                if let receipt = session.lastReceipt {
                     Button {
-                        store.reshareLastExport()
+                        reshare(receipt)
                     } label: {
                         Label("分享刚导出的文件",
                               systemImage: "square.and.arrow.up")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                     }
-                    .buttonStyle(.plain)
-                    Text(last.url.lastPathComponent)
+                    .buttonStyle(PressScaleButtonStyle())
+                    Text(receipt.fileName)
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
@@ -942,47 +1266,47 @@ struct UI2WorkshopView: View {
         }
     }
 
-    private var visibleExportKinds: [WorkshopExportKind] {
-        store.showAllExports
+    private var visibleExportKinds: [WCExportKind] {
+        showAllExports
             ? [primaryExportKind]
-                + WorkshopExportKind.allCases.filter {
+                + WCExportKind.allCases.filter {
                     $0 != primaryExportKind
                 }
             : [primaryExportKind]
     }
 
     private var exportDisabled: Bool {
-        store.parsed == nil || store.isEstimating
-            || store.estimateError != nil
-            || (store.estimate?.events ?? 0) == 0
+        session.song == nil || isParsing
+            || session.estimate == nil
+            || session.estimate?.isOverLimit == true
+            || (session.estimate?.events ?? 0) == 0
     }
 
     @ViewBuilder
     private var exportHint: some View {
-        if store.parsed != nil, store.isEstimating {
+        if session.song != nil, session.estimate == nil {
             Text("估算中，等估算完成再导出。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
-        } else if store.parsed != nil,
-                  let estimateError = store.estimateError {
-            Text("估算失败：\(estimateError)（不是无命令）")
+        } else if let limitError = session.estimate?.limitError {
+            Text(limitError)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0xFF9D94))
-        } else if store.parsed != nil,
-                  let estimate = store.estimate,
+                .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+        } else if session.song != nil,
+                  let estimate = session.estimate,
                   estimate.events == 0 {
-            Text("当前没有可导出的命令：检查混音台静音/独奏"
+            Text("当前没有可导出的命令：检查声部静音"
                  + "是否把声部全关了。")
                 .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0xFF9D94))
-        } else if store.parsed == nil {
+                .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+        } else if session.song == nil {
             Text("先在 01 选曲并等解析完成。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
         }
     }
 
-    private func exportButton(_ kind: WorkshopExportKind) -> some View {
+    private func exportButton(_ kind: WCExportKind) -> some View {
         let primary = kind == primaryExportKind
         return Button {
             startExport(kind)
@@ -996,7 +1320,7 @@ struct UI2WorkshopView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(primary ? .black : .white)
                         .multilineTextAlignment(.leading)
-                    Text(kind.detail(style: store.commandStyle))
+                    Text(kind.detail(style: session.commandStyle))
                         .font(.system(size: 11))
                         .foregroundStyle(primary
                                          ? Color.black.opacity(0.65)
@@ -1013,58 +1337,76 @@ struct UI2WorkshopView: View {
                                              style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .disabled(exportDisabled)
         .opacity(exportDisabled ? 0.45 : 1)
     }
 
-    private func startExport(_ kind: WorkshopExportKind) {
-        if store.interceptIntlSyntax(
-            kind: kind, muted: effectiveMuted,
-            transpose: effectiveTranspose,
-            volumes: effectiveVolumes) {
-            return
-        }
-        if store.interceptMixerExport(
-            applies: mixerApplies,
-            mutedCount: engine.mutedChannels.count,
-            soloCount: engine.soloChannels.count,
-            zeroVolumeCount: mixerZeroVolumeCount,
-            kind: kind, muted: effectiveMuted,
-            transpose: effectiveTranspose,
-            volumes: effectiveVolumes) {
-            return
-        }
-        if kind == .injectSave {
-            startInject(kind)
-            return
-        }
-        store.export(
-            kind: kind,
-            songTitle: effectiveSong.map {
-                $0.displayTitle(in: library.songs)
-            } ?? "",
-            muted: effectiveMuted,
-            transpose: effectiveTranspose,
-            volumes: effectiveVolumes,
-            mixerApplies: mixerApplies,
-            mixerMutedCount: engine.mutedChannels.count,
-            mixerSoloCount: engine.soloChannels.count,
-            mixerZeroVolumeCount: mixerZeroVolumeCount)
+    /// 导出落点：唯一子目录 + 真文件名，分享面板里
+    /// 看到的就是回执文件名，同名重复导出不互相覆盖。
+    private func exportDestination(fileName: String) -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WorkshopExports",
+                                    isDirectory: true)
+            .appendingPathComponent(UUID().uuidString,
+                                    isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(fileName)
     }
 
-    private func startInject(_ kind: WorkshopExportKind) {
-        guard store.parsed != nil else {
-            store.setStatus("导出失败：先选一首曲目并等解析完成，"
-                            + "再注入存档", .error)
+    private func startExport(_ kind: WCExportKind) {
+        // 警告再点继续：语法不匹配先拦（注入在选文件前
+        // 拦，免选完才警告重选），混音台缺声部再拦；
+        // session.export/inject 内同指纹复核后放行。
+        if session.interceptSyntaxWarning(kind: kind) { return }
+        if interceptMixerExport(kind: kind) { return }
+        if kind == .injectSave {
+            startInject()
             return
         }
-        guard store.exportingLabel == nil else {
-            store.setStatus("正在导出，等当前导出完成后再注入存档",
-                            .warning)
+        let syntax = session.commandStyle
+            .resolve(suggested: kind.suggestedSyntax)
+        let base = WCEngine.sanitizeFileBase(
+            session.title.isEmpty
+                ? (session.song?.title ?? "音乐") : session.title,
+            fallback: "音乐")
+        session.export(
+            kind: kind,
+            destination: exportDestination(
+                fileName: kind.fileName(base: base, syntax: syntax)))
+    }
+
+    /// 混音台警告拦截：第一次点展示警告，同 kind+同设置
+    /// 再点放行，改设置重新警告。
+    private func interceptMixerExport(kind: WCExportKind) -> Bool {
+        guard mixerApplies, mixerAnomaly else { return false }
+        let key = "\(kind.rawValue)|"
+            + session.options(for: kind).fingerprint
+        guard mixerConfirmedKey != key else { return false }
+        mixerConfirmedKey = key
+        session.setStatus(
+            "警告：混音台带入中（静音 \(player.mutedChannels.count) 轨、"
+                + "独奏 \(player.soloChannels.count) 轨、"
+                + "音量归零 \(mixerZeroVolumeCount) 轨），"
+                + "导出的音乐会缺声部甚至无声。"
+                + "再点一次该导出按钮确认，或到 03 关掉带入。",
+            .warning)
+        return true
+    }
+
+    private func startInject() {
+        guard session.song != nil else {
+            session.setStatus("导出失败：先选一首曲目并等解析完成，"
+                              + "再注入存档", .error)
             return
         }
-        let pickedSongID = effectiveSong?.id
+        guard !session.isExporting else {
+            session.setStatus("正在导出，等当前导出完成后再注入存档",
+                              .warning)
+            return
+        }
+        let pickedTrackID = effectiveTrack?.id
         let types = [UTType.zip]
             + [UTType(filenameExtension: "mcworld")].compactMap { $0 }
         DocumentPicker.shared.present(
@@ -1073,38 +1415,75 @@ struct UI2WorkshopView: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else {
-                    store.setStatus("没有选到存档文件，请重新点注入"
-                                    + "存档选择。", .warning)
+                    session.setStatus("没有选到存档文件，请重新点注入"
+                                      + "存档选择。", .warning)
                     return
                 }
-                guard effectiveSong?.id == pickedSongID,
-                      store.parsedSongID == pickedSongID else {
-                    store.setStatus("选文件期间曲目已变化，注入已"
-                                    + "取消，请重新点注入存档。",
-                                    .warning)
+                guard effectiveTrack?.id == pickedTrackID,
+                      session.song?.id == pickedTrackID else {
+                    session.setStatus("选文件期间曲目已变化，注入已"
+                                      + "取消，请重新点注入存档。",
+                                      .warning)
                     return
                 }
-                store.export(
-                    kind: kind,
-                    songTitle: effectiveSong.map {
-                        $0.displayTitle(in: library.songs)
-                    } ?? "",
-                    muted: effectiveMuted,
-                    transpose: effectiveTranspose,
-                    volumes: effectiveVolumes,
-                    mixerApplies: mixerApplies,
-                    mixerMutedCount: engine.mutedChannels.count,
-                    mixerSoloCount: engine.soloChannels.count,
-                    mixerZeroVolumeCount: mixerZeroVolumeCount,
-                    saveURL: url)
+                // DocumentPicker asCopy 已给沙盒副本，
+                // 无需安全作用域。落点文件名先按建议语法，
+                // 实际语法以回执为准、分享前对齐改名。
+                let syntax = session.commandStyle
+                    .resolve(suggested: WCExportKind.injectSave
+                        .suggestedSyntax)
+                let base = WCEngine.sanitizeFileBase(
+                    url.deletingPathExtension().lastPathComponent,
+                    fallback: "存档")
+                session.inject(
+                    saveURL: url,
+                    destination: exportDestination(
+                        fileName: WCExportKind.injectSave.fileName(
+                            base: base, syntax: syntax)))
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
-                    store.setStatus(
+                    session.setStatus(
                         "导出失败：\(error.localizedDescription)",
                         .error)
                 }
             }
         }
+    }
+
+    // MARK: 分享（回执驱动）
+
+    private func presentShare(_ receipt: WCReceipt) {
+        shareItem = WCShareItem(url: alignedURL(receipt),
+                                receipt: receipt)
+    }
+
+    private func reshare(_ receipt: WCReceipt) {
+        let url = alignedURL(receipt)
+        guard FileManager.default.fileExists(atPath: url.path)
+        else {
+            session.setStatus("分享失败：缓存文件已清理，请重新导出。",
+                              .error)
+            return
+        }
+        shareItem = WCShareItem(url: url, receipt: receipt)
+    }
+
+    /// 磁盘文件名对齐回执文件名（注入探测语法与预测
+    /// 不一致时），分享出去的名字与记录一致。
+    private func alignedURL(_ receipt: WCReceipt) -> URL {
+        if receipt.url.lastPathComponent == receipt.fileName {
+            return receipt.url
+        }
+        let dest = receipt.url.deletingLastPathComponent()
+            .appendingPathComponent(receipt.fileName)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            return dest
+        }
+        if (try? FileManager.default.moveItem(
+            at: receipt.url, to: dest)) != nil {
+            return dest
+        }
+        return receipt.url
     }
 
     // MARK: 导出记录
@@ -1115,53 +1494,57 @@ struct UI2WorkshopView: View {
                 HStack {
                     Text("最近 20 条，分享保存成功才记录")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                     Spacer()
-                    if !store.exportRecords.isEmpty {
-                        Button("清空") { store.clearExportRecords() }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0xFF9D94))
-                            .buttonStyle(.plain)
+                    if !session.exportRecords.isEmpty {
+                        Button("清空") {
+                            session.clearExportRecords()
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(canvasError)
+                        .buttonStyle(PressScaleButtonStyle())
                     }
                 }
-                if store.exportRecords.isEmpty {
+                if session.exportRecords.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "tray")
                             .font(.system(size: 30))
-                            .foregroundStyle(.white.opacity(0.4))
+                            .foregroundStyle(DesignTokens.inkTertiary)
                         Text("还没有导出记录")
                             .font(DesignTokens.headingFont(16))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DesignTokens.ink)
                         Button {
                             tab = 0
                             stepRaw = UI2WorkshopStep.export.rawValue
                         } label: {
                             Text("去导出一首")
                                 .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.black)
+                                .foregroundStyle(DesignTokens.primaryInk)
                                 .padding(.horizontal, 20)
                                 .padding(.vertical, 11)
-                                .background(Capsule().fill(.white))
+                                .background(Capsule()
+                                    .fill(DesignTokens.primaryFill))
                                 .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleButtonStyle())
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 60)
                 } else {
-                    ForEach(store.exportRecords) { record in
+                    ForEach(session.exportRecords) { record in
                         HStack(spacing: 10) {
                             Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(Color(hex: 0x7EE2A8))
+                                .foregroundStyle(canvasSuccess)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(record.fileName)
                                     .font(.system(size: 13,
                                                   weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(DesignTokens.ink)
                                     .lineLimit(2)
                                 Text(record.kindLabel)
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .foregroundStyle(
+                                        DesignTokens.inkSecondary)
                             }
                             Spacer()
                             Text(record.date.formatted(
@@ -1169,12 +1552,18 @@ struct UI2WorkshopView: View {
                                     .locale(Locale(identifier: "zh_CN"))))
                                 .font(.system(size: 11,
                                               design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.55))
+                                .foregroundStyle(
+                                    DesignTokens.inkSecondary)
                         }
                         .padding(14)
-                        .background(Color.white.opacity(0.07),
+                        .background(DesignTokens.card,
                                     in: RoundedRectangle(cornerRadius: 18,
                                                          style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18,
+                                                  style: .continuous)
+                            .stroke(DesignTokens.glassStroke,
+                                    lineWidth:
+                                        DesignTokens.glassStrokeWidth))
                     }
                 }
             }
@@ -1185,12 +1574,12 @@ struct UI2WorkshopView: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        if let status = store.status {
-            let color: Color = switch store.statusKind {
-            case .success: Color(hex: 0x7EE2A8)
-            case .warning: Color.orange
-            case .error: Color(hex: 0xFF9D94)
-            case .cancelled, .info: Color.white.opacity(0.6)
+        if let status = session.status {
+            let color: Color = switch session.statusKind {
+            case .success: canvasSuccess
+            case .warning: canvasWarning
+            case .error: canvasError
+            case .cancelled, .info: DesignTokens.inkSecondary
             }
             HStack(spacing: 7) {
                 Circle().fill(color).frame(width: 7, height: 7)
@@ -1200,9 +1589,13 @@ struct UI2WorkshopView: View {
                 Spacer()
             }
             .padding(14)
-            .background(Color.white.opacity(0.07),
+            .background(DesignTokens.card,
                         in: RoundedRectangle(cornerRadius: 16,
                                              style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16,
+                                      style: .continuous)
+                .stroke(DesignTokens.glassStroke,
+                        lineWidth: DesignTokens.glassStrokeWidth))
         }
     }
 
@@ -1211,7 +1604,7 @@ struct UI2WorkshopView: View {
             HStack {
                 Text("\(step.number) · \(step.title)")
                     .font(DesignTokens.titleFont(22))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 WhiteCircleButton(systemImage: "checkmark", size: 44) {
                     helpStep = nil
@@ -1220,7 +1613,7 @@ struct UI2WorkshopView: View {
             }
             Text(step.help)
                 .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(DesignTokens.inkSecondary)
                 .lineSpacing(4)
             Spacer()
         }

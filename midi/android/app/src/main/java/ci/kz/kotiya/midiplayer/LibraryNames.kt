@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer
 
 import android.content.Context
+import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import org.json.JSONObject
 
 // 从 LibraryCoverWall.kt 原样抽出（安卓集成 C）：isHashLikeTitle/
@@ -50,34 +52,42 @@ internal fun isHashLikeTitle(title: String): Boolean {
 }
 
 /**
- * 每首曲的显示名：别名优先；哈希名按 id 排序编号「未命名曲目 N」
- * （编号基于全库而非筛选结果，筛选/搜索时不跳号）；其余用原名。
+ * 每首曲的显示名，与曲库/走带/搜索/中控同一口径：直接委托
+ * [CoreLibrary.displayTitles]（别名 > 去哈希前缀原名 > 按归一化
+ * 文件名排序编号「未命名曲目 N」）。旧实现不剥哈希前缀、
+ * 别名按绝对路径键查文件名 id，工坊会裸露哈希且别名对不上。
+ * [aliases] 键可为文件名或旧绝对路径，内部归一化。
  */
 internal fun libraryDisplayNames(
     songs: List<Song>,
     aliases: Map<String, String>,
-): Map<String, String> {
-    val numbers = songs
-        .filter { isHashLikeTitle(it.title) }
-        .map { it.id }
-        .sorted()
-        .withIndex()
-        .associate { (index, id) -> id to index + 1 }
-    return songs.associate { song ->
-        song.id to (
-            aliases[song.id]?.takeIf { it.isNotBlank() }
-                ?: numbers[song.id]?.let { "未命名曲目 $it" }
-                ?: song.title
-            )
-    }
-}
+): Map<String, String> = CoreLibrary.displayTitles(
+    songs.map { song ->
+        CoreTrack(
+            id = song.id,
+            title = song.title,
+            file = song.file ?: java.io.File(song.id),
+            duration = song.duration,
+            channelCount = song.channelCount,
+            noteCount = song.noteCount,
+        )
+    },
+    aliases,
+)
 
 // 别名读写锁：整表 JSON 单键存储，读-改-写必须串行，
 // 否则封面墙与工坊等两处并发改名会互相冲掉对方的新别名。
 private val aliasLock = Any()
 
+/**
+ * 别名表（键归一化为文件名 id，与 CoreLibrary 内存口径一致；
+ * 落盘仍是旧绝对路径键，两种键读入都认）。
+ */
 internal fun loadLibraryAliases(context: Context): Map<String, String> =
-    synchronized(aliasLock) { loadLibraryAliasesLocked(context) }
+    synchronized(aliasLock) {
+        loadLibraryAliasesLocked(context).entries
+            .associate { CoreLibrary.normalizeId(it.key) to it.value }
+    }
 
 private fun loadLibraryAliasesLocked(
     context: Context,
@@ -115,17 +125,30 @@ internal fun updateLibraryAlias(
     alias: String?,
 ): Map<String, String> = synchronized(aliasLock) {
     val current = loadLibraryAliasesLocked(context).toMutableMap()
+    // 落盘键统一旧绝对路径口径（与 CoreLibrary.saveAliases 互读）：
+    // 传文件名 id 时补曲库目录，传绝对路径原样；同曲旧文件名键一并清。
+    val persistedKey = if ('/' in songId || '\\' in songId) {
+        songId
+    } else {
+        java.io.File(
+            java.io.File(context.filesDir, "MIDIPlayer"), songId,
+        ).absolutePath
+    }
+    current.remove(CoreLibrary.normalizeId(songId))
     val value = alias?.trim().orEmpty()
     if (value.isEmpty()) {
-        current.remove(songId)
+        current.remove(persistedKey)
     } else {
-        current[songId] = value
+        current[persistedKey] = value
     }
     context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
         .edit()
         .putString(ALIAS_KEY, JSONObject(current).toString())
         .commit()
-    current
+    // 返回归一化键表，与 loadLibraryAliases 口径一致供 UI 直接查。
+    current.entries.associate {
+        CoreLibrary.normalizeId(it.key) to it.value
+    }
 }
 
 /** 旧 Song 模型：工坊/同步/LibraryNames 仍用，字段与旧版一致。 */

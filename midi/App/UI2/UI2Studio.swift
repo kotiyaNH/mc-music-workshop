@@ -1,20 +1,26 @@
 import SwiftUI
 
-/// UI2 全屏播放工作室：OLED 黑 + 当前曲封面环境光，
+/// UI2 全屏播放工作室：双态 canvas（深近黑 / 浅真浅底）
+/// + 当前曲封面环境光（浅色降 alpha、单色灰阶），
 /// 大艺术封面 / 极细进度 / 大播控，底部悬浮玻璃工具栏
 /// 展开歌词·LCD·音色·音轨混音·卷帘五线谱面板。
-/// 播放/seek/AB/变速/移调全走 PlayerEngine，内容面板
+/// 播放/seek/AB/变速/移调全走 CorePlayer，内容面板
 /// 复用现成 DAW 视图只换挂载；一屏一层玻璃（面板为
-/// 不透明暗底，不与工具栏玻璃叠层）。
+/// cardStrong 卡面，不与工具栏玻璃叠层）。
 struct UI2StudioView: View {
     /// 收起工作室 / 空库去曲库（父级注入，禁死按钮）
     let onClose: () -> Void
 
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var memory: PlaybackMemory
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var library: CoreLibrary
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
+    @ObservedObject private var desktop = DesktopStore.shared
+    /// 显示歌词开关（同旧引擎 UserDefaults 键，
+    /// 设置页与本页共用 AppStorage 真生效）
+    @AppStorage("showLyrics") private var showLyrics = true
 
     @State private var palette: CoverPalette = .fallback
     @State private var panel: Panel = .none
@@ -33,12 +39,12 @@ struct UI2StudioView: View {
 
     /// 当前曲；无播放曲兜底曲库首曲，并同步 load 到
     /// engine（见 ensureLoaded），面板数据与显示曲一致。
-    private var song: Song? {
-        engine.currentSong ?? library.songs.first
+    private var track: CoreTrack? {
+        engine.currentTrack ?? library.tracks.first
     }
 
     private var isEmptyLibrary: Bool {
-        engine.currentSong == nil && library.songs.isEmpty
+        engine.currentTrack == nil && library.tracks.isEmpty
     }
 
     var body: some View {
@@ -50,34 +56,44 @@ struct UI2StudioView: View {
                 studioContent
             }
         }
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
-        .animation(reduceMotion ? nil
-                   : .easeInOut(
-                       duration: DesignTokens.ambientTransition),
+        .foregroundStyle(DesignTokens.ink)
+        .tint(DesignTokens.accent)
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .easeInOut(
+                           duration: DesignTokens
+                               .ambientTransition)),
                    value: palette)
-        .animation(reduceMotion ? nil
-                   : .snappy(duration: 0.28), value: panel)
-        .task(id: library.songs.first?.id) { ensureLoaded() }
-        .task(id: song?.id) { await refreshPalette() }
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .snappy(duration: 0.28)), value: panel)
+        .onChange(of: showLyrics) { _, show in
+            if !show, panel == .lyrics { panel = .none }
+        }
+        .onChange(of: desktop.config.hiddenKinds) { _, _ in
+            if !panelVisible(panel) { panel = .none }
+        }
+        .task(id: library.tracks.first?.id) { ensureLoaded() }
+        .task(id: track?.id) { await refreshPalette() }
     }
 
     /// 无播放曲时把兜底首曲 load 进 engine（不自动播），
     /// 只做一次，避免用户停播/清曲后被反复劫持。
     private func ensureLoaded() {
-        guard !didAutoLoad, engine.currentSong == nil,
-              let first = library.songs.first else { return }
+        guard !didAutoLoad, engine.currentTrack == nil,
+              let first = library.tracks.first else { return }
         didAutoLoad = true
-        engine.load(song: first, autoplay: false)
+        engine.playFromLibrary(first, queue: library.tracks,
+                               library: library,
+                               autoplay: false)
     }
 
     /// 环境光跟随播放曲：新色就绪前保留旧色，0.45s
     /// 平滑过渡不闪烁；同步喂全局环境光 store。
     private func refreshPalette() async {
-        guard let song,
+        guard let track,
               let sig = await MidiCoverArtEngine
-                  .extractSignature(song: song),
+                  .extractSignature(track: track),
               !Task.isCancelled else { return }
         let custom = MidiCoverArtEngine
             .customURL(fingerprint: sig.fingerprint)
@@ -90,25 +106,37 @@ struct UI2StudioView: View {
         UI2AmbientStore.shared.setPlayback(palette)
     }
 
-    // MARK: - 背景：封面环境光 + 60% 压暗
+    // MARK: - 背景：封面环境光（浅色降 alpha）+ ambientVeil
 
     private var backdrop: some View {
-        ZStack {
+        // 浅色真浅底：环境光 alpha 降至深色 45%，
+        // 单色经 themed 转灰阶；veil 深黑压亮 / 浅白提亮
+        let glowScale = colorScheme == .dark ? 1.0 : 0.45
+        let glow = DesignTokens.themed(palette.ambientGlowColor)
+        let glowAccent = DesignTokens.themed(palette.accentColor)
+        return ZStack {
             DesignTokens.canvas
+            if desktop.config.blurPercent > 0.5 {
+                Group {
             RadialGradient(
-                colors: [palette.ambientGlowColor.opacity(0.65),
-                         palette.ambientGlowColor.opacity(0.22),
+                colors: [glow.opacity(0.65 * glowScale),
+                         glow.opacity(0.22 * glowScale),
                          .clear],
                 center: UnitPoint(x: 0.5, y: 0.16),
                 startRadius: 30, endRadius: 620)
             RadialGradient(
-                colors: [palette.accentColor.opacity(0.20),
+                colors: [glowAccent.opacity(0.20 * glowScale),
                          .clear],
                 center: UnitPoint(x: 0.88, y: 0.72),
                 startRadius: 20, endRadius: 460)
+                }
+                .blur(radius: desktop.config.blurPercent * 0.9)
+                .opacity(0.35
+                         + desktop.config.blurPercent / 30 * 0.65)
+            }
             LinearGradient(
-                colors: [Color.black.opacity(0.18),
-                         Color.black.opacity(0.6)],
+                colors: [DesignTokens.ambientVeil.opacity(0.3),
+                         DesignTokens.ambientVeil],
                 startPoint: UnitPoint(x: 0.5, y: 0.38),
                 endPoint: .bottom)
         }
@@ -121,7 +149,7 @@ struct UI2StudioView: View {
         VStack(spacing: 18) {
             Text("曲库还是空的，导入一首 MIDI 这里就是工作室")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(DesignTokens.inkSecondary)
                 .multilineTextAlignment(.center)
             WhiteCapsuleButton(title: "去曲库") { onClose() }
                 .frame(maxWidth: 240)
@@ -141,7 +169,8 @@ struct UI2StudioView: View {
                 panelBlock
             }
             titleRow
-            seekBlock
+            UI2SeekLeaf(seekDrag: $seekDrag,
+                        accent: DesignTokens.accent)
             controls
             secondaryControls
             toolbar
@@ -159,11 +188,11 @@ struct UI2StudioView: View {
                 onClose()
             }
             Spacer()
-            if let song {
-                Text(song.subtitle)
+            if let track {
+                Text(track.subtitle)
                     .font(.system(size: 12, weight: .medium,
                                   design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
             }
             Spacer()
@@ -177,13 +206,13 @@ struct UI2StudioView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
                 .frame(width: 44, height: 44)
                 .liquidGlassSurface(in: Circle(),
                                     interactive: true)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
     }
 
@@ -191,22 +220,26 @@ struct UI2StudioView: View {
 
     @ViewBuilder
     private var coverBlock: some View {
-        if let song {
-            CoverArtView(song: song)
+        if let track {
+            CoverArtView(track: track)
+                .equatable()
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 420, maxHeight: 420)
                 .clipShape(RoundedRectangle(
                     cornerRadius: DesignTokens.largeCardRadius,
                     style: .continuous))
-                .shadow(color: palette.ambientGlowColor
-                            .opacity(0.45),
+                .shadow(color: DesignTokens
+                            .themed(palette.ambientGlowColor)
+                            .opacity(colorScheme == .dark
+                                     ? 0.45 : 0.25),
                         radius: 42, y: 18)
-                .shadow(color: .black.opacity(0.5),
+                .shadow(color: DesignTokens.shadow,
                         radius: 24, y: 10)
                 .scaleEffect(engine.isPlaying && !reduceMotion
                              ? 1 : 0.97)
-                .animation(reduceMotion ? nil
-                           : .easeInOut(duration: 0.35),
+                .animation(UI2Motion.resolve(
+                               reduceMotion: reduceMotion,
+                               .easeInOut(duration: 0.35)),
                            value: engine.isPlaying)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -217,24 +250,24 @@ struct UI2StudioView: View {
     private var titleRow: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(song?.displayTitle(in: library.songs)
+                Text(track.map { library.displayTitle(for: $0) }
                      ?? "未在播放")
                     .font(DesignTokens.titleFont(26))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(subtitleText)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            if let song {
+            if let track {
                 glassRoundButton(
-                    memory.isFavorite(song.id)
+                    library.isFavorite(track)
                         ? "heart.fill" : "heart",
-                    label: memory.isFavorite(song.id)
+                    label: library.isFavorite(track)
                         ? "取消收藏" : "收藏") {
-                    memory.toggleFavorite(song.id)
+                    library.toggleFavorite(track)
                 }
                 glassRoundButton("pencil.and.list.clipboard",
                                  label: "MIDI 编辑") {
@@ -245,96 +278,21 @@ struct UI2StudioView: View {
     }
 
     private var subtitleText: String {
-        guard let song else { return "MC 音乐工坊" }
-        return "MIDI · \(song.channelCount) 通道 · "
-            + "\(song.noteCount) 音符"
+        guard let track else { return "MC 音乐工坊" }
+        return "MIDI · \(track.channelCount) 通道 · "
+            + "\(track.noteCount) 音符"
     }
 }
 
 // MARK: - 进度 / 播控
 
 extension UI2StudioView {
-    private var seekBlock: some View {
-        VStack(spacing: 6) {
-            seekBar
-            HStack {
-                Text(formatTime(seekDrag ?? engine.position))
-                Spacer()
-                if let a = engine.abA {
-                    Text(abText(a: a))
-                        .foregroundStyle(palette.accentColor)
-                }
-                Spacer()
-                Text("-\(formatTime(max(0, engine.duration - (seekDrag ?? engine.position))))")
-            }
-            .font(.system(size: 12, weight: .medium,
-                          design: .monospaced))
-            .foregroundStyle(.white.opacity(0.55))
-        }
-    }
-
-    private func abText(a: Double) -> String {
-        if let b = engine.abB {
-            return "AB \(formatTime(a))–\(formatTime(b))"
-        }
-        return "A \(formatTime(a))"
-    }
-
-    /// 极细 3pt 可拖进度：拖动只预览，松手 seek；
-    /// AB 区段高亮。
-    private var seekBar: some View {
-        GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            let duration = max(0.1, engine.duration)
-            let value = seekDrag ?? engine.position
-            let ratio = min(1, max(0, value / duration))
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.22))
-                    .frame(height: 3)
-                if let a = engine.abA {
-                    let start = CGFloat(a / duration) * width
-                    let end = CGFloat((engine.abB ?? duration)
-                                      / duration) * width
-                    Capsule()
-                        .fill(palette.accentColor.opacity(0.45))
-                        .frame(width: max(0, end - start),
-                               height: 3)
-                        .offset(x: start)
-                }
-                Capsule().fill(Color.white)
-                    .frame(width: width * CGFloat(ratio),
-                           height: 3)
-                Circle().fill(Color.white)
-                    .frame(width: seekDrag == nil ? 9 : 15,
-                           height: seekDrag == nil ? 9 : 15)
-                    .offset(x: width * CGFloat(ratio) - 5)
-            }
-            .frame(height: 28)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        let r = min(1, max(0,
-                            drag.location.x / width))
-                        seekDrag = Double(r) * duration
-                    }
-                    .onEnded { _ in
-                        if let target = seekDrag {
-                            engine.seek(to: target)
-                        }
-                        seekDrag = nil
-                    })
-        }
-        .frame(height: 28)
-        .accessibilityLabel("播放进度")
-    }
-
     private var controls: some View {
         HStack(spacing: 26) {
-            plainIconButton(engine.loopMode.icon,
+            plainIconButton(loopIcon,
                             label: engine.loopMode.label,
                             active: engine.loopMode != .list) {
-                engine.loopMode = engine.loopMode.next
+                cycleLoopMode()
             }
             plainIconButton("backward.end.fill", label: "上一首",
                             size: 30) {
@@ -346,6 +304,11 @@ extension UI2StudioView {
                 size: 76) {
                 togglePlay()
             }
+            .contentTransition(.symbolEffect(.replace))
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.25)),
+                value: engine.isPlaying)
             .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
             plainIconButton("forward.end.fill", label: "下一首",
                             size: 30) {
@@ -358,35 +321,56 @@ extension UI2StudioView {
         .frame(maxWidth: .infinity)
     }
 
-    private func togglePlay() {
-        if engine.currentSong == nil, let song {
-            engine.load(song: song, autoplay: true)
-        } else if engine.isPlaying {
-            engine.pause()
-        } else {
-            engine.play()
+    private var loopIcon: String {
+        switch engine.loopMode {
+        case .list: return "repeat"
+        case .one: return "repeat.1"
+        case .shuffle: return "shuffle"
+        case .off: return "repeat"
         }
     }
 
-    /// 上/下首：优先引擎闭包（父级队列逻辑），未注入时
-    /// 按曲库顺序环绕切歌，按钮永不落空。
+    private func cycleLoopMode() {
+        switch engine.loopMode {
+        case .list: engine.loopMode = .one
+        case .one: engine.loopMode = .shuffle
+        case .shuffle: engine.loopMode = .off
+        case .off: engine.loopMode = .list
+        }
+    }
+
+    private func togglePlay() {
+        if engine.currentTrack == nil, let track {
+            engine.playFromLibrary(track, queue: library.tracks,
+                                   library: library)
+        } else {
+            engine.togglePlay()
+        }
+    }
+
+    /// 上/下首：走 Core 队列（随机模式下一首走
+    /// engine.next 的随机逻辑）；队列为空时先按曲库
+    /// 顺序建队列，按钮永不落空。暂停时切歌保持暂停。
     private func stepTrack(_ delta: Int) {
-        if delta > 0, let onNext = engine.onNext {
-            onNext()
+        if delta > 0, engine.loopMode == .shuffle,
+           !engine.queue.isEmpty {
+            engine.next()
             return
         }
-        if delta < 0, let onPrevious = engine.onPrevious {
-            onPrevious()
-            return
-        }
-        let songs = library.songs
-        guard !songs.isEmpty else { return }
-        let current = songs.firstIndex {
-            $0.id == engine.currentSong?.id
+        let list = engine.queue.isEmpty
+            ? library.tracks : engine.queue
+        guard !list.isEmpty else { return }
+        let current = list.firstIndex {
+            $0.id == engine.currentTrack?.id
         } ?? 0
-        let next = (current + delta + songs.count) % songs.count
-        engine.load(song: songs[next],
-                    autoplay: engine.isPlaying)
+        let next = (current + delta + list.count) % list.count
+        if engine.queue.isEmpty {
+            engine.setQueue(list, startAt: next,
+                            autoplay: engine.isPlaying)
+        } else {
+            engine.load(track: list[next],
+                        autoplay: engine.isPlaying)
+        }
     }
 
     private func plainIconButton(_ icon: String, label: String,
@@ -397,12 +381,12 @@ extension UI2StudioView {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(active ? palette.accentColor
-                                        : .white)
+                .foregroundStyle(active ? DesignTokens.accent
+                                        : DesignTokens.ink)
                 .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
     }
 
@@ -428,11 +412,11 @@ extension UI2StudioView {
                 Button { engine.clearAB() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                         .frame(width: 30, height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("清除 AB 循环")
             }
         }
@@ -447,20 +431,23 @@ extension UI2StudioView {
             Text(label)
                 .font(.system(size: 13, weight: .bold,
                               design: .monospaced))
-                .foregroundStyle(set ? .black : .white)
+                .foregroundStyle(set ? DesignTokens.primaryInk
+                                     : DesignTokens.ink)
                 .frame(width: 36, height: 36)
                 .background {
-                    if set { Circle().fill(.white) }
+                    if set {
+                        Circle().fill(DesignTokens.primaryFill)
+                    }
                 }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("设 AB 循环 \(label) 点")
     }
 
     private var speedMenu: some View {
         Menu {
-            ForEach(PlayerEngine.speeds, id: \.self) { speed in
+            ForEach(CorePlayer.speeds, id: \.self) { speed in
                 Button {
                     engine.setRate(speed)
                 } label: {
@@ -473,7 +460,7 @@ extension UI2StudioView {
             Text(String(format: "%.2g×", engine.rate))
                 .font(.system(size: 14, weight: .semibold,
                               design: .monospaced))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
                 .frame(minWidth: 58, minHeight: 44)
                 .liquidGlassSurface(in: Capsule(),
                                     interactive: true)
@@ -505,8 +492,8 @@ extension UI2StudioView {
             }
             .accessibilityLabel("升半音")
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
+        .buttonStyle(PressScaleButtonStyle())
+        .foregroundStyle(DesignTokens.ink)
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
@@ -525,32 +512,63 @@ extension UI2StudioView {
 
     /// 纯图标工具栏：歌词和弦 / LCD / 音色 | 音轨混音 /
     /// 卷帘五线谱，点展开、再点收起。
+    /// 面板可见性：显示歌词开关管歌词入口，模块隐藏
+    /// 管音色/音轨混音/卷帘五线谱（双段两项全藏才撤
+    /// 入口，只藏一项时分段只剩另一项，见 panelHeader）。
+    private func panelVisible(_ target: Panel) -> Bool {
+        switch target {
+        case .none, .lcd, .editor: return true
+        case .lyrics: return showLyrics
+        case .sound: return !desktop.isHidden(.soundFont)
+        case .tracksMixer:
+            return !desktop.isHidden(.project)
+                || !desktop.isHidden(.mixer)
+        case .rollScore:
+            return !desktop.isHidden(.roll)
+                || !desktop.isHidden(.score)
+        }
+    }
+
     private var toolbar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 HStack(spacing: 2) {
-                    toolButton("text.quote", label: "歌词和弦",
-                               target: .lyrics)
+                    if panelVisible(.lyrics) {
+                        toolButton("text.quote",
+                                   label: "歌词和弦",
+                                   target: .lyrics)
+                    }
                     toolButton("gauge.with.dots.needle.33percent",
                                label: "LCD 仪表", target: .lcd)
-                    toolButton("waveform", label: "音色",
-                               target: .sound)
+                    if panelVisible(.sound) {
+                        toolButton("waveform", label: "音色",
+                                   target: .sound)
+                    }
                 }
                 .padding(4)
                 .liquidGlassSurface(in: Capsule(),
                                     interactive: true)
                 Spacer(minLength: 0)
-                HStack(spacing: 2) {
-                    toolButton("square.stack.3d.up",
-                               label: "音轨列表与混音台",
-                               target: .tracksMixer)
-                    toolButton("pianokeys",
-                               label: "钢琴卷帘与五线谱",
-                               target: .rollScore)
+                if panelVisible(.tracksMixer)
+                    || panelVisible(.rollScore) {
+                    HStack(spacing: 2) {
+                        if panelVisible(.tracksMixer) {
+                            toolButton(
+                                "square.stack.3d.up",
+                                label: "音轨列表与混音台",
+                                target: .tracksMixer)
+                        }
+                        if panelVisible(.rollScore) {
+                            toolButton(
+                                "pianokeys",
+                                label: "钢琴卷帘与五线谱",
+                                target: .rollScore)
+                        }
+                    }
+                    .padding(4)
+                    .liquidGlassSurface(in: Capsule(),
+                                        interactive: true)
                 }
-                .padding(4)
-                .liquidGlassSurface(in: Capsule(),
-                                    interactive: true)
             }
         }
     }
@@ -560,21 +578,22 @@ extension UI2StudioView {
         Button { togglePanel(target) } label: {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(panel == target ? .black
-                                                 : .white)
+                .foregroundStyle(panel == target
+                                 ? DesignTokens.primaryInk
+                                 : DesignTokens.ink)
                 .frame(width: 52, height: 44)
                 .background {
                     if panel == target {
-                        Capsule().fill(.white)
+                        Capsule().fill(DesignTokens.primaryFill)
                     }
                 }
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
     }
 
-    /// 面板：不透明暗底 + clipped，防玻璃叠影/内容溢出。
+    /// 面板：cardStrong 卡面 + clipped，防玻璃叠影/内容溢出。
     @ViewBuilder
     private var panelBlock: some View {
         VStack(spacing: 10) {
@@ -583,11 +602,16 @@ extension UI2StudioView {
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
                 .background(
-                    Color(red: 10 / 255, green: 11 / 255,
-                          blue: 15 / 255).opacity(0.92),
+                    DesignTokens.cardStrong,
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.cardRadius,
                         style: .continuous))
+                .overlay(RoundedRectangle(
+                    cornerRadius: DesignTokens.cardRadius,
+                    style: .continuous)
+                    .stroke(DesignTokens.glassStroke,
+                            lineWidth: DesignTokens.glassStrokeWidth)
+                    .allowsHitTesting(false))
                 .clipShape(RoundedRectangle(
                     cornerRadius: DesignTokens.cardRadius,
                     style: .continuous))
@@ -606,25 +630,45 @@ extension UI2StudioView {
             if let editorStatus, panel == .editor {
                 Text(editorStatus)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             if panel == .tracksMixer {
                 GlassSegmented(
-                    options: [(TrackSegment.tracks, "音轨"),
-                              (TrackSegment.mixer, "混音台")],
+                    options: trackOptions,
                     selection: $trackSegment)
             } else if panel == .rollScore {
                 GlassSegmented(
-                    options: [(RollSegment.roll, "卷帘"),
-                              (RollSegment.score, "五线谱")],
+                    options: rollOptions,
                     selection: $rollSegment)
             }
             glassRoundButton("xmark", label: "关闭面板") {
                 panel = .none
             }
         }
+    }
+
+    private var trackOptions: [(TrackSegment, String)] {
+        var options: [(TrackSegment, String)] = []
+        if !desktop.isHidden(.project) {
+            options.append((.tracks, "音轨"))
+        }
+        if !desktop.isHidden(.mixer) {
+            options.append((.mixer, "混音台"))
+        }
+        return options
+    }
+
+    private var rollOptions: [(RollSegment, String)] {
+        var options: [(RollSegment, String)] = []
+        if !desktop.isHidden(.roll) {
+            options.append((.roll, "卷帘"))
+        }
+        if !desktop.isHidden(.score) {
+            options.append((.score, "五线谱"))
+        }
+        return options
     }
 
     private var panelTitle: String {
@@ -645,28 +689,21 @@ extension UI2StudioView {
         case .none:
             Color.clear
         case .lyrics:
-            ScrollView {
-                LyricsChordsView(
-                    parsed: engine.parsed,
-                    position: engine.position,
-                    pal: Palette(isDark: true),
-                    moduleNumber: "01",
-                    isPlaying: engine.isPlaying,
-                    onSeek: { engine.seek(to: $0) })
-                    .padding(12)
-            }
+            UI2LyricsLeaf()
         case .lcd:
-            lcdPanel
+            UI2LCDLeaf()
         case .sound:
             SoundFontView()
         case .tracksMixer:
-            if trackSegment == .tracks {
+            if trackSegment == .tracks,
+               !desktop.isHidden(.project) {
                 ProjectView()
             } else {
                 MixerView()
             }
         case .rollScore:
-            if rollSegment == .roll {
+            if rollSegment == .roll,
+               !desktop.isHidden(.roll) {
                 PianoRollView()
             } else {
                 ScoreView()
@@ -678,16 +715,16 @@ extension UI2StudioView {
 
     @ViewBuilder
     private var editorPanel: some View {
-        if let parsed = engine.parsed, let song {
+        if let parsed = engine.parsed, let track {
             MidiEditorView(
                 parsed: parsed,
-                title: song.displayTitle(in: library.songs),
-                songID: song.id,
+                title: library.displayTitle(for: track),
+                songID: track.id,
                 onExport: { data, name in
                     exportEdited(data: data, name: name)
                 },
                 onClose: { panel = .none })
-                .id(song.id)
+                .id(track.id)
         } else {
             emptyPanelText("先播放一首曲目再编辑")
         }
@@ -702,7 +739,7 @@ extension UI2StudioView {
             defer { try? FileManager.default.removeItem(at: tmp) }
             if let saved = library.importFile(at: tmp) {
                 editorStatus = "已保存到曲库："
-                    + saved.displayTitle(in: library.songs)
+                    + library.displayTitle(for: saved)
                 return true
             }
             editorStatus = library.errorMessage
@@ -717,57 +754,172 @@ extension UI2StudioView {
     private func emptyPanelText(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.white.opacity(0.55))
+            .foregroundStyle(DesignTokens.inkSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    // MARK: LCD：轻盈双列数据行（无逐格玻璃）
+/// LCD 叶子：position 驱动的时间/小节只重绘本面板。
+private struct UI2LCDLeaf: View {
+    @EnvironmentObject private var engine: CorePlayer
 
-    private var lcdPanel: some View {
-        let bbt = engine.barBeatTick
-        let rows: [(String, String, String, String)] = [
-            ("小节.拍", "\(bbt.bar).\(bbt.beat).\(bbt.tick)",
-             "BPM", String(format: "%.1f", engine.bpm)),
-            ("拍号", engine.parsed?.timeSignatureText ?? "4/4",
-             "调号", engine.parsed?.keySignatureText ?? "C"),
-            ("时间", formatTimeTenths(engine.position),
-             "总时长", formatTime(engine.duration)),
-            ("倍速", String(format: "%.2g×", engine.rate),
-             "移调", transposeText),
-        ]
-        return ScrollView {
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()),
-                        id: \.offset) { index, row in
-                    HStack(spacing: 20) {
-                        lcdCell(row.0, row.1)
-                        lcdCell(row.2, row.3)
-                    }
-                    .padding(.vertical, 14)
-                    if index < rows.count - 1 {
-                        Divider().overlay(
-                            Color.white.opacity(0.08))
-                    }
+
+var body: some View {
+    let bbt = engine.parsed?.barBeatTick(
+        atSeconds: engine.position)
+        ?? (bar: 1, beat: 1, tick: 1)
+    let rows: [(String, String, String, String)] = [
+        ("小节.拍", "\(bbt.bar).\(bbt.beat).\(bbt.tick)",
+         "BPM", String(format: "%.1f",
+                       engine.parsed?.bpm(
+                           atSeconds: engine.position)
+                           ?? 120)),
+        ("拍号", engine.parsed?.timeSignatureText ?? "4/4",
+         "调号", engine.parsed?.keySignatureText ?? "C"),
+        ("时间", formatTimeTenths(engine.position),
+         "总时长", formatTime(engine.duration)),
+        ("倍速", String(format: "%.2g×", engine.rate),
+         "移调", engine.transpose > 0
+             ? "+\(engine.transpose)"
+             : "\(engine.transpose)"),
+    ]
+    return ScrollView {
+        VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()),
+                    id: \.offset) { index, row in
+                HStack(spacing: 20) {
+                    lcdCell(row.0, row.1)
+                    lcdCell(row.2, row.3)
+                }
+                .padding(.vertical, 14)
+                if index < rows.count - 1 {
+                    Divider().overlay(
+                        DesignTokens.glassStroke)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 6)
         }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
     }
+}
 
-    private func lcdCell(_ caption: String, _ value: String)
-        -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(caption)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.45))
-            Spacer(minLength: 4)
-            Text(value)
-                .font(.system(size: 20, weight: .semibold,
-                              design: .monospaced))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+private func lcdCell(_ caption: String, _ value: String)
+    -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(caption)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(DesignTokens.inkSecondary)
+        Spacer(minLength: 4)
+        Text(value)
+            .font(.system(size: 20, weight: .semibold,
+                          design: .monospaced))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+    }
+    .frame(maxWidth: .infinity)
+}
+}
+
+// MARK: - position 叶子（20fps 发布只重绘叶子）
+
+/// 进度叶子：独立订阅 engine，position 高频发布
+/// 只重绘进度条，不波及封面/标题/工具栏整页。
+private struct UI2SeekLeaf: View {
+@EnvironmentObject private var engine: CorePlayer
+@Binding var seekDrag: Double?
+let accent: Color
+
+var body: some View {
+VStack(spacing: 6) {
+    seekBar
+    HStack {
+        Text(formatTime(seekDrag ?? engine.position))
+        Spacer()
+        if let a = engine.abA {
+            Text(abText(a: a))
+                .foregroundStyle(accent)
         }
-        .frame(maxWidth: .infinity)
+        Spacer()
+        Text("-\(formatTime(max(0, engine.duration - (seekDrag ?? engine.position))))")
+    }
+    .font(.system(size: 12, weight: .medium,
+                  design: .monospaced))
+    .foregroundStyle(DesignTokens.inkSecondary)
+}
+}
+
+private func abText(a: Double) -> String {
+if let b = engine.abB {
+    return "AB \(formatTime(a))–\(formatTime(b))"
+}
+return "A \(formatTime(a))"
+}
+
+/// 极细 3pt 可拖进度：拖动只预览，松手 seek；
+/// AB 区段高亮。
+private var seekBar: some View {
+GeometryReader { geo in
+    let width = max(1, geo.size.width)
+    let duration = max(0.1, engine.duration)
+    let value = seekDrag ?? engine.position
+    let ratio = min(1, max(0, value / duration))
+    ZStack(alignment: .leading) {
+        Capsule().fill(DesignTokens.ink.opacity(0.18))
+            .frame(height: 3)
+        if let a = engine.abA {
+            let start = CGFloat(a / duration) * width
+            let end = CGFloat((engine.abB ?? duration)
+                              / duration) * width
+            Capsule()
+                .fill(accent.opacity(0.45))
+                .frame(width: max(0, end - start),
+                       height: 3)
+                .offset(x: start)
+        }
+        Capsule().fill(accent)
+            .frame(width: width * CGFloat(ratio),
+                   height: 3)
+        Circle().fill(accent)
+            .frame(width: seekDrag == nil ? 9 : 15,
+                   height: seekDrag == nil ? 9 : 15)
+            .offset(x: width * CGFloat(ratio) - 5)
+    }
+    .frame(height: 28)
+    .contentShape(Rectangle())
+    .gesture(
+        DragGesture(minimumDistance: 0)
+            .onChanged { drag in
+                let r = min(1, max(0,
+                    drag.location.x / width))
+                seekDrag = Double(r) * duration
+            }
+            .onEnded { _ in
+                if let target = seekDrag {
+                    engine.seek(to: target)
+                }
+                seekDrag = nil
+            })
+}
+.frame(height: 28)
+.accessibilityLabel("播放进度")
+}
+}
+
+/// 歌词叶子：position 驱动的当前行只重绘歌词面板。
+private struct UI2LyricsLeaf: View {
+    @EnvironmentObject private var engine: CorePlayer
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ScrollView {
+            LyricsChordsView(
+                parsed: engine.parsed,
+                position: engine.position,
+                pal: Palette(isDark: colorScheme == .dark),
+                moduleNumber: "01",
+                isPlaying: engine.isPlaying,
+                onSeek: { engine.seek(to: $0) })
+                .padding(12)
+        }
     }
 }

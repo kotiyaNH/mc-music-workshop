@@ -4,15 +4,21 @@ import CryptoKit
 
 /// 曲库云同步（无账号方案，双端同协议，安卓见 LibrarySync.kt）。
 ///
-/// 01 协议模型：同步包 JSON，收藏 / 播放列表 / 每轨音色 / 播放记忆。
-/// 02 本地状态：墓碑与播放列表只存本文件的状态键，不改现有 Store。
-/// 03 导出对账：把 PlaybackMemory / ChannelTimbreStore 现状并入状态。
+/// 01 协议模型：同步包 JSON，收藏 / 播放列表 / 每轨音色 /
+///    播放记忆 / 显示名别名（aliases 为新增可选字段，旧包
+///    缺字段按空处理、旧端忽略未知字段，version 仍为 1）。
+/// 02 本地状态：墓碑与播放列表只存本文件的状态键。
+/// 03 导出对账：把 CoreLibrary 同键的收藏/最近/断点/别名
+///    现状并入状态（直读 UserDefaults，格式见 CoreLibrary）。
 /// 04 导入合并：逐条「时间戳新者胜」，删除靠墓碑传播，不靠缺席推断。
-/// 05 落盘应用：合并结果写回现有 Store（匹配到本地曲目的部分）。
+/// 05 落盘应用：合并结果写回 CoreLibrary 同键（匹配到本地
+///    曲目的部分），调用方随后 library.reload() 刷新内存。
+///    每轨音色 Core 已无此功能：旧字段只透传/墓碑处理，
+///    本机指定仍存 channelTimbresV1（内联读写，不依赖旧 Store）。
 /// 06 Supabase 骨架：可选 REST 同步，无配置（无密钥）绝不启用、不联网。
 /// 07 玻璃卡 UI：编号模块、黑白灰玻璃，只回调不自作主张接线。
 ///
-/// 跨端键（关键）：本机 Song.id 是文件名（相对键，容器路径
+/// 跨端键（关键）：本机 CoreTrack.id 是文件名（相对键，容器路径
 /// 变化不失效），但同名不同曲在本机仍同 id；同步包一律用
 /// 可移植指纹键（与安卓 LibrarySync.kt 逐字一致）：
 ///  - 曲目 songKey（26.4.6 起）= 内容指纹复合键
@@ -23,7 +29,8 @@ import CryptoKit
 ///    拒绝自动应用，绝不落到错曲。
 ///  - 音色：noteblock / builtin-* 原样（安卓 "builtin" 与 iOS
 ///    "builtin-generaluser-gs" 互译）；自定义库统一 "file:<文件名>.sf2"
-///    （安卓本地 "custom:<文件名>"，iOS 本地为绝对路径）。
+///    （安卓本地 "custom:<文件名>"，iOS 本地为绝对路径或
+///    Core 音色 id，转换幂等，透传不漂移）。
 /// 本机没有的曲目/音色条目保留在同步状态里（孤儿条目），
 /// 之后导入同内容文件再导出/导入即可生效，绝不因缺席被删。
 
@@ -35,7 +42,7 @@ enum LibrarySyncProtocol {
     static let maxPackageBytes = 2 * 1024 * 1024
     static let maxEntries = 10_000
     static let maxPlaylists = 1_000
-    static let maxPlaylistSongs = 10_000
+    static let maxPlaylistTracks = 10_000
     static let maxNameChars = 512
     /// 墓碑建议保留期；清掉后旧设备再同步可能复活已删条目。
     static let tombstoneRetentionMs: Int64 = 180 * 24 * 60 * 60 * 1000
@@ -60,7 +67,7 @@ struct SyncPlaylist: Codable, Equatable, Identifiable {
 
 struct SyncChannelTimbres: Codable, Equatable {
     var songKey: String
-    /// 通道 "0"..."15" -> 可移植音色 id（与 ChannelTimbreStore 同键型）。
+    /// 通道 "0"..."15" -> 可移植音色 id（与 channelTimbresV1 同键型）。
     var channels: [String: String]
     var updatedAtMs: Int64
     var deleted: Bool = false
@@ -71,8 +78,17 @@ struct SyncPlayback: Codable, Equatable {
     var songKey: String
     /// 最近播放时刻（毫秒；本地 lastPlayedSongs 存的是秒 Double）。
     var lastPlayedAtMs: Int64 = 0
-    /// 断点秒数；0 = 无断点（与 PlaybackMemory 的 <3s 清除规则一致）。
+    /// 断点秒数；0 = 无断点（与 CoreLibrary 的 <3s 清除规则一致）。
     var resumeSec: Double = 0
+    var updatedAtMs: Int64
+    var deleted: Bool = false
+    var originDeviceId: String = ""
+}
+
+/// 显示名别名（新增可选字段）：旧包无此字段按空处理。
+struct SyncAlias: Codable, Equatable {
+    var songKey: String
+    var alias: String
     var updatedAtMs: Int64
     var deleted: Bool = false
     var originDeviceId: String = ""
@@ -87,6 +103,7 @@ struct LibrarySyncPackage: Codable, Equatable {
     var playlists: [SyncPlaylist] = []
     var channelTimbres: [SyncChannelTimbres] = []
     var playback: [SyncPlayback] = []
+    var aliases: [SyncAlias] = []
 }
 
 /// 容错解码：缺字段给默认值（与安卓 opt* 行为一致），
@@ -150,6 +167,19 @@ extension SyncPlayback {
     }
 }
 
+extension SyncAlias {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        songKey = try c.decodeIfPresent(String.self, forKey: .songKey) ?? ""
+        alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+        updatedAtMs = try c.decodeIfPresent(
+            Int64.self, forKey: .updatedAtMs) ?? 0
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
+        originDeviceId = try c.decodeIfPresent(
+            String.self, forKey: .originDeviceId) ?? ""
+    }
+}
+
 extension LibrarySyncPackage {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -166,6 +196,8 @@ extension LibrarySyncPackage {
             [SyncChannelTimbres].self, forKey: .channelTimbres) ?? []
         playback = try c.decodeIfPresent(
             [SyncPlayback].self, forKey: .playback) ?? []
+        aliases = try c.decodeIfPresent(
+            [SyncAlias].self, forKey: .aliases) ?? []
     }
 }
 
@@ -175,9 +207,10 @@ struct LibrarySyncReport: Equatable {
     var playlistsAlive = 0
     var timbresApplied = 0
     var playbackApplied = 0
+    var aliasesApplied = 0
     /// 未能自动应用到本机曲目的条目标签（文件名+指纹短码；
     /// 含同名歧义/同名异曲冲突，条目已保留，未丢弃）。
-    var unmatchedSongKeys: [String] = []
+    var unmatchedTrackKeys: [String] = []
     /// 本机没有对应 sf2 文件的可移植音色 id（条目已保留）。
     var unmatchedTimbreIds: [String] = []
     var warnings: [String] = []
@@ -200,22 +233,11 @@ enum LibrarySyncError: LocalizedError {
 // MARK: - 02 可移植键与校验
 
 enum LibrarySyncKeys {
-    /// 指纹键中文件名的最大保留长度（仅展示/回退匹配用；
-    /// 与安卓同为 UTF-16 code unit 口径，不切断代理对）。
-    static let maxNamePartChars = 180
-
-    /// 超过此大小不做内容哈希（防异常大文件拖死导出），退元数据指纹。
-    private static let maxHashBytes: Int64 = 128 * 1024 * 1024
-
-    // 内容哈希缓存：路径|大小|mtime -> SHA-256，同进程重复
-    // 导出/导入不重读（与安卓 hashCache 同口径）。导出/导入
-    // 现由设置页在主线程同步调用，首次仍会读文件算哈希；
-    // 调用方应移后台，缓存只免重复读、不免首次读。
-    private static let hashCacheLock = NSLock()
-    private static var hashCache: [String: String] = [:]
+    /// 音符盒音色可移植 id（旧引擎常量值，协议字面量不变）。
+    static let noteBlockTimbreID = "noteblock"
 
     /// 指纹键解析结果；fingerprint 为内容哈希或元数据哈希。
-    struct SongKeyParts {
+    struct TrackKeyParts {
         let fingerprint: String
         let sizeBytes: Int64
         let durationMs: Int64
@@ -226,53 +248,36 @@ enum LibrarySyncKeys {
         let metaOnly: Bool
     }
 
-    /// 本机 songID（文件名）-> 旧版纯文件名键。
-    /// 仅供旧数据兼容/音色文件名提取；新条目一律用 fingerprintKey。
-    static func songKey(of songID: String) -> String {
-        (songID as NSString).lastPathComponent
-            .components(separatedBy: "\\").last ?? songID
+    /// 本机 id / 路径 -> 文件名（旧版纯文件名键、音色文件名提取）。
+    /// 新条目一律用 fingerprintKey。
+    static func legacyFileName(of localID: String) -> String {
+        (localID as NSString).lastPathComponent
+            .components(separatedBy: "\\").last ?? localID
     }
 
-    /// 曲目的文件名（指纹键与旧键回退匹配共用口径，与安卓一致）。
-    static func fileName(of song: Song) -> String {
-        let fromURL = song.url.lastPathComponent
-        let raw: String
-        if !fromURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            raw = fromURL
-        } else if !songKey(of: song.id)
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            raw = songKey(of: song.id)
-        } else {
-            raw = (song.title.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty
-                ? "unnamed" : song.title) + ".mid"
-        }
-        return raw.replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
+    /// 曲目的文件名 / 截断名 / v2 指纹键：一律委托
+    /// CoreSyncKeys（与安卓逐字一致、共用内容哈希缓存），
+    /// 本文件只做解析校验与消歧，不另算一套指纹。
+    static func fileName(of track: CoreTrack) -> String {
+        CoreSyncKeys.fileName(of: track)
     }
 
-    /// 指纹键/回退匹配共用的文件名截断口径：按 UTF-16
-    /// code unit 截 180（安卓 String.take 同口径），尾部
-    /// 高代理单独悬空时再丢一格，不切断代理对。
-    static func namePart(of song: Song) -> String {
-        var units = Array(fileName(of: song).utf16
-            .prefix(maxNamePartChars))
-        if let last = units.last, (0xD800...0xDBFF).contains(last) {
-            units.removeLast()
-        }
-        return String(decoding: units, as: UTF16.self)
+    static func namePart(of track: CoreTrack) -> String {
+        CoreSyncKeys.namePart(of: track)
     }
 
-    private static func durationMs(of song: Song) -> Int64 {
-        guard song.duration.isFinite, song.duration > 0 else { return 0 }
+    /// 会读文件算哈希：调用方须在后台线程（现设置页主线程
+    /// 调用靠 CoreSyncKeys 缓存免重读）。文件被删/不可读/
+    /// 超上限时自动退 v2m 元数据指纹。
+    static func fingerprintKey(of track: CoreTrack) -> String {
+        CoreSyncKeys.fingerprintKey(of: track)
+    }
+
+    private static func durationMs(of track: CoreTrack) -> Int64 {
+        guard track.duration.isFinite, track.duration > 0 else { return 0 }
         // 与安卓 roundToLong 同为四舍五入；钳上限防 Int64 trap
-        return Int64(min((song.duration * 1000).rounded(),
+        return Int64(min((track.duration * 1000).rounded(),
                          9.0e18))
-    }
-
-    private static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data)
-            .map { String(format: "%02x", $0) }.joined()
     }
 
     private static func fileSize(of url: URL) -> Int64 {
@@ -281,65 +286,9 @@ enum LibrarySyncKeys {
         return max(Int64(size ?? 0), 0)
     }
 
-    /// 流式内容哈希；文件缺失/过大/读失败返回 nil（退元数据指纹）。
-    private static func contentHash(of url: URL) -> String? {
-        let values = try? url.resourceValues(forKeys: [
-            .fileSizeKey, .isRegularFileKey, .contentModificationDateKey])
-        let size = Int64(values?.fileSize ?? 0)
-        guard values?.isRegularFile == true,
-              size > 0, size <= maxHashBytes else { return nil }
-        let mtime = values?.contentModificationDate?
-            .timeIntervalSince1970 ?? 0
-        let cacheKey = "\(url.path)|\(size)|\(mtime)"
-        hashCacheLock.lock()
-        let cached = hashCache[cacheKey]
-        hashCacheLock.unlock()
-        if let cached { return cached }
-        guard let handle = try? FileHandle(forReadingFrom: url)
-        else { return nil }
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        do {
-            while let chunk = try handle.read(upToCount: 64 * 1024),
-                  !chunk.isEmpty {
-                hasher.update(data: chunk)
-            }
-        } catch {
-            return nil
-        }
-        let hash = hasher.finalize()
-            .map { String(format: "%02x", $0) }.joined()
-        hashCacheLock.lock()
-        if hashCache.count > 4096 { hashCache.removeAll() }
-        hashCache[cacheKey] = hash
-        hashCacheLock.unlock()
-        return hash
-    }
-
-    /// 曲目的稳定同步键（内容指纹优先，元数据指纹兜底），
-    /// 格式与安卓 fingerprintKey 逐字一致。会读文件算哈希：
-    /// 调用方须在后台线程（现设置页主线程调用靠缓存免重读）。
-    /// Song.url 恒存在，故无「拿不到文件」入口；文件被删/
-    /// 不可读/超 128MB 时自动退 v2m 元数据指纹。
-    static func fingerprintKey(of song: Song) -> String {
-        let name = namePart(of: song)
-        let size = fileSize(of: song.url)
-        let durationMs = durationMs(of: song)
-        let notes = max(song.noteCount, 0)
-        let channels = max(song.channelCount, 0)
-        let meta = "\(size):\(durationMs):\(notes):\(channels):\(name)"
-        if let hash = contentHash(of: song.url) {
-            return "v2:\(hash):\(meta)"
-        }
-        let metaHash = sha256Hex(Data(
-            "meta|\(name)|\(size)|\(durationMs)|\(notes)|\(channels)"
-                .utf8))
-        return "v2m:\(metaHash):\(meta)"
-    }
-
     /// 解析指纹键；旧纯文件名键返回 nil。文件名段可含冒号
     /// （split 上限 7 段，与安卓 split(limit=7) 一致）。
-    static func parseSongKey(_ key: String) -> SongKeyParts? {
+    static func parseTrackKey(_ key: String) -> TrackKeyParts? {
         let metaOnly: Bool
         if key.hasPrefix("v2:") {
             metaOnly = false
@@ -369,7 +318,7 @@ enum LibrarySyncKeys {
               (0...1024).contains(channels),
               isValidLegacyName(name)
         else { return nil }
-        return SongKeyParts(
+        return TrackKeyParts(
             fingerprint: fingerprint, sizeBytes: size,
             durationMs: durationMs, noteCount: Int(notes),
             channelCount: Int(channels), fileName: name,
@@ -377,7 +326,7 @@ enum LibrarySyncKeys {
     }
 
     static func isFingerprintKey(_ key: String) -> Bool {
-        parseSongKey(key) != nil
+        parseTrackKey(key) != nil
     }
 
     private static func isValidLegacyName(_ name: String) -> Bool {
@@ -390,19 +339,19 @@ enum LibrarySyncKeys {
     /// 合法 songKey：指纹键，或旧纯文件名键。
     /// 以 "v2:"/"v2m:" 开头但解析失败的一律拒绝，不降级当
     /// 文件名（防伪造/截断的指纹键被当旧键误匹配）。
-    static func isValidSongKey(_ key: String) -> Bool {
+    static func isValidTrackKey(_ key: String) -> Bool {
         if key.utf16.count > LibrarySyncProtocol.maxNameChars {
             return false
         }
         if key.hasPrefix("v2:") || key.hasPrefix("v2m:") {
-            return parseSongKey(key) != nil
+            return parseTrackKey(key) != nil
         }
         return isValidLegacyName(key)
     }
 
     /// 报告展示标签：文件名（指纹键附短码，同名异曲可区分）。
     static func displayLabel(of key: String) -> String {
-        guard let parts = parseSongKey(key) else { return key }
+        guard let parts = parseTrackKey(key) else { return key }
         return "\(parts.fileName)（指纹 \(parts.fingerprint.prefix(8))）"
     }
 
@@ -410,19 +359,19 @@ enum LibrarySyncKeys {
     /// 通道数相等且时长差 ≤1s 才认作同一首（重编码/改
     /// 元数据）。空曲（无音符无通道）额外要求字节数相等，
     /// 防同名空文件串认。与安卓 metaCompatible 一致。
-    static func metaCompatible(_ parts: SongKeyParts,
-                               song: Song) -> Bool {
-        if parts.noteCount != max(song.noteCount, 0) { return false }
-        if parts.channelCount != max(song.channelCount, 0) {
+    static func metaCompatible(_ parts: TrackKeyParts,
+                               track: CoreTrack) -> Bool {
+        if parts.noteCount != max(track.noteCount, 0) { return false }
+        if parts.channelCount != max(track.channelCount, 0) {
             return false
         }
         // 差值防 Int64 溢出 trap（手改包可给天文时长）
-        let localMs = durationMs(of: song)
+        let localMs = durationMs(of: track)
         let diff = parts.durationMs >= localMs
             ? parts.durationMs - localMs : localMs - parts.durationMs
         if diff > 1000 { return false }
         if parts.noteCount == 0 && parts.channelCount == 0 {
-            let localSize = fileSize(of: song.url)
+            let localSize = fileSize(of: track.url)
             if parts.sizeBytes <= 0 || localSize != parts.sizeBytes {
                 return false
             }
@@ -430,34 +379,60 @@ enum LibrarySyncKeys {
         return true
     }
 
-    /// 本机音色 id -> 可移植 id。
+    /// 本机音色 id -> 可移植 id。幂等：可移植形式再转换
+    /// 不变（透传往返不漂移）。本机形式兼容旧绝对路径 /
+    /// 含 .sf2 文件名 / Core 裸 id（文件名去扩展名）。
     static func portableTimbreID(_ localID: String) -> String {
-        if localID == PlayerEngine.noteBlockTimbreID { return localID }
+        if localID == noteBlockTimbreID { return localID }
         if localID == "builtin" { return "builtin-generaluser-gs" }
         if localID.hasPrefix("builtin-") { return localID }
         if localID.hasPrefix("custom:") {
             return "file:" + String(localID.dropFirst("custom:".count))
         }
         if localID.hasPrefix("file:") { return localID }
-        return "file:" + songKey(of: localID)
+        let name = legacyFileName(of: localID)
+        if name.lowercased().hasSuffix(".sf2") {
+            return "file:" + name
+        }
+        return "file:" + name + ".sf2"
     }
 
-    /// 可移植音色 id -> 本机 id；自定义库在本机不存在时返回 nil
-    /// （调用方保留条目、不剥除现有指定）。
-    /// localFontIDs 为本机 SoundFontStore 现有 id 集合（自定义为路径）。
+    /// builtin-* 可移植 id 对应的 Core 音色 id（目录库改名后
+    /// 同一库的另一口径；本机有任一口径即算有此库）。
+    private static let builtinCoreIDs: [String: String] = [
+        "builtin-generaluser-gs": "GeneralUser-GS",
+        "builtin-fluidr3mono": "FluidR3Mono_GM",
+        "builtin-timgm6mb": CoreSoundFontLocator.builtinID,
+    ]
+
+    /// 可移植音色 id -> 本机存储 id；本机没有此库时返回 nil
+    /// （调用方保留条目、不剥除现有指定）。localFontIDs 两种
+    /// 口径都认：旧 id（builtin-* / 绝对路径）与 Core id
+    /// （目录库 id / 文件名去扩展名）。返回值经
+    /// portableTimbreID 转换必还原原可移植 id（往返稳定）：
+    /// builtin-* 存可移植形式本身，file:* 存命中的本机形式。
     static func localTimbreID(_ portableID: String,
                               localFontIDs: Set<String>) -> String? {
-        if portableID == PlayerEngine.noteBlockTimbreID { return portableID }
-        if portableID == "builtin" { return SoundFontStore.builtinID }
-        if portableID.hasPrefix("builtin-") {
+        if portableID == noteBlockTimbreID { return portableID }
+        let portable = portableID == "builtin"
+            ? "builtin-generaluser-gs" : portableID
+        if portable.hasPrefix("builtin-") {
             // 未知 builtin-*（未来版本/手改包）本机没有此库：
-            // 返回 nil 走未匹配保留，绝不写进每轨音色再被引擎
-            // 清洗、随后导出误判清空写墓碑把条目删掉。
-            return localFontIDs.contains(portableID) ? portableID : nil
+            // 返回 nil 走未匹配保留，绝不写进每轨音色、随后
+            // 导出误判清空写墓碑把条目删掉。
+            if localFontIDs.contains(portable) { return portable }
+            if let coreID = builtinCoreIDs[portable],
+               localFontIDs.contains(coreID) {
+                return portable
+            }
+            return nil
         }
-        if portableID.hasPrefix("file:") {
-            let fileName = String(portableID.dropFirst("file:".count))
-            return localFontIDs.first { songKey(of: $0) == fileName }
+        if portable.hasPrefix("file:") {
+            let fileName = String(portable.dropFirst("file:".count))
+            let bare = (fileName as NSString).deletingPathExtension
+            return localFontIDs.first {
+                legacyFileName(of: $0) == fileName || $0 == bare
+            }
         }
         return nil
     }
@@ -466,7 +441,7 @@ enum LibrarySyncKeys {
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               id.utf16.count <= LibrarySyncProtocol.maxNameChars
         else { return false }
-        if id == PlayerEngine.noteBlockTimbreID { return true }
+        if id == noteBlockTimbreID { return true }
         if id.hasPrefix("builtin-") {
             let suffix = String(id.dropFirst("builtin-".count))
             return !suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -490,6 +465,7 @@ enum LibrarySyncCodec {
         sorted.playlists.sort { $0.id < $1.id }
         sorted.channelTimbres.sort { $0.songKey < $1.songKey }
         sorted.playback.sort { $0.songKey < $1.songKey }
+        sorted.aliases.sort { $0.songKey < $1.songKey }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(sorted)
@@ -542,6 +518,13 @@ enum LibrarySyncCodec {
                origin: \.originDeviceId) {
             "\($0.lastPlayedAtMs)|\($0.resumeSec)"
         }
+    }
+
+    static func dedupeAliases(
+        _ entries: [SyncAlias]) -> [SyncAlias] {
+        dedupe(entries, key: \.songKey,
+               updatedAt: \.updatedAtMs, deleted: \.deleted,
+               origin: \.originDeviceId) { $0.alias }
     }
 
     private static func dedupe<T>(
@@ -609,7 +592,7 @@ enum LibrarySyncCodec {
             deviceId: clip(raw.deviceId))
         pkg.favorites = dedupeFavorites(Array(raw.favorites
             .prefix(LibrarySyncProtocol.maxEntries)
-            .filter { LibrarySyncKeys.isValidSongKey($0.songKey) }
+            .filter { LibrarySyncKeys.isValidTrackKey($0.songKey) }
             .map {
                 SyncFavorite(songKey: $0.songKey,
                              updatedAtMs: clampTs($0.updatedAtMs),
@@ -625,9 +608,9 @@ enum LibrarySyncCodec {
             .map { entry in
                 var seen = Set<String>()
                 let keys = entry.songKeys
-                    .prefix(LibrarySyncProtocol.maxPlaylistSongs)
+                    .prefix(LibrarySyncProtocol.maxPlaylistTracks)
                     .filter {
-                        LibrarySyncKeys.isValidSongKey($0)
+                        LibrarySyncKeys.isValidTrackKey($0)
                             && seen.insert($0).inserted
                     }
                 return SyncPlaylist(
@@ -641,7 +624,7 @@ enum LibrarySyncCodec {
             }))
         pkg.channelTimbres = dedupeTimbres(Array(raw.channelTimbres
             .prefix(LibrarySyncProtocol.maxEntries)
-            .filter { LibrarySyncKeys.isValidSongKey($0.songKey) }
+            .filter { LibrarySyncKeys.isValidTrackKey($0.songKey) }
             .compactMap { entry -> SyncChannelTimbres? in
                 // 通道键规范化 "01"->"1"（6d P1-6）：按
                 // (通道号, 音色 id) 排序后首个胜，确定性
@@ -672,7 +655,7 @@ enum LibrarySyncCodec {
             }))
         pkg.playback = dedupePlayback(Array(raw.playback
             .prefix(LibrarySyncProtocol.maxEntries)
-            .filter { LibrarySyncKeys.isValidSongKey($0.songKey) }
+            .filter { LibrarySyncKeys.isValidTrackKey($0.songKey) }
             .map {
                 SyncPlayback(
                     songKey: $0.songKey,
@@ -683,6 +666,22 @@ enum LibrarySyncCodec {
                     updatedAtMs: clampTs($0.updatedAtMs),
                     deleted: $0.deleted,
                     originDeviceId: clip($0.originDeviceId))
+            }))
+        pkg.aliases = dedupeAliases(Array(raw.aliases
+            .prefix(LibrarySyncProtocol.maxEntries)
+            .filter { LibrarySyncKeys.isValidTrackKey($0.songKey) }
+            .compactMap { entry -> SyncAlias? in
+                let alias = clip(entry.alias.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
+                // 非墓碑空别名拒绝（同音色空 channels 口径）：
+                // 正常导出永不产生，留着会在 apply 时清本地别名。
+                if !entry.deleted && alias.isEmpty { return nil }
+                return SyncAlias(
+                    songKey: entry.songKey,
+                    alias: entry.deleted ? "" : alias,
+                    updatedAtMs: clampTs(entry.updatedAtMs),
+                    deleted: entry.deleted,
+                    originDeviceId: clip(entry.originDeviceId))
             }))
         return pkg
     }
@@ -765,13 +764,25 @@ enum LibrarySyncMerge {
                 updatedAt: \.updatedAtMs, deleted: \.deleted,
                 origin: \.originDeviceId)
         }
+        var aliases = Dictionary(
+            LibrarySyncCodec.dedupeAliases(local.aliases)
+                .map { ($0.songKey, $0) },
+            uniquingKeysWith: { first, _ in first })
+        for entry in LibrarySyncCodec.dedupeAliases(
+            remote.aliases) {
+            aliases[entry.songKey] = pick(
+                local: aliases[entry.songKey], remote: entry,
+                updatedAt: \.updatedAtMs, deleted: \.deleted,
+                origin: \.originDeviceId)
+        }
         return LibrarySyncPackage(
             exportedAtMs: max(local.exportedAtMs, remote.exportedAtMs),
             deviceId: local.deviceId,
             favorites: favorites.values.sorted { $0.songKey < $1.songKey },
             playlists: playlists.values.sorted { $0.id < $1.id },
             channelTimbres: timbres.values.sorted { $0.songKey < $1.songKey },
-            playback: playback.values.sorted { $0.songKey < $1.songKey })
+            playback: playback.values.sorted { $0.songKey < $1.songKey },
+            aliases: aliases.values.sorted { $0.songKey < $1.songKey })
     }
 
     /// 清理过期墓碑（默认不自动调用；清后旧设备可能复活已删条目）。
@@ -790,17 +801,26 @@ enum LibrarySyncMerge {
         result.playback = pkg.playback.filter {
             !$0.deleted || $0.updatedAtMs >= beforeMs
         }
+        result.aliases = pkg.aliases.filter {
+            !$0.deleted || $0.updatedAtMs >= beforeMs
+        }
         return result
     }
 }
 
 // MARK: - 05 本地同步状态 + 导出对账 + 导入应用
 
-/// 同步状态唯一读写方。状态键与现有 Store 分开：
+/// 同步状态唯一读写方。状态键与 CoreLibrary 记忆键分开：
 ///  - 状态包（墓碑/播放列表/孤儿条目）：librarySyncStateV1
 ///  - 设备 id：librarySyncDeviceId（随机 UUID，非账号）
-/// 现有收藏/断点/每轨音色仍以 PlaybackMemory / ChannelTimbreStore 为准，
-/// 本对象只在导出时对账、导入时回写，不双写同一键。
+/// 收藏/最近/断点/别名以 CoreLibrary 同键为准
+/// （favSongs/lastPlayedSongs/resumeSongs/librarySongAliases，
+/// 格式见 CoreLibrary：[String] / [String: Double] 秒 /
+/// [String: Double] 秒 / [String: String]，键均为曲目文件名 id），
+/// 本对象导出时直读对账、导入时直写落盘，调用方随后
+/// library.reload() 刷新内存。每轨音色指定存
+/// channelTimbresV1（JSON [曲目 id: [通道: 音色 id]]），
+/// 本文件内联读写透传，不依赖旧 Store。
 @MainActor
 enum LibrarySyncStore {
     private static let stateKey = "librarySyncStateV1"
@@ -856,8 +876,8 @@ enum LibrarySyncStore {
     }
 
     /// 确认重置：先备份现状态原文，再清状态/已应用标记并
-    /// 解除闸门。丢本机播放列表与墓碑（收藏/音色/断点在
-    /// 各自 Store 里，不受影响，导出对账会重新生成）。
+    /// 解除闸门。丢本机播放列表与墓碑（收藏/音色/断点/别名
+    /// 在各自键里，不受影响，导出对账会重新生成）。
     static func confirmResetCorruptState() throws {
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: stateKey), !data.isEmpty {
@@ -887,6 +907,10 @@ enum LibrarySyncStore {
         }
         for entry in pkg.channelTimbres {
             valid.insert(appliedMarker("tim", entry.songKey,
+                                       entry.updatedAtMs))
+        }
+        for entry in pkg.aliases {
+            valid.insert(appliedMarker("alias", entry.songKey,
                                        entry.updatedAtMs))
         }
         UserDefaults.standard.set(
@@ -931,7 +955,7 @@ enum LibrarySyncStore {
         UserDefaults.standard.set(Data(text.utf8), forKey: stateKey)
     }
 
-    // -- 本机曲目索引与键消歧（与安卓 SongIndex 逐项一致） --
+    // -- 本机曲目索引与键消歧（与安卓索引消歧逐项一致） --
 
     private enum ResolutionKind {
         case matched, fallback, ambiguous, nameConflict, unmatched
@@ -947,40 +971,40 @@ enum LibrarySyncStore {
     /// 内容相同的多份拷贝同指纹，条目应用到全部拷贝（同一
     /// 首曲）；元数据指纹或旧文件名键同名多首则歧义，拒绝
     /// 自动应用。构造时逐曲算指纹（读文件，调用方须后台）。
-    private struct SongIndex {
+    private struct TrackIndex {
         let keyByLocalID: [String: String]
-        private let byKey: [String: [Song]]
-        private let byFingerprint: [String: [Song]]
-        private let byExactName: [String: [Song]]
-        private let byNamePart: [String: [Song]]
+        private let byKey: [String: [CoreTrack]]
+        private let byFingerprint: [String: [CoreTrack]]
+        private let byExactName: [String: [CoreTrack]]
+        private let byNamePart: [String: [CoreTrack]]
 
-        init(songs: [Song]) {
+        init(tracks: [CoreTrack]) {
             var keys: [String: String] = [:]
-            for song in songs {
-                keys[song.id] = LibrarySyncKeys.fingerprintKey(of: song)
+            for track in tracks {
+                keys[track.id] = LibrarySyncKeys.fingerprintKey(of: track)
             }
             keyByLocalID = keys
-            byKey = Dictionary(grouping: songs) { keys[$0.id] ?? "" }
-            byFingerprint = Dictionary(grouping: songs) {
-                LibrarySyncKeys.parseSongKey(keys[$0.id] ?? "")?
+            byKey = Dictionary(grouping: tracks) { keys[$0.id] ?? "" }
+            byFingerprint = Dictionary(grouping: tracks) {
+                LibrarySyncKeys.parseTrackKey(keys[$0.id] ?? "")?
                     .fingerprint ?? ""
             }
-            byExactName = Dictionary(grouping: songs) {
+            byExactName = Dictionary(grouping: tracks) {
                 LibrarySyncKeys.fileName(of: $0)
             }
-            byNamePart = Dictionary(grouping: songs) {
+            byNamePart = Dictionary(grouping: tracks) {
                 LibrarySyncKeys.namePart(of: $0)
             }
         }
 
-        /// iOS Song.id=文件名，同名拷贝同 id，去重防重复应用。
-        private static func uniqueIDs(_ songs: [Song]) -> [String] {
+        /// iOS CoreTrack.id=文件名，同名拷贝同 id，去重防重复应用。
+        private static func uniqueIDs(_ tracks: [CoreTrack]) -> [String] {
             var seen = Set<String>()
-            return songs.map(\.id).filter { seen.insert($0).inserted }
+            return tracks.map(\.id).filter { seen.insert($0).inserted }
         }
 
         func resolve(_ key: String) -> Resolution {
-            guard let parts = LibrarySyncKeys.parseSongKey(key) else {
+            guard let parts = LibrarySyncKeys.parseTrackKey(key) else {
                 // 旧纯文件名键：同名恰一首才迁移+应用，多首拒绝
                 let candidates = byExactName[key] ?? []
                 switch candidates.count {
@@ -1018,7 +1042,7 @@ enum LibrarySyncStore {
             // 指纹不中：文件名唯一且元数据吻合才回退（重编码场景）
             let nameCandidates = byNamePart[parts.fileName] ?? []
             let metaMatches = nameCandidates.filter {
-                LibrarySyncKeys.metaCompatible(parts, song: $0)
+                LibrarySyncKeys.metaCompatible(parts, track: $0)
             }
             switch metaMatches.count {
             case 1:
@@ -1045,7 +1069,7 @@ enum LibrarySyncStore {
     /// 把包内可消歧的旧键/回退键迁移为本机指纹键并去重
     /// 合并；歧义/冲突/未匹配条目原样保留（绝不猜、绝不丢）。
     private static func canonicalize(
-        _ pkg: LibrarySyncPackage, index: SongIndex
+        _ pkg: LibrarySyncPackage, index: TrackIndex
     ) -> Canonicalized {
         var keyMap: [String: String] = [:]
         var warnings: [String] = []
@@ -1108,6 +1132,11 @@ enum LibrarySyncStore {
             entry.songKey = mapKey($0.songKey, warnAmbiguous: false)
             return entry
         }
+        transformed.aliases = pkg.aliases.map {
+            var entry = $0
+            entry.songKey = mapKey($0.songKey, warnAmbiguous: false)
+            return entry
+        }
         // 迁移后可能与既有指纹条目撞键：按合并规则收敛去重
         let deduped = LibrarySyncMerge.merge(
             local: LibrarySyncPackage(
@@ -1142,6 +1171,9 @@ enum LibrarySyncStore {
         for entry in original.channelTimbres {
             translate("tim", entry.songKey, entry.updatedAtMs)
         }
+        for entry in original.aliases {
+            translate("alias", entry.songKey, entry.updatedAtMs)
+        }
         return result
     }
 
@@ -1168,7 +1200,7 @@ enum LibrarySyncStore {
             name: String((trimmed.isEmpty ? "未命名列表" : trimmed)
                 .prefix(LibrarySyncProtocol.maxNameChars)),
             songKeys: songKeys.filter {
-                LibrarySyncKeys.isValidSongKey($0) && seen.insert($0).inserted
+                LibrarySyncKeys.isValidTrackKey($0) && seen.insert($0).inserted
             },
             createdAtMs: existing?.createdAtMs ?? now,
             updatedAtMs: now,
@@ -1197,16 +1229,16 @@ enum LibrarySyncStore {
 
     /// 显式记录收藏变化（UI 接线后调用，时间戳才准；未接线时靠导出对账）。
     /// songKey 须为指纹键（见 LibrarySyncKeys.fingerprintKey）；
-    /// 拿得到 Song 时优先用下方重载生成，免传旧文件名键。
-    static func markFavorite(song: Song, favorite: Bool) throws {
+    /// 拿得到 CoreTrack 时优先用上方重载生成，免传旧文件名键。
+    static func markFavorite(track: CoreTrack, favorite: Bool) throws {
         try markFavorite(
-            songKey: LibrarySyncKeys.fingerprintKey(of: song),
+            songKey: LibrarySyncKeys.fingerprintKey(of: track),
             favorite: favorite)
     }
 
     static func markFavorite(songKey: String, favorite: Bool) throws {
         try requireNoCorruptGate()
-        guard LibrarySyncKeys.isValidSongKey(songKey) else { return }
+        guard LibrarySyncKeys.isValidTrackKey(songKey) else { return }
         var state = loadState()
         let now = LibrarySyncClock.nowMs()
         state.favorites.removeAll { $0.songKey == songKey }
@@ -1221,17 +1253,89 @@ enum LibrarySyncStore {
         saveApplied(applied, pkg: state)
     }
 
-    /// 导出：先与现有 Store 对账再编码。
+    // -- CoreLibrary 同键直读直写（键/格式与 CoreLibrary 一致） --
+
+    private static func loadFavoriteIDs() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: "favSongs") ?? [])
+    }
+
+    /// [曲目 id: 秒] 字典；NaN/Inf/负值/超上限不入（同
+    /// CoreLibrary init 过滤，防污染同步导出与换算 trap）。
+    private static func loadSecondsDict(
+        _ key: String, maxValue: Double) -> [String: Double] {
+        (UserDefaults.standard.dictionary(forKey: key)
+            as? [String: Double] ?? [:])
+            .filter { $0.value.isFinite && $0.value >= 0
+                && $0.value <= maxValue }
+    }
+
+    private static func loadAliasesByID() -> [String: String] {
+        UserDefaults.standard.dictionary(
+            forKey: "librarySongAliases") as? [String: String] ?? [:]
+    }
+
+    // -- 每轨音色指定 channelTimbresV1 内联读写（透传存储层） --
+    // 格式与旧版一致：JSON [曲目 id: [通道 "0"..."15": 音色 id]]。
+    // Core 无每轨音色功能，本层只保证旧字段往返不丢、墓碑可清。
+
+    private static let timbreKey = "channelTimbresV1"
+
+    /// nil = 有数据但损坏（调用方决定备份修复或放弃）；
+    /// 无数据返回空表。
+    private static func loadTimbreRoot() -> [String: [String: String]]? {
+        guard let data = UserDefaults.standard.data(forKey: timbreKey)
+        else { return [:] }
+        return try? JSONDecoder().decode(
+            [String: [String: String]].self, from: data)
+    }
+
+    private static func saveTimbreRoot(
+        _ root: [String: [String: String]]) {
+        if let data = try? JSONEncoder().encode(root) {
+            UserDefaults.standard.set(data, forKey: timbreKey)
+        }
+    }
+
+    /// 单曲指定（通道号 -> 本机存储 id）；非法通道/空 id 滤除。
+    private static func timbres(
+        in root: [String: [String: String]],
+        trackID: String) -> [Int: String] {
+        var result: [Int: String] = [:]
+        for (channelKey, timbre) in root[trackID] ?? [:] {
+            if let channel = Int(channelKey),
+               (0...15).contains(channel), !timbre.isEmpty {
+                result[channel] = timbre
+            }
+        }
+        return result
+    }
+
+    private static func setTimbres(
+        _ timbres: [Int: String], trackID: String,
+        in root: inout [String: [String: String]]) {
+        let cleaned = Dictionary(uniqueKeysWithValues:
+            timbres.filter { (0...15).contains($0.key)
+                && !$0.value.isEmpty }
+                .map { (String($0.key), $0.value) })
+        if cleaned.isEmpty {
+            root.removeValue(forKey: trackID)
+        } else {
+            root[trackID] = cleaned
+        }
+    }
+
+    /// 导出：先与 CoreLibrary 同键现状对账再编码。
     /// 对账规则（防误判删除）：只有「本机曲库里有这首歌」时，
-    /// 缺席才算取消收藏/清空音色并写墓碑；孤儿/歧义条目原样保留。
-    /// songs 为本机曲库快照（LibraryStore.songs）；算指纹键
-    /// 读文件，调用方须后台（现设置页主线程调用靠哈希缓存）。
-    static func exportPackage(songs: [Song]) throws
+    /// 缺席才算取消收藏/清空音色/删别名并写墓碑；孤儿/歧义
+    /// 条目原样保留。tracks 为本机曲库快照（CoreLibrary.tracks）；
+    /// 算指纹键读文件，调用方须后台（现设置页主线程调用靠
+    /// CoreSyncKeys 哈希缓存免重读）。
+    static func exportPackage(tracks: [CoreTrack]) throws
         -> LibrarySyncPackage {
         try requireNoCorruptGate()
         let now = LibrarySyncClock.nowMs()
         let device = deviceId()
-        let index = SongIndex(songs: songs)
+        let index = TrackIndex(tracks: tracks)
         let rawState = loadState()
         let canonical = canonicalize(rawState, index: index)
         let state = canonical.pkg
@@ -1241,8 +1345,13 @@ enum LibrarySyncStore {
         var applied = translateApplied(
             loadApplied(), original: rawState,
             keyMap: canonical.keyMap)
-        // 收藏对账
-        let localFavKeys = Set(PlaybackMemory.shared.favorites
+        // 收藏对账（favSongs）；键存在但类型损坏时读出为空，
+        // 此时禁止写取消墓碑（防误判全清），条目原样保留。
+        let favoritesReadable = UserDefaults.standard
+            .object(forKey: "favSongs") == nil
+            || UserDefaults.standard.stringArray(
+                forKey: "favSongs") != nil
+        let localFavKeys = Set(loadFavoriteIDs()
             .compactMap { keyByLocalID[$0] })
         var favorites = Dictionary(
             state.favorites.map { ($0.songKey, $0) },
@@ -1263,7 +1372,7 @@ enum LibrarySyncStore {
         // 原样保留，绝不靠导出把远端收藏删掉。
         for (key, entry) in favorites
         where !entry.deleted && knownKeys.contains(key)
-            && !localFavKeys.contains(key)
+            && favoritesReadable && !localFavKeys.contains(key)
             && applied.contains(appliedMarker(
                 "fav", key, entry.updatedAtMs)) {
             var tombstone = entry
@@ -1273,12 +1382,14 @@ enum LibrarySyncStore {
             favorites[key] = tombstone
         }
 
-        // 每轨音色对账（直读 channelTimbresV1 全量，与 Stores 同键）
-        let localTimbres = loadAllChannelTimbres(keyByLocalID: keyByLocalID)
+        // 每轨音色对账（直读 channelTimbresV1 全量，透传）；
+        // 本地表损坏（nil）时整段跳过，状态条目原样保留。
+        let localTimbres = loadAllChannelTimbres(
+            keyByLocalID: keyByLocalID)
         var timbres = Dictionary(
             state.channelTimbres.map { ($0.songKey, $0) },
             uniquingKeysWith: { first, _ in first })
-        for (key, channels) in localTimbres {
+        for (key, channels) in localTimbres ?? [:] {
             let existing = timbres[key]
             // 未完全应用的条目（部分通道音色本机缺失，只应用了
             // 子集）：本地子集与条目一致时保留完整条目，缺失
@@ -1307,7 +1418,7 @@ enum LibrarySyncStore {
         }
         for (key, entry) in timbres
         where !entry.deleted && knownKeys.contains(key)
-            && localTimbres[key] == nil
+            && localTimbres != nil && localTimbres?[key] == nil
             && applied.contains(appliedMarker(
                 "tim", key, entry.updatedAtMs)) {
             var tombstone = entry
@@ -1318,21 +1429,25 @@ enum LibrarySyncStore {
             timbres[key] = tombstone
         }
 
-        // 播放记忆对账：缺席不算删除（prune 也会造成缺席），只 upsert。
+        // 播放记忆对账（lastPlayedSongs/resumeSongs，秒）：
+        // 缺席不算删除（prune 也会造成缺席），只 upsert。
+        let lastPlayedByID = loadSecondsDict(
+            "lastPlayedSongs", maxValue: 4_102_444_800)
+        let resumeByID = loadSecondsDict(
+            "resumeSongs", maxValue: 30 * 24 * 3600)
         var playback = Dictionary(
             state.playback.map { ($0.songKey, $0) },
             uniquingKeysWith: { first, _ in first })
-        for song in songs {
-            guard let key = index.keyByLocalID[song.id] else { continue }
-            let lastMs = Int64(
-                (PlaybackMemory.shared.lastPlayed[song.id] ?? 0) * 1000)
-            let resumeSec = PlaybackMemory.shared.resume[song.id] ?? 0
+        for track in tracks {
+            guard let key = index.keyByLocalID[track.id] else { continue }
+            let lastMs = Int64((lastPlayedByID[track.id] ?? 0) * 1000)
+            let resumeSec = resumeByID[track.id] ?? 0
             if lastMs <= 0 && resumeSec < 3 { continue }
             let existing = playback[key]
-            // 墓碑已应用但 PlaybackMemory 内存 lastPlayed 未刷新
-            // （直写落盘、重启才生效）：旧时刻不许把已删播放
-            // 记忆以 now 复活。墓碑后真重播（lastMs 更新）或
-            // 新断点（resume>=3，导入时已被清）才算新活动。
+            // 墓碑后本地仍留旧时刻（旧版回写/手改）：旧时刻
+            // 不许把已删播放记忆以 now 复活。墓碑后真重播
+            // （lastMs 更新）或新断点（resume>=3，导入墓碑
+            // 时已被清）才算新活动。
             if existing?.deleted == true, resumeSec < 3,
                lastMs <= (existing?.updatedAtMs ?? 0) {
                 continue
@@ -1356,39 +1471,88 @@ enum LibrarySyncStore {
             }
         }
 
+        // 别名对账（librarySongAliases）：同收藏的墓碑规则——
+        // 只有已应用过的别名在本地缺席才算删除写墓碑，
+        // 孤儿条目原样保留。
+        let aliasesReadable = UserDefaults.standard
+            .object(forKey: "librarySongAliases") == nil
+            || UserDefaults.standard.dictionary(
+                forKey: "librarySongAliases") as? [String: String] != nil
+        var localAliasByKey: [String: String] = [:]
+        for (trackID, alias) in loadAliasesByID()
+            .sorted(by: { $0.key < $1.key }) {
+            guard let key = keyByLocalID[trackID] else { continue }
+            let cleaned = String(alias.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+                .prefix(LibrarySyncProtocol.maxNameChars))
+            if !cleaned.isEmpty { localAliasByKey[key] = cleaned }
+        }
+        var aliases = Dictionary(
+            state.aliases.map { ($0.songKey, $0) },
+            uniquingKeysWith: { first, _ in first })
+        for (key, alias) in localAliasByKey {
+            let existing = aliases[key]
+            if existing == nil || existing?.deleted == true
+                || existing?.alias != alias {
+                aliases[key] = SyncAlias(
+                    songKey: key, alias: alias,
+                    updatedAtMs: now, deleted: false,
+                    originDeviceId: device)
+            }
+            if let entry = aliases[key] {
+                applied.insert(appliedMarker(
+                    "alias", key, entry.updatedAtMs))
+            }
+        }
+        for (key, entry) in aliases
+        where !entry.deleted && knownKeys.contains(key)
+            && aliasesReadable && localAliasByKey[key] == nil
+            && applied.contains(appliedMarker(
+                "alias", key, entry.updatedAtMs)) {
+            var tombstone = entry
+            tombstone.alias = ""
+            tombstone.updatedAtMs = now
+            tombstone.deleted = true
+            tombstone.originDeviceId = device
+            aliases[key] = tombstone
+        }
+
         let pkg = LibrarySyncPackage(
             exportedAtMs: now,
             deviceId: device,
             favorites: favorites.values.sorted { $0.songKey < $1.songKey },
             playlists: state.playlists.sorted { $0.id < $1.id },
             channelTimbres: timbres.values.sorted { $0.songKey < $1.songKey },
-            playback: playback.values.sorted { $0.songKey < $1.songKey })
+            playback: playback.values.sorted { $0.songKey < $1.songKey },
+            aliases: aliases.values.sorted { $0.songKey < $1.songKey })
         try saveState(pkg)
         saveApplied(applied, pkg: pkg)
         return pkg
     }
 
-    static func exportJSON(songs: [Song]) throws -> String {
-        try LibrarySyncCodec.encode(exportPackage(songs: songs))
+    static func exportJSON(tracks: [CoreTrack]) throws -> String {
+        try LibrarySyncCodec.encode(exportPackage(tracks: tracks))
     }
 
-    /// 导入：解码 -> 与本地状态合并 -> 落状态 -> 应用到现有 Store。
-    /// 应用只动匹配到本机曲目的条目；未匹配的保留在状态里并进报告。
+    /// 导入：解码 -> 与本地状态合并 -> 落状态 -> 应用到
+    /// CoreLibrary 同键。应用只动匹配到本机曲目的条目；
+    /// 未匹配的保留在状态里并进报告。调用方随后
+    /// library.reload() 刷新内存。
     static func importJSON(_ text: String,
-                           songs: [Song],
+                           tracks: [CoreTrack],
                            localFontIDs: Set<String>)
         throws -> LibrarySyncReport {
         let remote = try LibrarySyncCodec.decode(text)
-        return try importPackage(remote, songs: songs,
+        return try importPackage(remote, tracks: tracks,
                                  localFontIDs: localFontIDs)
     }
 
     static func importPackage(_ remote: LibrarySyncPackage,
-                              songs: [Song],
+                              tracks: [CoreTrack],
                               localFontIDs: Set<String>) throws
         -> LibrarySyncReport {
         try requireNoCorruptGate()
-        let index = SongIndex(songs: songs)
+        let index = TrackIndex(tracks: tracks)
         let mergedRaw = LibrarySyncMerge.merge(
             local: loadState(), remote: remote)
         let canonical = canonicalize(mergedRaw, index: index)
@@ -1396,32 +1560,33 @@ enum LibrarySyncStore {
         let applied = translateApplied(
             loadApplied(), original: mergedRaw,
             keyMap: canonical.keyMap)
-        // 先落盘、成功才应用到 Store（6d P0-3）：落盘失败
-        // 抛错中止，Store 不动，下次导出不会反转本次导入。
+        // 先落盘、成功才应用到本地键（6d P0-3）：落盘失败
+        // 抛错中止，本地键不动，下次导出不会反转本次导入。
         try saveState(merged)
-        return applyToStores(merged, index: index,
+        return applyToLocalKeys(merged, index: index,
                              localFontIDs: localFontIDs,
                              applied: applied,
                              extraWarnings: canonical.warnings)
     }
 
+    /// 本机全部每轨音色指定 -> 指纹键 -> 可移植 channels。
+    /// channelTimbresV1 损坏返回 nil：导出对账跳过音色段
+    /// （状态条目原样保留），绝不因读不出本地指定就误判
+    /// 清空写墓碑；备份修复在导入应用时做。
     private static func loadAllChannelTimbres(
         keyByLocalID: [String: String]
-    ) -> [String: [String: String]] {
-        guard let data = UserDefaults.standard.data(
-                forKey: "channelTimbresV1"),
-              let root = try? JSONDecoder().decode(
-                [String: [String: String]].self, from: data)
-        else { return [:] } // 损坏备份由 ChannelTimbreStore 负责，不抢写
+    ) -> [String: [String: String]]? {
+        guard let root = loadTimbreRoot() else { return nil }
         var result: [String: [String: String]] = [:]
-        for (songID, perSong) in root {
-            guard let key = keyByLocalID[songID] else { continue }
+        for (trackID, perTrack) in root.sorted(by: { $0.key < $1.key }) {
+            guard let key = keyByLocalID[trackID] else { continue }
             var channels: [String: String] = [:]
-            for (channelKey, localID) in perSong {
+            for (channelKey, localID) in perTrack
+                .sorted(by: { $0.key < $1.key }) {
                 guard let channel = Int(channelKey),
                       (0...15).contains(channel), !localID.isEmpty
                 else { continue }
-                channels[channelKey] =
+                channels["\(channel)"] =
                     LibrarySyncKeys.portableTimbreID(localID)
             }
             if !channels.isEmpty { result[key] = channels }
@@ -1429,9 +1594,9 @@ enum LibrarySyncStore {
         return result
     }
 
-    private static func applyToStores(
+    private static func applyToLocalKeys(
         _ pkg: LibrarySyncPackage,
-        index: SongIndex,
+        index: TrackIndex,
         localFontIDs: Set<String>,
         applied initialApplied: Set<String>,
         extraWarnings: [String]
@@ -1439,8 +1604,9 @@ enum LibrarySyncStore {
         var report = LibrarySyncReport()
         report.warnings = extraWarnings
         var applied = initialApplied
-        var unmatchedSongs = Set<String>()
+        var unmatchedTracks = Set<String>()
         var unmatchedTimbres = Set<String>()
+        let defaults = UserDefaults.standard
 
         // 消歧失败统一进冲突报告，绝不猜测落到同名错曲
         func resolveOrReport(_ key: String,
@@ -1454,7 +1620,7 @@ enum LibrarySyncStore {
                     "同名多首无法消歧，未自动应用："
                         + LibrarySyncKeys.displayLabel(of: key)
                         + "（条目已保留）")
-                unmatchedSongs.insert(
+                unmatchedTracks.insert(
                     LibrarySyncKeys.displayLabel(of: key))
                 return nil
             case .nameConflict:
@@ -1462,46 +1628,85 @@ enum LibrarySyncStore {
                     "同名但内容指纹不同，未自动应用："
                         + LibrarySyncKeys.displayLabel(of: key)
                         + "（条目已保留）")
-                unmatchedSongs.insert(
+                unmatchedTracks.insert(
                     LibrarySyncKeys.displayLabel(of: key))
                 return nil
             case .unmatched:
                 if !deleted {
-                    unmatchedSongs.insert(
+                    unmatchedTracks.insert(
                         LibrarySyncKeys.displayLabel(of: key))
                 }
                 return nil
             }
         }
 
-        // 收藏：经 PlaybackMemory.toggleFavorite 写（内存 + 落盘一致）；
-        // 同内容多拷贝全部应用（iOS 同名同 id 已在索引去重）
+        // 收藏：直写 favSongs（同内容多拷贝全部应用，
+        // iOS 同名同 id 已在索引去重）。上限与
+        // CoreLibrary.toggleFavorite 一致（1000）；达上限
+        // 未能应用的不记已应用标记，免导出误判取消写墓碑。
+        var favoriteIDs = loadFavoriteIDs()
+        var favoritesDirty = false
         for entry in pkg.favorites {
             guard let localIDs = resolveOrReport(
                 entry.songKey, deleted: entry.deleted) else { continue }
             let shouldFav = !entry.deleted
             var changed = false
+            var fullyApplied = true
             for localID in localIDs
-            where PlaybackMemory.shared.isFavorite(localID) != shouldFav {
-                PlaybackMemory.shared.toggleFavorite(localID)
+            where favoriteIDs.contains(localID) != shouldFav {
+                if shouldFav {
+                    guard favoriteIDs.count < 1000 else {
+                        fullyApplied = false
+                        continue
+                    }
+                    favoriteIDs.insert(localID)
+                } else {
+                    favoriteIDs.remove(localID)
+                }
+                favoritesDirty = true
                 changed = true
             }
             if changed { report.favoritesApplied += 1 }
-            applied.insert(appliedMarker(
-                "fav", entry.songKey, entry.updatedAtMs))
+            if fullyApplied {
+                applied.insert(appliedMarker(
+                    "fav", entry.songKey, entry.updatedAtMs))
+            }
+        }
+        if favoritesDirty {
+            defaults.set(favoriteIDs.sorted(), forKey: "favSongs")
         }
 
-        // 每轨音色：经 ChannelTimbreStore.save；墓碑 = 清空该曲指定。
-        // 自定义库本机缺失的通道不写（保留状态条目），其余通道照常应用；
-        // 全部通道都缺失时不动现有指定，避免把本地指定误清。
+        // 每轨音色（透传）：直写 channelTimbresV1；墓碑 =
+        // 清空该曲指定。自定义库本机缺失的通道不写（保留
+        // 状态条目），其余通道照常应用；全部通道都缺失时
+        // 不动现有指定，避免把本地指定误清。损坏原文先
+        // 备份 .bak 再以空表重建（同旧存储层口径）。
+        var timbreRoot: [String: [String: String]] = [:]
+        var timbreRootLoaded = false
+        var timbreDirty = false
+        func ensureTimbreRoot() {
+            guard !timbreRootLoaded else { return }
+            timbreRootLoaded = true
+            if let root = loadTimbreRoot() {
+                timbreRoot = root
+            } else {
+                if let data = defaults.data(forKey: timbreKey) {
+                    CorruptDataBackup.backup(key: timbreKey, data: data)
+                }
+                timbreRoot = [:]
+                timbreDirty = true
+            }
+        }
         for entry in pkg.channelTimbres {
             guard let localIDs = resolveOrReport(
                 entry.songKey, deleted: entry.deleted) else { continue }
+            ensureTimbreRoot()
             if entry.deleted {
                 var changed = false
                 for localID in localIDs
-                where !ChannelTimbreStore.load(songID: localID).isEmpty {
-                    ChannelTimbreStore.save(songID: localID, timbres: [:])
+                where !timbres(in: timbreRoot, trackID: localID).isEmpty {
+                    setTimbres([:], trackID: localID, in: &timbreRoot)
+                    timbreDirty = true
                     changed = true
                 }
                 if changed { report.timbresApplied += 1 }
@@ -1515,7 +1720,8 @@ enum LibrarySyncStore {
             var resolved: [Int: String] = [:]
             var missing = 0
             for (channelKey, portableID) in entry.channels {
-                guard let channel = Int(channelKey) else { continue }
+                guard let channel = Int(channelKey),
+                      (0...15).contains(channel) else { continue }
                 if let local = LibrarySyncKeys.localTimbreID(
                     portableID, localFontIDs: localFontIDs) {
                     resolved[channel] = local
@@ -1527,8 +1733,9 @@ enum LibrarySyncStore {
             if resolved.isEmpty && missing > 0 { continue }
             var changed = false
             for localID in localIDs
-            where ChannelTimbreStore.load(songID: localID) != resolved {
-                ChannelTimbreStore.save(songID: localID, timbres: resolved)
+            where timbres(in: timbreRoot, trackID: localID) != resolved {
+                setTimbres(resolved, trackID: localID, in: &timbreRoot)
+                timbreDirty = true
                 changed = true
             }
             if changed { report.timbresApplied += 1 }
@@ -1539,63 +1746,101 @@ enum LibrarySyncStore {
                     "tim", entry.songKey, entry.updatedAtMs))
             }
         }
+        if timbreDirty { saveTimbreRoot(timbreRoot) }
 
-        // 播放记忆：断点经 saveResume（<3s 自动清，墓碑同理）；
-        // 最近播放无批量 setter，直写 lastPlayedSongs 键落盘——
-        // 内存不刷新，重启后生效（报告里明说，不假装即时）。
-        var lastPlayed = UserDefaults.standard.dictionary(
-            forKey: "lastPlayedSongs") as? [String: Double] ?? [:]
+        // 播放记忆：直写 lastPlayedSongs / resumeSongs（秒）；
+        // 断点 <3s 清除（同 CoreLibrary.saveResume 规则），
+        // 墓碑同理清两键。只数真变化，重复导入不虚报。
+        var lastPlayed = loadSecondsDict(
+            "lastPlayedSongs", maxValue: 4_102_444_800)
+        var resume = loadSecondsDict(
+            "resumeSongs", maxValue: 30 * 24 * 3600)
         var lastPlayedDirty = false
+        var resumeDirty = false
         for entry in pkg.playback {
             guard let localIDs = resolveOrReport(
                 entry.songKey, deleted: entry.deleted) else { continue }
+            var changed = false
             if entry.deleted {
-                var changed = false
                 for localID in localIDs {
-                    if PlaybackMemory.shared.resume[localID] != nil {
+                    if resume.removeValue(forKey: localID) != nil {
+                        resumeDirty = true
                         changed = true
                     }
-                    PlaybackMemory.shared.saveResume(
-                        id: localID, position: 0, duration: 0)
                     if lastPlayed.removeValue(forKey: localID) != nil {
                         lastPlayedDirty = true
                         changed = true
                     }
                 }
-                if changed { report.playbackApplied += 1 }
-                continue
-            }
-            // 只数真变化：重复导入同一包不虚报应用条数
-            var changed = false
-            let cleanResume = entry.resumeSec >= 3 ? entry.resumeSec : 0
-            for localID in localIDs {
-                if (PlaybackMemory.shared.resume[localID] ?? 0)
-                    != cleanResume {
-                    changed = true
-                }
-                PlaybackMemory.shared.saveResume(
-                    id: localID, position: entry.resumeSec, duration: 0)
-                if entry.lastPlayedAtMs > 0 {
-                    let seconds = Double(entry.lastPlayedAtMs) / 1000
-                    if lastPlayed[localID] != seconds {
-                        lastPlayed[localID] = seconds
-                        lastPlayedDirty = true
+            } else {
+                let cleanResume = (entry.resumeSec.isFinite
+                    && entry.resumeSec >= 3)
+                    ? min(entry.resumeSec, 30 * 24 * 3600) : 0
+                for localID in localIDs {
+                    if (resume[localID] ?? 0) != cleanResume {
+                        if cleanResume > 0 {
+                            resume[localID] = cleanResume
+                        } else {
+                            resume.removeValue(forKey: localID)
+                        }
+                        resumeDirty = true
                         changed = true
+                    }
+                    if entry.lastPlayedAtMs > 0 {
+                        let seconds = Double(entry.lastPlayedAtMs) / 1000
+                        if lastPlayed[localID] != seconds {
+                            lastPlayed[localID] = seconds
+                            lastPlayedDirty = true
+                            changed = true
+                        }
                     }
                 }
             }
             if changed { report.playbackApplied += 1 }
         }
         if lastPlayedDirty {
-            UserDefaults.standard.set(lastPlayed, forKey: "lastPlayedSongs")
-            report.warnings.append(
-                "最近播放已落盘，重启 App 后在「最近」里生效"
-                    + "（现有 PlaybackMemory 无批量写入接口）。")
+            defaults.set(lastPlayed, forKey: "lastPlayedSongs")
+        }
+        if resumeDirty {
+            defaults.set(resume, forKey: "resumeSongs")
+        }
+
+        // 别名：直写 librarySongAliases；墓碑 = 清除别名。
+        // 非墓碑空别名绝不清本地别名（decode 已拒绝，
+        // 此处防绕过 decode 的构造包）。
+        var aliasesByID = loadAliasesByID()
+        var aliasesDirty = false
+        for entry in pkg.aliases {
+            guard let localIDs = resolveOrReport(
+                entry.songKey, deleted: entry.deleted) else { continue }
+            let cleaned = String(entry.alias.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+                .prefix(LibrarySyncProtocol.maxNameChars))
+            if !entry.deleted && cleaned.isEmpty { continue }
+            var changed = false
+            for localID in localIDs {
+                if entry.deleted {
+                    if aliasesByID.removeValue(forKey: localID) != nil {
+                        aliasesDirty = true
+                        changed = true
+                    }
+                } else if aliasesByID[localID] != cleaned {
+                    aliasesByID[localID] = cleaned
+                    aliasesDirty = true
+                    changed = true
+                }
+            }
+            if changed { report.aliasesApplied += 1 }
+            applied.insert(appliedMarker(
+                "alias", entry.songKey, entry.updatedAtMs))
+        }
+        if aliasesDirty {
+            defaults.set(aliasesByID, forKey: "librarySongAliases")
         }
 
         saveApplied(applied, pkg: pkg)
         report.playlistsAlive = pkg.playlists.filter { !$0.deleted }.count
-        report.unmatchedSongKeys = unmatchedSongs.sorted()
+        report.unmatchedTrackKeys = unmatchedTracks.sorted()
         report.unmatchedTimbreIds = unmatchedTimbres.sorted()
         return report
     }
@@ -1834,7 +2079,7 @@ enum SupabaseLibrarySync {
     /// 本地状态损坏闸门下在联网前即拒绝（防空包回推）。
     @MainActor
     static func syncOnce(config: SupabaseSyncConfig,
-                         songs: [Song],
+                         tracks: [CoreTrack],
                          localFontIDs: Set<String>) async
         throws -> LibrarySyncReport {
         try requireEnabled(config)
@@ -1847,12 +2092,12 @@ enum SupabaseLibrarySync {
         for attempt in 0...1 {
             do {
                 let local = try LibrarySyncStore.exportPackage(
-                    songs: songs)
+                    tracks: tracks)
                 let row = try await pullRow(config: config)
                 let report: LibrarySyncReport
                 if let row {
                     report = try LibrarySyncStore.importPackage(
-                        row.package, songs: songs,
+                        row.package, tracks: tracks,
                         localFontIDs: localFontIDs)
                 } else {
                     var empty = LibrarySyncReport()
@@ -1949,7 +2194,7 @@ struct LibrarySyncCard: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(pal.text)
             Text("无账号：同步包文件双端互导，或自备云端。收藏、播放列表、"
-                 + "每轨音色与播放记忆按时间合并，删除也会同步。")
+                 + "别名与播放记忆按时间合并，删除也会同步。")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.secondary)
             moduleRow(number: "01", title: "导出同步包",

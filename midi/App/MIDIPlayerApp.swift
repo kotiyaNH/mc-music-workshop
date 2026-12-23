@@ -1,50 +1,73 @@
 import SwiftUI
 
+extension CorePlayer {
+    /// 点播入口：队列对齐给定列表（上下首/循环走 Core
+    /// 队列），断点续播走 CoreLibrary.resumePosition。
+    /// 队列未变时跳过 setQueue，避免重复解析。
+    func playFromLibrary(_ track: CoreTrack,
+                         queue tracks: [CoreTrack],
+                         library: CoreLibrary,
+                         autoplay: Bool = true) {
+        var list = tracks
+        if !list.contains(where: { $0.id == track.id }) {
+            list.insert(track, at: 0)
+        }
+        if queue.map(\.id) != list.map(\.id),
+           let index = list.firstIndex(where: {
+               $0.id == track.id
+           }) {
+            setQueue(list, startAt: index, autoplay: false)
+        }
+        load(track: track, autoplay: autoplay,
+             startAt: library.resumePosition(for: track))
+    }
+}
+
 @main
 struct MIDIPlayerApp: App {
-    @StateObject private var library: LibraryStore
-    @StateObject private var engine: PlayerEngine
-    @StateObject private var soundFonts: SoundFontStore
+    @StateObject private var library: CoreLibrary
+    @StateObject private var engine: CorePlayer
+    // 音色目录/下载/导入归 CoreSoundFontCatalog（单例，
+    // 与 DesktopStore 同口径注入）；选用走
+    // CorePlayer.setSoundFont/setSoundMode，id 一律 Core id。
+    @StateObject private var catalog = CoreSoundFontCatalog.shared
     @StateObject private var ui = UIState()
-    @StateObject private var memory = PlaybackMemory.shared
     @StateObject private var desktop = DesktopStore.shared
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
 
     init() {
-        let library = LibraryStore()
-        let engine = PlayerEngine()
-        let soundFonts = SoundFontStore()
-        // provider 接线在 init 完成：冷启动 onOpenURL 可能先于
-        // onAppear，未接线时导入库会播错库/校验失败且不自愈
-        engine.soundFontURLProvider = { [weak soundFonts] id in
-            soundFonts?.url(forID: id)
+        let library = CoreLibrary()
+        let engine = CorePlayer()
+        let catalog = CoreSoundFontCatalog.shared
+        catalog.reload()
+        // selectedSoundFont 旧 id（builtin-* / 含 .sf2 文件名 /
+        // 旧绝对路径）归一为 Core id 落盘；库已不存在（自定义
+        // 文件被删等）回退随包库。未下载的目录库在 items 内，
+        // 保留选中，下载完成回调再同步引擎生效。
+        let normalizedID = CoreSoundFontCatalog.normalizedCoreID(
+            engine.soundFontID)
+        if catalog.item(forCoreID: normalizedID) == nil {
+            engine.setSoundFont(id: CoreSoundFontLocator.builtinID)
+        } else if normalizedID != engine.soundFontID {
+            engine.setSoundFont(id: normalizedID)
         }
-        engine.globalSoundFontIDProvider = { [weak soundFonts] in
-            soundFonts?.selectedID ?? SoundFontStore.fallbackID
+        // 最近播放 / 断点保存走 CoreLibrary（旧数据同键兼容）
+        engine.onTrackStarted = { [weak library] track in
+            library?.recordPlayed(track)
         }
-        engine.soundFontNeedsDownloadProvider = { [weak soundFonts] id in
-            soundFonts?.needsDownload(id: id) ?? false
+        engine.onPositionTick = { [weak library] track, pos in
+            library?.saveResume(track: track, position: pos)
         }
-        engine.soundFontDownloadHandler = { [weak soundFonts] id in
-            guard let soundFonts,
-                  let item = soundFonts.item(forID: id),
-                  item.isDownloadable, !item.isDownloaded
-            else { return false }
-            soundFonts.download(item)
-            return true
-        }
-        soundFonts.onDownloadFinished = { [weak engine] id in
-            engine?.handleSoundFontDownloaded(id)
-        }
-        engine.soundFontExistsProvider = { [weak soundFonts] id in
-            soundFonts?.item(forID: id) != nil
-        }
-        engine.soundFontNameProvider = { [weak soundFonts] id in
-            soundFonts?.item(forID: id)?.shortName
+        // 下载校验落盘后：正选中该库才同步引擎重建
+        // （音色页 onAppear 会以同一口径重设此回调）。
+        catalog.onDownloadFinished = { [weak engine] coreID in
+            guard let engine,
+                  CoreSoundFontCatalog.normalizedCoreID(
+                      engine.soundFontID) == coreID else { return }
+            engine.setSoundFont(id: coreID)
         }
         _library = StateObject(wrappedValue: library)
         _engine = StateObject(wrappedValue: engine)
-        _soundFonts = StateObject(wrappedValue: soundFonts)
     }
 
     var body: some Scene {
@@ -52,9 +75,8 @@ struct MIDIPlayerApp: App {
             UI2RootContainer()
                 .environmentObject(library)
                 .environmentObject(engine)
-                .environmentObject(soundFonts)
+                .environmentObject(catalog)
                 .environmentObject(ui)
-                .environmentObject(memory)
                 .environmentObject(desktop)
                 // 默认 themeModeV3=system → nil 跟随系统实时切换；
                 // 手动选浅/深才固定。旧 key themeModeV2 的 dark
@@ -69,20 +91,28 @@ struct MIDIPlayerApp: App {
                 .onOpenURL { url in
                     let ext = url.pathExtension.lowercased()
                     if ["sf2", "sf3", "dls"].contains(ext) {
-                        let previous = soundFonts.selected
-                        if soundFonts.importFile(at: url) {
-                            // 导入后走 applyGlobalTimbre 同入口校验
-                            // 上限/可加载/重建：失败回退原选中库，
-                            // 导入的库保留在列表里不误选
-                            if !engine.applyGlobalTimbre(
-                                soundFonts.selectedID, store: soundFonts) {
-                                soundFonts.select(previous)
-                            }
-                        }
-                    } else if let song = library.importFile(at: url) {
-                        engine.load(song: song, autoplay: true)
+                        importSoundFont(at: url)
+                    } else if let track = library.importFile(at: url) {
+                        engine.playFromLibrary(
+                            track, queue: library.tracks,
+                            library: library)
                     }
                 }
+        }
+    }
+
+    /// 外部打开 .sf2：入库后校验可加载才选用。catalog 导入
+    /// 不改选中，校验失败不误选（库保留在列表里）；
+    /// 导入本身失败由 catalog.errorMessage 经根容器 Alert 明说。
+    private func importSoundFont(at url: URL) {
+        guard let item = catalog.importFile(at: url) else { return }
+        if let bankURL = catalog.url(for: item),
+           CoreSoundFontLocator.canLoad(url: bankURL) {
+            engine.setSoundFont(id: item.id)
+            engine.setSoundMode(.soundFont)
+        } else {
+            catalog.errorMessage =
+                "音色库已导入但无法加载，未选用"
         }
     }
 }

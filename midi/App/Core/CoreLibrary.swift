@@ -583,6 +583,10 @@ final class CoreLibrary: ObservableObject {
                     url: dest, duration: parsed.duration,
                     channelCount: parsed.channels.count,
                     noteCount: parsed.notes.count)
+                // 新入库文件：同名旧曲残留断点不得串到新曲
+                if resume.removeValue(forKey: track.id) != nil {
+                    saveMemory(immediate: true)
+                }
                 imported.append(track)
                 hashToTrack[hash] = track
             } catch {
@@ -664,6 +668,11 @@ final class CoreLibrary: ObservableObject {
             }
         }
         cache.removeValue(forKey: track.id)
+        // 删曲即重置断点：恢复/同名重导入不串旧进度
+        // （收藏/最近/别名保留，恢复回收站仍在）
+        if resume.removeValue(forKey: track.id) != nil {
+            saveMemory(immediate: true)
+        }
         reloadSync()
     }
 
@@ -695,12 +704,44 @@ final class CoreLibrary: ObservableObject {
     @discardableResult
     func emptyTrash() -> Int {
         var removed = 0
+        var resumeDirty = false
         for file in trashTracks
         where (try? FileManager.default.removeItem(at: file)) != nil {
             removed += 1
+            // 真删后同名曲不在库内：断点一并清，防重导入串曲
+            let original = Self.trashOriginalName(file)
+            if track(id: original) == nil,
+               resume.removeValue(forKey: original) != nil {
+                resumeDirty = true
+            }
         }
+        if resumeDirty { saveMemory(immediate: true) }
         if removed > 0 { reloadSync() }
         return removed
+    }
+
+    /// 同步包导出/导入前：防抖待写记忆先落盘，
+    /// 同步层直读 UserDefaults 才不漏最新收藏/最近/断点。
+    func flushMemory() { saveMemory(immediate: true) }
+
+    /// 同步包导入后：收藏/别名/最近/断点从落盘重读进内存
+    /// 并重扫曲库。只 reload() 扫文件会留旧内存态，
+    /// 下一次 saveMemory 把同步结果整表覆盖回去。
+    func reloadAfterSyncImport() {
+        saveWork?.cancel()
+        saveWork = nil
+        favorites = Set(defaults.stringArray(forKey: "favSongs") ?? [])
+        aliases = defaults.dictionary(forKey: "librarySongAliases")
+            as? [String: String] ?? [:]
+        lastPlayed = (defaults.dictionary(forKey: "lastPlayedSongs")
+            as? [String: Double] ?? [:])
+            .filter { $0.value.isFinite && $0.value >= 0
+                && $0.value <= 4_102_444_800 }
+        resume = (defaults.dictionary(forKey: "resumeSongs")
+            as? [String: Double] ?? [:])
+            .filter { $0.value.isFinite && $0.value >= 0
+                && $0.value <= 30 * 24 * 3600 }
+        reload()
     }
 
     /// 改显示名（别名，不动文件；空串清除别名）。

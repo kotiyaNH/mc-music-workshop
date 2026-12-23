@@ -2,6 +2,7 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,6 +31,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
+import ci.kz.kotiya.midiplayer.DesktopStore
+import ci.kz.kotiya.midiplayer.Win
 
 /**
  * 环境光底布：OLED 黑底 + 当前封面主色低明度大半径柔光，
@@ -47,10 +50,12 @@ fun AmbientBackdrop(
     glowColor: Color,
     ambient: AmbientLayer,
     modifier: Modifier = Modifier,
+    motionEnabled: Boolean = true,
 ) {
+    // 优雅动画开关真控制极光过渡：关 = 切歌主色直接切换
     val glow by animateColorAsState(
         targetValue = glowColor,
-        animationSpec = tween(450),
+        animationSpec = if (motionEnabled) tween(450) else snap(),
         label = "ambientGlow",
     )
     val layer = rememberGraphicsLayer()
@@ -71,7 +76,10 @@ fun AmbientBackdrop(
                 drawRect(ShellTokens.OledBase)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(glow.copy(alpha = 0.55f), Color.Transparent),
+                        colors = listOf(
+                            glow.copy(alpha = if (Win.isDark) 0.55f else 0.28f),
+                            Color.Transparent,
+                        ),
                         center = Offset(size.width * 0.28f, size.height * 0.16f),
                         radius = size.maxDimension * 0.62f,
                     ),
@@ -80,17 +88,27 @@ fun AmbientBackdrop(
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(glow.copy(alpha = 0.30f), Color.Transparent),
+                        colors = listOf(
+                            glow.copy(alpha = if (Win.isDark) 0.30f else 0.16f),
+                            Color.Transparent,
+                        ),
                         center = Offset(size.width * 0.86f, size.height * 0.78f),
                         radius = size.maxDimension * 0.55f,
                     ),
                     radius = size.maxDimension * 0.55f,
                     center = Offset(size.width * 0.86f, size.height * 0.78f),
                 )
-                // 底部压暗 60%：Dock/窗口文字对比度兜底。
+                // 底部压暗 60%（深色）/ 压亮（浅色）：Dock/窗口文字对比度兜底。
                 drawRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.60f)),
+                        colors = listOf(
+                            Color.Transparent,
+                            if (Win.isDark) {
+                                Color.Black.copy(alpha = 0.60f)
+                            } else {
+                                Color.White.copy(alpha = 0.55f)
+                            },
+                        ),
                         startY = size.height * 0.55f,
                         endY = size.height,
                     ),
@@ -116,14 +134,17 @@ fun Modifier.windowGlassBlur(
 ): Modifier {
     val blurLayer = rememberGraphicsLayer()
     val density = LocalDensity.current.density
-    if (Build.VERSION.SDK_INT < 31) return this
+    // 模糊强度真随设置滑杆（percent*1.2dp，25% = 定版 30dp）；
+    // 0% 不模糊只留 tint，不假装有效果
+    val blurPercent = DesktopStore.config.blurPercent
+    if (Build.VERSION.SDK_INT < 31 || blurPercent <= 0f) return this
     var posPx = remember { Offset.Zero }
     val clip = remember { Path() }
     return this
         .onGloballyPositioned { posPx = it.positionInRoot() }
         .drawBehind {
             val source = ambient.layer ?: return@drawBehind
-            val radiusPx = ShellTokens.WindowBlurRadiusDp.value * density
+            val radiusPx = blurPercent * 1.2f * density
             val recordScale = if (dragging()) 0.25f else 0.5f
             val ox = posPx.x - ambient.rootLeftPx
             val oy = posPx.y - ambient.rootTopPx

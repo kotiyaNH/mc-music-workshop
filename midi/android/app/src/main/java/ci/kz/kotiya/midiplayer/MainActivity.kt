@@ -36,7 +36,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +54,7 @@ import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.ui2.Ui2AboutPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2ControlPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2EditorPanel
+import ci.kz.kotiya.midiplayer.ui2.Ui2FeaturesEntryButton
 import ci.kz.kotiya.midiplayer.ui2.Ui2HelpPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2LibraryPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2LicensePanel
@@ -120,6 +123,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 退后台立即落断点，不只靠暂停/周期保存。
+        CorePlayer.persistResumeNow()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -247,7 +256,9 @@ private fun McApp(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val library = remember { CoreLibrary(context.applicationContext) }
+    val library = remember {
+        CoreLibrary.getInstance(context.applicationContext)
+    }
     val tracks by library.tracks.collectAsState()
     val displayTitles by library.displayTitles.collectAsState()
     val state by CorePlayer.state.collectAsState()
@@ -302,7 +313,9 @@ private fun McApp(
             try {
                 val track = withContext(Dispatchers.IO) { library.importFromUri(uri) }
                 playTrack(track)
-                snackbar.showSnackbar("已导入「${track.title}」")
+                snackbar.showSnackbar(
+                    "已导入「${library.displayTitle(track)}」",
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -462,7 +475,10 @@ private fun McApp(
     }
 
     LaunchedEffect(fullscreen) { applyFullscreen() }
-    LaunchedEffect(tracks) { CorePlayer.setQueue(tracks) }
+    // 曲库刷新/导入只保序同步队列，不重置用户队列与当前曲。
+    LaunchedEffect(tracks) {
+        CorePlayer.refreshQueueFromLibrary(tracks)
+    }
     LaunchedEffect(Unit) {
         registerExternalUriHandler { uri -> importMidiUri(uri) }
         if (initialExternalUri != null) importMidiUri(initialExternalUri)
@@ -503,7 +519,9 @@ private fun McApp(
     }
     val position by CorePlayer.positionFlow.collectAsState()
     val cover = ShellCoverState(
-        title = coverTrack?.let { displayTitles[it.id] ?: it.title } ?: "MC音乐工坊",
+        title = coverTrack?.let {
+            displayTitles[it.id] ?: library.displayTitle(it)
+        } ?: "MC音乐工坊",
         accent = coverPalette.accentColor,
         isPlaying = state.isPlaying,
         progress = if (state.duration > 0) {
@@ -541,11 +559,24 @@ private fun McApp(
                 onManagerReady = { shellManager = it },
                 content = mapOf(
                     Win2Kind.LIBRARY to {
-                        Ui2LibraryPanel(
-                            library = library,
-                            onImportMidi = { pickerMode = PickerMode.MIDI },
-                            onOpenWindow = { openWindow(it) },
-                        )
+                        Box(Modifier.fillMaxSize()) {
+                            Ui2LibraryPanel(
+                                library = library,
+                                onImportMidi = {
+                                    pickerMode = PickerMode.MIDI
+                                },
+                                onOpenWindow = { openWindow(it) },
+                            )
+                            Ui2FeaturesEntryButton(
+                                library = library,
+                                onExportFile = { file, name ->
+                                    requestSave(file, name, "批量导出")
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 10.dp, end = 12.dp),
+                            )
+                        }
                     },
                     Win2Kind.WORKSHOP to {
                         Ui2WorkshopPanel(
@@ -610,7 +641,8 @@ private fun McApp(
                         Ui2EditorPanel(
                             parsed = editorParsed,
                             title = editorTrack?.let {
-                                displayTitles[it.id] ?: it.title
+                                displayTitles[it.id] ?:
+                                    library.displayTitle(it)
                             } ?: "MIDI 编辑器",
                             onExportWithResult = { data, name, done ->
                                 scope.launch {
@@ -620,7 +652,9 @@ private fun McApp(
                                         }
                                         done(true)
                                         snackbar.showSnackbar(
-                                            "已导出到曲库「${track.title}」",
+                                            "已导出到曲库「" +
+                                                library.displayTitle(track) +
+                                                "」",
                                         )
                                     } catch (e: CancellationException) {
                                         throw e

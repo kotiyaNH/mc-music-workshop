@@ -1,6 +1,100 @@
 import SwiftUI
 
-// MARK: - 共用小件（自 DAWViews 提取，旧走带已删）（M/S、电平表、dB）
+// MARK: - 共用小件（M/S、电平表、dB）+ Core 适配小件
+// CorePlayer 无 selectedChannel/effectiveMuted、
+// CoreParsedMIDI 无 level、CoreChannelInfo 无乐器名：
+// 在本文件本地实现，不改 Core、不依赖旧引擎。
+
+/// 跨面板共享的选中通道（卷帘/乐谱/混音/音轨共用，
+/// 替代旧引擎的 selectedChannel）。换曲后若选中通道
+/// 不在新曲通道表里，effectiveChannel 回退首通道。
+@MainActor
+final class CoreChannelSelection: ObservableObject {
+    static let shared = CoreChannelSelection()
+    @Published var channel: Int = 0
+    func effectiveChannel(in parsed: CoreParsedMIDI?) -> Int {
+        guard let parsed, !parsed.channels.isEmpty else { return channel }
+        return parsed.channels.contains { $0.channel == channel }
+            ? channel : parsed.channels[0].channel
+    }
+}
+
+/// 实际静音集：solo 非空时非 solo 通道全静音（与
+/// CorePlayer 内部 effectiveMuted 同口径，UI 显示用）。
+@MainActor
+func coreEffectiveMuted(_ engine: CorePlayer) -> Set<Int> {
+    var muted = engine.mutedChannels
+    if !engine.soloChannels.isEmpty, let parsed = engine.parsed {
+        for info in parsed.channels
+        where !engine.soloChannels.contains(info.channel) {
+            muted.insert(info.channel)
+        }
+    }
+    return muted
+}
+
+/// 某通道在某时刻的电平 0...1（活跃音符力度峰值）。
+/// Core notes(from:to:) 只含 start 在窗内的音符，
+/// 回看 maxNoteDuration 才不漏跨点长音。
+func coreLevel(_ parsed: CoreParsedMIDI, channel: Int,
+               at time: Double) -> Double {
+    var peak = 0
+    for note in parsed.notes(from: time - parsed.maxNoteDuration,
+                             to: time + 0.000_5)
+    where note.channel == channel
+        && note.start <= time && time < note.end {
+        peak = max(peak, note.velocity)
+    }
+    return Double(peak) / 127.0
+}
+
+/// GM 乐器中文名（128 program）。
+enum CoreGMNames {
+    private static let names: [String] = [
+        "大钢琴", "亮音钢琴", "电钢琴", "酒吧钢琴", "电钢琴 1", "电钢琴 2", "羽管键琴", "击弦古钢琴",
+        "钢片琴", "钟琴", "八音盒", "颤音琴", "马林巴", "木琴", "管钟", "扬琴",
+        "击杆风琴", "敲击风琴", "摇滚风琴", "教堂风琴", "簧风琴", "手风琴", "口琴", "探戈手风琴",
+        "尼龙弦吉他", "钢弦吉他", "爵士吉他", "清音吉他", "闷音吉他", "过载吉他", "失真吉他", "吉他泛音",
+        "原声贝斯", "指弹电贝斯", "拨片电贝斯", "无品贝斯", "击弦贝斯 1", "击弦贝斯 2", "合成贝斯 1", "合成贝斯 2",
+        "小提琴", "中提琴", "大提琴", "低音提琴", "弦乐震音", "弦乐拨奏", "竖琴", "定音鼓",
+        "弦乐合奏 1", "弦乐合奏 2", "合成弦乐 1", "合成弦乐 2", "人声合唱", "人声啊", "合成人声", "管弦乐重击",
+        "小号", "长号", "大号", "弱音小号", "圆号", "铜管组", "合成铜管 1", "合成铜管 2",
+        "高音萨克斯", "中音萨克斯", "次中音萨克斯", "上低音萨克斯", "双簧管", "英国管", "巴松管", "单簧管",
+        "短笛", "长笛", "竖笛", "排箫", "吹瓶口", "尺八", "口哨", "陶笛",
+        "方波主音", "锯齿波主音", "汽笛主音", "合成主音", "恰朗戈主音", "人声主音", "五度主音", "贝斯主音",
+        "新世纪铺底", "温暖铺底", "复调铺底", "合唱铺底", "弓弦铺底", "金属铺底", "光环铺底", "扫频铺底",
+        "雨声效果", "音轨效果", "水晶效果", "大气效果", "明亮效果", "鬼魅效果", "回声效果", "科幻效果",
+        "西塔琴", "班卓琴", "三味线", "十三弦筝", "卡林巴", "风笛", "民间提琴", "唢呐",
+        "叮当铃", "阿哥哥铃", "钢鼓", "木鱼", "太鼓", "旋律通通鼓", "合成鼓", "反转镲",
+        "吉他品噪声", "呼吸噪声", "海浪声", "鸟鸣", "电话铃", "直升机", "掌声", "枪声",
+    ]
+    static func name(forProgram program: Int) -> String {
+        guard program >= 0, program < names.count else {
+            return "乐器 \(program + 1)"
+        }
+        return names[program]
+    }
+}
+
+func coreInstrumentName(_ info: CoreChannelInfo) -> String {
+    info.isDrums ? "鼓组" : CoreGMNames.name(forProgram: info.program)
+}
+
+/// 音符盒映射标签（选轨菜单用）：乐器名 → 音符盒音色。
+func coreNBMappingLabel(_ info: CoreChannelInfo) -> String {
+    if info.isDrums { return "鼓组 → drum/snare/hat" }
+    let instrument = CoreNBInstrument.fromProgram(info.program)
+    return "\(coreInstrumentName(info)) → \(instrument)"
+}
+
+/// 全局音色显示名（新引擎整曲一套，无每轨音色）。
+@MainActor
+func coreGlobalTimbreLabel(_ engine: CorePlayer) -> String {
+    engine.soundMode == .noteBlock
+        ? "音符盒"
+        : CoreSoundFontCatalog.shared.label(forCoreID: engine.soundFontID)
+}
+
 
 func dbText(_ volume: Float) -> String {
     if volume <= 0.001 { return "-∞ dB" }
@@ -8,6 +102,7 @@ func dbText(_ volume: Float) -> String {
 }
 
 struct MSButton: View {
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
     let label: String
     let active: Bool
     let activeColor: Color
@@ -23,7 +118,10 @@ struct MSButton: View {
                     : pal.secondary)
                 .frame(width: 26, height: 20)
                 .background(active
-                    ? (label == "M" ? activeColor : pal.greenSoft)
+                    ? (label == "M" ? (themeStore.isMono
+                           ? DesignTokens.themed(activeColor)
+                           : activeColor)
+                       : pal.greenSoft)
                     : pal.panelAlt, in: Capsule())
                 .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
@@ -35,6 +133,7 @@ struct MSButton: View {
 
 /// 分段电平表（纯绘制，level 0...1）；调用方负责局部刷新
 struct SegmentMeter: View {
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
     let level: Double
     let pal: Palette
     var vertical = false
@@ -44,8 +143,10 @@ struct SegmentMeter: View {
         Canvas { context, size in
             let lit = Int((min(1, max(0, level)) * Double(segments)).rounded())
             for i in 0..<segments {
-                let color: Color = i >= segments - 2 ? pal.meterRed
+                let raw: Color = i >= segments - 2 ? pal.meterRed
                     : i >= segments - 4 ? pal.meterYellow : pal.meterGreen
+                let color = themeStore.isMono
+                    ? DesignTokens.themed(raw) : raw
                 let rect: CGRect
                 if vertical {
                     let h = size.height / CGFloat(segments)
@@ -67,13 +168,13 @@ struct SegmentMeter: View {
 /// 单轨横向电平：独立观察 engine，只重绘这一小条（估算：活跃音符力度峰值）
 struct TrackLevelMeterH: View {
     let channel: Int
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         let level = engine.isPlaying
-            && !engine.effectiveMuted.contains(channel)
-            ? (engine.parsed?.level(channel: channel, at: engine.position) ?? 0)
+            && !coreEffectiveMuted(engine).contains(channel)
+            ? (engine.parsed.map { coreLevel($0, channel: channel, at: engine.position) } ?? 0)
                 * Double(engine.channelVolume(channel))
             : 0
         SegmentMeter(level: level, pal: pal)
@@ -83,7 +184,7 @@ struct TrackLevelMeterH: View {
 /// 单轨/Master 纵向电平（混音台）
 struct TrackLevelMeterV: View {
     let channel: Int? // nil = Master（各轨峰值）
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
@@ -92,14 +193,14 @@ struct TrackLevelMeterV: View {
     private var level: Double {
         guard engine.isPlaying, let parsed = engine.parsed else { return 0 }
         if let channel {
-            guard !engine.effectiveMuted.contains(channel) else { return 0 }
-            return parsed.level(channel: channel, at: engine.position)
+            guard !coreEffectiveMuted(engine).contains(channel) else { return 0 }
+            return coreLevel(parsed, channel: channel, at: engine.position)
                 * Double(engine.channelVolume(channel))
         }
         var peak = 0.0
         for info in parsed.channels
-        where !engine.effectiveMuted.contains(info.channel) {
-            peak = max(peak, parsed.level(channel: info.channel,
+        where !coreEffectiveMuted(engine).contains(info.channel) {
+            peak = max(peak, coreLevel(parsed, channel: info.channel,
                                           at: engine.position)
                        * Double(engine.channelVolume(info.channel)))
         }

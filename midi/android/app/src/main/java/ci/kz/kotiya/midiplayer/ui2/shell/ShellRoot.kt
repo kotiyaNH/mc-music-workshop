@@ -2,22 +2,47 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import android.content.SharedPreferences
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import ci.kz.kotiya.midiplayer.DesktopStore
 
 /**
  * ui2 壳根容器（parent 集成入口）：
@@ -35,7 +60,7 @@ import androidx.compose.ui.zIndex
  * - 多窗口桌面：拖动/缩放/最小化/最大化/置顶/布局持久化，
  *   相对坐标自适应横竖屏与分屏。
  * - 每窗口背景模糊 25（真 backdrop 采样环境光底布）。
- * - 开始菜单左下 + 圆钮；底部悬浮 Dock 任务栏；右圆形封面。
+ * - Win11 式底部居中任务栏与开始菜单；平板横屏默认平铺窗口。
  * - content 未注册的窗口不出现在开始菜单，Dock 常驻四入口
  *   若未注册则点按无内容——parent 必须注册全部 Win2Kind，
  *   集成时按此清单核对，禁摆设。
@@ -55,20 +80,164 @@ fun ShellRoot(
     androidx.compose.runtime.LaunchedEffect(manager) { onManagerReady(manager) }
     var startMenuOpen by remember { mutableStateOf(false) }
     val ambient = remember { AmbientLayer() }
-    // 模块隐藏（设置页写 ui2_shell/hidden_kinds_v1）：开始菜单
-    // 不列、窗口不渲染，设置永不隐藏；开始菜单开合时重读。
-    val hiddenKinds = remember(startMenuOpen) {
-        val prefs = context.getSharedPreferences("ui2_shell", android.content.Context.MODE_PRIVATE)
-        val names = prefs.getStringSet("hidden_kinds_v1", emptySet()).orEmpty()
-        Win2Kind.entries.filter { it.name in names && it != Win2Kind.SETTINGS }.toSet()
+    // 模块隐藏（设置页写 ui2_shell/hidden_kinds_v1）：监听
+    // prefs 变更即时生效（窗口关、Dock/开始菜单不列），不
+    // 需重启或开合开始菜单；设置永不隐藏。键不存在时并入
+    // DesktopStore 旧隐藏集（与设置页迁移口径一致）。
+    val shellPrefs = remember {
+        context.getSharedPreferences(
+            "ui2_shell", android.content.Context.MODE_PRIVATE,
+        )
     }
+    fun readHiddenKinds(): Set<Win2Kind> {
+        val names = if (shellPrefs.contains("hidden_kinds_v1")) {
+            shellPrefs.getStringSet("hidden_kinds_v1", emptySet()).orEmpty()
+        } else {
+            DesktopStore.config.hiddenKinds
+        }
+        return Win2Kind.entries
+            .filter { it.name in names && it != Win2Kind.SETTINGS }
+            .toSet()
+    }
+    var hiddenKinds by remember { mutableStateOf(readHiddenKinds()) }
+    DisposableEffect(shellPrefs) {
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == "hidden_kinds_v1") {
+                    hiddenKinds = readHiddenKinds()
+                }
+            }
+        shellPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            shellPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+    // 隐藏即关窗：焦点/Dock 运行态同步，不留隐藏的聚焦窗
+    LaunchedEffect(hiddenKinds) {
+        for (kind in hiddenKinds) {
+            if (manager.state(kind).open) manager.close(kind)
+        }
+    }
+    // 桌面图标/小部件/优雅动画开关（DesktopStore 快照状态，
+    // 设置页切换即时重组生效）
+    val desktopConfig = DesktopStore.config
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val desktopW = maxWidth.value
         val desktopH = maxHeight.value
         val landscape = desktopW >= desktopH
+        manager.updateDesktopSize(desktopW, desktopH)
+        val baseDensity = LocalDensity.current
+        val tabletFontScale = when {
+            desktopW >= ShellTokens.TabletLandscapeWidthDp -> 1.06f
+            desktopW >= ShellTokens.TabletMinWidthDp -> 1.03f
+            else -> 1f
+        }
+        CompositionLocalProvider(
+            LocalDensity provides Density(
+                density = baseDensity.density,
+                fontScale = baseDensity.fontScale * tabletFontScale,
+            ),
+        ) {
+        Box(Modifier.fillMaxSize()) {
 
-        AmbientBackdrop(glowColor = glowColor, ambient = ambient)
+        AmbientBackdrop(
+            glowColor = glowColor, ambient = ambient,
+            motionEnabled = desktopConfig.elegantMotion,
+        )
+
+        // 桌面层（窗口之下）：图标快捷方式 + 正在播放小部件，
+        // 设置开关真控制显隐；隐藏模块的图标不出现
+        if (desktopConfig.showIcons) {
+            Column(
+                Modifier.align(Alignment.TopStart)
+                    .padding(start = 14.dp, top = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                for (shortcut in desktopConfig.shortcuts) {
+                    val kind = Win2Kind.entries
+                        .firstOrNull { it.name == shortcut.kindName }
+                        ?: continue
+                    if (kind in hiddenKinds || kind !in content) continue
+                    Column(
+                        Modifier.width(72.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { manager.open(kind) }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            Modifier.size(46.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    ShellTokens.GlassTint.copy(alpha = 0.72f),
+                                )
+                                .border(
+                                    0.5.dp, ShellTokens.GlassBorder,
+                                    RoundedCornerShape(13.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                kind.icon(), contentDescription = null,
+                                tint = ShellTokens.TextPrimary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            shortcut.title.ifBlank { kind.title },
+                            color = ShellTokens.TextPrimary,
+                            fontSize = 11.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        if (desktopConfig.showWidget) {
+            Column(
+                Modifier.align(Alignment.TopEnd)
+                    .padding(end = 14.dp, top = 18.dp)
+                    .width(220.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(ShellTokens.GlassTint.copy(alpha = 0.78f))
+                    .border(
+                        0.5.dp, ShellTokens.GlassBorder,
+                        RoundedCornerShape(18.dp),
+                    )
+                    .clickable { onCoverClick() }
+                    .padding(14.dp),
+            ) {
+                Text(
+                    if (cover.isPlaying) "正在播放" else "已暂停",
+                    color = ShellTokens.TextSecondary, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    cover.title, color = ShellTokens.TextPrimary,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier.fillMaxWidth().height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            ShellTokens.TextPrimary.copy(alpha = 0.18f),
+                        ),
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth(
+                            cover.progress.coerceIn(0f, 1f),
+                        ).height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(cover.accent),
+                    )
+                }
+            }
+        }
 
         // 桌面空白处点按关开始菜单（真接线，非摆设层）
         if (startMenuOpen) {
@@ -104,15 +273,18 @@ fun ShellRoot(
             }
         }
 
-        // 开始菜单（左下，Dock 上方）
+        // Win11 开始菜单：底部居中大面板，竖屏限宽不挤。
         Box(
             Modifier
-                .align(Alignment.BottomStart)
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .padding(
-                    start = 16.dp,
-                    bottom = ShellTokens.BottomSafeInset + 8.dp,
+                    start = if (desktopW >= ShellTokens.TabletMinWidthDp) 24.dp else 12.dp,
+                    end = if (desktopW >= ShellTokens.TabletMinWidthDp) 24.dp else 12.dp,
+                    bottom = ShellTokens.BottomSafeInset + 10.dp,
                 )
                 .zIndex(10_000f),
+            contentAlignment = Alignment.BottomCenter,
         ) {
             StartMenu(
                 visible = startMenuOpen,
@@ -120,7 +292,11 @@ fun ShellRoot(
                 registered = content.keys - hiddenKinds,
                 importActions = importActions,
                 landscape = landscape,
+                ambient = ambient,
                 onDismiss = { startMenuOpen = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = ShellTokens.StartMenuMaxWidth),
             )
         }
 
@@ -132,11 +308,14 @@ fun ShellRoot(
         ) {
             ShellDock(
                 manager = manager,
+                hiddenKinds = hiddenKinds,
                 cover = cover,
                 startMenuOpen = startMenuOpen,
                 onToggleStartMenu = { startMenuOpen = !startMenuOpen },
                 onCoverClick = onCoverClick,
             )
+        }
+            }
         }
     }
 }

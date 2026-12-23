@@ -4,10 +4,10 @@ import SwiftUI
 // 歌词 + 和弦显示（与安卓 LyricsChords.kt 同规格移植）
 //
 // 数据来源（只读现有模型，不改解析器）：
-// - ParsedMIDI.lyrics：LyricEvent(time, tick, text)，meta 0x05 与
+// - CoreParsedMIDI.lyrics：CoreLyricEvent(time, tick, text)，meta 0x05 与
 //   文本 0x01 都收集（同刻同文在本文件去重）；事件粒度可能是
 //   整行、单词或音节，本文件负责分组拼行。
-// - ParsedMIDI.notes：MIDINote(start, end, startTick, endTick,
+// - CoreParsedMIDI.notes：CoreNote(start, end, startTick, endTick,
 //   pitch, channel, velocity) 按 start 排序；channel 9 为鼓组，
 //   识别时排除。
 // - 拍网格走 ticksPerBeat / ticksPerBar（分母感知，6/8 按八分拍），
@@ -116,7 +116,7 @@ struct LyricsChordsAnalysis {
     }
 
     /// 全曲分析（O(音符 + 拍数×模板数)）。不要在每帧 position 更新时重算。
-    static func analyze(_ parsed: ParsedMIDI?,
+    static func analyze(_ parsed: CoreParsedMIDI?,
                         excludedChannels: Set<Int> = [9]) -> LyricsChordsAnalysis {
         guard let parsed else { return .empty }
         let beatsPerBar = max(1, parsed.timeSignatureNumerator)
@@ -137,7 +137,7 @@ struct LyricsChordsAnalysis {
         var segments: [LyricsChordSegment] = []
         var barWeights: [[Double]] = []
         var barBass: [Int?] = []
-        var active: [MIDINote] = []
+        var active: [CoreNote] = []
         var pointer = 0
         var i = 0
         while i < boundaries.count {
@@ -201,14 +201,14 @@ struct LyricsChordsAnalysis {
     }
 
     /// 拍点秒表：tick 网格经速度图换算（变速/变拍号首拍号近似，
-    /// 与 ParsedMIDI.ticksPerBar 同一约定）。
-    private static func beatBoundaries(_ parsed: ParsedMIDI) -> [Double] {
+    /// 与 CoreParsedMIDI.ticksPerBar 同一约定）。
+    private static func beatBoundaries(_ parsed: CoreParsedMIDI) -> [Double] {
         let endTick = max(parsed.tick(atSeconds: max(0, parsed.duration)),
                           parsed.notes.map(\.endTick).max() ?? 0)
         guard endTick > 0 else { return [] }
         let ticksPerBeat = max(1, parsed.ticksPerBeat)
         var result: [Double] = []
-        var tick = 0
+        var tick: Int64 = 0
         while tick <= endTick, result.count < 400_000 {
             result.append(parsed.seconds(atTick: tick))
             tick += ticksPerBeat
@@ -259,7 +259,7 @@ struct LyricsChordsAnalysis {
     /// 时长、句末标点断行；Karaoke 约定的行首/行尾 / 与 \
     /// 视为断行标记，@ 开头的元数据行丢弃。
     private static func groupLyrics(
-        _ lyrics: [LyricEvent], duration: Double
+        _ lyrics: [CoreLyricEvent], duration: Double
     ) -> [LyricsDisplayLine] {
         var pieces: [Piece] = []
         for event in lyrics.sorted(by: { $0.time < $1.time }) {
@@ -499,7 +499,7 @@ enum LyricsChordRecognizer {
 /// 歌词 + 和弦面板。调用方传 parsed 与播放 position（秒）即可；
 /// 传 onSeek 后点歌词行/和弦段可跳转。
 struct LyricsChordsView: View {
-    private let parsed: ParsedMIDI?
+    private let parsed: CoreParsedMIDI?
     private let providedAnalysis: LyricsChordsAnalysis?
     let position: Double
     let pal: Palette
@@ -512,7 +512,7 @@ struct LyricsChordsView: View {
     @State private var cachedAnalysis: LyricsChordsAnalysis?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(parsed: ParsedMIDI?, position: Double, pal: Palette,
+    init(parsed: CoreParsedMIDI?, position: Double, pal: Palette,
          moduleNumber: String = "01", isPlaying: Bool = true,
          onSeek: ((Double) -> Void)? = nil) {
         self.parsed = parsed
@@ -537,7 +537,7 @@ struct LyricsChordsView: View {
         self.onSeek = onSeek
     }
 
-    /// 曲目指纹：ParsedMIDI 为值类型无身份，靠多字段组合判换曲。
+    /// 曲目指纹：CoreParsedMIDI 为值类型无身份，靠多字段组合判换曲。
     private var cacheKey: String {
         guard let parsed else { return "provided" }
         return [

@@ -5,7 +5,8 @@ import UIKit
 // MARK: - 钢琴卷帘（音高键盘标尺 + 三级网格 + 力度色阶 + 力度条）
 
 struct PianoRollView: View {
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
     @State private var pxPerSecond: Double = 70
     @State private var follow = true
@@ -55,7 +56,7 @@ struct PianoRollView: View {
                                            pxPerSecond: pxPerSecond,
                                            rangeLow: range.low,
                                            rangeHigh: range.high,
-                                           selectedChannel: engine.selectedChannel,
+                                           selectedChannel: selection.effectiveChannel(in: parsed),
                                            abA: engine.abA, abB: engine.abB,
                                            duration: engine.duration, pal: pal)
                                 .equatable()
@@ -65,7 +66,7 @@ struct PianoRollView: View {
                                                    songKey: songKey(parsed),
                                                    start: start,
                                                    pxPerSecond: pxPerSecond,
-                                                   selectedChannel: engine.selectedChannel,
+                                                   selectedChannel: selection.effectiveChannel(in: parsed),
                                                    pal: pal)
                                     .equatable()
                                     .frame(width: rollWidth,
@@ -102,23 +103,23 @@ struct PianoRollView: View {
         }
     }
 
-    private func songKey(_ parsed: ParsedMIDI) -> String {
-        "\(engine.currentSong?.id ?? "-")-\(parsed.notes.count)"
+    private func songKey(_ parsed: CoreParsedMIDI) -> String {
+        "\(engine.currentTrack?.id ?? "-")-\(parsed.notes.count)"
     }
 
-    private func quantized(_ start: Double, parsed: ParsedMIDI) -> Double {
+    private func quantized(_ start: Double, parsed: CoreParsedMIDI) -> Double {
         let beat = max(0.05, parsed.seconds(atTick: parsed.ticksPerBeat)
                               - parsed.seconds(atTick: 0))
         return floor(start / (beat / 2)) * (beat / 2)
     }
 
-    private func pitchRange(_ parsed: ParsedMIDI) -> (low: Int, high: Int) {
+    private func pitchRange(_ parsed: CoreParsedMIDI) -> (low: Int, high: Int) {
         let low = max(0, parsed.minPitch - 2)
         let high = min(127, parsed.maxPitch + 2)
         return (low, max(high, min(127, low + 23)))
     }
 
-    private func toolbar(pal: Palette, parsed: ParsedMIDI) -> some View {
+    private func toolbar(pal: Palette, parsed: CoreParsedMIDI) -> some View {
         // 窄屏两行：旧版一行塞标题+选轨+说明+双开关+滑杆，
         // 手机上必然溢出截断。ViewThatFits 按实际宽度选版式，
         // 宽屏一行不浪费高度，窄屏自动两行完整显示。
@@ -189,13 +190,16 @@ struct PianoKeysView: View {
     let width: CGFloat
     let height: CGFloat
     let pal: Palette
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var selection = CoreChannelSelection.shared
 
     var body: some View {
         let count = range.high - range.low + 1
         let rowH = height / CGFloat(count)
-        let activePitches = Set(engine.parsed?.activeNotes(at: engine.position)
-            .filter { $0.channel == engine.selectedChannel }
+        let channel = selection.effectiveChannel(in: engine.parsed)
+        let activePitches = Set(engine.parsed?
+            .activeNotes(atSeconds: engine.position)
+            .filter { $0.channel == channel }
             .map(\.pitch) ?? [])
         Canvas { context, size in
             for pitch in range.low...range.high {
@@ -235,7 +239,7 @@ struct PianoKeysView: View {
             let row = Int(value.location.y / max(1, rowH))
             let pitch = range.high - row
             if (0...127).contains(pitch) {
-                engine.audition(pitch: pitch, channel: engine.selectedChannel)
+                engine.audition(pitch: pitch, channel: channel)
             }
         })
     }
@@ -243,7 +247,7 @@ struct PianoKeysView: View {
 
 /// 卷帘静态画布：三级网格 + 灰色循环区 + 力度灰阶音符（只画可见窗）
 struct RollCanvas: View, Equatable {
-    let parsed: ParsedMIDI
+    let parsed: CoreParsedMIDI
     let songKey: String
     let start: Double
     let pxPerSecond: Double
@@ -299,8 +303,10 @@ struct RollCanvas: View, Equatable {
             }
             drawGrid(context: context, size: size, end: end)
             // 可见窗音符（二分定位）：选中轨力度色阶，其他轨轨道色淡显
-            for note in parsed.notes(from: start, to: end)
-            where note.pitch >= rangeLow && note.pitch <= rangeHigh {
+            for note in parsed.notes(
+                from: start - parsed.maxNoteDuration, to: end)
+            where note.end > start
+                && note.pitch >= rangeLow && note.pitch <= rangeHigh {
                 let selected = note.channel == selectedChannel
                 let x = CGFloat((note.start - start) * pxPerSecond)
                 let w = max(3, CGFloat((note.end - note.start) * pxPerSecond))
@@ -345,7 +351,7 @@ struct RollCanvas: View, Equatable {
 
 /// 力度条区：选中轨可见音符的力度杆（蓝→红）
 struct VelocityCanvas: View, Equatable {
-    let parsed: ParsedMIDI
+    let parsed: CoreParsedMIDI
     let songKey: String
     let start: Double
     let pxPerSecond: Double
@@ -366,8 +372,9 @@ struct VelocityCanvas: View, Equatable {
             base.move(to: CGPoint(x: 0, y: size.height - 0.5))
             base.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
             context.stroke(base, with: .color(pal.gridBeat), lineWidth: 1)
-            for note in parsed.notes(from: start, to: end)
-            where note.channel == selectedChannel {
+            for note in parsed.notes(
+                from: start - parsed.maxNoteDuration, to: end)
+            where note.end > start && note.channel == selectedChannel {
                 let x = CGFloat((note.start - start) * pxPerSecond)
                 let h = CGFloat(note.velocity) / 127 * (size.height - 8)
                 let color = Palette.velocityColor(note.velocity, dark: pal.isDark)
@@ -391,8 +398,8 @@ struct VelocityCanvas: View, Equatable {
 // MARK: - 卷帘窗三模式（26.4.2）：卷帘 / MIDI 编辑 / 歌词和弦
 
 struct RollWindowView: View {
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var library: CoreLibrary
     @Environment(\.colorScheme) private var scheme
     @State private var mode = 0
     @State private var statusText: String?
@@ -410,7 +417,7 @@ struct RollWindowView: View {
     /// 编辑状态，防 @StateObject 初值只生效一次串曲（P0-1）。
     @State private var editorSongID: String?
     @State private var editorTitle = "未命名"
-    @State private var editorParsed: ParsedMIDI?
+    @State private var editorParsed: CoreParsedMIDI?
 
     private enum StatusKind { case success, error, info }
 
@@ -446,10 +453,12 @@ struct RollWindowView: View {
                     MidiEditorView(
                         parsed: editorParsed ?? parsed,
                         title: editorSongID == nil
-                            ? (engine.currentSong?.title ?? "未命名")
+                            ? (engine.currentTrack.map {
+                                library.displayTitle(for: $0)
+                            } ?? "未命名")
                             : editorTitle,
                         songID: editorSongID
-                            ?? engine.currentSong?.id ?? "",
+                            ?? engine.currentTrack?.id ?? "",
                         onExport: { data, suggestedName in
                             exportEdited(data: data,
                                          name: suggestedName)
@@ -464,7 +473,7 @@ struct RollWindowView: View {
                                 editorActionsSongID = nil
                             }
                         })
-                    .id(editorSongID ?? engine.currentSong?.id ?? "-")
+                    .id(editorSongID ?? engine.currentTrack?.id ?? "-")
                 case 2:
                     ScrollView {
                         LyricsChordsView(
@@ -532,7 +541,7 @@ struct RollWindowView: View {
         .onAppear {
             if editorSongID == nil { adoptCurrentSong() }
         }
-        .onChange(of: engine.currentSong?.id) { _, _ in
+        .onChange(of: engine.currentTrack?.id) { _, _ in
             handleSongChange()
         }
     }
@@ -560,7 +569,7 @@ struct RollWindowView: View {
     /// 换歌拦截：编辑中且 dirty 不采纳新曲，先确认（P0-1/P0-3）；
     /// 其余情况立即采纳，编辑器靠 .id(songID) 重建。
     private func handleSongChange() {
-        guard editorSongID != engine.currentSong?.id else {
+        guard editorSongID != engine.currentTrack?.id else {
             statusText = nil
             return
         }
@@ -572,15 +581,17 @@ struct RollWindowView: View {
     }
 
     private func adoptCurrentSong(clearStatus: Bool = true) {
-        editorSongID = engine.currentSong?.id
-        editorTitle = engine.currentSong?.title ?? "未命名"
+        editorSongID = engine.currentTrack?.id
+        editorTitle = engine.currentTrack.map {
+            library.displayTitle(for: $0)
+        } ?? "未命名"
         editorParsed = engine.parsed
         if clearStatus { statusText = nil }
     }
 
-    /// 编辑导出落盘入库：写临时文件后走曲库导入（校验/去重/
-    /// 重名加序号都在 LibraryStore）。文件名先消毒防路径穿越，
-    /// 返回是否真的成功，失败编辑器保留 dirty（P0-2）。
+    /// 编辑导出落盘入库：写临时文件后走 CoreLibrary 导入
+    /// （校验/去重/重名加序号都在曲库）。文件名先消毒防
+    /// 路径穿越，返回是否真的成功，失败保留 dirty（P0-2）。
     @discardableResult
     private func exportEdited(data: Data, name: String) -> Bool {
         let tmp = FileManager.default.temporaryDirectory
@@ -589,8 +600,8 @@ struct RollWindowView: View {
         do {
             try data.write(to: tmp, options: .atomic)
             defer { try? FileManager.default.removeItem(at: tmp) }
-            if let song = library.importFile(at: tmp) {
-                statusText = "已保存到曲库：\(song.title)"
+            if let track = library.importFile(at: tmp) {
+                statusText = "已保存到曲库：\(library.displayTitle(for: track))"
                 statusKind = .success
                 return true
             }

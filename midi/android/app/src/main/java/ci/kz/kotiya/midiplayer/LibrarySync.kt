@@ -21,6 +21,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CoreSyncKeys
+import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -29,7 +32,6 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
@@ -159,14 +161,23 @@ class LibrarySyncException(message: String) : Exception(message)
 // ---------------------------------------------------------------------------
 
 object LibrarySyncKeys {
-    /** 指纹键中文件名的最大保留长度（仅展示/回退匹配用）。 */
-    internal const val MAX_NAME_PART_CHARS = 180
+    /**
+     * 指纹键中文件名的最大保留长度（仅展示/回退匹配用）。
+     * v2 键的生成/解析/校验全部委托 core2 [CoreSyncKeys]，
+     * 本文件不再自带一份实现，避免双口径漂移导致同步包对不上。
+     */
+    internal const val MAX_NAME_PART_CHARS =
+        CoreSyncKeys.MAX_NAME_PART_CHARS
 
-    /** 超过此大小不做内容哈希（防异常大文件拖死导出），退元数据指纹。 */
-    private const val MAX_HASH_BYTES = 128L * 1024 * 1024
-
-    // 内容哈希缓存：路径|大小|mtime -> SHA-256，同进程重复导出/导入不重读。
-    private val hashCache = ConcurrentHashMap<String, String>()
+    /** Song -> CoreTrack 适配（file 为空时用 id 占位，哈希退元数据）。 */
+    private fun coreTrackOf(song: Song): CoreTrack = CoreTrack(
+        id = song.id,
+        title = song.title,
+        file = song.file ?: File(song.id),
+        duration = song.duration,
+        channelCount = song.channelCount,
+        noteCount = song.noteCount,
+    )
 
     /** 指纹键解析结果；[fingerprint] 为内容哈希或元数据哈希。 */
     data class SongKeyParts(
@@ -188,24 +199,12 @@ object LibrarySyncKeys {
         songId.substringAfterLast('/').substringAfterLast('\\')
 
     /** 曲目的文件名（指纹键与旧键回退匹配共用口径）。 */
-    fun fileNameOf(song: Song): String {
-        val raw = song.file?.name?.takeIf { it.isNotBlank() }
-            ?: songKeyOf(song.id).takeIf { it.isNotBlank() }
-            ?: (song.title.ifBlank { "unnamed" } + ".mid")
-        return raw.replace('/', '_').replace('\\', '_')
-    }
+    fun fileNameOf(song: Song): String =
+        CoreSyncKeys.fileNameOf(coreTrackOf(song))
 
     /** 指纹键/回退匹配共用的文件名截断口径（不切断代理对）。 */
-    internal fun namePartOf(song: Song): String {
-        val truncated = fileNameOf(song).take(MAX_NAME_PART_CHARS)
-        return if (truncated.isNotEmpty() &&
-            truncated.last().isHighSurrogate()
-        ) {
-            truncated.dropLast(1)
-        } else {
-            truncated
-        }
-    }
+    internal fun namePartOf(song: Song): String =
+        CoreSyncKeys.namePartOf(coreTrackOf(song))
 
     private fun durationMsOf(song: Song): Long =
         if (song.duration.isFinite() && song.duration > 0) {
@@ -214,106 +213,27 @@ object LibrarySyncKeys {
             0L
         }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-
-    /** 流式内容哈希；文件缺失/过大/读失败返回 null（退元数据指纹）。 */
-    private fun contentHash(file: File): String? {
-        val length = try {
-            file.length()
-        } catch (_: Exception) {
-            return null
-        }
-        if (!file.isFile || length <= 0L || length > MAX_HASH_BYTES) {
-            return null
-        }
-        val cacheKey = file.absolutePath + "|" + length + "|" +
-            file.lastModified()
-        hashCache[cacheKey]?.let { return it }
-        val hash = try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().buffered().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) }
-        } catch (_: Exception) {
-            return null
-        }
-        if (hashCache.size > 4096) hashCache.clear()
-        hashCache[cacheKey] = hash
-        return hash
-    }
-
     /**
-     * 曲目的稳定同步键（内容指纹优先，元数据指纹兜底）。
+     * 曲目的稳定同步键（内容指纹优先，元数据指纹兜底），
+     * 与 core2 [CoreSyncKeys.fingerprintKey] 逐字同口径。
      * 会读文件算哈希：调用方须在 IO 线程（导出/导入已是）。
      */
-    fun fingerprintKey(song: Song): String {
-        val name = namePartOf(song)
-        val size = song.file?.let {
-            try {
-                it.length().coerceAtLeast(0L)
-            } catch (_: Exception) {
-                0L
-            }
-        } ?: 0L
-        val durationMs = durationMsOf(song)
-        val notes = song.noteCount.coerceAtLeast(0)
-        val channels = song.channelCount.coerceAtLeast(0)
-        val meta = "$size:$durationMs:$notes:$channels:$name"
-        val hash = song.file?.let { contentHash(it) }
-        return if (hash != null) {
-            "v2:$hash:$meta"
-        } else {
-            val metaHash = sha256Hex(
-                "meta|$name|$size|$durationMs|$notes|$channels"
-                    .toByteArray(Charsets.UTF_8),
-            )
-            "v2m:$metaHash:$meta"
-        }
-    }
+    fun fingerprintKey(song: Song): String =
+        CoreSyncKeys.fingerprintKey(coreTrackOf(song))
 
     /** 解析指纹键；旧纯文件名键返回 null。 */
-    fun parseSongKey(key: String): SongKeyParts? {
-        val metaOnly = when {
-            key.startsWith("v2:") -> false
-            key.startsWith("v2m:") -> true
-            else -> return null
+    fun parseSongKey(key: String): SongKeyParts? =
+        CoreSyncKeys.parseKey(key)?.let { parts ->
+            SongKeyParts(
+                fingerprint = parts.fingerprint,
+                sizeBytes = parts.sizeBytes,
+                durationMs = parts.durationMs,
+                noteCount = parts.noteCount,
+                channelCount = parts.channelCount,
+                fileName = parts.fileName,
+                metaOnly = parts.metaOnly,
+            )
         }
-        val parts = key.split(":", limit = 7)
-        if (parts.size != 7) return null
-        val fingerprint = parts[1]
-        if (fingerprint.length != 64 ||
-            !fingerprint.all { it in '0'..'9' || it in 'a'..'f' }
-        ) {
-            return null
-        }
-        val size = parts[2].toLongOrNull() ?: return null
-        val durationMs = parts[3].toLongOrNull() ?: return null
-        val notes = parts[4].toIntOrNull() ?: return null
-        val channels = parts[5].toIntOrNull() ?: return null
-        val name = parts[6]
-        if (size < 0L || durationMs < 0L || notes < 0 ||
-            channels !in 0..1024 || !isValidLegacyName(name)
-        ) {
-            return null
-        }
-        return SongKeyParts(
-            fingerprint = fingerprint,
-            sizeBytes = size,
-            durationMs = durationMs,
-            noteCount = notes,
-            channelCount = channels,
-            fileName = name,
-            metaOnly = metaOnly,
-        )
-    }
 
     fun isFingerprintKey(key: String): Boolean = parseSongKey(key) != null
 
@@ -327,20 +247,12 @@ object LibrarySyncKeys {
      * 以 "v2:"/"v2m:" 开头但解析失败的一律拒绝，不降级当文件名
      * （防伪造/截断的指纹键被当旧键误匹配）。
      */
-    fun isValidSongKey(key: String): Boolean {
-        if (key.length > LibrarySyncProtocol.MAX_NAME_CHARS) return false
-        if (key.startsWith("v2:") || key.startsWith("v2m:")) {
-            return parseSongKey(key) != null
-        }
-        return isValidLegacyName(key)
-    }
+    fun isValidSongKey(key: String): Boolean =
+        CoreSyncKeys.isValidKey(key)
 
     /** 报告展示标签：文件名（指纹键附短码，同名异曲可区分）。 */
-    fun displayLabelOf(key: String): String {
-        val parts = parseSongKey(key) ?: return key
-        return parts.fileName + "（指纹 " +
-            parts.fingerprint.take(8) + "）"
-    }
+    fun displayLabelOf(key: String): String =
+        CoreSyncKeys.displayLabel(key)
 
     /**
      * 元数据回退匹配判定：文件名已相同的前提下，音符数/通道数
@@ -1081,10 +993,20 @@ object LibrarySyncStore {
      * 元数据指纹或旧文件名键同名多首则歧义，拒绝自动应用。
      */
     private class SongIndex(val songs: List<Song>) {
+        /**
+         * 本机 id 统一口径 = 文件名（CoreTrack.id）：Song.id 传
+         * 文件名或旧绝对路径都归一化，与 PlaybackMemory/
+         * CoreLibrary 内存键对齐，收藏/最近/断点不再串不上。
+         */
+        fun localIdOf(song: Song): String =
+            CoreLibrary.normalizeId(song.id)
+                .ifBlank { LibrarySyncKeys.fileNameOf(song) }
+
         val keyByLocalId: Map<String, String> = songs.associate {
-            it.id to LibrarySyncKeys.fingerprintKey(it)
+            localIdOf(it) to LibrarySyncKeys.fingerprintKey(it)
         }
-        val songById: Map<String, Song> = songs.associateBy { it.id }
+        val songById: Map<String, Song> =
+            songs.associateBy { localIdOf(it) }
         private val byKey: Map<String, List<Song>> = songs.groupBy {
             keyByLocalId[it.id]!!
         }
@@ -1106,8 +1028,8 @@ object LibrarySyncStore {
                 return when {
                     candidates.size == 1 -> Resolution(
                         ResolutionKind.MATCHED,
-                        listOf(candidates[0].id),
-                        keyByLocalId[candidates[0].id],
+                        listOf(localIdOf(candidates[0])),
+                        keyByLocalId[localIdOf(candidates[0])],
                     )
                     candidates.size > 1 -> Resolution(
                         ResolutionKind.AMBIGUOUS,
@@ -1122,7 +1044,7 @@ object LibrarySyncStore {
                 } else {
                     Resolution(
                         ResolutionKind.MATCHED,
-                        exact.map { it.id },
+                        exact.map { localIdOf(it) },
                         key,
                     )
                 }
@@ -1135,8 +1057,8 @@ object LibrarySyncStore {
                 } else {
                     Resolution(
                         ResolutionKind.MATCHED,
-                        sameContent.map { it.id },
-                        keyByLocalId[sameContent[0].id],
+                        sameContent.map { localIdOf(it) },
+                        keyByLocalId[localIdOf(sameContent[0])],
                     )
                 }
             }
@@ -1148,8 +1070,8 @@ object LibrarySyncStore {
             return when {
                 metaMatches.size == 1 -> Resolution(
                     ResolutionKind.FALLBACK,
-                    listOf(metaMatches[0].id),
-                    keyByLocalId[metaMatches[0].id],
+                    listOf(localIdOf(metaMatches[0])),
+                    keyByLocalId[localIdOf(metaMatches[0])],
                 )
                 metaMatches.size > 1 -> Resolution(
                     ResolutionKind.AMBIGUOUS,
@@ -1395,7 +1317,10 @@ object LibrarySyncStore {
         context: Context,
         songs: List<Song>,
     ): LibrarySyncPackage {
-        PlaybackMemory.init(context)
+        // 先从落盘重读：CoreLibrary 刚写的收藏/断点也要进导出，
+        // 不能拿 PlaybackMemory 旧缓存对账（会漏导出甚至误判取消）。
+        PlaybackMemory.reload(context)
+        CoreLibrary.peekInstance()?.reloadMemoryAndAliases()
         val now = System.currentTimeMillis()
         val device = deviceId(context)
         val index = SongIndex(songs)
@@ -1500,10 +1425,11 @@ object LibrarySyncStore {
         val lastPlayed = PlaybackMemory.lastPlayed.value
         val resume = PlaybackMemory.resume.value
         val localPlayback = mutableMapOf<String, Pair<Long, Double>>()
-        for (song in songs.sortedBy { it.id }) {
-            val key = index.keyByLocalId[song.id] ?: continue
-            val lastMs = ((lastPlayed[song.id] ?: 0.0) * 1000).toLong()
-            val resumeSec = resume[song.id] ?: 0.0
+        for (song in songs.sortedBy { index.localIdOf(it) }) {
+            val localId = index.localIdOf(song)
+            val key = index.keyByLocalId[localId] ?: continue
+            val lastMs = ((lastPlayed[localId] ?: 0.0) * 1000).toLong()
+            val resumeSec = resume[localId] ?: 0.0
             if (lastMs <= 0L && resumeSec < 3.0) continue
             val current = localPlayback[key]
             if (current == null || lastMs > current.first ||
@@ -1622,7 +1548,7 @@ object LibrarySyncStore {
         localFontIds: Set<String>,
         decodeWarnings: List<String>,
     ): LibrarySyncReport {
-        PlaybackMemory.init(context)
+        PlaybackMemory.reload(context)
         val now = System.currentTimeMillis()
         val device = deviceId(context)
         val index = SongIndex(songs)
@@ -1656,6 +1582,10 @@ object LibrarySyncStore {
         val report = applyToStores(
             context, merged, index, localFontIds, applied, extraWarnings,
         )
+        // 合并结果已写盘：曲库内存态立即重读，UI 收藏/最近/别名
+        // 即时对上，且后续 reload/prune 不会拿旧缓存覆盖写回。
+        PlaybackMemory.reload(context)
+        CoreLibrary.peekInstance()?.reloadMemoryAndAliases()
         // 过期远端墓碑先应用（删掉本机残留）再清理落盘
         saveState(
             context,
@@ -1680,7 +1610,9 @@ object LibrarySyncStore {
         val songIds = mutableListOf<String>()
         for (songId in root.keys()) songIds += songId
         for (songId in songIds.sorted()) {
-            val key = index.keyByLocalId[songId] ?: continue
+            // 音色落盘键是旧绝对路径，索引键是文件名：归一化再查。
+            val key = index.keyByLocalId[CoreLibrary.normalizeId(songId)]
+                ?: continue
             val perSong = root.optJSONObject(songId) ?: continue
             val channels = result.getOrPut(key) { mutableMapOf() }
             for (chKey in perSong.keys()) {
@@ -1760,6 +1692,10 @@ object LibrarySyncStore {
         }
 
         // 每轨音色：经 ChannelTimbreStore.save；墓碑 = 清空该曲指定。
+        // 音色落盘键保旧绝对路径口径，localId（文件名）在此翻译，
+        // 否则写出文件名键与既有绝对路径键成双份、导出查不到。
+        fun timbreStoreId(localId: String): String =
+            index.songById[localId]?.file?.absolutePath ?: localId
         // 自定义库本机缺失的通道：已解析通道合并覆盖到现有指定上，
         // 缺失通道保留本地原指定（绝不子集整表覆盖误删）；
         // 全部通道都缺失时不动现有指定。空通道活条目不清空本机。
@@ -1769,11 +1705,12 @@ object LibrarySyncStore {
             if (entry.deleted) {
                 var changed = false
                 for (localId in localIds) {
-                    if (ChannelTimbreStore.load(context, localId)
+                    val storeId = timbreStoreId(localId)
+                    if (ChannelTimbreStore.load(context, storeId)
                         .isNotEmpty()
                     ) {
                         ChannelTimbreStore.save(
-                            context, localId, emptyMap(),
+                            context, storeId, emptyMap(),
                         )
                         changed = true
                     }
@@ -1804,14 +1741,16 @@ object LibrarySyncStore {
             if (resolved.isEmpty() && missing > 0) continue
             var changed = false
             for (localId in localIds) {
-                val existingLocal = ChannelTimbreStore.load(context, localId)
+                val storeId = timbreStoreId(localId)
+                val existingLocal =
+                    ChannelTimbreStore.load(context, storeId)
                 val target = if (missing == 0) {
                     resolved
                 } else {
                     existingLocal + resolved
                 }
                 if (existingLocal != target) {
-                    ChannelTimbreStore.save(context, localId, target)
+                    ChannelTimbreStore.save(context, storeId, target)
                     changed = true
                 }
             }
@@ -1824,34 +1763,26 @@ object LibrarySyncStore {
             }
         }
 
-        // 播放记忆：断点经 saveResume（<3s 自动清，墓碑同理）；
-        // 最近播放无批量 setter，直写 playback_memory 键落盘——
-        // 内存 StateFlow 不刷新，重启后生效（报告里明说，不假装即时）。
+        // 播放记忆：断点经 saveResume（<3s 自动清，墓碑同理），
+        // 最近播放经 setLastPlayed——都走 PlaybackMemory 内存流+
+        // 落盘，即时生效，不再直写 prefs 键等重启。
         // 本机活动更新时绝不回退断点/最近播放（整条 LWW 的兜底）。
-        val memoryPrefs = context.applicationContext
-            .getSharedPreferences("playback_memory", Context.MODE_PRIVATE)
-        val lastPlayedJson = try {
-            JSONObject(memoryPrefs.getString("lastPlayedSongs", null) ?: "{}")
-        } catch (_: Exception) {
-            JSONObject()
-        }
-        var lastPlayedDirty = false
         for (entry in pkg.playback) {
             val localIds = resolveOrReport(entry.songKey, entry.deleted)
                 ?: continue
             var changed = false
             for (localId in localIds) {
                 val localLastMs =
-                    (lastPlayedJson.optDouble(localId, 0.0) * 1000).toLong()
+                    ((PlaybackMemory.lastPlayed.value[localId] ?: 0.0) *
+                        1000).toLong()
                 if (entry.deleted) {
                     // 本机在墓碑之后又播放过：不删新活动
                     if (localLastMs > entry.updatedAtMs) continue
                     val hadResume = PlaybackMemory.resume.value
                         .containsKey(localId)
                     PlaybackMemory.saveResume(localId, 0.0, 0.0)
-                    if (lastPlayedJson.has(localId)) {
-                        lastPlayedJson.remove(localId)
-                        lastPlayedDirty = true
+                    if (localLastMs > 0L) {
+                        PlaybackMemory.setLastPlayed(localId, 0.0)
                         changed = true
                     } else if (hadResume) {
                         changed = true
@@ -1876,25 +1807,13 @@ object LibrarySyncStore {
                     localId, entry.resumeSec, duration,
                 )
                 if (entry.lastPlayedAtMs > localLastMs) {
-                    lastPlayedJson.put(
+                    PlaybackMemory.setLastPlayed(
                         localId, entry.lastPlayedAtMs / 1000.0,
                     )
-                    lastPlayedDirty = true
                     changed = true
                 }
             }
             if (changed) playbackApplied++
-        }
-        if (lastPlayedDirty) {
-            val ok = memoryPrefs.edit()
-                .putString("lastPlayedSongs", lastPlayedJson.toString())
-                .commit()
-            if (ok) {
-                warnings += "最近播放已落盘，重启 App 后在「最近」里生效" +
-                    "（现有 PlaybackMemory 无批量写入接口）。"
-            } else {
-                warnings += "最近播放落盘失败，重启后可能不生效。"
-            }
         }
 
         saveApplied(context, applied, pkg)

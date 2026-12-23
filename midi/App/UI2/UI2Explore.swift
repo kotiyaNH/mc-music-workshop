@@ -2,7 +2,8 @@ import SwiftUI
 
 // MARK: - UI2 曲库（全重写，路3-乙）
 //
-// OLED 黑底 + 真 Liquid Glass，一屏一层玻璃（顶栏胶囊/圆钮、
+// 双态 canvas（深近黑 / 浅真浅底）+ 真 Liquid Glass，
+// 一屏一层玻璃（顶栏胶囊/圆钮、
 // 卡面菜单、状态胶囊、空卡各自一层，绝不玻璃叠玻璃）。
 // 无搜索框（归 Tab3）、无封面墙堆叠：画廊大卡轮播与列表
 // 二选一。底部单圈弧形转盘（全部/收藏/最近）固定锚定
@@ -21,8 +22,9 @@ private enum UI2ExploreFilter: String, CaseIterable {
     }
 }
 
-/// 导出状态（外环维度）：ExportRecordStore 只存导出文件名，
-/// 按曲名包含匹配，最佳努力（同旧 ExploreView 口径）。
+/// 导出状态（外环维度）：WCWorkshopSession.shared.exportRecords
+/// 只存导出文件名，按曲名包含匹配，最佳努力（同旧口径；
+/// 记录与旧版同键 workshopExportRecords，格式兼容）。
 private enum UI2ExploreExportFilter: String, CaseIterable {
     case all, exported, pending
     var label: String {
@@ -57,10 +59,13 @@ struct UI2ExploreView: View {
     /// 音色页回调；nil 时圆钮直接切 engine.soundMode。
     var onOpenSound: (() -> Void)? = nil
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var engine: PlayerEngine
-    @ObservedObject private var memory = PlaybackMemory.shared
+    @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var engine: CorePlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
+    /// 导出记录来源（工坊导出/清空后导出状态行随之刷新）。
+    @ObservedObject private var workshopSession =
+        WCWorkshopSession.shared
 
     @State private var filter: UI2ExploreFilter = .all
     @State private var exportFilter: UI2ExploreExportFilter = .all
@@ -70,9 +75,15 @@ struct UI2ExploreView: View {
         UI2ExploreViewMode.gallery.rawValue
     @State private var heroID: String?
     @State private var palettes: [String: CoverPalette] = [:]
-    @State private var renameTarget: Song?
+    @State private var renameTarget: CoreTrack?
     @State private var renameText = ""
     @State private var exportedNames: [String] = []
+    /// filtered 缓存：engine.position 20fps 发布会重算
+    /// body，排序/筛选只在输入变化时重算，不跟帧跑。
+    @State private var filteredCache: [CoreTrack] = []
+    @State private var filteredComputed = false
+    /// 标题缓存：与 filtered 同步重算，卡片/列表只查表
+    @State private var titleCache: [String: String] = [:]
 
     private var sort: UI2ExploreSort {
         UI2ExploreSort(rawValue: sortRaw) ?? .name
@@ -81,39 +92,72 @@ struct UI2ExploreView: View {
         UI2ExploreViewMode(rawValue: viewModeRaw) ?? .gallery
     }
 
-    private func displayTitle(_ song: Song) -> String {
-        SongTitleFormatter.title(for: song, in: library.songs)
+    private func displayTitle(_ track: CoreTrack) -> String {
+        if let cached = titleCache[track.id] { return cached }
+        return CoreTitleFormatter.title(
+            for: track, aliases: library.aliases,
+            unnamed: CoreTitleFormatter.unnamedNumbers(
+                tracks: library.tracks))
+    }
+
+    /// 全库标题快照一次算齐，排序比较器只查表，
+    /// 不再每比较一次重读别名+重算编号（旧 O(n²logn)）。
+    private func titleSnapshot() -> [String: String] {
+        let unnamed = CoreTitleFormatter.unnamedNumbers(
+            tracks: library.tracks)
+        return Dictionary(uniqueKeysWithValues:
+            library.tracks.map { track in
+                (track.id, CoreTitleFormatter.title(
+                    for: track, aliases: library.aliases,
+                    unnamed: unnamed))
+            })
     }
 
     // MARK: - 数据管线
 
-    private var baseSongs: [Song] {
+    private var baseTracks: [CoreTrack] {
         switch filter {
         case .all:
-            return library.songs
+            return library.tracks
         case .favorites:
-            return library.songs.filter { memory.isFavorite($0.id) }
+            return library.favoriteTracks
         case .recent:
-            return library.songs
-                .filter { memory.lastPlayed[$0.id] != nil }
-                .sorted { recency($0) > recency($1) }
+            return library.recentTracks
         }
     }
 
-    private func recency(_ song: Song) -> Double {
-        memory.lastPlayed[song.id] ?? -1
+    private func recency(_ track: CoreTrack) -> Double {
+        library.lastPlayed[track.id] ?? -1
     }
 
-    private func isExported(_ song: Song) -> Bool {
-        let title = displayTitle(song)
-        return exportedNames.contains {
-            $0.localizedCaseInsensitiveContains(title)
-                || $0.localizedCaseInsensitiveContains(song.title)
+    /// 首帧缓存未建时同步算一次防空态闪烁，
+    /// 之后只读缓存（输入变化 onChange 重算）。
+    private var filtered: [CoreTrack] {
+        filteredComputed ? filteredCache : computeFiltered()
+    }
+
+    /// 重算筛选+排序（装饰排序：标题/最近值先算成表，
+    /// 比较器零重算）。仅输入变化时调用，见 body onChange。
+    private func recomputeFiltered() {
+        titleCache = titleSnapshot()
+        filteredCache = computeFiltered()
+        filteredComputed = true
+    }
+
+    private func computeFiltered() -> [CoreTrack] {
+        let titles = titleSnapshot()
+        let exportedLower = exportedNames.map {
+            $0.lowercased()
         }
-    }
-
-    private var filtered: [Song] {
-        var result = baseSongs
+        func isExported(_ track: CoreTrack) -> Bool {
+            let title = (titles[track.id] ?? track.title)
+                .lowercased()
+            let raw = track.title.lowercased()
+            return exportedLower.contains {
+                $0.contains(title) || $0.contains(raw)
+            }
+        }
+        var result = baseTracks
         switch exportFilter {
         case .all: break
         case .exported: result = result.filter { isExported($0) }
@@ -121,25 +165,33 @@ struct UI2ExploreView: View {
         }
         // 最近筛选恒按最近播放序，排序项不打乱它（同旧口径）
         guard filter != .recent else { return result }
+        let decorated = result.map { track in
+            (track: track,
+             title: titles[track.id] ?? track.title,
+             recency: recency(track))
+        }
+        let sorted: [(track: CoreTrack, title: String,
+                      recency: Double)]
         switch sort {
         case .name:
-            result.sort {
-                displayTitle($0).localizedStandardCompare(
-                    displayTitle($1)) == .orderedAscending
-            }
-        case .duration:
-            result.sort { $0.duration > $1.duration }
-        case .recent:
-            result.sort {
-                if recency($0) != recency($1) {
-                    return recency($0) > recency($1)
-                }
-                return displayTitle($0)
-                    .localizedStandardCompare(displayTitle($1))
+            sorted = decorated.sorted {
+                $0.title.localizedStandardCompare($1.title)
                     == .orderedAscending
             }
+        case .duration:
+            sorted = decorated.sorted {
+                $0.track.duration > $1.track.duration
+            }
+        case .recent:
+            sorted = decorated.sorted {
+                if $0.recency != $1.recency {
+                    return $0.recency > $1.recency
+                }
+                return $0.title.localizedStandardCompare(
+                    $1.title) == .orderedAscending
+            }
         }
-        return result
+        return sorted.map(\.track)
     }
 
     // MARK: - 主体
@@ -158,7 +210,8 @@ struct UI2ExploreView: View {
             arcDial
                 .padding(.bottom, 2)
         }
-        // 不铺自有底色：OLED 黑 + 环境光由 Shell UI2Backdrop 承接
+        // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
+        .tint(DesignTokens.accent)
         .alert("重命名", isPresented: renamePresented) {
             TextField("曲名", text: $renameText)
                 .autocorrectionDisabled()
@@ -168,9 +221,35 @@ struct UI2ExploreView: View {
             Text("将重命名曲目文件，收藏与最近播放随之迁移。")
         }
         .onAppear {
-            exportedNames = ExportRecordStore.load().map(\.fileName)
+            exportedNames = workshopSession.exportRecords
+                .map(\.fileName)
+            recomputeFiltered()
             syncHero()
             reportAmbient()
+        }
+        .onChange(of: library.tracks.map(\.id)) { _, _ in
+            recomputeFiltered()
+        }
+        .onChange(of: library.aliases) { _, _ in
+            recomputeFiltered()
+        }
+        .onChange(of: filter) { _, _ in recomputeFiltered() }
+        .onChange(of: exportFilter) { _, _ in
+            recomputeFiltered()
+        }
+        .onChange(of: sortRaw) { _, _ in recomputeFiltered() }
+        .onChange(of: library.favorites) { _, _ in
+            recomputeFiltered()
+        }
+        .onChange(of: library.lastPlayed) { _, _ in
+            recomputeFiltered()
+        }
+        .onChange(of: exportedNames) { _, _ in
+            recomputeFiltered()
+        }
+        .onChange(of: workshopSession.exportRecords
+            .map(\.fileName)) { _, names in
+            exportedNames = names
         }
         .onDisappear {
             UI2AmbientStore.shared.clearExplore()
@@ -191,10 +270,10 @@ extension UI2ExploreView {
             VStack(alignment: .leading, spacing: 1) {
                 Text("曲库")
                     .font(DesignTokens.titleFont(34))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Text("\(filtered.count) 首 · \(filter.label)")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
             Spacer(minLength: 0)
             dualCapsule
@@ -206,8 +285,9 @@ extension UI2ExploreView {
     private var dualCapsule: some View {
         HStack(spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil
-                              : .snappy(duration: 0.25)) {
+                withAnimation(UI2Motion.resolve(
+                              reduceMotion: reduceMotion,
+                              .snappy(duration: 0.25))) {
                     filter = filter == .favorites ? .all : .favorites
                 }
             } label: {
@@ -215,14 +295,15 @@ extension UI2ExploreView {
                       ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(filter == .favorites
-                                     ? Color.yellow : Color.white)
+                                     ? DesignTokens.accent
+                                     : DesignTokens.ink)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel(filter == .favorites
                                 ? "取消收藏筛选" : "只看收藏")
-            Rectangle().fill(Color.white.opacity(0.18))
+            Rectangle().fill(DesignTokens.glassStroke)
                 .frame(width: 0.5, height: 22)
             sortMenu
         }
@@ -256,7 +337,7 @@ extension UI2ExploreView {
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, 12)
             .frame(height: 44)
             .contentShape(Capsule())
@@ -271,12 +352,12 @@ extension UI2ExploreView {
         Button { tapTimbre() } label: {
             Image(systemName: "waveform")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
                 .frame(width: 44, height: 44)
                 .liquidGlassSurface(in: Circle(), interactive: true)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(timbreLabel)
     }
 
@@ -292,7 +373,7 @@ extension UI2ExploreView {
             onOpenSound()
         } else {
             engine.setSoundMode(engine.soundMode == .noteBlock
-                                ? .real : .noteBlock)
+                                ? .soundFont : .noteBlock)
         }
     }
 }
@@ -302,7 +383,7 @@ extension UI2ExploreView {
 extension UI2ExploreView {
     @ViewBuilder
     private var middle: some View {
-        if library.songs.isEmpty {
+        if library.tracks.isEmpty {
             emptyCard(icon: "music.note.list", title: "曲库为空",
                       message: "导入 MIDI 后，封面画廊会出现在这里",
                       actionTitle: onImport == nil ? nil : "导入 MIDI",
@@ -317,7 +398,7 @@ extension UI2ExploreView {
         } else if viewMode == .gallery {
             carousel
         } else {
-            songList
+            trackList
         }
     }
 
@@ -346,32 +427,33 @@ extension UI2ExploreView {
         }
     }
 
-    /// 极简空卡：原地居中，转盘不动；白胶囊动作。
+    /// 极简空卡：原地居中，转盘不动；主操作胶囊动作。
     private func emptyCard(icon: String, title: String,
                            message: String, actionTitle: String?,
                            action: @escaping () -> Void) -> some View {
         VStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
             Text(title)
                 .font(DesignTokens.headingFont(20))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
             Text(message)
                 .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
                 .multilineTextAlignment(.center)
             if let actionTitle {
                 Button(action: action) {
                     Text(actionTitle)
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(DesignTokens.primaryInk)
                         .padding(.horizontal, 20)
                         .frame(height: 42)
-                        .background(Capsule().fill(.white))
+                        .background(Capsule()
+                            .fill(DesignTokens.primaryFill))
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .padding(.top, 4)
             }
         }
@@ -398,8 +480,8 @@ extension UI2ExploreView {
                                  cardWidth * 1.34)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 14) {
-                    ForEach(filtered) { song in
-                        heroCard(song)
+                    ForEach(filtered) { track in
+                        heroCard(track)
                             .frame(width: cardWidth,
                                    height: cardHeight)
                             .scrollTransition(
@@ -421,26 +503,31 @@ extension UI2ExploreView {
                     (geo.size.width - cardWidth) / 2),
                 for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3)),
+                value: filtered.map(\.id))
             .scrollPosition(id: $heroID)
             .scrollIndicators(.hidden)
         }
     }
 
-    private func heroCard(_ song: Song) -> some View {
-        let isCurrent = engine.currentSong?.id == song.id
-        let melt = palettes[song.id]?.cardBottomMeltColor
+    private func heroCard(_ track: CoreTrack) -> some View {
+        let isCurrent = engine.currentTrack?.id == track.id
+        let melt = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
         return ZStack(alignment: .bottomLeading) {
             // 点按只挂封面层：与播放键/菜单互不叠加不双触发，
             // 长按走 CoverArtView 自带 contextMenu 切模板
-            CoverArtView(song: song) { palette in
-                receivePalette(palette, for: song.id)
+            CoverArtView(track: track) { palette in
+                receivePalette(palette, for: track.id)
             }
+            .equatable()
             .contentShape(Rectangle())
-            .onTapGesture { playOrToggle(song) }
+            .onTapGesture { playOrToggle(track) }
             cardBottomShade(melt: melt)
-            cardInfo(song, isCurrent: isCurrent)
-            cardMenu(song)
+            cardInfo(track, isCurrent: isCurrent)
+            cardMenu(track)
         }
         .clipShape(RoundedRectangle(
             cornerRadius: DesignTokens.largeCardRadius,
@@ -451,10 +538,10 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+        .shadow(color: DesignTokens.shadow, radius: 24, y: 12)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
-            "\(displayTitle(song))，\(formatTime(song.duration))")
+            "\(displayTitle(track))，\(formatTime(track.duration))")
     }
 
     /// 融底：melt 渐变 + 文字区 ≥54% 黑遮罩，
@@ -462,8 +549,9 @@ extension UI2ExploreView {
     private func cardBottomShade(melt: Color) -> some View {
         ZStack {
             LinearGradient(
-                colors: [.clear, melt.opacity(0.72),
-                         melt.opacity(0.97)],
+                colors: [.clear,
+                         DesignTokens.themed(melt).opacity(0.72),
+                         DesignTokens.themed(melt).opacity(0.97)],
                 startPoint: UnitPoint(x: 0.5, y: 0.48),
                 endPoint: .bottom)
             LinearGradient(
@@ -475,22 +563,24 @@ extension UI2ExploreView {
         .allowsHitTesting(false)
     }
 
-    private func cardInfo(_ song: Song, isCurrent: Bool) -> some View {
+    private func cardInfo(_ track: CoreTrack, isCurrent: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading, spacing: 7) {
-                Text(displayTitle(song))
+                Text(displayTitle(track))
                     .font(DesignTokens.titleFont(29))
                     .foregroundStyle(.white)
                     .lineLimit(2)
                     .minimumScaleFactor(0.65)
                 HStack(spacing: 6) {
                     tagChip("MIDI")
-                    tagChip(formatTime(song.duration))
-                    tagChip("\(song.channelCount) 通道")
-                    if memory.isFavorite(song.id) {
+                    tagChip(formatTime(track.duration))
+                    tagChip("\(track.channelCount) 通道")
+                    if library.isFavorite(track) {
                         Image(systemName: "star.fill")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(DesignTokens.isMono
+                                             ? Color.white
+                                             : Color.yellow)
                     }
                     if isCurrent {
                         tagChip(engine.isPlaying ? "播放中" : "已打开")
@@ -502,13 +592,18 @@ extension UI2ExploreView {
                 systemImage: isCurrent && engine.isPlaying
                     ? "pause.fill" : "play.fill",
                 size: 58) {
-                playOrToggle(song)
+                playOrToggle(track)
             }
-            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+            // 浅色 primaryFill 为黑圆，压在深融底上靠白描边
+            // 分界保对比（深色白圆上描边不可见）
+            .overlay(Circle().stroke(
+                Color.white.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false))
+            .shadow(color: DesignTokens.shadow, radius: 10, y: 4)
             .accessibilityLabel(
                 isCurrent && engine.isPlaying
-                    ? "暂停 \(displayTitle(song))"
-                    : "播放 \(displayTitle(song))")
+                    ? "暂停 \(displayTitle(track))"
+                    : "播放 \(displayTitle(track))")
         }
         .padding(20)
     }
@@ -525,12 +620,12 @@ extension UI2ExploreView {
     }
 
     /// 右上玻璃 Menu：播放 / 收藏 / 重命名 / 删除，全接线。
-    private func cardMenu(_ song: Song) -> some View {
+    private func cardMenu(_ track: CoreTrack) -> some View {
         VStack {
             HStack {
                 Spacer()
                 Menu {
-                    songMenuItems(song)
+                    trackMenuItems(track)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .bold))
@@ -549,120 +644,124 @@ extension UI2ExploreView {
     }
 
     @ViewBuilder
-    private func songMenuItems(_ song: Song) -> some View {
+    private func trackMenuItems(_ track: CoreTrack) -> some View {
         Button {
-            engine.load(song: song, autoplay: true)
+            engine.playFromLibrary(track, queue: filtered,
+                                   library: library)
         } label: { Label("播放", systemImage: "play") }
         Button {
-            memory.toggleFavorite(song.id)
+            library.toggleFavorite(track)
         } label: {
-            Label(memory.isFavorite(song.id) ? "取消收藏" : "收藏",
-                  systemImage: memory.isFavorite(song.id)
+            Label(library.isFavorite(track) ? "取消收藏" : "收藏",
+                  systemImage: library.isFavorite(track)
                       ? "star.slash" : "star")
         }
         Button {
-            renameText = displayTitle(song)
-            renameTarget = song
+            renameText = displayTitle(track)
+            renameTarget = track
         } label: { Label("重命名", systemImage: "pencil") }
         Button(role: .destructive) {
-            deleteSong(song)
+            deleteTrack(track)
         } label: { Label("删除", systemImage: "trash") }
     }
 
-    private func playOrToggle(_ song: Song) {
-        if engine.currentSong?.id == song.id {
-            if engine.isPlaying { engine.pause() }
-            else { engine.play() }
+    private func playOrToggle(_ track: CoreTrack) {
+        if engine.currentTrack?.id == track.id {
+            engine.togglePlay()
         } else {
-            engine.load(song: song, autoplay: true)
+            engine.playFromLibrary(track, queue: filtered,
+                                   library: library)
         }
     }
 
-    private func deleteSong(_ song: Song) {
-        if engine.currentSong?.id == song.id, engine.isPlaying {
-            engine.pause()
-        }
-        library.delete(song: song)
+    private func deleteTrack(_ track: CoreTrack) {
+        engine.removeFromQueue(trackID: track.id)
+        library.delete(track: track)
     }
 }
 
 // MARK: - 列表模式
 
 extension UI2ExploreView {
-    private var songList: some View {
+    private var trackList: some View {
         List {
-            ForEach(filtered) { song in
-                listRow(song)
+            ForEach(filtered) { track in
+                listRow(track)
                     .listRowInsets(EdgeInsets(
                         top: 5, leading: DesignTokens.margin,
                         bottom: 5, trailing: DesignTokens.margin))
                     .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(.white.opacity(0.12))
+                    .listRowSeparatorTint(DesignTokens.glassStroke)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.3)),
+            value: filtered.map(\.id))
     }
 
-    private func listRow(_ song: Song) -> some View {
-        let isCurrent = engine.currentSong?.id == song.id
+    private func listRow(_ track: CoreTrack) -> some View {
+        let isCurrent = engine.currentTrack?.id == track.id
         return Button {
-            playOrToggle(song)
+            playOrToggle(track)
         } label: {
             HStack(spacing: 12) {
-                CoverArtView(song: song, onPalette: { palette in
-                    receivePalette(palette, for: song.id)
+                CoverArtView(track: track, onPalette: { palette in
+                    receivePalette(palette, for: track.id)
                 }, menuEnabled: false)
+                .equatable()
                 .frame(width: 54, height: 54)
                 .clipShape(RoundedRectangle(cornerRadius: 14,
                                             style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(displayTitle(song))
+                    Text(displayTitle(track))
                         .font(.system(size: 15,
                                       weight: isCurrent
                                           ? .bold : .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
-                    Text(song.subtitle)
+                    Text(track.subtitle)
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if memory.isFavorite(song.id) {
+                if library.isFavorite(track) {
                     Image(systemName: "star.fill")
                         .font(.system(size: 12))
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(DesignTokens.accent)
                 }
                 if isCurrent {
                     Image(systemName: engine.isPlaying
                           ? "waveform" : "play.fill")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.accent)
                 }
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .swipeActions(edge: .leading) {
             Button {
-                memory.toggleFavorite(song.id)
+                library.toggleFavorite(track)
             } label: {
-                Label(memory.isFavorite(song.id)
+                Label(library.isFavorite(track)
                       ? "取消收藏" : "收藏",
-                      systemImage: memory.isFavorite(song.id)
+                      systemImage: library.isFavorite(track)
                           ? "star.slash" : "star.fill")
             }
-            .tint(Color.gray)
+            .tint(DesignTokens.accent)
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
-                deleteSong(song)
+                deleteTrack(track)
             } label: {
                 Label("删除", systemImage: "trash")
             }
         }
-        .contextMenu { songMenuItems(song) }
+        .contextMenu { trackMenuItems(track) }
     }
 }
 
@@ -675,16 +774,17 @@ extension UI2ExploreView {
             ForEach(UI2ExploreExportFilter.allCases,
                     id: \.rawValue) { item in
                 Button {
-                    withAnimation(reduceMotion ? nil
-                                  : .snappy(duration: 0.25)) {
+                    withAnimation(UI2Motion.resolve(
+                                  reduceMotion: reduceMotion,
+                                  .snappy(duration: 0.25))) {
                         exportFilter = item
                     }
                 } label: {
                     Text(item.label)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(exportFilter == item
-                                         ? Color.white
-                                         : Color.white.opacity(0.55))
+                                         ? DesignTokens.ink
+                                         : DesignTokens.inkSecondary)
                         .padding(.horizontal, 12)
                         .frame(height: 28)
                         .background {
@@ -694,7 +794,7 @@ extension UI2ExploreView {
                         }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityAddTraits(exportFilter == item
                                         ? .isSelected : [])
             }
@@ -705,7 +805,7 @@ extension UI2ExploreView {
     }
 
     /// 单圈弧转盘：全部/收藏/最近等距限位、零叠字。
-    /// 选中 14pt 白粗体，未选中 11pt 45% 灰白；刻度线在
+    /// 选中 14pt ink 粗体，未选中 11pt inkTertiary；刻度线在
     /// 标签行下方独立弧带，不撞字。点按 + 横拨步进 + 触觉。
     private var arcDial: some View {
         GeometryReader { geo in
@@ -741,12 +841,12 @@ extension UI2ExploreView {
                 .font(.system(size: selected ? 14 : 11,
                               weight: selected ? .bold : .medium))
                 .foregroundStyle(selected
-                                 ? Color.white
-                                 : Color.white.opacity(0.45))
+                                 ? DesignTokens.ink
+                                 : DesignTokens.inkTertiary)
                 .frame(width: spacing, height: 36)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .offset(x: x, y: -20 + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -758,7 +858,7 @@ extension UI2ExploreView {
             let x = CGFloat(step) * spacing / 4.4
             let center = step == 0
             Capsule()
-                .fill(Color.white.opacity(center ? 0.95 : 0.25))
+                .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
                 .frame(width: center ? 2 : 1.5,
                        height: center ? 11 : 6)
                 .rotationEffect(.radians(Double(x / 340)))
@@ -776,8 +876,9 @@ extension UI2ExploreView {
 
     private func selectFilter(_ item: UI2ExploreFilter) {
         guard item != filter else { return }
-        withAnimation(reduceMotion ? nil
-                      : .snappy(duration: 0.28)) {
+        withAnimation(UI2Motion.resolve(
+                      reduceMotion: reduceMotion,
+                      .snappy(duration: 0.28))) {
             filter = item
         }
     }
@@ -797,23 +898,23 @@ extension UI2ExploreView {
     private func syncHero() {
         let ids = filtered.map(\.id)
         if let heroID, ids.contains(heroID) { return }
-        heroID = engine.currentSong.flatMap { current in
+        heroID = engine.currentTrack.flatMap { current in
             ids.contains(current.id) ? current.id : nil
         } ?? ids.first
     }
 
     private func receivePalette(_ palette: CoverPalette,
-                                for songID: String) {
+                                for trackID: String) {
         // 邻卡/缩略图 palette 只入缓存，居中卡才驱动环境光
-        if palettes[songID] != palette {
-            palettes[songID] = palette
+        if palettes[trackID] != palette {
+            palettes[trackID] = palette
         }
-        if songID == heroID, !filtered.isEmpty {
+        if trackID == heroID, !filtered.isEmpty {
             UI2AmbientStore.shared.setExplore(palette)
         }
     }
 
-    /// 居中卡变化上报；空筛选回中性暗（clearExplore）。
+    /// 居中卡变化上报；空筛选回中性底（clearExplore）。
     private func reportAmbient() {
         guard !filtered.isEmpty, let heroID,
               let palette = palettes[heroID] else {
@@ -836,15 +937,19 @@ extension UI2ExploreView {
             in: .whitespacesAndNewlines)
         renameTarget = nil
         guard !trimmed.isEmpty, trimmed != target.title else { return }
-        let wasCurrent = engine.currentSong?.id == target.id
+        let wasCurrent = engine.currentTrack?.id == target.id
         let wasPlaying = engine.isPlaying
-        guard let renamed = library.rename(song: target,
-                                           newTitle: trimmed)
+        let position = engine.position
+        guard let renamed = library.renameFile(
+            track: target, newTitle: trimmed)
         else { return }
-        // 当前曲 id 随文件名迁移：重载对齐 engine.currentSong
+        // 当前曲 id 随文件名迁移：重载对齐 currentTrack，
+        // 保留播放位置（收藏/最近/别名由 CoreLibrary 迁移）
         if wasCurrent {
-            engine.load(song: renamed, autoplay: wasPlaying)
+            engine.load(track: renamed, autoplay: wasPlaying,
+                        startAt: position)
         }
+        recomputeFiltered()
         if heroID == target.id { heroID = renamed.id }
     }
 }

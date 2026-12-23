@@ -167,7 +167,7 @@ final class CorePlayer: ObservableObject {
         let current = generation
         stopSound()
         currentTrack = track
-        queueIndex = queue.firstIndex { $0.id == track.id } ?? queueIndex
+        queueIndex = queue.firstIndex { $0.id == track.id } ?? -1
         isPreparing = true
         isPlaying = false
         position = max(0, startPosition)
@@ -201,9 +201,26 @@ final class CorePlayer: ObservableObject {
         }
     }
 
+    /// 删曲清队列：队列移除该曲；正是当前曲则停播清当前，
+    /// 其余队列保留且下标按当前曲重对齐，上下首不播已删曲。
+    func removeFromQueue(trackID: String) {
+        let wasCurrent = currentTrack?.id == trackID
+        queue.removeAll { $0.id == trackID }
+        if wasCurrent {
+            let remaining = queue
+            stopAndClear()
+            queue = remaining
+        } else if let currentTrack {
+            queueIndex = queue.firstIndex {
+                $0.id == currentTrack.id
+            } ?? -1
+        }
+    }
+
     func stopAndClear() {
         generation += 1
         stopSound()
+        queue = []
         currentTrack = nil
         parsed = nil
         isPlaying = false
@@ -313,7 +330,17 @@ final class CorePlayer: ObservableObject {
     // MARK: 参数
 
     func setRate(_ value: Float) {
-        rate = min(1.5, max(0.5, value))
+        let clamped = min(1.5, max(0.5, value))
+        guard clamped != rate else { return }
+        // 变速前先按旧速率锚定当前位置：rate 的 didSet 里
+        // currentPositionNow 已用新速率乘旧锚点 elapsed，
+        // 不预锚定位置会跳变（快进/倒退一段）。
+        if isPlaying {
+            anchorPosition = currentPositionNow()
+            anchorDate = Date()
+            position = anchorPosition
+        }
+        rate = clamped
     }
 
     func cycleSpeed() {

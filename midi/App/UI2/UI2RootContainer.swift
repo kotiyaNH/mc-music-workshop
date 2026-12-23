@@ -7,20 +7,30 @@ import UniformTypeIdentifiers
 // DocumentPicker（侧载 .fileImporter 静默失败的老坑），
 // 中控台五回调真跳转，设置 Sheet 回调真切 tab，
 // 引导页首次显示，错误统一 Alert 不静默。
-// 引擎仍为旧 PlayerEngine/LibraryStore/WorkshopStore
-// （UI2 按此接口写）；Core/WorkshopCore 新引擎已入仓
-// 待切，见集成汇报，不假装全切。
+// 播放/曲库走 CorePlayer/CoreLibrary：上下首、播完
+// 续播、循环/随机由 Core 队列内建，不再外挂回调。
+// 音色库目录/下载/导入走 CoreSoundFontCatalog 注入，
+// 选用走 CorePlayer.setSoundFont/setSoundMode（Core id）。
 
 struct UI2RootContainer: View {
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var soundFonts: SoundFontStore
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var engine: CorePlayer
+    // 音色库目录/下载/导入（见文件头）
+    @EnvironmentObject private var catalog: CoreSoundFontCatalog
     @EnvironmentObject private var ui: UIState
+    /// 主题中枢：根部观察，风格/强调色/封面灰度变化
+    /// 即重渲染整棵树下发（封面灰度由 CoverArtView
+    /// 自读 store，本处只保证重渲染与 tint 下发）。
+    @ObservedObject private var themeStore = UI2ThemeStore.shared
 
     @State private var tab: UI2Tab = .explore
     @State private var showStudio = false
     @State private var showSettings = false
-    @State private var editorSong: Song?
+    @State private var editorTrack: CoreTrack?
+    @State private var editorParsed: CoreParsedMIDI?
+    @State private var editorLoadFailed = false
     @State private var notice: String?
     @AppStorage("ui2OnboardingDone")
     private var onboardingDone = false
@@ -51,6 +61,16 @@ struct UI2RootContainer: View {
                 studio: {
                     UI2StudioView(onClose: { showStudio = false })
                 })
+            // 27.1 歌单/智能列表/批量导出/节拍器调音器入口
+            VStack {
+                Spacer()
+                HStack {
+                    UI2FeaturesEntryButton()
+                    Spacer()
+                }
+                .padding(.leading, 20)
+                .padding(.bottom, DesignTokens.dockClearance + 12)
+            }
             if !onboardingDone {
                 UI2OnboardingView(onStart: {
                     onboardingDone = true
@@ -59,56 +79,76 @@ struct UI2RootContainer: View {
                 .zIndex(10)
             }
         }
-        .animation(.easeInOut(duration: 0.3),
+        .tint(themeStore.accentColor)
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .easeInOut(duration: 0.3)),
                    value: onboardingDone)
         .sheet(isPresented: $showSettings) {
             UI2SettingsSheet(
                 onOpenWorkshop: { tab = .workshop },
                 onOpenSoundFont: { tab = .searchSound },
                 onOpenHelp: nil)
+                .tint(themeStore.accentColor)
         }
-        .sheet(item: $editorSong) { song in
-            editorSheet(song)
+        .sheet(item: $editorTrack) { track in
+            editorSheet(track)
+                .tint(themeStore.accentColor)
         }
         .alert("提示", isPresented: errorPresented) {
             Button("好", role: .cancel) { clearErrors() }
         } message: {
             Text(currentError ?? "")
         }
-        .onAppear(perform: wireCallbacks)
     }
 
     // MARK: 编辑器（中控台入口：当前曲或首曲，真解析真导出）
 
     @ViewBuilder
-    private func editorSheet(_ song: Song) -> some View {
-        if let data = try? Data(contentsOf: song.url),
-           let parsed = try? ParsedMIDI.parse(data) {
-            UI2EditorView(
-                parsed: parsed,
-                title: song.displayTitle(in: library.songs),
-                songID: song.id,
-                onExport: { data, name in
-                    exportEdited(data: data, name: name)
-                },
-                onClose: { editorSong = nil })
-        } else {
-            VStack(spacing: 16) {
-                Text("这首曲目解析失败，无法编辑")
-                    .foregroundStyle(.white)
-                WhiteCapsuleButton(title: "关闭") {
-                    editorSong = nil
+    private func editorSheet(_ track: CoreTrack) -> some View {
+        Group {
+            if let parsed = editorParsed {
+                UI2EditorView(
+                    parsed: parsed,
+                    title: library.displayTitle(for: track),
+                    songID: track.id,
+                    onExport: { data, name in
+                        exportEdited(data: data, name: name)
+                    },
+                    onClose: { editorTrack = nil })
+            } else {
+                VStack(spacing: 16) {
+                    Text(editorLoadFailed
+                         ? "这首曲目解析失败，无法编辑"
+                         : "正在解析曲目…")
+                        .foregroundStyle(DesignTokens.ink)
+                    WhiteCapsuleButton(title: "关闭") {
+                        editorTrack = nil
+                    }
                 }
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .background(DesignTokens.canvas)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(DesignTokens.canvas)
-            .preferredColorScheme(.dark)
+        }
+        .task(id: track.id) {
+            editorParsed = nil
+            editorLoadFailed = false
+            // 后台解析（CoreLibrary.parse），不卡主线程
+            let parsed = await Task.detached(
+                priority: .userInitiated) {
+                try? CoreLibrary.parse(track: track)
+            }.value
+            guard !Task.isCancelled else { return }
+            editorParsed = parsed
+            editorLoadFailed = parsed == nil
         }
     }
 
     private func openEditor() {
-        if let song = engine.currentSong ?? library.songs.first {
-            editorSong = song
+        if let track = engine.currentTrack
+            ?? library.tracks.first {
+            editorTrack = track
         } else {
             notice = "曲库是空的，先导入一首 MIDI 再编辑。"
         }
@@ -166,7 +206,9 @@ struct UI2RootContainer: View {
                 await Task.yield()
                 let imported = library.importFiles(at: urls)
                 if let first = imported.first {
-                    engine.load(song: first, autoplay: true)
+                    engine.playFromLibrary(
+                        first, queue: library.tracks,
+                        library: library)
                     tab = .explore
                 } else if library.errorMessage == nil {
                     library.errorMessage =
@@ -186,20 +228,22 @@ struct UI2RootContainer: View {
             switch result {
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
-                    soundFonts.errorMessage =
+                    catalog.errorMessage =
                         "打开文件失败：\(error.localizedDescription)"
                 }
             case .success(let urls):
-                guard let url = urls.first else { return }
-                let previous = soundFonts.selected
-                if soundFonts.importFile(at: url) {
-                    if engine.applyGlobalTimbre(
-                        soundFonts.selectedID, store: soundFonts) {
-                        tab = .searchSound
-                    } else {
-                        soundFonts.select(previous)
-                        notice = "音色库已导入但未选用，详见提示"
-                    }
+                // catalog 导入不改选中；导入失败由
+                // catalog.errorMessage 经统一 Alert 明说。
+                guard let url = urls.first,
+                      let item = catalog.importFile(at: url)
+                else { return }
+                if let bankURL = catalog.url(for: item),
+                   CoreSoundFontLocator.canLoad(url: bankURL) {
+                    engine.setSoundFont(id: item.id)
+                    engine.setSoundMode(.soundFont)
+                    tab = .searchSound
+                } else {
+                    notice = "音色库已导入但无法加载，未选用"
                 }
             }
         }
@@ -217,10 +261,18 @@ struct UI2RootContainer: View {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 do {
+                    // 同步包可移植 id 仍是旧口径（builtin-* /
+                    // 含 .sf2 文件名），传 legacyID 与旧注入等值；
+                    // 先 reload 防目录过期漏认本机库。
+                    catalog.reload()
+                    library.flushMemory()
                     let report = try LibrarySyncStore.importJSON(
                         try readLibrarySyncFile(at: url),
-                        songs: library.songs,
-                        localFontIDs: Set(soundFonts.items.map(\.id)))
+                        tracks: library.tracks,
+                        localFontIDs: Set(
+                            catalog.items.map(\.legacyID)))
+                    // 同步落盘的收藏/别名/记忆刷新进 CoreLibrary
+                    library.reloadAfterSyncImport()
                     notice = "同步包合并完成：收藏 "
                         + "\(report.favoritesApplied)、播放列表 "
                         + "\(report.playlistsAlive)、每轨音色 "
@@ -238,7 +290,7 @@ struct UI2RootContainer: View {
 
     private var currentError: String? {
         notice ?? engine.errorMessage
-            ?? library.errorMessage ?? soundFonts.errorMessage
+            ?? library.errorMessage ?? catalog.errorMessage
     }
 
     private var errorPresented: Binding<Bool> {
@@ -250,61 +302,7 @@ struct UI2RootContainer: View {
         notice = nil
         engine.errorMessage = nil
         library.errorMessage = nil
-        soundFonts.errorMessage = nil
+        catalog.errorMessage = nil
     }
 
-    // MARK: 曲目导航（上下首 / 播完续播）
-
-    private func wireCallbacks() {
-        engine.onNext = { [weak engine, weak library] in
-            guard let engine, let library else { return }
-            Self.playNext(engine: engine, library: library,
-                          shuffle: false)
-        }
-        engine.onPrevious = { [weak engine, weak library] in
-            guard let engine, let library,
-                  let current = engine.currentSong,
-                  let idx = library.songs.firstIndex(
-                    where: { $0.id == current.id }),
-                  !library.songs.isEmpty else { return }
-            engine.load(
-                song: library.songs[
-                    (idx - 1 + library.songs.count)
-                        % library.songs.count],
-                autoplay: true)
-        }
-        engine.onTrackEnded = { [weak engine, weak library] in
-            guard let engine, let library else { return }
-            Self.playNext(engine: engine, library: library,
-                          shuffle: engine.loopMode == .shuffle)
-        }
-    }
-
-    private static func playNext(engine: PlayerEngine,
-                                 library: LibraryStore,
-                                 shuffle: Bool) {
-        guard !library.songs.isEmpty else { return }
-        if shuffle, library.songs.count > 1 {
-            var candidates = library.songs.filter {
-                $0.id != engine.currentSong?.id
-            }
-            candidates.shuffle()
-            if let next = candidates.first {
-                engine.load(song: next, autoplay: true)
-            }
-            return
-        }
-        guard let current = engine.currentSong,
-              let idx = library.songs.firstIndex(
-                where: { $0.id == current.id })
-        else {
-            if let first = library.songs.first {
-                engine.load(song: first, autoplay: true)
-            }
-            return
-        }
-        engine.load(
-            song: library.songs[(idx + 1) % library.songs.count],
-            autoplay: true)
-    }
 }

@@ -1,37 +1,12 @@
 import SwiftUI
 
 // MARK: - UI2 MIDI 编辑器（全重写路4）
-// 新 UI 挂现有编辑逻辑层（MidiEditorState / 草稿存储 /
-// SMF 写出）：dirty 指示、草稿自动保存与恢复、导出真回执
+// 新 UI 挂编辑逻辑层（MidiEditorState / 草稿存储 /
+// CoreParsedMIDI.renderSMF 导出）：dirty 指示、草稿自动保存与恢复、导出真回执
 // （父级落盘返回 true 才清 dirty/草稿，失败保留并明说）。
 // 卷帘点选、检查器步进、加/删/复制、撤销/重做、通道过滤、
 // 缩放翻页全部真实接线，无摆设按钮。
 // 父级须 .id(songID) 防换歌串曲（同旧编辑器口径）。
-
-/// 编辑器引擎接口协议占位（新逻辑层实现后替换适配器）。
-protocol UI2EditorEngine: AnyObject {
-    func makeState(parsed: ParsedMIDI, title: String) -> MidiEditorState
-    func loadDraft(songID: String) -> MidiEditorDraft?
-    func saveDraft(_ draft: MidiEditorDraft)
-    func clearDraft(songID: String)
-}
-
-final class UI2EditorEngineAdapter: UI2EditorEngine {
-    static let shared = UI2EditorEngineAdapter()
-    func makeState(parsed: ParsedMIDI,
-                   title: String) -> MidiEditorState {
-        MidiEditorState.fromParsed(parsed, title: title)
-    }
-    func loadDraft(songID: String) -> MidiEditorDraft? {
-        MidiEditorDraftStore.load(songID: songID)
-    }
-    func saveDraft(_ draft: MidiEditorDraft) {
-        MidiEditorDraftStore.save(draft)
-    }
-    func clearDraft(songID: String) {
-        MidiEditorDraftStore.clear(songID: songID)
-    }
-}
 
 struct UI2EditorView: View {
     @StateObject private var state: MidiEditorState
@@ -53,15 +28,14 @@ struct UI2EditorView: View {
     @State private var draftRestoredAt: Date?
     @State private var draftWork: DispatchWorkItem?
 
-    init(parsed: ParsedMIDI, title: String, songID: String = "",
+    init(parsed: CoreParsedMIDI, title: String, songID: String = "",
          onExport: @escaping (Data, String) -> Bool,
          onClose: (() -> Void)? = nil,
          onRegisterActions:
             ((String, MidiEditorActions?) -> Void)? = nil) {
-        let engine = UI2EditorEngineAdapter.shared
-        let session = engine.makeState(parsed: parsed, title: title)
+        let session = MidiEditorState.fromParsed(parsed, title: title)
         var restoredAt: Date?
-        if let draft = engine.loadDraft(songID: songID),
+        if let draft = MidiEditorDraftStore.load(songID: songID),
            draft.division == session.document.division,
            draft.notes != session.notes {
             session.applyDraft(draft.notes)
@@ -102,7 +76,6 @@ struct UI2EditorView: View {
             noteList
         }
         .background(DesignTokens.canvas)
-        .preferredColorScheme(.dark)
         .onAppear {
             onRegisterActions?(songID, MidiEditorActions(
                 isDirty: { state.isDirty },
@@ -138,17 +111,17 @@ struct UI2EditorView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(DesignTokens.titleFont(21))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(headerSubtitle)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 Spacer()
                 if state.isDirty {
                     Label("未导出", systemImage: "circle.fill")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Color(hex: 0xFCD34D))
+                        .foregroundStyle(DesignTokens.themed(hex: 0xC77400))
                 }
                 WhiteCircleButton(
                     systemImage: "square.and.arrow.up", size: 44) {
@@ -165,13 +138,13 @@ struct UI2EditorView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DesignTokens.ink)
                             .frame(width: 44, height: 44)
-                            .background(Color.white.opacity(0.12),
+                            .background(DesignTokens.cardStrong,
                                         in: Circle())
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel("关闭编辑器")
                 }
             }
@@ -179,7 +152,7 @@ struct UI2EditorView: View {
                 Label(draftRestoredText(draftRestoredAt),
                       systemImage: "doc.badge.clock")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color(hex: 0x93C5FD))
+                    .foregroundStyle(DesignTokens.themed(hex: 0x2F6FBE))
             }
             if let receipt {
                 Label(receipt,
@@ -188,13 +161,13 @@ struct UI2EditorView: View {
                           : "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(receiptOK
-                                     ? Color(hex: 0x7EE2A8)
-                                     : Color(hex: 0xFF9D94))
+                                     ? DesignTokens.themed(hex: 0x1F8A4C)
+                                     : DesignTokens.themed(hex: 0xE5484D))
             }
             Text("导出为全新 MIDI（仅音符层）：原曲 CC、弯音、"
-                 + "歌词不保留。")
+                 + "歌词与标题不保留。")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.5))
+                .foregroundStyle(DesignTokens.inkTertiary)
         }
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 12)
@@ -276,10 +249,10 @@ struct UI2EditorView: View {
                           ?? "全部通道",
                           systemImage: "line.3.horizontal.decrease")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
-                        .background(Color.white.opacity(0.12),
+                        .background(DesignTokens.cardStrong,
                                     in: Capsule())
                 }
                 toolButton("上一页", icon: "chevron.left",
@@ -311,13 +284,13 @@ struct UI2EditorView: View {
             Label(title, systemImage: icon)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(destructive
-                                 ? Color(hex: 0xFF9D94) : .white)
+                                 ? DesignTokens.themed(hex: 0xE5484D) : DesignTokens.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(Color.white.opacity(0.12), in: Capsule())
+                .background(DesignTokens.cardStrong, in: Capsule())
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
     }
@@ -340,7 +313,7 @@ struct UI2EditorView: View {
                     path.move(to: CGPoint(x: x, y: 0))
                     path.addLine(to: CGPoint(x: x, y: size.height))
                     context.stroke(path,
-                                   with: .color(.white.opacity(0.14)),
+                                   with: .color(DesignTokens.ink.opacity(0.14)),
                                    lineWidth: 1)
                     x += barW
                 }
@@ -350,7 +323,7 @@ struct UI2EditorView: View {
                     context.fill(
                         Path(CGRect(x: 0, y: y,
                                     width: size.width, height: rowH)),
-                        with: .color(.white.opacity(0.045)))
+                        with: .color(DesignTokens.ink.opacity(0.045)))
                 }
                 // 音符
                 for note in windowNotes {
@@ -360,7 +333,7 @@ struct UI2EditorView: View {
                     context.fill(
                         Path(roundedRect: rect, cornerRadius: 3),
                         with: .color(selected
-                                     ? .white
+                                     ? DesignTokens.primaryFill
                                      : channelColor(note.channel)
                                         .opacity(0.85)))
                 }
@@ -376,16 +349,16 @@ struct UI2EditorView: View {
                         Path(CGRect(x: cx, y: cy,
                                     width: max(10, barW / 4),
                                     height: rowH)),
-                        with: .color(Color(hex: 0xFCD34D)),
+                        with: .color(DesignTokens.themed(hex: 0xC77400)),
                         lineWidth: 1.5)
                 }
             }
-            .background(Color.white.opacity(0.04))
+            .background(DesignTokens.card)
             .clipShape(RoundedRectangle(cornerRadius: 18,
                                         style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18,
                                       style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+                .stroke(DesignTokens.glassStroke, lineWidth: DesignTokens.glassStrokeWidth))
             .contentShape(Rectangle())
             .onTapGesture { location in
                 handleRollTap(location, size: geo.size,
@@ -438,7 +411,8 @@ struct UI2EditorView: View {
             0x2DD4BF, 0xF472B6, 0xFBBF24, 0x60A5FA,
             0xA78BFA, 0x34D399, 0xFB923C, 0x38BDF8,
         ]
-        return Color(hex: palette[abs(channel) % palette.count])
+        return DesignTokens.themed(
+            hex: palette[abs(channel) % palette.count])
     }
 
     // MARK: 检查器
@@ -451,7 +425,7 @@ struct UI2EditorView: View {
                          + " · 通道 \(note.channel + 1)"
                          + " · 第 \(note.startTick / document.ticksPerBar + 1) 小节")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                     HStack(spacing: 16) {
                         stepper("音高", value: note.pitch) {
                             _ = state.setSelectedPitch($0)
@@ -484,12 +458,12 @@ struct UI2EditorView: View {
                      + "（\(MidiPitchNames.name(cursorPitch))），"
                      + "再点「加音符」。")
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.06),
+        .background(DesignTokens.card,
                     in: RoundedRectangle(cornerRadius: 20,
                                          style: .continuous))
         .padding(.horizontal, DesignTokens.margin)
@@ -501,35 +475,35 @@ struct UI2EditorView: View {
         HStack(spacing: 8) {
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(DesignTokens.ink.opacity(0.75))
             Button {
                 set(value - 1)
             } label: {
                 Image(systemName: "minus")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.12), in: Circle())
+                    .background(DesignTokens.cardStrong, in: Circle())
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("\(label)减小")
             Text("\(value)")
                 .font(.system(size: 15, weight: .bold,
                               design: .monospaced))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
                 .frame(minWidth: 36)
             Button {
                 set(value + 1)
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.12), in: Circle())
+                    .background(DesignTokens.cardStrong, in: Circle())
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("\(label)增大")
         }
     }
@@ -542,7 +516,7 @@ struct UI2EditorView: View {
                 if windowNotes.isEmpty {
                     Text("当前窗口没有音符，翻页或点「加音符」。")
                         .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                         .padding(.vertical, 18)
                 }
                 ForEach(windowNotes.prefix(200)) { note in
@@ -557,34 +531,35 @@ struct UI2EditorView: View {
                                 .frame(width: 9, height: 9)
                             Text(MidiPitchNames.name(note.pitch))
                                 .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(DesignTokens.ink)
                                 .frame(width: 52, alignment: .leading)
                             Text("通道 \(note.channel + 1) · 力度 "
                                  + "\(note.velocity) · 时值 "
                                  + "\(note.durationTicks) tick")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.6))
+                                .foregroundStyle(DesignTokens.inkSecondary)
                             Spacer()
                             if note.id == state.selectedID {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(DesignTokens.accent)
                             }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Color.white.opacity(
-                            note.id == state.selectedID ? 0.16 : 0.05),
+                        .background(note.id == state.selectedID
+                                    ? DesignTokens.cardStrong
+                                    : DesignTokens.card,
                             in: RoundedRectangle(cornerRadius: 14,
                                                  style: .continuous))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                 }
                 if windowNotes.count > 200 {
                     Text("仅列前 200 个，缩小窗口或按通道过滤查看其余。")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
@@ -602,7 +577,7 @@ struct UI2EditorView: View {
         receiptOK = ok
         if ok {
             state.markExported()
-            UI2EditorEngineAdapter.shared.clearDraft(songID: songID)
+            MidiEditorDraftStore.clear(songID: songID)
             draftRestoredAt = nil
             receipt = "已导出 \(name)，已入库"
         } else {
@@ -613,7 +588,7 @@ struct UI2EditorView: View {
 
     private func discardAll() {
         state.discardEdits()
-        UI2EditorEngineAdapter.shared.clearDraft(songID: songID)
+        MidiEditorDraftStore.clear(songID: songID)
         draftRestoredAt = nil
         receipt = nil
     }
@@ -629,11 +604,11 @@ struct UI2EditorView: View {
     private func saveDraftNow() {
         guard !songID.isEmpty else { return }
         if state.isDirty {
-            UI2EditorEngineAdapter.shared.saveDraft(MidiEditorDraft(
+            MidiEditorDraftStore.save(MidiEditorDraft(
                 songID: songID, title: title, savedAt: Date(),
                 division: document.division, notes: state.notes))
         } else {
-            UI2EditorEngineAdapter.shared.clearDraft(songID: songID)
+            MidiEditorDraftStore.clear(songID: songID)
         }
     }
 }

@@ -2,29 +2,25 @@ import SwiftUI
 import Combine
 
 /// 最新塔持有者（引用类型）：Timer sink 闭包捕获的是
-/// struct 副本，let simulation 会停在订阅时刻的旧塔；
+/// struct 副本，let preview 会停在订阅时刻的旧塔；
 /// @State 持有 holder、body 每帧刷新 holder.sim，时钟
 /// advance 永远读最新塔。10 工坊 3D 同法（各自 holder）。
 final class McSimLatest {
-    var sim: Simulation?
-    /// 表面块缓存（只渲染表面）：按塔摘要+块数失效，
-    /// 每帧旋转不重建全占位集（大塔 15 万块）。
-    var surfaceKey: String = ""
-    var surfaceBlocks: [SimBlock] = []
+    var sim: WCPreview?
 }
 
 /// 塔内容廉价摘要（FNV-1a）：按钮坐标 + 首尾及抽样
 /// （≤65 块）的坐标/tick/方块名/命令全混入。重置指纹
 /// 只看尺寸/块数时，同特征换塔不触发重置、旧状态串
 /// 新塔；摘要把块位置与命令纳入，碰撞只剩抽样外差异。
-func mcTowerDigest(_ sim: Simulation) -> UInt64 {
+func mcTowerDigest(_ sim: WCPreview) -> UInt64 {
     var h: UInt64 = 1469598103934665603
     func mix(_ v: UInt64) {
         h ^= v
         h &*= 1099511628211
     }
     func mixInt(_ v: Int) { mix(UInt64(bitPattern: Int64(v))) }
-    func mixBlock(_ b: SimBlock) {
+    func mixBlock(_ b: WCPreviewBlock) {
         mixInt(b.index); mixInt(b.x); mixInt(b.y); mixInt(b.z)
         mixInt(b.tick)
         for scalar in b.blockName.unicodeScalars {
@@ -50,13 +46,14 @@ func mcTowerDigest(_ sim: Simulation) -> UInt64 {
     return h
 }
 
-/// MC 模拟器（26.4.0，独立文件）：命令方块塔模拟播放
-/// （逐 tick 点亮 + 音符盒发声 + 按钮触发 + 播放/暂停/进度/倍速
-/// + 当前命令高亮，语法跟随工坊选择）与 3D 结构漫游
-/// （拖动旋转、双指缩放，坐标与导出 layoutPositions 一致）。
+/// MC 模拟器：命令方块塔模拟播放（逐 tick 点亮 +
+/// 音符盒发声 + 按钮触发 + 播放/暂停/进度/倍速 + 当前
+/// 命令高亮）与等距 3D 结构（拖动旋转、双指缩放）。
+/// 数据吃 WCPreview：播放走全量 blocks（与导出同源
+/// 同序），渲染只画 surfaceBlocks。
 struct McSimulatorModule: View {
-    let simulation: Simulation?
-    /// 曲目+设置指纹（工坊 estimateKey）：变化即重置播放
+    let preview: WCPreview?
+    /// 曲目+设置指纹（工坊 resetKey）：变化即重置播放
     /// 状态，旧版只看 totalTicks，同长曲目/改设置后仍按
     /// 旧 tick/activeIndex 索引新塔、旧声部继续响。
     var resetKey = ""
@@ -86,7 +83,7 @@ struct McSimulatorModule: View {
         min(4, max(0.35, baseZoom * Double(magnify)))
     }
     // @State 持有：struct 重建不换合成器，旧声部不 orphan
-    @State private var synth = NoteBlockSynth()
+    @State private var synth = CoreNoteBlockSynth()
     @State private var showFull = false
     @State private var latest = McSimLatest()
     /// 30Hz 时钟按需启停（同 10）：只在播放时订阅，
@@ -124,10 +121,10 @@ struct McSimulatorModule: View {
     }
 
     var body: some View {
-        latest.sim = simulation
+        latest.sim = preview
         return ModuleCard(number: "09", title: "MC 模拟器", pal: pal,
                    entranceIndex: entranceIndex) {
-            if let sim = simulation {
+            if let sim = preview {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("\(sim.syntax.label) · 占地 \(sim.sizeX)×\(sim.sizeZ)"
                          + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count) 块"
@@ -211,7 +208,7 @@ struct McSimulatorModule: View {
         }
         .onChange(of: playing) { _, _ in syncClock() }
         .onChange(of: resetFingerprint) { _, _ in
-            latest.sim = simulation
+            latest.sim = preview
             playing = false
             tickFloat = 0
             activeIndex = -1
@@ -228,7 +225,7 @@ struct McSimulatorModule: View {
             lastAdvance = nil
         }
         .fullScreenCover(isPresented: $showFull) {
-            if let sim = simulation {
+            if let sim = preview {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("MC 模拟器 · 全屏")
@@ -277,7 +274,7 @@ struct McSimulatorModule: View {
     /// （设置先变、塔后到时，塔到达再重置一次，不在旧塔
     /// 上续播到新塔）。
     private var resetFingerprint: String {
-        guard let sim = simulation else { return resetKey + "|none" }
+        guard let sim = preview else { return resetKey + "|none" }
         return resetKey + "|\(sim.totalTicks)|\(sim.blocks.count)"
             + "|\(sim.sizeX)x\(sim.sizeY)x\(sim.sizeZ)"
             + "|\(sim.syntax)|\(sim.layout)"
@@ -301,7 +298,7 @@ struct McSimulatorModule: View {
 
     private func advance() {
         // 读 holder 最新塔（闭包捕获的 struct 里
-        // simulation 是订阅时刻旧值，换塔不串旧塔）。
+        // preview 是订阅时刻旧值，换塔不串旧塔）。
         guard playing, let sim = latest.sim else { return }
         // 墙钟 dt 推进：掉帧/卡顿不慢放、不与音频漂移；
         // dt 钳 0.25s 防长卡后一帧齐发大批音符。
@@ -322,21 +319,22 @@ struct McSimulatorModule: View {
         if tickFloat >= Double(sim.totalTicks) { playing = false }
     }
 
-    private func play(_ ev: NoteEvent) {
-        let instrument: NBInstrument
+    private func play(_ ev: WCNote) {
+        let instrument: CoreNBInstrument
         switch ev.sound {
         case .harp: instrument = .harp
         case .bass: instrument = .bass
         case .guitar: instrument = .guitar
         case .flute: instrument = .flute
         case .bell: instrument = .bell
-        case .drums: instrument = .forDrumPitch(ev.midi)
+        case .drums: instrument = .drum(pitch: ev.midi)
         }
-        synth.play(instrument: instrument,
-                   pitch: min(127, max(0, ev.midi)),
-                   velocity: Int(ev.volume * 127),
-                   gain: Float(min(1, max(0, ev.volume))),
-                   channel: min(15, max(0, ev.channel)))
+        _ = synth.startIfNeeded()
+        // ev.volume 已含声部音量/叠加分摊的最终音量
+        synth.noteOn(channel: ev.channel, pitch: ev.midi,
+                     velocity: min(127, max(1,
+                         Int((ev.volume * 127).rounded()))),
+                     instrument: instrument)
     }
 
     private func pill(_ label: String, primary: Bool = false,
@@ -357,7 +355,7 @@ struct McSimulatorModule: View {
         .buttonStyle(.plain)
     }
 
-    private func commandBox(_ sim: Simulation) -> some View {
+    private func commandBox(_ sim: WCPreview) -> some View {
         let active = activeIndex >= 0 && activeIndex < sim.blocks.count
             ? sim.blocks[activeIndex] : nil
         return VStack(alignment: .leading, spacing: 4) {
@@ -378,7 +376,7 @@ struct McSimulatorModule: View {
                     in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func tower3D(_ sim: Simulation,
+    private func tower3D(_ sim: WCPreview,
                          full: Bool = false) -> some View {
         Canvas { context, size in
             let cx = Double(sim.sizeX) / 2
@@ -462,38 +460,11 @@ struct McSimulatorModule: View {
             }
             var faces: [Face] = []
             faces.reserveCapacity(4096)
-            // 只渲染表面（预览一一对应）：先按全占位集
-            // 筛表面块（六邻居任一为空，按钮占位），内部
-            // 块永不绘制；预算抽稀只在表面块里抽，不再
-            // 随机抽到内部块挖洞。计数仍是 sim.blocks
+            // 只渲染表面：直接吃 WCPreview.surfaceBlocks
+            // （引擎已按六邻为空筛好），内部块永不绘制；
+            // 预算抽稀只在表面块里抽。计数仍是 sim.blocks
             // 全量，与导出同源不受渲染裁剪影响。
-            let surfaceKey = "\(sim.blocks.count)"
-                + "|\(sim.sizeX)x\(sim.sizeY)x\(sim.sizeZ)"
-                + "|\(mcTowerDigest(sim))"
-            if latest.surfaceKey != surfaceKey {
-                var occupiedCells = Set<Int64>()
-                occupiedCells.reserveCapacity(
-                    sim.blocks.count + 1)
-                for block in sim.blocks {
-                    occupiedCells.insert(
-                        McSimulatorModule.packCell(
-                            block.x, block.y, block.z))
-                }
-                occupiedCells.insert(McSimulatorModule.packCell(
-                    sim.buttonX, sim.buttonY, sim.buttonZ))
-                latest.surfaceBlocks = sim.blocks.filter { block in
-                    McSimulatorModule.neighborOffsets
-                        .contains { n in
-                            !occupiedCells.contains(
-                                McSimulatorModule.packCell(
-                                    block.x + n.0,
-                                    block.y + n.1,
-                                    block.z + n.2))
-                        }
-                }
-                latest.surfaceKey = surfaceKey
-            }
-            var surfaceBlocks = latest.surfaceBlocks
+            var surfaceBlocks = sim.surfaceBlocks
             if activeIndex >= 0,
                activeIndex < sim.blocks.count,
                !surfaceBlocks.contains(
@@ -503,7 +474,7 @@ struct McSimulatorModule: View {
             // ceil 真封顶：表面块超 2200 时按表面序号抽稀。
             let drawStride = max(
                 1, (surfaceBlocks.count + 2199) / 2200)
-            var drawnBlocks: [SimBlock] = []
+            var drawnBlocks: [WCPreviewBlock] = []
             drawnBlocks.reserveCapacity(
                 min(surfaceBlocks.count, 2201))
             for (order, block) in surfaceBlocks.enumerated()

@@ -1,20 +1,15 @@
 import SwiftUI
-// 模块化拆分：自 WorkshopView.swift 纯搬移，入口与逻辑不变。
-
-/// 真结构预览（与安卓 WsTowerPreview 同口径）：按导出
-/// layoutPositions 同一算法复算每个命令方块的真实坐标，
-/// 左侧视（x-y 投影，越靠前越亮）+ 右俯视（x-z 投影，
-/// 越高越亮）方块点阵。首块命令方块橙、连锁青、按钮红，
-/// 尺寸标注在两图题行与图例行；螺旋俯视是周边环、紧凑
-/// 是满铺面，一眼分清。不再画收分层板金字塔。
+/// 真结构预览：吃 WCPreview.surfaceBlocks 的真实坐标
+/// （与导出逐块同源），左侧视（x-y 投影，越靠前越亮）
+/// + 右俯视（x-z 投影，越高越亮）方块点阵。首块命令
+/// 方块橙、连锁青、按钮红；螺旋俯视是周边环、紧凑是
+/// 满铺面，一眼分清。preview 未到（估算中/超限）时
+/// 按 WCLayout 公式用估算块数复算塔形兜底。
 struct WorkshopTowerPreview: View {
-    let estimate: Estimate?
-    /// 模拟塔（与导出同 buildBlocks+layoutPositions）：
-    /// 有则预览逐块用其真实坐标/尺寸/按钮，与导出
-    /// 一一对应；无（构建失败）才回落估算公式复算。
-    var simulation: Simulation? = nil
+    let estimate: WCEstimate?
+    var preview: WCPreview? = nil
     let side: Int
-    let layout: LayoutKind
+    let layout: WCLayout
     let layerEnabled: Bool
     let pal: Palette
 
@@ -30,17 +25,17 @@ struct WorkshopTowerPreview: View {
     }
 
     private var sizeX: Int {
-        max(2, simulation?.sizeX ?? estimate?.sizeX ?? side)
+        max(2, preview?.sizeX ?? estimate?.sizeX ?? side)
     }
     private var sizeY: Int {
-        max(0, simulation?.sizeY ?? estimate?.sizeY ?? 0)
+        max(0, preview?.sizeY ?? estimate?.sizeY ?? 0)
     }
     private var sizeZ: Int {
-        max(2, simulation?.sizeZ ?? estimate?.sizeZ
+        max(2, preview?.sizeZ ?? estimate?.sizeZ
             ?? (side + (layout == .dense ? 1 : 0)))
     }
     private var blocks: Int {
-        max(0, simulation?.blocks.count ?? estimate?.blocks ?? 0)
+        max(0, preview?.blocks.count ?? estimate?.blocks ?? 0)
     }
 
     private struct Cell {
@@ -59,10 +54,10 @@ struct WorkshopTowerPreview: View {
     }
 
     private var buttonPos: (x: Int, y: Int, z: Int) {
-        if let simulation {
-            return (x: simulation.buttonX,
-                    y: simulation.buttonY,
-                    z: simulation.buttonZ)
+        if let preview {
+            return (x: preview.buttonX,
+                    y: preview.buttonY,
+                    z: preview.buttonZ)
         }
         return layout == .dense ? (x: 0, y: 0, z: 0)
             : (x: 0, y: 1, z: sizeX - 1)
@@ -105,10 +100,10 @@ struct WorkshopTowerPreview: View {
             result.topCells[topIdx].command =
                 result.topCells[topIdx].command || command
         }
-        // 第 i 块坐标 O(1) 公式（与 MusicExporter.
-        // layoutPositions 同算法：螺旋周边盘旋升格 / 紧凑
-        // 蛇形满铺，z 偏移 1 留按钮行）：只迭代抽样下标，
-        // 迭代次数也封顶 ~60k，不随 blocks 线性增长。
+        // 第 i 块坐标 O(1) 公式（与 WC 布局同算法：
+        // 螺旋周边盘旋升格 / 紧凑蛇形满铺，z 偏移 1
+        // 留按钮行），仅 preview 未到时兜底：只迭代
+        // 抽样下标，迭代次数封顶 ~60k。
         let s = sizeX
         func position(_ i: Int) -> (x: Int, y: Int, z: Int) {
             if layout == .dense {
@@ -134,19 +129,22 @@ struct WorkshopTowerPreview: View {
             default: return (x: 0, y: y, z: tp)
             }
         }
-        if let simulation {
-            // 同源逐块：坐标直接取模拟塔（= 导出布局），
-            // 不再公式复算；分箱/抽稀只是渲染聚合，
-            // 计数与尺寸仍是全量真实值。
+        if let preview {
+            // 同源表面块：坐标直接取 surfaceBlocks
+            // （= 导出布局的表面子集），不再公式复算；
+            // 分箱/抽稀只是渲染聚合，计数与尺寸仍是
+            // 全量真实值。抽稀步长按表面块数算。
+            let surface = preview.surfaceBlocks
+            let surfaceStride = max(1, surface.count / 60_000)
             var i = 0
-            while i < simulation.blocks.count {
-                let b = simulation.blocks[i]
+            while i < surface.count {
+                let b = surface[i]
                 bin(x: b.x, y: b.y, z: b.z,
                     command: b.index == 0)
-                i += stride
+                i += surfaceStride
             }
-            if let last = simulation.blocks.last,
-               (simulation.blocks.count - 1) % stride != 0 {
+            if let last = surface.last,
+               (surface.count - 1) % surfaceStride != 0 {
                 bin(x: last.x, y: last.y, z: last.z,
                     command: false)
             }
@@ -186,7 +184,7 @@ struct WorkshopTowerPreview: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 projection(title: "侧视", sideView: true,
-                           dim: estimate == nil && simulation == nil
+                           dim: estimate == nil && preview == nil
                                ? "宽 \(sizeX) 格"
                                : "宽 \(sizeX) × 高 \(sizeY) 格",
                            cells: data.sideCells, cols: data.cols,
@@ -201,7 +199,7 @@ struct WorkshopTowerPreview: View {
                 legend(chainColor, "连锁")
                 legend(buttonColor, "按钮")
                 Spacer()
-                Text(estimate == nil && simulation == nil
+                Text(estimate == nil && preview == nil
                      ? "选曲解析后显示"
                      : "\(sizeX)×\(sizeY)×\(sizeZ) 格 · \(blocks) 块"
                         + (layerEnabled ? " · 叠加开" : ""))
@@ -214,7 +212,7 @@ struct WorkshopTowerPreview: View {
     }
 
     private var accessibilityText: String {
-        guard estimate != nil || simulation != nil else {
+        guard estimate != nil || preview != nil else {
             return "结构预览：尚未解析曲目"
         }
         var parts: [String] = []
@@ -317,7 +315,7 @@ struct WorkshopTowerPreview: View {
                                       style: .continuous)
                 .stroke(pal.border, lineWidth: 1))
             .overlay {
-                if estimate == nil && simulation == nil {
+                if estimate == nil && preview == nil {
                     Text("待解析")
                         .font(.system(size: 11))
                         .foregroundStyle(pal.faint)

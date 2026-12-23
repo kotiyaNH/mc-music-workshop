@@ -247,36 +247,41 @@ object CoreSyncKeys {
 class CoreLibrary(context: Context) {
     private val appContext: Context = context.applicationContext
 
-    private val _tracks = MutableStateFlow<List<CoreTrack>>(emptyList())
+    // 全 App 单一状态：即使旧调用点仍直接构造 CoreLibrary(...)，
+    // 所有实例也共用同一份 SharedState（曲库/收藏/别名/锁/缓存），
+    // 不会出现 MainActivity 与 Dock 各持一份、互不刷新的双实例。
+    // 新代码请用 [getInstance] 拿注册的单例本身。
+    private val shared = sharedState()
+
+    private val _tracks = shared.tracks
     /** 曲库列表（按文件修改时间倒序）。 */
     val tracks: StateFlow<List<CoreTrack>> = _tracks.asStateFlow()
 
-    private val _isLoading = MutableStateFlow(true)
+    private val _isLoading = shared.isLoading
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    private val _favorites = MutableStateFlow<Set<String>>(emptySet())
+    private val _favorites = shared.favorites
     /** 收藏的曲目 id（文件名）集合。 */
     val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
 
-    private val _lastPlayed = MutableStateFlow<Map<String, Double>>(emptyMap())
+    private val _lastPlayed = shared.lastPlayed
     /** 最近播放：id -> 时刻（秒，epoch）。 */
     val lastPlayed: StateFlow<Map<String, Double>> = _lastPlayed.asStateFlow()
 
-    private val _resume = MutableStateFlow<Map<String, Double>>(emptyMap())
+    private val _resume = shared.resume
     /** 断点续播：id -> 位置（秒）。 */
     val resume: StateFlow<Map<String, Double>> = _resume.asStateFlow()
 
-    private val _aliases = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _aliases = shared.aliases
     /** 显示名别名：id -> 别名（只改显示，不改文件）。 */
     val aliases: StateFlow<Map<String, String>> = _aliases.asStateFlow()
 
-    private val _displayTitles =
-        MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _displayTitles = shared.displayTitles
     /** 每首曲的显示名（别名 > 去哈希前缀原名 > 未命名曲目 N）。 */
     val displayTitles: StateFlow<Map<String, String>> =
         _displayTitles.asStateFlow()
 
-    private val _trash = MutableStateFlow<List<File>>(emptyList())
+    private val _trash = shared.trash
     /** 回收站文件（按修改时间倒序），随 reload/删除/恢复/清空刷新。 */
     val trash: StateFlow<List<File>> = _trash.asStateFlow()
 
@@ -296,11 +301,11 @@ class CoreLibrary(context: Context) {
             return dir
         }
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val reloadLock = Any()
-    private val fileOpLock = Any()
-    private val memoryLock = Any()
-    private val aliasLock = Any()
+    private val ioScope = shared.ioScope
+    private val reloadLock = shared.reloadLock
+    private val fileOpLock = shared.fileOpLock
+    private val memoryLock = shared.memoryLock
+    private val aliasLock = shared.aliasLock
 
     // 元数据缓存（路径 -> 长度/mtime/曲目）：文件未变不重解析
     private data class CachedTrack(
@@ -308,7 +313,7 @@ class CoreLibrary(context: Context) {
         val modified: Long,
         val track: CoreTrack,
     )
-    private val trackCache = ConcurrentHashMap<String, CachedTrack>()
+    private val trackCache = shared.trackCache
 
     private val memoryPrefs: SharedPreferences by lazy {
         appContext.getSharedPreferences(PREFS_MEMORY, Context.MODE_PRIVATE)
@@ -318,9 +323,24 @@ class CoreLibrary(context: Context) {
     }
 
     init {
+        registerInstance(this)
+        // 只首个实例做初始加载+扫描，后续构造只是同一状态的门面。
+        if (shared.initialized.compareAndSet(false, true)) {
+            loadMemory()
+            loadAliases()
+            ioScope.launch { reload() }
+        }
+    }
+
+    /**
+     * 同步合并/导入等外部写盘后调用：收藏/最近/断点/别名内存态
+     * 从落盘重读，不被旧缓存覆盖写回（reload() 扫描时也会做）。
+     */
+    fun reloadMemoryAndAliases() {
         loadMemory()
         loadAliases()
-        ioScope.launch { reload() }
+        refreshDisplayTitles()
+        CorePlayer.refreshCurrentDisplayTitle()
     }
 
     // -----------------------------------------------------------------
@@ -358,8 +378,15 @@ class CoreLibrary(context: Context) {
                     it.absolutePath
                 }
                 trackCache.keys.retainAll(alivePaths)
+                // 外部写盘（同步导入/PlaybackMemory）先并入内存，
+                // 再 prune/落盘，旧缓存绝不覆盖新合并结果。
+                loadMemory()
+                loadAliases()
+                // 显示名先于曲目列表发布，避免 UI 拿到新曲目时
+                // displayTitles 还没跟上、回退裸露哈希原名。
+                _displayTitles.value =
+                    Companion.displayTitles(result, _aliases.value)
                 _tracks.value = result
-                refreshDisplayTitles()
                 refreshTrash()
                 val known = files.mapTo(mutableSetOf()) { it.name }
                 trashDirectory.listFiles()?.forEach { trashed ->
@@ -615,7 +642,12 @@ class CoreLibrary(context: Context) {
             "${System.currentTimeMillis()}_${file.name}",
         )
         val moved = moveFile(file, dest)
-        if (moved) reload()
+        if (moved) {
+            // 删的正是当前曲：停播清状态/通知并移出队列，
+            // 不依赖每个 UI 入口自己记得 stopAndClear。
+            CorePlayer.onTrackDeleted(track.id)
+            reload()
+        }
         moved
     }
 
@@ -683,7 +715,11 @@ class CoreLibrary(context: Context) {
             migrateMemory(track.id, dest.name)
             migrateAlias(track.id, dest.name)
             reload()
-            trackById(dest.name)
+            val renamed = trackById(dest.name)
+            if (renamed != null) {
+                CorePlayer.replaceTrack(track.id, renamed)
+            }
+            renamed
         }
 
     private fun moveFile(from: File, dest: File): Boolean {
@@ -716,6 +752,7 @@ class CoreLibrary(context: Context) {
     fun setDisplayAlias(id: String, alias: String?) {
         val normalized = normalizeId(id)
         synchronized(aliasLock) {
+            loadAliasesLocked()
             val value = alias?.trim().orEmpty().take(MAX_ALIAS_CHARS)
             _aliases.value = if (value.isEmpty()) {
                 _aliases.value - normalized
@@ -725,6 +762,7 @@ class CoreLibrary(context: Context) {
             saveAliasesLocked()
         }
         refreshDisplayTitles()
+        CorePlayer.refreshCurrentDisplayTitle()
     }
 
     private fun refreshDisplayTitles() {
@@ -733,8 +771,16 @@ class CoreLibrary(context: Context) {
     }
 
     private fun loadAliases() {
+        synchronized(aliasLock) { loadAliasesLocked() }
+    }
+
+    /** 调用方须持 aliasLock（或经 [loadAliases]）。 */
+    private fun loadAliasesLocked() {
         val raw = aliasPrefs.getString(KEY_ALIASES, null)
-        if (raw.isNullOrBlank()) return
+        if (raw.isNullOrBlank()) {
+            _aliases.value = emptyMap()
+            return
+        }
         _aliases.value = try {
             val obj = JSONObject(raw)
             val result = mutableMapOf<String, String>()
@@ -766,6 +812,7 @@ class CoreLibrary(context: Context) {
         val to = normalizeId(toId)
         if (from == to) return
         synchronized(aliasLock) {
+            loadAliasesLocked()
             val alias = _aliases.value[from] ?: return
             _aliases.value = _aliases.value - from +
                 if (to in _aliases.value) {
@@ -781,12 +828,15 @@ class CoreLibrary(context: Context) {
     // 收藏 / 最近 / 断点
     // -----------------------------------------------------------------
 
-    fun isFavorite(id: String): Boolean =
-        normalizeId(id) in _favorites.value
+    fun isFavorite(id: String): Boolean {
+        loadMemory()
+        return normalizeId(id) in _favorites.value
+    }
 
     fun toggleFavorite(id: String) {
         val normalized = normalizeId(id)
         synchronized(memoryLock) {
+            loadMemoryLocked()
             _favorites.value = if (normalized in _favorites.value) {
                 _favorites.value - normalized
             } else {
@@ -799,6 +849,7 @@ class CoreLibrary(context: Context) {
     fun setFavorite(id: String, favorite: Boolean) {
         val normalized = normalizeId(id)
         synchronized(memoryLock) {
+            loadMemoryLocked()
             val next = if (favorite) {
                 _favorites.value + normalized
             } else {
@@ -814,6 +865,7 @@ class CoreLibrary(context: Context) {
     fun recordPlayed(id: String) {
         val normalized = normalizeId(id)
         synchronized(memoryLock) {
+            loadMemoryLocked()
             val updated = _lastPlayed.value +
                 (normalized to System.currentTimeMillis() / 1000.0)
             _lastPlayed.value = if (updated.size > 50) {
@@ -830,6 +882,7 @@ class CoreLibrary(context: Context) {
     fun saveResume(id: String, position: Double, duration: Double) {
         val normalized = normalizeId(id)
         synchronized(memoryLock) {
+            loadMemoryLocked()
             val next = if (!position.isFinite() || position < 3 ||
                 (duration > 0 && position > duration - 3)
             ) {
@@ -844,6 +897,7 @@ class CoreLibrary(context: Context) {
     }
 
     fun resumePosition(id: String, duration: Double): Double {
+        loadMemory()
         val pos = _resume.value[normalizeId(id)] ?: return 0.0
         return if (pos >= 3 && (duration <= 0 || pos < duration - 3)) {
             pos
@@ -867,6 +921,7 @@ class CoreLibrary(context: Context) {
     fun clearMemory(id: String) {
         val normalized = normalizeId(id)
         synchronized(memoryLock) {
+            loadMemoryLocked()
             _favorites.value = _favorites.value - normalized
             _lastPlayed.value = _lastPlayed.value - normalized
             _resume.value = _resume.value - normalized
@@ -880,6 +935,7 @@ class CoreLibrary(context: Context) {
         val to = normalizeId(toId)
         if (from == to) return
         synchronized(memoryLock) {
+            loadMemoryLocked()
             if (from in _favorites.value) {
                 _favorites.value = _favorites.value - from + to
             }
@@ -921,6 +977,11 @@ class CoreLibrary(context: Context) {
     }
 
     private fun loadMemory() {
+        synchronized(memoryLock) { loadMemoryLocked() }
+    }
+
+    /** 调用方须持 memoryLock（或经 [loadMemory]）。 */
+    private fun loadMemoryLocked() {
         _favorites.value = memoryPrefs
             .getStringSet(KEY_FAVORITES, emptySet())
             ?.mapTo(mutableSetOf()) { normalizeId(it) }
@@ -1006,6 +1067,57 @@ class CoreLibrary(context: Context) {
     }
 
     companion object {
+        /** 全 App 共用的一份曲库状态（见类头单例说明）。 */
+        private class SharedState {
+            val tracks = MutableStateFlow<List<CoreTrack>>(emptyList())
+            val isLoading = MutableStateFlow(true)
+            val favorites = MutableStateFlow<Set<String>>(emptySet())
+            val lastPlayed =
+                MutableStateFlow<Map<String, Double>>(emptyMap())
+            val resume = MutableStateFlow<Map<String, Double>>(emptyMap())
+            val aliases = MutableStateFlow<Map<String, String>>(emptyMap())
+            val displayTitles =
+                MutableStateFlow<Map<String, String>>(emptyMap())
+            val trash = MutableStateFlow<List<File>>(emptyList())
+            val ioScope =
+                CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val reloadLock = Any()
+            val fileOpLock = Any()
+            val memoryLock = Any()
+            val aliasLock = Any()
+            val trackCache = ConcurrentHashMap<String, CachedTrack>()
+            val initialized =
+                java.util.concurrent.atomic.AtomicBoolean(false)
+        }
+
+        @Volatile
+        private var sharedInstance: SharedState? = null
+
+        private fun sharedState(): SharedState =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: SharedState().also { sharedInstance = it }
+            }
+
+        @Volatile
+        private var instance: CoreLibrary? = null
+
+        private fun registerInstance(library: CoreLibrary) {
+            if (instance == null) {
+                synchronized(this) {
+                    if (instance == null) instance = library
+                }
+            }
+        }
+
+        /** 全 App 唯一 CoreLibrary（面板/服务/MainActivity 共用）。 */
+        fun getInstance(context: Context): CoreLibrary =
+            instance ?: synchronized(this) {
+                instance ?: CoreLibrary(context.applicationContext)
+            }
+
+        /** 已创建的单例，未创建返回 null（不为读标题强行建库）。 */
+        fun peekInstance(): CoreLibrary? = instance
+
         // 旧数据键名（PlaybackMemory / LibraryCoverWall 实际键，勿改）
         private const val PREFS_MEMORY = "playback_memory"
         private const val KEY_FAVORITES = "favSongs"
@@ -1093,18 +1205,20 @@ class CoreLibrary(context: Context) {
                 it.id to stripHashPrefix(it.title)
             }
             // 编号池含已设别名的哈希名曲（与旧版一致）：给一首
-            // 改名不让其余「未命名曲目 N」集体跳号
+            // 改名不让其余「未命名曲目 N」集体跳号。编号按归一化
+            // 文件名排序，id 是绝对路径的旧 Song 模型也同序。
             val numbers = tracks
                 .filter { stripped[it.id] == null }
-                .map { it.id }
+                .map { normalizeId(it.id) }
+                .distinct()
                 .sorted()
                 .withIndex()
                 .associate { (index, id) -> id to index + 1 }
             return tracks.associate { track ->
                 track.id to (
-                    normalizedAliases[track.id]
+                    normalizedAliases[normalizeId(track.id)]
                         ?: stripped[track.id]
-                        ?: "未命名曲目 ${numbers[track.id] ?: 1}"
+                        ?: "未命名曲目 ${numbers[normalizeId(track.id)] ?: 1}"
                     )
             }
         }

@@ -119,7 +119,12 @@ class CorePlaybackService : Service() {
         }
         mediaSession.setMetadata(
             MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
+                .putString(
+                    MediaMetadata.METADATA_KEY_TITLE,
+                    state.currentDisplayTitle
+                        ?: CoreLibrary.stripHashPrefix(track.title)
+                        ?: "未命名曲目",
+                )
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, "MC音乐工坊")
                 .putLong(
                     MediaMetadata.METADATA_KEY_DURATION,
@@ -150,7 +155,8 @@ class CorePlaybackService : Service() {
                 .build(),
         )
         // 通知只在曲目/播放状态变化时刷新，避免进度更新刷屏。
-        val key = "${track.id}|${state.isPlaying}"
+        val key = "${track.id}|${state.isPlaying}|" +
+            state.currentDisplayTitle
         if (force || key != lastNotifiedKey) {
             lastNotifiedKey = key
             val manager = getSystemService(
@@ -181,7 +187,13 @@ class CorePlaybackService : Service() {
             )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(state.currentTrack?.title ?: "MC音乐工坊")
+            .setContentTitle(
+                state.currentDisplayTitle
+                    ?: state.currentTrack?.let {
+                        CoreLibrary.stripHashPrefix(it.title)
+                    }
+                    ?: "MC音乐工坊",
+            )
             .setContentText(if (state.isPlaying) "正在播放" else "已暂停")
             .setContentIntent(openIntent)
             .setVisibility(Notification.VISIBILITY_PUBLIC)

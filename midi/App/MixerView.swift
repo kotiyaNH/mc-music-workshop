@@ -4,9 +4,14 @@ import SwiftUI
 // MARK: - 混音台（通道条：Pan / 垂直推子 / 电平 / M·S + Master）
 
 struct MixerView: View {
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
+    /// 拖动预览值：松手才提交 CorePlayer（真实乐器模式
+    /// 每次提交都会重建播放，拖动中不逐帧提交）。
+    @State private var previewVolumes: [Int: Float] = [:]
+    @State private var previewPans: [Int: Float] = [:]
+    @State private var previewMaster: Float?
 
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
@@ -39,34 +44,37 @@ struct MixerView: View {
                                 id: \.element.channel) { index, info in
                             ChannelStrip(
                                 info: info,
-                                volume: engine.channelVolume(info.channel),
-                                pan: engine.channelPan(info.channel),
+                                volume: previewVolumes[info.channel]
+                                        ?? engine.channelVolume(info.channel),
+                                pan: previewPans[info.channel]
+                                        ?? engine.channelPan(info.channel),
                                 muted: engine.mutedChannels.contains(info.channel),
                                 solo: engine.soloChannels.contains(info.channel),
-                                dimmed: engine.effectiveMuted.contains(info.channel),
-                                selected: engine.selectedChannel == info.channel,
-                                timbreLabel: soundFonts.timbreLabel(
-                                    forID: engine.effectiveTimbre(
-                                        for: info.channel)),
-                                timbreAssigned:
-                                    engine.channelTimbres[info.channel] != nil,
+                                dimmed: coreEffectiveMuted(engine).contains(info.channel),
+                                selected: selection.effectiveChannel(in: parsed) == info.channel,
+                                timbreLabel: coreGlobalTimbreLabel(engine),
+                                timbreAssigned: false,
                                 pal: pal,
-                                onSelect: { engine.selectedChannel = info.channel },
+                                onSelect: { selection.channel = info.channel },
                                 onMute: { engine.toggleMute(info.channel) },
                                 onSolo: { engine.toggleSolo(info.channel) },
                                 onVolume: { value, commit in
-                                    engine.setChannelVolume(
-                                        info.channel,
-                                        commit ? engine.channelVolume(info.channel)
-                                               : value,
-                                        commit: commit)
+                                    if commit {
+                                        previewVolumes[info.channel] = nil
+                                        engine.setChannelVolume(
+                                            info.channel, value)
+                                    } else {
+                                        previewVolumes[info.channel] = value
+                                    }
                                 },
                                 onPan: { value, commit in
-                                    engine.setChannelPan(
-                                        info.channel,
-                                        commit ? engine.channelPan(info.channel)
-                                               : value,
-                                        commit: commit)
+                                    if commit {
+                                        previewPans[info.channel] = nil
+                                        engine.setChannelPan(
+                                            info.channel, value)
+                                    } else {
+                                        previewPans[info.channel] = value
+                                    }
                                 })
                             .equatable()
                             .moduleEntrance(index)
@@ -92,12 +100,18 @@ struct MixerView: View {
                 .foregroundStyle(pal.text).keyText()
             Text("主输出")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
-            Text(dbText(engine.masterVolume))
+            Text(dbText(previewMaster ?? engine.masterVolume))
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(pal.secondary)
             HStack(alignment: .bottom, spacing: 4) {
-                VerticalFader(value: engine.masterVolume, pal: pal) { value, commit in
-                    engine.setMasterVolume(value, commit: commit)
+                VerticalFader(value: previewMaster ?? engine.masterVolume,
+                              pal: pal) { value, commit in
+                    if commit {
+                        previewMaster = nil
+                        engine.setMasterVolume(value)
+                    } else {
+                        previewMaster = value
+                    }
                 }
                 .frame(width: 30)
                 TrackLevelMeterV(channel: nil)
@@ -119,7 +133,7 @@ struct MixerView: View {
 
 /// 通道条：值不变时 equatable 跳过重绘，电平表子视图独立刷新
 struct ChannelStrip: View, Equatable {
-    let info: MIDIChannelInfo
+    let info: CoreChannelInfo
     let volume: Float
     let pan: Float
     let muted: Bool
@@ -152,7 +166,7 @@ struct ChannelStrip: View, Equatable {
             Capsule().fill(selected ? pal.green : color)
                 .frame(width: selected ? 18 : nil, height: 4)
                 .frame(maxWidth: .infinity)
-            Text(info.instrumentName)
+            Text(coreInstrumentName(info))
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                 .foregroundStyle(dimmed ? pal.faint : pal.text)
                 .keyText(minScale: 0.75)

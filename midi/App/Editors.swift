@@ -98,22 +98,25 @@ struct EmptySongView: View {
 }
 
 struct TrackPicker: View {
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var selection = CoreChannelSelection.shared
     var body: some View {
         if let parsed = engine.parsed {
             Menu {
                 ForEach(parsed.channels) { info in
                     Button {
-                        engine.selectedChannel = info.channel
+                        selection.channel = info.channel
                     } label: {
-                        Label("\(info.channel + 1). \(NBInstrument.mappingLabel(for: info))",
-                              systemImage: engine.selectedChannel == info.channel
+                        Label("\(info.channel + 1). \(coreNBMappingLabel(info))",
+                              systemImage: selection.effectiveChannel(in: parsed) == info.channel
                                 ? "checkmark" : "music.note")
                     }
                 }
             } label: {
-                let current = parsed.channels.first { $0.channel == engine.selectedChannel }
-                Label(current.map { "\($0.channel + 1). \($0.instrumentName)" } ?? "轨道",
+                let current = parsed.channels.first {
+                    $0.channel == selection.effectiveChannel(in: parsed)
+                }
+                Label(current.map { "\($0.channel + 1). \(coreInstrumentName($0))" } ?? "轨道",
                       systemImage: "chevron.up.chevron.down")
                     .font(.system(size: 11, weight: .medium))
                     .keyText(minScale: 0.8)
@@ -138,7 +141,7 @@ func viewportStart(position: Double, duration: Double,
 struct PlayheadOverlay: View {
     let start: Double
     let pxPerSecond: Double
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
@@ -163,9 +166,12 @@ struct PlayheadOverlay: View {
 // MARK: - 音轨区（左侧音轨头 + 右侧片段 lane）
 
 struct ProjectView: View {
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var soundFonts: SoundFontStore
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var library: CoreLibrary
+    @ObservedObject private var selection = CoreChannelSelection.shared
     @EnvironmentObject private var ui: UIState
+    /// 音量拖动预览：松手才提交（真实乐器重建防逐帧）。
+    @State private var previewVolumes: [Int: Float] = [:]
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -244,8 +250,8 @@ struct ProjectView: View {
                                         start: start,
                                         pxPerSecond: pxPerSecond,
                                         rowHeight: rowHeight,
-                                        selectedChannel: engine.selectedChannel,
-                                        dimmed: engine.effectiveMuted,
+                                        selectedChannel: selection.effectiveChannel(in: parsed),
+                                        dimmed: coreEffectiveMuted(engine),
                                         abA: engine.abA, abB: engine.abB,
                                         duration: engine.duration,
                                         pal: pal)
@@ -304,7 +310,7 @@ struct ProjectView: View {
                 }
             }
             .onAppear { rebuildFragmentsIfNeeded(parsed) }
-            .onChange(of: engine.currentSong?.id) { _, _ in
+            .onChange(of: engine.currentTrack?.id) { _, _ in
                 if let parsed = engine.parsed {
                     rebuildFragmentsIfNeeded(parsed)
                 }
@@ -318,7 +324,7 @@ struct ProjectView: View {
         }
     }
 
-    private func orderedChannels(_ parsed: ParsedMIDI) -> [MIDIChannelInfo] {
+    private func orderedChannels(_ parsed: CoreParsedMIDI) -> [CoreChannelInfo] {
         guard !channelOrder.isEmpty else { return parsed.channels }
         let byChannel = Dictionary(uniqueKeysWithValues:
             parsed.channels.map { ($0.channel, $0) })
@@ -335,7 +341,7 @@ struct ProjectView: View {
 
     private func laneDrag(start: Double, laneWidth: CGFloat,
                           rowHeight: CGFloat,
-                          channels: [MIDIChannelInfo]) -> some Gesture {
+                          channels: [CoreChannelInfo]) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 laneDragChanged(value, start: start, laneWidth: laneWidth,
@@ -348,7 +354,7 @@ struct ProjectView: View {
 
     private func laneDragChanged(_ value: DragGesture.Value, start: Double,
                                  laneWidth: CGFloat, rowHeight: CGFloat,
-                                 channels: [MIDIChannelInfo]) {
+                                 channels: [CoreChannelInfo]) {
         if pinchBase != nil {
             gesture.suppress = true
             return
@@ -388,7 +394,7 @@ struct ProjectView: View {
 
     private func laneDragEnded(_ value: DragGesture.Value,
                                rowHeight: CGFloat,
-                               channels: [MIDIChannelInfo]) {
+                               channels: [CoreChannelInfo]) {
         cancelLongPress()
         let finished = gesture
         let channel = dragChannel
@@ -405,7 +411,7 @@ struct ProjectView: View {
             // 点按任意位置 = 进度跳到该处，并选中所在音轨
             let row = Int(finished.startLocation.y / rowHeight)
             if channels.indices.contains(row) {
-                engine.selectedChannel = channels[row].channel
+                selection.channel = channels[row].channel
             }
             engine.seek(to: finished.baseStart
                         + Double(finished.startLocation.x) / pxPerSecond)
@@ -416,7 +422,7 @@ struct ProjectView: View {
 
     private func scheduleLongPress(at location: CGPoint,
                                    rowHeight: CGFloat,
-                                   channels: [MIDIChannelInfo]) {
+                                   channels: [CoreChannelInfo]) {
         cancelLongPress()
         let row = Int(location.y / rowHeight)
         guard channels.indices.contains(row) else { return }
@@ -428,7 +434,7 @@ struct ProjectView: View {
                 else { return }
                 gesture.armed = true
                 dragChannel = channel
-                engine.selectedChannel = channel
+                selection.channel = channel
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
         }
@@ -442,7 +448,7 @@ struct ProjectView: View {
     }
 
     private func reorderDrag(toY y: CGFloat, rowHeight: CGFloat,
-                             channels: [MIDIChannelInfo]) {
+                             channels: [CoreChannelInfo]) {
         guard let dragChannel else { return }
         var order = channelOrder.isEmpty
             ? channels.map(\.channel) : channelOrder
@@ -483,18 +489,18 @@ struct ProjectView: View {
             }
     }
 
-    private func songKey(_ parsed: ParsedMIDI) -> String {
-        "\(engine.currentSong?.id ?? "-")-\(parsed.notes.count)"
+    private func songKey(_ parsed: CoreParsedMIDI) -> String {
+        "\(engine.currentTrack?.id ?? "-")-\(parsed.notes.count)"
     }
 
-    private func quantized(_ start: Double, parsed: ParsedMIDI) -> Double {
+    private func quantized(_ start: Double, parsed: CoreParsedMIDI) -> Double {
         let beat = max(0.05, (parsed.seconds(atTick: parsed.ticksPerBeat)
                               - parsed.seconds(atTick: 0)))
         return floor(start / beat) * beat
     }
 
     /// 片段合并单趟扫描（notes 已按 start 排序），只在换歌时算一次
-    private func rebuildFragmentsIfNeeded(_ parsed: ParsedMIDI) {
+    private func rebuildFragmentsIfNeeded(_ parsed: CoreParsedMIDI) {
         let key = songKey(parsed)
         guard key != fragmentsKey else { return }
         fragmentsKey = key
@@ -514,18 +520,20 @@ struct ProjectView: View {
 
     /// 播放页大标题（手机竖屏）：字距小标签 + 曲名大字（≤2 行）
     /// + 元信息灰字；桌面窗口不占高。
-    private func songHeader(pal: Palette, parsed: ParsedMIDI) -> some View {
+    private func songHeader(pal: Palette, parsed: CoreParsedMIDI) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             ModuleHeader(number: "01", title: "音轨", pal: pal)
                 .fixedSize()
                 .moduleEntrance(0)
-            Text(engine.currentSong?.title ?? "未命名曲目")
+            Text(engine.currentTrack.map {
+                    library.displayTitle(for: $0)
+                } ?? "未命名曲目")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(pal.text)
                 .lineLimit(2)
                 .minimumScaleFactor(0.75)
                 .allowsTightening(true)
-            Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(formatTime(engine.duration))")
+            Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(CoreTimeFormat.string(engine.duration))")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.secondary)
                 .keyText()
@@ -537,7 +545,7 @@ struct ProjectView: View {
         .background(pal.cardFill)
     }
 
-    private func toolbar(pal: Palette, parsed: ParsedMIDI) -> some View {
+    private func toolbar(pal: Palette, parsed: CoreParsedMIDI) -> some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 560
             HStack(spacing: narrow ? 5 : 8) {
@@ -593,7 +601,7 @@ struct ProjectView: View {
         .background(pal.headerBG)
     }
 
-    private func ruler(pal: Palette, parsed: ParsedMIDI, headerWidth: CGFloat,
+    private func ruler(pal: Palette, parsed: CoreParsedMIDI, headerWidth: CGFloat,
                        laneWidth: CGFloat, start: Double) -> some View {
         HStack(spacing: 0) {
             Text("音轨")
@@ -641,32 +649,34 @@ struct ProjectView: View {
         }
     }
 
-    private func headers(pal: Palette, channels: [MIDIChannelInfo],
+    private func headers(pal: Palette, channels: [CoreChannelInfo],
                          width: CGFloat, rowHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             ForEach(channels) { info in
                 TrackHeaderRow(
                     info: info,
                     width: width, rowHeight: rowHeight,
-                    volume: engine.channelVolume(info.channel),
+                    volume: previewVolumes[info.channel]
+                        ?? engine.channelVolume(info.channel),
                     muted: engine.mutedChannels.contains(info.channel),
                     solo: engine.soloChannels.contains(info.channel),
-                    dimmed: engine.effectiveMuted.contains(info.channel),
-                    selected: engine.selectedChannel == info.channel,
+                    dimmed: coreEffectiveMuted(engine)
+                        .contains(info.channel),
+                    selected: selection.channel == info.channel,
                     dragHighlighted: dragChannel == info.channel,
-                    timbreLabel: soundFonts.timbreLabel(
-                        forID: engine.effectiveTimbre(for: info.channel)),
-                    timbreAssigned:
-                        engine.channelTimbres[info.channel] != nil,
+                    timbreLabel: coreGlobalTimbreLabel(engine),
+                    timbreAssigned: false,
                     pal: pal,
-                    onSelect: { engine.selectedChannel = info.channel },
+                    onSelect: { selection.channel = info.channel },
                     onMute: { engine.toggleMute(info.channel) },
                     onSolo: { engine.toggleSolo(info.channel) },
                     onVolume: { value, commit in
-                        engine.setChannelVolume(
-                            info.channel,
-                            commit ? engine.channelVolume(info.channel) : value,
-                            commit: commit)
+                        if commit {
+                            previewVolumes[info.channel] = nil
+                            engine.setChannelVolume(info.channel, value)
+                        } else {
+                            previewVolumes[info.channel] = value
+                        }
                     })
                 .equatable()
             }
@@ -678,24 +688,26 @@ struct ProjectView: View {
 /// 音轨右键菜单（长按松手弹出）：音量滑杆单独调本轨、静音/独奏/
 /// 移调/音色/恢复默认音量，全部接已有功能。
 struct TrackContextSheet: View {
-    let info: MIDIChannelInfo
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var soundFonts: SoundFontStore
+    let info: CoreChannelInfo
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var selection = CoreChannelSelection.shared
     @EnvironmentObject private var ui: UIState
+    /// 音量拖动预览：松手才提交（真实乐器重建防逐帧）。
+    @State private var previewVolume: Float?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         let color = Palette.channelColor(info.channel, dark: pal.isDark)
-        let volume = engine.channelVolume(info.channel)
+        let volume = previewVolume ?? engine.channelVolume(info.channel)
         ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Rectangle().fill(color).frame(width: 5, height: 40)
                     .clipShape(RoundedRectangle(cornerRadius: 2))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("音轨 \(info.channel + 1) · \(info.instrumentName)")
+                    Text("音轨 \(info.channel + 1) · \(coreInstrumentName(info))")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(pal.text)
                         .lineLimit(2).minimumScaleFactor(0.8)
@@ -717,14 +729,13 @@ struct TrackContextSheet: View {
                     .frame(width: 22)
                 Text("音量").font(.system(size: 14)).foregroundStyle(pal.text)
                 Slider(value: Binding(
-                    get: { Double(engine.channelVolume(info.channel)) },
-                    set: { engine.setChannelVolume(info.channel,
-                                                   Float($0), commit: false) }),
+                    get: { Double(volume) },
+                    set: { previewVolume = Float($0) }),
                        in: 0...1, onEditingChanged: { editing in
-                    if !editing {
-                        engine.setChannelVolume(
-                            info.channel,
-                            engine.channelVolume(info.channel), commit: true)
+                    if !editing, let previewVolume {
+                        engine.setChannelVolume(info.channel,
+                                                previewVolume)
+                        self.previewVolume = nil
                     }
                 })
                 .tint(pal.controlTint)
@@ -752,8 +763,8 @@ struct TrackContextSheet: View {
                 engine.toggleSolo(info.channel)
             }
             menuRow(pal: pal, icon: "pianokeys", title: "选为卷帘/乐谱轨",
-                    checked: engine.selectedChannel == info.channel) {
-                engine.selectedChannel = info.channel
+                    checked: selection.channel == info.channel) {
+                selection.channel = info.channel
             }
             HStack(spacing: 10) {
                 Image(systemName: "arrow.up.arrow.down")
@@ -778,68 +789,10 @@ struct TrackContextSheet: View {
                 Image(systemName: "waveform")
                     .font(.system(size: 14)).foregroundStyle(pal.secondary)
                     .frame(width: 22)
-                Text("本轨音色").font(.system(size: 14)).foregroundStyle(pal.text)
+                Text("全局音色").font(.system(size: 14)).foregroundStyle(pal.text)
                 Spacer()
-                Menu {
-                    Button {
-                        engine.setChannelTimbre(info.channel, nil)
-                    } label: {
-                        Label("跟随全局",
-                              systemImage: engine.channelTimbres[info.channel]
-                                  == nil
-                                  ? "checkmark" : "arrow.triangle.branch")
-                    }
-                    Button {
-                        engine.setChannelTimbre(
-                            info.channel, PlayerEngine.noteBlockTimbreID)
-                    } label: {
-                        Label("音符盒",
-                              systemImage: engine.channelTimbres[info.channel]
-                                  == PlayerEngine.noteBlockTimbreID
-                                  ? "checkmark" : "cube")
-                    }
-                    Divider()
-                    ForEach(soundFonts.builtinLibraryItems) { item in
-                        Button {
-                            engine.setChannelTimbre(info.channel, item.id)
-                        } label: {
-                            Label(item.shortName,
-                                  systemImage:
-                                      engine.channelTimbres[info.channel]
-                                          == item.id
-                                      ? "checkmark" : "music.note")
-                        }
-                    }
-                    if !soundFonts.importedItems.isEmpty {
-                        Divider()
-                        ForEach(soundFonts.importedItems) { item in
-                            Button {
-                                engine.setChannelTimbre(info.channel, item.id)
-                            } label: {
-                                Label(item.shortName,
-                                      systemImage:
-                                          engine.channelTimbres[info.channel]
-                                              == item.id
-                                          ? "checkmark" : "music.note")
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        TimbreTag(
-                            text: soundFonts.timbreLabel(
-                                forID: engine.effectiveTimbre(
-                                    for: info.channel)),
-                            pal: pal,
-                            assigned: engine.channelTimbres[info.channel]
-                                != nil)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(pal.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel("本轨音色")
+                TimbreTag(text: coreGlobalTimbreLabel(engine),
+                          pal: pal, assigned: false)
                 Button {
                     dismiss()
                     ui.phoneTab = .soundFont
@@ -851,14 +804,14 @@ struct TrackContextSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("打开音色页")
-                .help("打开音色窗口（一键预设 / 每轨音色 / 选 SF2 音色库）")
+                .help("打开音色窗口（一键预设 / 选 SF2 音色库）")
             }
             .padding(.horizontal, 12).frame(minHeight: 44)
             .background(pal.panelAlt,
                         in: RoundedRectangle(cornerRadius: 10))
             menuRow(pal: pal, icon: "arrow.counterclockwise",
                     title: "恢复默认音量", checked: false) {
-                engine.resetChannelVolume(info.channel)
+                engine.setChannelVolume(info.channel, 1)
             }
         }
         .padding(Layout.page + 6)
@@ -896,7 +849,7 @@ struct TrackContextSheet: View {
 
 /// 音轨头：色条 / 乐器名 / M·S / 音量滑杆 / 电平表（电平子视图独立刷新）
 struct TrackHeaderRow: View, Equatable {
-    let info: MIDIChannelInfo
+    let info: CoreChannelInfo
     let width: CGFloat
     let rowHeight: CGFloat
     let volume: Float
@@ -936,7 +889,7 @@ struct TrackHeaderRow: View, Equatable {
                     Text(String(format: "%02d", info.channel + 1))
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(selected ? pal.green : pal.faint)
-                    Text(info.instrumentName)
+                    Text(coreInstrumentName(info))
                         .font(.system(size: 13,
                                       weight: selected ? .semibold : .medium))
                         .foregroundStyle(dimmed ? pal.faint : pal.text)
@@ -989,7 +942,7 @@ struct TrackHeaderRow: View, Equatable {
 /// 深近白/浅近黑，「循环区」字必须 onAccent，旧版写死黑字
 /// 浅色下黑底黑字不可见，26.4.5 审计 P0）
 struct RulerCanvas: View, Equatable {
-    let parsed: ParsedMIDI
+    let parsed: CoreParsedMIDI
     let songKey: String
     let start: Double
     let pxPerSecond: Double
@@ -1054,9 +1007,9 @@ struct RulerCanvas: View, Equatable {
 
 /// 音轨 lane 静态画布：只画可见时间窗（二分定位），单趟分发到各行
 struct LanesCanvas: View, Equatable {
-    let parsed: ParsedMIDI
+    let parsed: CoreParsedMIDI
     /// 显示顺序（长按拖动改序后与 parsed.channels 不同）
-    let channels: [MIDIChannelInfo]
+    let channels: [CoreChannelInfo]
     let songKey: String
     let fragments: [Int: [(Double, Double)]]
     let start: Double
@@ -1132,7 +1085,9 @@ struct LanesCanvas: View, Equatable {
             }
             // 可见窗音符单趟绘制（parsed.notes 二分定位起点）
             let pitchSpan = Double(max(1, parsed.maxPitch - parsed.minPitch))
-            for note in parsed.notes(from: start, to: end) {
+            for note in parsed.notes(
+                from: start - parsed.maxNoteDuration, to: end)
+            where note.end > start {
                 guard let row = rowOfChannel[note.channel] else { continue }
                 let y = CGFloat(row) * rowHeight
                 let x = CGFloat((note.start - start) * pxPerSecond)

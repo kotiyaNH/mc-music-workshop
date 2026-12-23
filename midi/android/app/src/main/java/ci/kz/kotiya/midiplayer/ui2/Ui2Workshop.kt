@@ -7,12 +7,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,12 +44,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
 import ci.kz.kotiya.midiplayer.McSimulator3DModule
 import ci.kz.kotiya.midiplayer.McSimulatorModule
@@ -58,6 +65,7 @@ import ci.kz.kotiya.midiplayer.WorkshopPrefs
 import ci.kz.kotiya.midiplayer.isHashLikeTitle
 import ci.kz.kotiya.midiplayer.libraryDisplayNames
 import ci.kz.kotiya.midiplayer.loadLibraryAliases
+import ci.kz.kotiya.midiplayer.workshop.ChannelInfo
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.Estimate
@@ -66,7 +74,11 @@ import ci.kz.kotiya.midiplayer.workshop.HIDDEN_BLOCK_PRESETS
 import ci.kz.kotiya.midiplayer.workshop.InventoryPreset
 import ci.kz.kotiya.midiplayer.workshop.LayoutKind
 import ci.kz.kotiya.midiplayer.workshop.MidiEngine
+import ci.kz.kotiya.midiplayer.core2.CoreEvent
+import ci.kz.kotiya.midiplayer.core2.CoreMidi
+import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
 import ci.kz.kotiya.midiplayer.workshop.MidiSong
+import ci.kz.kotiya.midiplayer.workshop.NoteEvent
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
 import ci.kz.kotiya.midiplayer.workshop.Sound
 import java.io.File
@@ -77,6 +89,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * UI2 MC 工坊（安卓全重建路3）：Wallet 层叠彩色步骤卡。
@@ -108,6 +124,187 @@ private val Ui2Steps = listOf(
     Ui2Step("05", "模拟器预览", Color(0xFF5B3A8E)),
     Ui2Step("06", "导出与注入", Color(0xFF1E6B4A)),
 )
+
+/** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
+private data class Ui2WsParsed(val song: MidiSong, val warning: String?)
+
+/**
+ * 工坊选曲解析切 core2 [CoreMidi]（与播放同口径）：format 2、
+ * meta/SysEx 后 running status、单轨损坏只截该轨等能播的
+ * 文件不再被旧 MidiEngine 严格口径误报损坏。core2 结果再
+ * 适配成导出/模拟器共用的 [MidiSong]（音色/音量/游戏刻
+ * 口径不变，program 取音符时刻的乐器）。
+ *
+ * 截断/超限不假装完整：文件超 64MB、音符超 100 万、事件
+ * 超 200 万、轨道超 1024 直接报上限拒绝；轨道 chunk 声明
+ * 长度越过文件尾（尾部截断）时钳制该 chunk 长度挽救已
+ * 完整部分并明示已解析音符数；声明轨道数多于实际找到的
+ * MTrk、或时间超出可导出范围被丢弃的音符，同样计数明示。
+ */
+private fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed {
+    if (bytes.size > CoreMidi.MAX_INPUT_BYTES) {
+        throw CoreMidiParseException(
+            "文件 ${bytes.size / 1024 / 1024}MB 超过上限 " +
+                "${CoreMidi.MAX_INPUT_BYTES / 1024 / 1024}MB，未解析",
+        )
+    }
+    // chunk 扫描：数实际 MTrk、找尾部截断的 chunk
+    var declaredTracks = 0
+    var foundTracks = 0
+    var truncatedChunkAt = -1 // 声明长度越界的 chunk 头位置
+    var truncatedDeclared = 0L
+    var truncatedRemain = 0L
+    if (bytes.size >= 14 &&
+        String(bytes, 0, 4, Charsets.US_ASCII) == "MThd"
+    ) {
+        fun u16(i: Int) =
+            ((bytes[i].toInt() and 0xFF) shl 8) or (bytes[i + 1].toInt() and 0xFF)
+        fun u32(i: Int) =
+            ((bytes[i].toLong() and 0xFF) shl 24) or
+                ((bytes[i + 1].toLong() and 0xFF) shl 16) or
+                ((bytes[i + 2].toLong() and 0xFF) shl 8) or
+                (bytes[i + 3].toLong() and 0xFF)
+        declaredTracks = u16(10)
+        val headerLen = u32(4)
+        var pos = if (headerLen in 6..bytes.size.toLong()) {
+            8 + headerLen.toInt()
+        } else {
+            bytes.size // 头损坏交给 CoreMidi 报，不在这里越界
+        }
+        while (pos + 8 <= bytes.size && foundTracks < declaredTracks) {
+            val len = u32(pos + 4)
+            val remain = (bytes.size - pos - 8).toLong()
+            if (len > remain) {
+                truncatedChunkAt = pos
+                truncatedDeclared = len
+                truncatedRemain = remain
+                break
+            }
+            if (String(bytes, pos, 4, Charsets.US_ASCII) == "MTrk") {
+                foundTracks++
+            }
+            pos += 8 + len.toInt()
+        }
+    }
+    val parseBytes = if (truncatedChunkAt >= 0) {
+        // 挽救：把截断 chunk 的声明长度钳到实际剩余字节，
+        // core2 解析已完整部分；尾部缺失在 warning 明示。
+        bytes.copyOf().also { copy ->
+            val remain = truncatedRemain
+            copy[truncatedChunkAt + 4] = (remain shr 24).toByte()
+            copy[truncatedChunkAt + 5] = (remain shr 16).toByte()
+            copy[truncatedChunkAt + 6] = (remain shr 8).toByte()
+            copy[truncatedChunkAt + 7] = remain.toByte()
+        }
+    } else {
+        bytes
+    }
+    val core = try {
+        CoreMidi.parse(parseBytes)
+    } catch (e: CoreMidiParseException) {
+        // 超限类错误补上限数字，不只说"损坏"
+        val msg = e.message ?: "解析失败"
+        throw CoreMidiParseException(
+            when {
+                "音符太多" in msg ->
+                    "音符超过上限 ${CoreMidi.MAX_NOTES} 个，未解析（不完整）"
+                "事件太多" in msg ->
+                    "事件超过上限 ${CoreMidi.MAX_EVENTS} 个，未解析（不完整）"
+                else -> msg
+            },
+        )
+    }
+    // program 时间线：音符取其开始时刻的乐器（与旧口径一致）
+    val programEvents = core.events.filter {
+        it.kind == CoreEvent.PROGRAM_CHANGE
+    }
+    val programs = IntArray(16)
+    var programIndex = 0
+    var dropped = 0
+    val notes = ArrayList<NoteEvent>(core.notes.size)
+    for (note in core.notes) {
+        while (programIndex < programEvents.size &&
+            programEvents[programIndex].time <= note.start
+        ) {
+            val ev = programEvents[programIndex++]
+            if (ev.channel in 0..15) programs[ev.channel] = ev.data1
+        }
+        // 时间轴异常（tick 钳制/极慢 tempo）会让 gameTick 溢出：
+        // 超出可导出范围的音符计数丢弃并明示，不静默截断
+        if (!note.start.isFinite() || note.start < 0.0 ||
+            note.start > 1.0e8
+        ) {
+            dropped++
+            continue
+        }
+        val isDrums = note.channel == 9
+        val sound = if (isDrums) {
+            Sound.DRUMS
+        } else {
+            MidiEngine.soundForProgram(programs[note.channel])
+        }
+        notes += NoteEvent(
+            gameTick = 5 + (note.start * 20.0).roundToInt(),
+            channel = note.channel,
+            midi = note.pitch,
+            velocity = note.velocity,
+            sound = sound,
+            volume = MidiEngine.volumeFor(note.velocity),
+            pitch = if (isDrums) {
+                MidiEngine.drumPitch(note.pitch)
+            } else {
+                MidiEngine.pitchFor(sound, note.pitch)
+            },
+        )
+    }
+    notes.sortBy { it.gameTick } // 稳定排序，同刻保文件序
+    val byChannel = notes.groupBy { it.channel }
+    val channels = core.channels.mapNotNull { info ->
+        val list = byChannel[info.channel] ?: return@mapNotNull null
+        ChannelInfo(
+            channel = info.channel,
+            program = info.program,
+            noteCount = list.size,
+            minMidi = list.minOf { it.midi },
+            maxMidi = list.maxOf { it.midi },
+            defaultSound = if (info.isDrums) {
+                Sound.DRUMS
+            } else {
+                MidiEngine.soundForProgram(info.program)
+            },
+            isDrums = info.isDrums,
+        )
+    }
+    val warnings = mutableListOf<String>()
+    if (truncatedChunkAt >= 0) {
+        warnings += "文件尾部截断（数据块声明 $truncatedDeclared 字节、" +
+            "实际只剩 $truncatedRemain 字节）：已挽救解析 " +
+            "${notes.size} 个音符，尾部缺失，导出不完整"
+    } else if (declaredTracks > 0 && foundTracks < declaredTracks) {
+        warnings += "文件不完整：声明 $declaredTracks 轨、实际找到 " +
+            "$foundTracks 轨，已解析 ${notes.size} 个音符，导出可能缺声部"
+    }
+    if (dropped > 0) {
+        warnings += "$dropped 个音符时间超出可导出范围，已截断丢弃"
+    }
+    return Ui2WsParsed(
+        song = MidiSong(
+            fileName = fileName,
+            format = core.format,
+            trackCount = if (declaredTracks > 0) {
+                declaredTracks
+            } else {
+                foundTracks
+            },
+            division = core.division,
+            notes = notes,
+            channels = channels,
+            durationSec = core.duration,
+            trackNames = listOfNotNull(core.title),
+        ),
+        warning = warnings.joinToString("；").ifBlank { null },
+    )
+}
 
 @Composable
 internal fun Ui2WorkshopPanel(
@@ -231,6 +428,13 @@ internal fun Ui2WorkshopPanel(
 
     var parsed by remember { mutableStateOf<MidiSong?>(null) }
     var parseError by remember { mutableStateOf<String?>(null) }
+    var parseWarning by remember { mutableStateOf<String?>(null) }
+    // 选曲/估算代际：快速切换时旧解析/估算结果不得覆盖新选
+    var parseGeneration by remember { mutableIntStateOf(0) }
+    var estimateGeneration by remember { mutableIntStateOf(0) }
+    // 注入：选完存档先弹确认；警告拦截后保留重试入口免重选
+    var pendingInject by remember { mutableStateOf<Pair<File, Long>?>(null) }
+    var injectRetry by remember { mutableStateOf<File?>(null) }
     var estimate by remember { mutableStateOf<Estimate?>(null) }
     var samples by remember { mutableStateOf<List<String>>(emptyList()) }
     var density by remember { mutableStateOf<List<Float>>(emptyList()) }
@@ -248,12 +452,16 @@ internal fun Ui2WorkshopPanel(
         currentSong != null && song.id == currentSong.id
 
     LaunchedEffect(song?.id) {
+        // 代际令牌：本次选曲的解析只认这一代，旧代结果丢弃
+        parseGeneration += 1
+        val generation = parseGeneration
         mixerConfirmed = false
         mismatchKey = ""
-        lastExport = null
+        injectRetry = null
         parsed = null
         estimate = null
         parseError = null
+        parseWarning = null
         soundOverrides = emptyMap()
         mutedVoices = emptySet()
         val target = song ?: return@LaunchedEffect
@@ -262,13 +470,26 @@ internal fun Ui2WorkshopPanel(
             parseError = "该曲目没有本地文件，无法导出"
             return@LaunchedEffect
         }
+        if (file.length() > CoreMidi.MAX_INPUT_BYTES) {
+            parseError = "文件 ${file.length() / 1024 / 1024}MB 超过上限 " +
+                "${CoreMidi.MAX_INPUT_BYTES / 1024 / 1024}MB，未解析"
+            return@LaunchedEffect
+        }
         try {
-            parsed = withContext(Dispatchers.Default) {
-                MidiEngine.parse(file.readBytes(), file.name)
+            val result = withContext(Dispatchers.Default) {
+                parseWorkshopSong(file.readBytes(), file.name)
+            }
+            if (generation != parseGeneration) return@LaunchedEffect
+            parsed = result.song
+            parseWarning = result.warning
+            if (result.warning != null) {
+                status = "部分解析：${result.warning}"
+                statusError = false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (generation != parseGeneration) return@LaunchedEffect
             parseError = "解析失败：${e.message ?: "未知错误"}"
         }
     }
@@ -325,8 +546,10 @@ internal fun Ui2WorkshopPanel(
         presetEnabled, presetBlockId, presetSlot, presetCount,
         layerEnabled, layerSound, applyMixer, mutedChannels,
         soloChannels, channelUserVolumes, transpose, song?.id,
-        currentSong?.id,
+        currentSong?.id, displayTitle(song),
     ) {
+        estimateGeneration += 1
+        val generation = estimateGeneration
         val current = parsed
         if (current == null) {
             estimating = false
@@ -335,7 +558,6 @@ internal fun Ui2WorkshopPanel(
         }
         estimating = true
         estimate = null
-        lastExport = null
         try {
             val result = withContext(Dispatchers.Default) {
                 val rough = MusicExporter.estimate(current, optionsFor(16))
@@ -347,6 +569,7 @@ internal fun Ui2WorkshopPanel(
                     MusicExporter.noteDensity(current, opts),
                 )
             }
+            if (generation != estimateGeneration) return@LaunchedEffect
             estimate = result.first.first
             side = result.first.second
             samples = result.second
@@ -355,12 +578,44 @@ internal fun Ui2WorkshopPanel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (generation != estimateGeneration) return@LaunchedEffect
             estimate = null
             estimating = false
             samples = emptyList()
             density = emptyList()
             status = "估算失败：${e.message ?: "未知错误"}"
             statusError = true
+        }
+    }
+
+    // 交保存框的是保留件的副本：副本被主界面删除不影响再次保存
+    fun handOffExport(retained: File, name: String) {
+        scope.launch {
+            try {
+                val copy = withContext(Dispatchers.IO) {
+                    require(retained.isFile && retained.length() > 0) {
+                        "导出缓存已不存在，请重新导出"
+                    }
+                    val dir = File(context.cacheDir, "exports")
+                        .apply { mkdirs() }
+                    File.createTempFile("ws-save-", "-" + name, dir).also {
+                        retained.inputStream().use { input ->
+                            it.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        require(it.length() == retained.length()) {
+                            "导出副本写入不完整，请重试"
+                        }
+                    }
+                }
+                onExport(copy, name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "保存准备失败：${e.message ?: "未知错误"}"
+                statusError = true
+            }
         }
     }
 
@@ -433,7 +688,6 @@ internal fun Ui2WorkshopPanel(
         progress = 0f
         stage = "准备导出…"
         status = null
-        lastExport = null
         exportJob = scope.launch {
             try {
                 val cacheDir = File(context.cacheDir, "exports")
@@ -561,10 +815,17 @@ internal fun Ui2WorkshopPanel(
                 currentCoroutineContext().ensureActive()
                 progress = 1f
                 stage = "生成完成，选择保存位置…"
+                // 保留件不直接交保存框：主界面保存/取消后会删
+                // 交出去的文件，直接交会让"再次保存"指向已删文件
+                val previous = lastExport?.first
                 lastExport = cacheFile to fileName
+                if (previous != null && previous != cacheFile) {
+                    previous.delete()
+                }
+                injectRetry = null
                 status = injectNote ?: "已生成 $fileName，选择保存位置落盘"
                 statusError = false
-                onExport(cacheFile, fileName)
+                handOffExport(cacheFile, fileName)
             } catch (e: CancellationException) {
                 status = "导出已取消"
                 statusError = false
@@ -583,146 +844,201 @@ internal fun Ui2WorkshopPanel(
     LaunchedEffect(savePick?.second) {
         val pick = savePick ?: return@LaunchedEffect
         if (pick.second == consumedSavePick) return@LaunchedEffect
-        if (startExport(Ui2ExportKind.INJECT, pick.first)) {
+        if (parsed == null) {
             consumedSavePick = pick.second
+            status = "先选一首曲目并等解析完成，再注入"
+            statusError = true
+            return@LaunchedEffect
         }
+        // 不直接注入：先弹确认（存档/曲目/语法/原存档不动）
+        pendingInject = pick
     }
 
-    val optionsKey = remember(
-        parsed, layout, previewSyntax, soundOverrides, mutedVoices,
-        layerEnabled, layerSound, side,
-    ) {
-        listOf(
-            parsed?.fileName, layout, previewSyntax,
-            soundOverrides.toString(), mutedVoices.toString(),
-            layerEnabled, layerSound, side,
-        ).joinToString("|")
-    }
+    // 预览与导出同源：同一 optionsFor(side)；缓存键含全部
+    // options 字段（标题/布局/边长/静音/音色/移调/音量/
+    // 语法/预置/叠加）+ 解析对象身份，改任一设置预览真刷新
     val simOptions = if (parsed != null) optionsFor(side) else null
+    val optionsKey = remember(parsed, simOptions) {
+        val o = simOptions
+        if (o == null) {
+            "none"
+        } else {
+            listOf(
+                System.identityHashCode(parsed).toString(),
+                parsed?.fileName.orEmpty(),
+                (parsed?.notes?.size ?: 0).toString(),
+                o.title, o.structureName, o.layout.name,
+                o.side.toString(),
+                o.mutedChannels.sorted().joinToString(","),
+                o.soundOverrides.entries.sortedBy { it.key }
+                    .joinToString(",") { "${it.key}:${it.value.name}" },
+                o.transpose.toString(), o.speed.toString(),
+                o.channelVolumes.entries.sortedBy { it.key }
+                    .joinToString(",") { "${it.key}:${it.value}" },
+                o.syntax.name, o.syntaxAutoDetect.toString(),
+                o.inventoryPreset.toString(),
+                o.layerEnabled.toString(), o.layerSound.name,
+            ).joinToString("|")
+        }
+    }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-        // 顶栏：标题 + 双段胶囊 + 快速导出白圆钮
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("MC 工坊", color = Win.TextMain, fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold)
+    // 注入确认弹窗：确认后才 startExport，取消不注入不留状态
+    pendingInject?.let { pick ->
+        val saveFile = pick.first
+        Dialog(onDismissRequest = {
+            consumedSavePick = pick.second
+            pendingInject = null
+        }) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(Ui2.CardRadius)
+                    .background(Ui2.CardFill)
+                    .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
+                    .padding(20.dp),
+            ) {
                 Text(
-                    displayTitle(song),
-                    color = Win.TextDim, fontSize = 12.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    "注入存档副本？",
+                    color = Win.TextMain, fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
                 )
-            }
-            Row(
-                Modifier.clip(Ui2.Capsule)
-                    .background(Ui2.CardFillSoft)
-                    .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Ui2Chip("流水线", tab == 0) { tab = 0 }
-                Ui2Chip("导出记录", tab == 1) { tab = 1 }
-            }
-            Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier.size(44.dp).clip(CircleShape)
-                    .background(
-                        if (Win.isDark) Color.White else Color(0xFF101418),
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "存档：${saveFile.name}\n" +
+                        "曲目：${displayTitle(song)}\n" +
+                        "语法：" + if (
+                            effectiveSyntax(Ui2ExportKind.INJECT) ==
+                            CommandSyntax.INTERNATIONAL
+                        ) {
+                            "国际新语法"
+                        } else {
+                            "网易旧语法"
+                        } + if (commandStyle == CommandStyle.FOLLOW) {
+                            "（跟随格式，注入时探测存档平台）"
+                        } else {
+                            "（按你的显式选择，不强制改写）"
+                        } + "\n原存档不动，生成注入副本后另选保存位置。",
+                    color = Win.TextDim, fontSize = 13.sp,
+                )
+                parseWarning?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "⚠ $it",
+                        color = Color(0xFFB7791F), fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
                     )
-                    .clickable(enabled = !exporting) {
-                        tab = 0
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Ui2GhostButton("取消", Modifier.weight(1f)) {
+                        consumedSavePick = pick.second
+                        pendingInject = null
+                        status = "已取消注入，原存档未改动"
+                        statusError = false
+                    }
+                    Ui2PrimaryButton(
+                        "确认注入", Modifier.weight(1f),
+                        enabled = !exporting,
+                    ) {
+                        consumedSavePick = pick.second
+                        pendingInject = null
                         expanded = 5
-                        startExport(Ui2ExportKind.FLAT_ZIP)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("↓", color = Win.OnAccent, fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold)
+                        if (!startExport(Ui2ExportKind.INJECT, saveFile)) {
+                            // 语法/混音警告拦截：保留重试入口，
+                            // 看完警告点"按警告继续注入"免重选存档
+                            injectRetry = saveFile
+                        }
+                    }
+                }
             }
         }
+    }
 
-        if (tab == 1) {
-            Ui2ExportRecords(
-                onGoExport = { tab = 0; expanded = 5 },
-            )
-            return@Column
-        }
-
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState())
-                .padding(bottom = 18.dp),
-        ) {
-            Ui2Steps.forEachIndexed { index, step ->
-                val isOpen = expanded == index
-                val summary = when (index) {
-                    0 -> displayTitle(song)
-                    1 -> when (commandStyle) {
-                        CommandStyle.FOLLOW -> "跟随格式（自动）"
-                        CommandStyle.NETEASE -> "网易旧语法"
-                        CommandStyle.INTERNATIONAL -> "国际新语法"
+    // 平板化：宽窗（>=760dp）左步骤轨 + 右详情分区，
+    // 窄窗/竖屏保持单列层叠卡；步骤内容同一份接线。
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 760.dp
+        fun summaryFor(index: Int): String = when (index) {
+            0 -> displayTitle(song) +
+                if (parseWarning != null) " · 部分解析" else ""
+            1 -> when (commandStyle) {
+                CommandStyle.FOLLOW -> "跟随格式（自动）"
+                CommandStyle.NETEASE -> "网易旧语法"
+                CommandStyle.INTERNATIONAL -> "国际新语法"
+            }
+            2 -> parsed?.let {
+                "${it.channels.size} 声部" +
+                    if (mutedVoices.isNotEmpty()) {
+                        " · 静音 ${mutedVoices.size}"
+                    } else {
+                        ""
                     }
-                    2 -> parsed?.let {
-                        "${it.channels.size} 声部" +
-                            if (mutedVoices.isNotEmpty()) {
-                                " · 静音 ${mutedVoices.size}"
-                            } else {
-                                ""
+            } ?: "待解析"
+            3 -> estimate?.let {
+                "${it.blocks} 块 · ${it.sizeX}×${it.sizeY}×${it.sizeZ}"
+            } ?: if (estimating) "估算中…" else "待估算"
+            4 -> estimate?.let { "${it.events} 条命令" } ?: "—"
+            else -> lastExport?.second ?: "四种格式"
+        }
+        val stepContent: @Composable (Int) -> Unit = { index ->
+            when (index) {
+                0 -> {
+                    if (song == null) {
+                        Text(
+                            "曲库为空：先导入一首 MIDI 再来工坊。",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = if (wide) 14.sp else 13.sp,
+                        )
+                    } else {
+                        Text(
+                            song.subtitle,
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 12.sp,
+                        )
+                        parseError?.let {
+                            Spacer(Modifier.height(6.dp))
+                            Text(it, color = Color(0xFFF2A9B8),
+                                fontSize = 12.sp)
+                        }
+                        parseWarning?.let {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "⚠ $it",
+                                color = Color(0xFFF2C94C),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (picked != null && currentSong != null &&
+                            picked.id != currentSong.id
+                        ) {
+                            Spacer(Modifier.height(8.dp))
+                            Ui2GhostButton("跟随正在播放") {
+                                pickedId = null
                             }
-                    } ?: "待解析"
-                    3 -> estimate?.let {
-                        "${it.blocks} 块 · ${it.sizeX}×${it.sizeY}×${it.sizeZ}"
-                    } ?: if (estimating) "估算中…" else "待估算"
-                    4 -> estimate?.let { "${it.events} 条命令" } ?: "—"
-                    else -> lastExport?.second ?: "四种格式"
-                }
-                Ui2StepCard(
-                    step = step,
-                    summary = summary,
-                    expanded = isOpen,
-                    index = index,
-                    onToggle = { expanded = if (isOpen) -1 else index },
-                ) {
-                    when (index) {
-                        0 -> {
-                            if (song == null) {
-                                Text(
-                                    "曲库为空：先导入一首 MIDI 再来工坊。",
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 13.sp,
-                                )
-                            } else {
-                                Text(
-                                    song.subtitle,
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    fontSize = 12.sp,
-                                )
-                                parseError?.let {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(it, color = Color(0xFFF2A9B8),
-                                        fontSize = 12.sp)
-                                }
-                                if (picked != null && currentSong != null &&
-                                    picked.id != currentSong.id
-                                ) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Ui2GhostButton("跟随正在播放") {
-                                        pickedId = null
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Column(
-                                    Modifier.fillMaxWidth()
-                                        .heightIn(max = 220.dp)
-                                        .verticalScroll(rememberScrollState()),
-                                    verticalArrangement =
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        // 宽窗详情区双列选曲，窄窗单列
+                        val songCols = if (wide) 2 else 1
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .heightIn(max = if (wide) 440.dp else 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement =
+                                Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (row in songs.chunked(songCols)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
                                         Arrangement.spacedBy(6.dp),
                                 ) {
-                                    for (item in songs) {
+                                    for (item in row) {
                                         val sel = item.id == song.id
                                         Row(
-                                            Modifier.fillMaxWidth()
+                                            Modifier.weight(1f)
                                                 .clip(Ui2.InnerRadius)
                                                 .background(
                                                     if (sel) {
@@ -738,7 +1054,7 @@ internal fun Ui2WorkshopPanel(
                                                 }
                                                 .padding(
                                                     horizontal = 14.dp,
-                                                    vertical = 10.dp,
+                                                    vertical = if (wide) 12.dp else 10.dp,
                                                 ),
                                             verticalAlignment =
                                                 Alignment.CenterVertically,
@@ -750,7 +1066,7 @@ internal fun Ui2WorkshopPanel(
                                                 } else {
                                                     Color.White
                                                 },
-                                                fontSize = 14.sp,
+                                                fontSize = if (wide) 15.sp else 14.sp,
                                                 fontWeight = if (sel) {
                                                     FontWeight.Bold
                                                 } else {
@@ -776,281 +1092,265 @@ internal fun Ui2WorkshopPanel(
                                             )
                                         }
                                     }
+                                    repeat(songCols - row.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
-                        1 -> {
+                    }
+                }
+                1 -> {
+                    Text(
+                        "显式选择永远优先，不会被格式强制改写；" +
+                            "不匹配时第一次点导出只警告，再点按所选继续。",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = if (wide) 13.sp else 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Ui2WsSyntaxGrid(commandStyle, wide) { setStyle(it) }
+                    if (samples.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("命令样例（与导出同源）",
+                            color = Color.White,
+                            fontSize = if (wide) 14.sp else 13.sp,
+                            fontWeight = FontWeight.Bold)
+                        for (sample in samples.take(3)) {
                             Text(
-                                "显式选择永远优先，不会被格式强制改写；" +
-                                    "不匹配时第一次点导出只警告，再点按所选继续。",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 12.sp,
+                                sample,
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = if (wide) 12.sp else 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                Modifier.horizontalScroll(
-                                    rememberScrollState(),
-                                ),
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp),
-                            ) {
-                                Ui2Chip(
-                                    "跟随格式",
-                                    commandStyle == CommandStyle.FOLLOW,
-                                ) { setStyle(CommandStyle.FOLLOW) }
-                                Ui2Chip(
-                                    "网易旧语法",
-                                    commandStyle == CommandStyle.NETEASE,
-                                ) { setStyle(CommandStyle.NETEASE) }
-                                Ui2Chip(
-                                    "国际新语法",
-                                    commandStyle ==
-                                        CommandStyle.INTERNATIONAL,
-                                ) { setStyle(CommandStyle.INTERNATIONAL) }
-                            }
-                            if (samples.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
-                                Text("命令样例（与导出同源）",
-                                    color = Color.White, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold)
-                                for (sample in samples.take(3)) {
+                        }
+                    }
+                }
+                2 -> {
+                    val channels = parsed?.channels ?: emptyList()
+                    if (channels.isEmpty()) {
+                        Text("解析完成后逐声部调音色/静音。",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = if (wide) 14.sp else 13.sp)
+                    }
+                    // 声部块：标题行 + 音色横滑行，窄窗不挤；
+                    // 宽窗详情区双列网格
+                    val channelItem: @Composable (ChannelInfo) -> Unit = { ch ->
+                        val muted = ch.channel in mutedVoices
+                        val sound = soundOverrides[ch.channel]
+                            ?: ch.defaultSound
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(Ui2.InnerRadius)
+                                .background(Color.Black.copy(alpha = 0.25f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
                                     Text(
-                                        sample,
-                                        color = Color.White.copy(alpha = 0.8f),
-                                        fontSize = 11.sp, maxLines = 2,
+                                        "通道 ${ch.channel + 1} · " +
+                                            if (ch.isDrums) {
+                                                "鼓组"
+                                            } else {
+                                                "音色 ${sound.label}"
+                                            },
+                                        color = Color.White,
+                                        fontSize = if (wide) 14.sp else 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    Text(
+                                        "${ch.noteCount} 音符",
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                Ui2Chip(if (muted) "已静音" else "静音", muted) {
+                                    mutedVoices = if (muted) {
+                                        mutedVoices - ch.channel
+                                    } else {
+                                        mutedVoices + ch.channel
+                                    }
+                                }
+                            }
+                            if (!ch.isDrums) {
+                                Spacer(Modifier.height(6.dp))
+                                Ui2WsSoundGrid(sound) { s ->
+                                    soundOverrides =
+                                        soundOverrides + (ch.channel to s)
                                 }
                             }
                         }
-                        2 -> {
-                            val channels = parsed?.channels ?: emptyList()
-                            if (channels.isEmpty()) {
-                                Text("解析完成后逐声部调音色/静音。",
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 13.sp)
-                            }
-                            for (ch in channels) {
-                                val muted = ch.channel in mutedVoices
-                                val sound = soundOverrides[ch.channel]
-                                    ?: ch.defaultSound
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(vertical = 5.dp),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "通道 ${ch.channel + 1} · " +
-                                                if (ch.isDrums) {
-                                                    "鼓组"
-                                                } else {
-                                                    "音色 ${sound.label}"
-                                                },
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            "${ch.noteCount} 音符",
-                                            color = Color.White.copy(
-                                                alpha = 0.7f,
-                                            ),
-                                            fontSize = 11.sp,
-                                        )
-                                    }
-                                    if (!ch.isDrums) {
-                                        Row(
-                                            Modifier.horizontalScroll(
-                                                rememberScrollState(),
-                                            ),
-                                            horizontalArrangement =
-                                                Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            for (s in Sound.entries) {
-                                                if (s == Sound.DRUMS) continue
-                                                Ui2Chip(s.label, sound == s) {
-                                                    soundOverrides =
-                                                        soundOverrides +
-                                                            (ch.channel to s)
-                                                }
-                                            }
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                    }
-                                    Ui2Chip(if (muted) "已静音" else "静音", muted) {
-                                        mutedVoices = if (muted) {
-                                            mutedVoices - ch.channel
-                                        } else {
-                                            mutedVoices + ch.channel
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Ui2SwitchRow(
-                                "多音色叠加",
-                                "非鼓音符额外叠一层音色（块数约翻倍）",
-                                layerEnabled,
-                            ) { layerEnabled = it }
-                            if (layerEnabled) {
-                                Row(
-                                    Modifier.horizontalScroll(
-                                        rememberScrollState(),
-                                    ),
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp),
-                                ) {
-                                    for (s in Sound.entries) {
-                                        if (s == Sound.DRUMS) continue
-                                        Ui2Chip("叠${s.label}", layerSound == s) {
-                                            layerSoundName = s.name
-                                        }
-                                    }
-                                }
-                            }
-                            Ui2SwitchRow(
-                                "带入混音台",
-                                "静音/独奏/音量/移调随导出（默认关防无声）",
-                                applyMixer,
-                            ) { applyMixer = it }
-                        }
-                        3 -> {
+                    }
+                    val channelCols = if (wide) 2 else 1
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (row in channels.chunked(channelCols)) {
                             Row(
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement =
                                     Arrangement.spacedBy(8.dp),
                             ) {
-                                Ui2Chip(
-                                    "螺旋 spiral",
-                                    layout == LayoutKind.SPIRAL,
-                                ) { layoutName = LayoutKind.SPIRAL.name }
-                                Ui2Chip(
-                                    "密集 dense",
-                                    layout == LayoutKind.DENSE,
-                                ) { layoutName = LayoutKind.DENSE.name }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            val est = estimate
-                            if (est == null) {
-                                Text(
-                                    if (estimating) {
-                                        "估算中…"
-                                    } else {
-                                        "选曲解析后自动估算占地"
-                                    },
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 13.sp,
-                                )
-                            } else {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement =
-                                        Arrangement.SpaceBetween,
-                                ) {
-                                    Ui2Stat("命令块", "${est.blocks}")
-                                    Ui2Stat(
-                                        "占地",
-                                        "${est.sizeX}×${est.sizeY}×${est.sizeZ}",
-                                    )
-                                    Ui2Stat("命令", "${est.events}")
-                                    Ui2Stat("边长", "$side")
-                                }
-                                if (est.blocks > 150_000) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        "超过 150k 块上限，导出会被拦截：" +
-                                            "关叠加或静音声部",
-                                        color = Color(0xFFF2A9B8),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                if (density.isNotEmpty()) {
-                                    Spacer(Modifier.height(12.dp))
-                                    Text("音符密度（全曲）",
-                                        color = Color.White, fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold)
-                                    Canvas(
-                                        Modifier.fillMaxWidth().height(54.dp),
-                                    ) {
-                                        val maxV = density.max()
-                                            .coerceAtLeast(0.001f)
-                                        val bw = size.width / density.size
-                                        density.forEachIndexed { i, v ->
-                                            val h = (v / maxV) * size.height
-                                            drawRoundRect(
-                                                color = Color.White.copy(
-                                                    alpha = 0.85f,
-                                                ),
-                                                topLeft = Offset(
-                                                    i * bw + 1f,
-                                                    size.height - h,
-                                                ),
-                                                size = Size(
-                                                    (bw - 2f).coerceAtLeast(1f),
-                                                    h,
-                                                ),
-                                                cornerRadius =
-                                                    androidx.compose.ui.geometry
-                                                        .CornerRadius(3f, 3f),
-                                            )
-                                        }
+                                for (ch in row) {
+                                    Box(Modifier.weight(1f)) {
+                                        channelItem(ch)
                                     }
                                 }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Ui2SwitchRow(
-                                "背包预置方块",
-                                "导出时把隐藏方块放进玩家背包",
-                                presetEnabled,
-                            ) { presetEnabled = it }
-                            if (presetEnabled) {
-                                Row(
-                                    Modifier.horizontalScroll(
-                                        rememberScrollState(),
-                                    ),
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp),
-                                ) {
-                                    for ((id, label) in HIDDEN_BLOCK_PRESETS) {
-                                        Ui2Chip(label, presetBlockId == id) {
-                                            presetBlockId = id
-                                        }
-                                    }
+                                repeat(channelCols - row.size) {
+                                    Spacer(Modifier.weight(1f))
                                 }
-                                Ui2SliderRow(
-                                    "背包格位", "$presetSlot",
-                                    presetSlot.toFloat(), 0f..35f,
-                                ) { presetSlot = it.toInt() }
-                                Ui2SliderRow(
-                                    "数量", "$presetCount",
-                                    presetCount.toFloat(), 1f..64f,
-                                ) { presetCount = it.toInt() }
                             }
                         }
-                        4 -> {
-                            Text(
-                                "预览与导出同一命令链逐块对应，" +
-                                    "渲染只画表面块，数字不变。",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 12.sp,
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Ui2SwitchRow(
+                        "多音色叠加",
+                        "非鼓音符额外叠一层音色（块数约翻倍）",
+                        layerEnabled,
+                    ) { layerEnabled = it }
+                    if (layerEnabled) {
+                        Text("叠加音色", color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Ui2WsSoundGrid(layerSound) { s ->
+                            layerSoundName = s.name
+                        }
+                    }
+                    Ui2SwitchRow(
+                        "带入混音台",
+                        "静音/独奏/音量/移调随导出（默认关防无声）",
+                        applyMixer,
+                    ) { applyMixer = it }
+                }
+                3 -> {
+                    Ui2WsLayoutGrid(layout, wide) { layoutName = it.name }
+                    Spacer(Modifier.height(12.dp))
+                    val est = estimate
+                    if (est == null) {
+                        Text(
+                            if (estimating) {
+                                "估算中…"
+                            } else {
+                                "选曲解析后自动估算占地"
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = if (wide) 14.sp else 13.sp,
+                        )
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.SpaceBetween,
+                        ) {
+                            Ui2Stat("命令块", "${est.blocks}", wide)
+                            Ui2Stat(
+                                "占地",
+                                "${est.sizeX}×${est.sizeY}×${est.sizeZ}",
+                                wide,
                             )
-                            Spacer(Modifier.height(10.dp))
-                            Box(
+                            Ui2Stat("命令", "${est.events}", wide)
+                            Ui2Stat("边长", "$side", wide)
+                        }
+                        if (est.blocks > 150_000) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "超过 150k 块上限，导出会被拦截：" +
+                                    "关叠加或静音声部",
+                                color = Color(0xFFF2A9B8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (density.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            Text("音符密度（全曲）",
+                                color = Color.White, fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold)
+                            Canvas(
                                 Modifier.fillMaxWidth()
-                                    .clip(Ui2.InnerRadius)
-                                    .background(Ui2.CardFill)
-                                    .padding(8.dp),
+                                    .height(if (wide) 84.dp else 54.dp),
                             ) {
-                                Column {
+                                val maxV = density.max()
+                                    .coerceAtLeast(0.001f)
+                                val bw = size.width / density.size
+                                density.forEachIndexed { i, v ->
+                                    val h = (v / maxV) * size.height
+                                    drawRoundRect(
+                                        color = Color.White.copy(
+                                            alpha = 0.85f,
+                                        ),
+                                        topLeft = Offset(
+                                            i * bw + 1f,
+                                            size.height - h,
+                                        ),
+                                        size = Size(
+                                            (bw - 2f).coerceAtLeast(1f),
+                                            h,
+                                        ),
+                                        cornerRadius =
+                                            androidx.compose.ui.geometry
+                                                .CornerRadius(3f, 3f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Ui2SwitchRow(
+                        "背包预置方块",
+                        "导出时把隐藏方块放进玩家背包",
+                        presetEnabled,
+                    ) { presetEnabled = it }
+                    if (presetEnabled) {
+                        Ui2WsBlockGrid(presetBlockId, wide) {
+                            presetBlockId = it
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "背包格位 $presetSlot · 点格子选位（0–35）",
+                            color = Color.White, fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Ui2WsBackpackGrid(
+                            presetBlockId, presetSlot, presetCount, wide,
+                        ) { presetSlot = it }
+                        Ui2SliderRow(
+                            "数量", "$presetCount",
+                            presetCount.toFloat(), 1f..64f,
+                        ) { presetCount = it.toInt() }
+                    }
+                }
+                4 -> {
+                    Text(
+                        "预览与导出同一命令链逐块对应，" +
+                            "渲染只画表面块，数字不变。",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = if (wide) 13.sp else 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .clip(Ui2.InnerRadius)
+                            .background(Ui2.CardFill)
+                            .padding(if (wide) 12.dp else 8.dp),
+                    ) {
+                        // 宽窗 2D/3D 预览左右分区，窄窗上下
+                        if (wide) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(Modifier.weight(1f)) {
                                     McSimulatorModule(
                                         parsed = parsed,
                                         options = simOptions,
                                         optionsKey = optionsKey,
                                         enterIndex = 4,
                                     )
-                                    Spacer(Modifier.height(10.dp))
+                                }
+                                Box(Modifier.weight(1f)) {
                                     McSimulator3DModule(
                                         parsed = parsed,
                                         options = simOptions,
@@ -1059,116 +1359,288 @@ internal fun Ui2WorkshopPanel(
                                     )
                                 }
                             }
-                        }
-                        else -> {
-                            for (kind in Ui2ExportKind.entries) {
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(vertical = 5.dp)
-                                        .clip(Ui2.InnerRadius)
-                                        .background(
-                                            Color.Black.copy(alpha = 0.35f),
-                                        )
-                                        .border(
-                                            0.5.dp, Ui2.Highlight,
-                                            Ui2.InnerRadius,
-                                        )
-                                        .clickable(enabled = !exporting) {
-                                            if (kind == Ui2ExportKind.INJECT) {
-                                                // 先走警告确认再选文件：
-                                                // 无存档时 startExport
-                                                // 会因缺文件报错，故注入
-                                                // 先选文件、回来自动导
-                                                // （警告在 startExport 内）
-                                                onPickSave()
-                                            } else {
-                                                startExport(kind)
-                                            }
-                                        }
-                                        .padding(
-                                            horizontal = 14.dp,
-                                            vertical = 12.dp,
-                                        ),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(kind.label, color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold)
-                                        Text(kind.desc,
-                                            color = Color.White.copy(
-                                                alpha = 0.75f,
-                                            ),
-                                            fontSize = 12.sp)
-                                    }
-                                    Text("›", color = Color.White,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            if (exporting) {
-                                Spacer(Modifier.height(12.dp))
-                                val animated by animateFloatAsState(
-                                    progress, tween(200), label = "wsProg",
+                        } else {
+                            Column {
+                                McSimulatorModule(
+                                    parsed = parsed,
+                                    options = simOptions,
+                                    optionsKey = optionsKey,
+                                    enterIndex = 4,
                                 )
-                                LinearProgressIndicator(
-                                    progress = { animated },
-                                    modifier = Modifier.fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(Ui2.Capsule),
-                                    color = Color.White,
-                                    trackColor = Color.Black.copy(alpha = 0.4f),
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        stage,
-                                        color = Color.White.copy(alpha = 0.9f),
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Ui2GhostButton("取消导出") {
-                                        exportJob?.cancel()
-                                    }
-                                }
-                            }
-                            lastExport?.let { (file, name) ->
                                 Spacer(Modifier.height(10.dp))
-                                Ui2PrimaryButton(
-                                    "再次保存 $name",
-                                    Modifier.fillMaxWidth(),
-                                    enabled = !exporting,
-                                ) { onExport(file, name) }
+                                McSimulator3DModule(
+                                    parsed = parsed,
+                                    options = simOptions,
+                                    optionsKey = optionsKey,
+                                    enterIndex = 5,
+                                )
                             }
                         }
                     }
                 }
-                // 层叠：未展开卡只露头，负间距叠压
-                if (!isOpen && index < Ui2Steps.lastIndex) {
-                    Spacer(Modifier.height(2.dp))
-                } else {
-                    Spacer(Modifier.height(12.dp))
+                else -> {
+                    // 导出格式：宽窗双列卡，窄窗单列行
+                    val kindCols = if (wide) 2 else 1
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (row in Ui2ExportKind.entries.chunked(kindCols)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (kind in row) {
+                                    Row(
+                                        Modifier.weight(1f)
+                                            .clip(Ui2.InnerRadius)
+                                            .background(
+                                                Color.Black.copy(alpha = 0.35f),
+                                            )
+                                            .border(
+                                                0.5.dp, Ui2.Highlight,
+                                                Ui2.InnerRadius,
+                                            )
+                                            .clickable(enabled = !exporting) {
+                                                if (kind == Ui2ExportKind.INJECT) {
+                                                    // 先选存档文件、回来
+                                                    // 自动导（警告在
+                                                    // startExport 内）
+                                                    onPickSave()
+                                                } else {
+                                                    startExport(kind)
+                                                }
+                                            }
+                                            .padding(
+                                                horizontal = 14.dp,
+                                                vertical = if (wide) 16.dp else 12.dp,
+                                            ),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Ui2WsExportIcon(
+                                            kind,
+                                            Modifier.size(
+                                                if (wide) 54.dp else 46.dp,
+                                            ),
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(kind.label, color = Color.White,
+                                                fontSize = if (wide) 15.sp else 14.sp,
+                                                fontWeight = FontWeight.Bold)
+                                            Text(kind.desc,
+                                                color = Color.White.copy(
+                                                    alpha = 0.75f,
+                                                ),
+                                                fontSize = 12.sp)
+                                        }
+                                        Text("›", color = Color.White,
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                repeat(kindCols - row.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    if (exporting) {
+                        Spacer(Modifier.height(12.dp))
+                        val animated by animateFloatAsState(
+                            progress, tween(200), label = "wsProg",
+                        )
+                        LinearProgressIndicator(
+                            progress = { animated },
+                            modifier = Modifier.fillMaxWidth()
+                                .height(6.dp)
+                                .clip(Ui2.Capsule),
+                            color = Color.White,
+                            trackColor = Color.Black.copy(alpha = 0.4f),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                stage,
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Ui2GhostButton("取消导出") {
+                                exportJob?.cancel()
+                            }
+                        }
+                    }
+                    injectRetry?.let { save ->
+                        Spacer(Modifier.height(10.dp))
+                        Ui2PrimaryButton(
+                            "按警告继续注入 ${save.name}",
+                            Modifier.fillMaxWidth(),
+                            enabled = !exporting,
+                        ) {
+                            if (startExport(Ui2ExportKind.INJECT, save)) {
+                                injectRetry = null
+                            }
+                        }
+                    }
+                    lastExport?.let { (file, name) ->
+                        Spacer(Modifier.height(10.dp))
+                        Ui2PrimaryButton(
+                            "再次保存 $name",
+                            Modifier.fillMaxWidth(),
+                            enabled = !exporting,
+                        ) {
+                            if (file.isFile && file.length() > 0) {
+                                handOffExport(file, name)
+                            } else {
+                                lastExport = null
+                                status = "导出缓存已不存在，请重新导出"
+                                statusError = true
+                            }
+                        }
+                    }
                 }
             }
-            status?.let {
-                Ui2StatusLine(it, statusError)
-                Spacer(Modifier.height(10.dp))
+        }
+        Column(
+            Modifier.fillMaxSize()
+                .padding(horizontal = if (wide) 24.dp else 14.dp),
+        ) {
+            // 顶栏：标题 + 双段胶囊 + 快速导出白圆钮
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(vertical = if (wide) 16.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("MC 工坊", color = Win.TextMain,
+                        fontSize = if (wide) 26.sp else 22.sp,
+                        fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        displayTitle(song),
+                        color = Win.TextDim,
+                        fontSize = if (wide) 13.sp else 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    Modifier.clip(Ui2.Capsule)
+                        .background(Ui2.CardFillSoft)
+                        .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Ui2Chip("流水线", tab == 0) { tab = 0 }
+                    Ui2Chip("导出记录", tab == 1) { tab = 1 }
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier.size(if (wide) 48.dp else 44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (Win.isDark) Color.White else Color(0xFF101418),
+                        )
+                        .clickable(enabled = !exporting) {
+                            tab = 0
+                            expanded = 5
+                            startExport(Ui2ExportKind.FLAT_ZIP)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("↓", color = Win.OnAccent, fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (tab == 1) {
+                Ui2ExportRecords(
+                    wide = wide,
+                    onGoExport = { tab = 0; expanded = 5 },
+                )
+            } else if (wide) {
+                // 宽窗双栏：左步骤轨选步，右详情常开当前步
+                val detail = expanded.coerceIn(0, Ui2Steps.lastIndex)
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        Modifier.width(304.dp).fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Ui2Steps.forEachIndexed { index, step ->
+                            Ui2StepCard(
+                                step = step,
+                                summary = summaryFor(index),
+                                expanded = false,
+                                index = index,
+                                selected = detail == index,
+                                large = true,
+                                onToggle = { expanded = index },
+                            )
+                        }
+                        status?.let { Ui2StatusLine(it, statusError) }
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 18.dp),
+                    ) {
+                        Ui2StepCard(
+                            step = Ui2Steps[detail],
+                            summary = summaryFor(detail),
+                            expanded = true,
+                            index = detail,
+                            selected = true,
+                            collapsible = false,
+                            large = true,
+                            onToggle = { expanded = detail },
+                        ) { stepContent(detail) }
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(bottom = 18.dp),
+                ) {
+                    Ui2Steps.forEachIndexed { index, step ->
+                        val isOpen = expanded == index
+                        Ui2StepCard(
+                            step = step,
+                            summary = summaryFor(index),
+                            expanded = isOpen,
+                            index = index,
+                            onToggle = {
+                                expanded = if (isOpen) -1 else index
+                            },
+                        ) { stepContent(index) }
+                        // 层叠：未展开卡只露头，负间距叠压
+                        if (!isOpen && index < Ui2Steps.lastIndex) {
+                            Spacer(Modifier.height(2.dp))
+                        } else {
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                    status?.let {
+                        Ui2StatusLine(it, statusError)
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Ui2Stat(label: String, value: String) {
+private fun Ui2Stat(label: String, value: String, large: Boolean = false) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = Color.White, fontSize = 17.sp,
+        Text(value, color = Color.White,
+            fontSize = if (large) 20.sp else 17.sp,
             fontWeight = FontWeight.ExtraBold, maxLines = 1)
         Text(label, color = Color.White.copy(alpha = 0.75f),
-            fontSize = 11.sp)
+            fontSize = if (large) 12.sp else 11.sp)
     }
 }
 
@@ -1179,8 +1651,11 @@ private fun Ui2StepCard(
     summary: String,
     expanded: Boolean,
     index: Int,
+    selected: Boolean = false,
+    collapsible: Boolean = true,
+    large: Boolean = false,
     onToggle: () -> Unit,
-    content: @Composable () -> Unit,
+    content: (@Composable () -> Unit)? = null,
 ) {
     val lift by animateFloatAsState(
         if (expanded) 1f else 0.985f, tween(260), label = "stepLift",
@@ -1198,19 +1673,30 @@ private fun Ui2StepCard(
                     ),
                 ),
             )
-            .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+            .border(
+                if (selected) 1.5.dp else 0.5.dp,
+                if (selected) Color.White.copy(alpha = 0.85f) else Ui2.Highlight,
+                Ui2.CardRadius,
+            ),
     ) {
         // 压暗罩只压背景不压内容：先画罩再画内容列
         Box(Modifier.matchParentSize().background(Ui2.Scrim))
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+        Column(
+            Modifier.padding(
+                horizontal = if (large) 20.dp else 18.dp,
+                vertical = if (large) 16.dp else 14.dp,
+            ),
+        ) {
             Row(
-                Modifier.fillMaxWidth().clickable { onToggle() },
+                Modifier.fillMaxWidth()
+                    .clickable(enabled = collapsible) { onToggle() },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(step.number, color = Color.White.copy(alpha = 0.75f),
                     fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(10.dp))
-                Text(step.title, color = Color.White, fontSize = 18.sp,
+                Text(step.title, color = Color.White,
+                    fontSize = if (large) 20.sp else 18.sp,
                     fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 Spacer(Modifier.width(10.dp))
                 Text(
@@ -1220,34 +1706,39 @@ private fun Ui2StepCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    if (expanded) "⌃" else "⌄",
-                    color = Color.White, fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                if (collapsible) {
+                    Text(
+                        if (expanded || selected) "⌃" else "⌄",
+                        color = Color.White, fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
-            Ui2Expand(expanded) {
-                Spacer(Modifier.height(12.dp))
-                content()
+            if (content != null) {
+                Ui2Expand(expanded) {
+                    Spacer(Modifier.height(12.dp))
+                    content()
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Ui2ExportRecords(onGoExport: () -> Unit) {
+private fun Ui2ExportRecords(wide: Boolean, onGoExport: () -> Unit) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val records = remember(tick) { ExportHistoryStore.load(context) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (wide) 12.dp else 10.dp),
     ) {
         if (records.isEmpty()) {
             Ui2Card(Modifier.fillMaxWidth()) {
                 Text("还没有导出记录", color = Win.TextMain,
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    fontSize = if (wide) 17.sp else 16.sp,
+                    fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text("保存成功后才记账，取消保存不留假记录。",
                     color = Win.TextDim, fontSize = 13.sp)
@@ -1255,26 +1746,36 @@ private fun Ui2ExportRecords(onGoExport: () -> Unit) {
                 Ui2PrimaryButton("去导出") { onGoExport() }
             }
         } else {
-            for ((i, record) in records.withIndex()) {
-                Ui2Card(Modifier.fillMaxWidth().ui2Enter(i)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(record.fileName, color = Win.TextMain,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis)
-                            Text(record.kind, color = Win.TextDim,
-                                fontSize = 12.sp)
+            // 宽窗双列记录卡，窄窗单列
+            val cols = if (wide) 2 else 1
+            for (row in records.withIndex().chunked(cols)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    for ((i, record) in row) {
+                        Ui2Card(Modifier.weight(1f).ui2Enter(i)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(record.fileName, color = Win.TextMain,
+                                        fontSize = if (wide) 15.sp else 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis)
+                                    Text(record.kind, color = Win.TextDim,
+                                        fontSize = 12.sp)
+                                }
+                                Text(
+                                    java.text.SimpleDateFormat(
+                                        "MM-dd HH:mm",
+                                        java.util.Locale.getDefault(),
+                                    ).format(java.util.Date(record.timeMs)),
+                                    color = Win.TextDim, fontSize = 12.sp,
+                                )
+                            }
                         }
-                        Text(
-                            java.text.SimpleDateFormat(
-                                "MM-dd HH:mm",
-                                java.util.Locale.getDefault(),
-                            ).format(java.util.Date(record.timeMs)),
-                            color = Win.TextDim, fontSize = 12.sp,
-                        )
                     }
+                    repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
             Ui2GhostButton("清空记录", danger = true) {
@@ -1282,5 +1783,682 @@ private fun Ui2ExportRecords(onGoExport: () -> Unit) {
                 tick++
             }
         }
+    }
+}
+
+// ---------------- 可视化选择组件（程序化 Canvas，无外部素材） ----------------
+
+/** 工坊彩卡内选择卡：选中白描边 2dp + 右上白圆勾，未选黑罩。 */
+@Composable
+private fun Ui2WsPickCard(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier
+            .clip(Ui2.InnerRadius)
+            .background(
+                if (selected) {
+                    Color.White.copy(alpha = 0.22f)
+                } else {
+                    Color.Black.copy(alpha = 0.35f)
+                },
+            )
+            .border(
+                if (selected) 2.dp else 0.5.dp,
+                if (selected) Color.White else Ui2.Highlight,
+                Ui2.InnerRadius,
+            )
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) { content() }
+        if (selected) {
+            Box(
+                Modifier.align(Alignment.TopEnd).size(20.dp)
+                    .clip(CircleShape).background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("✓", color = Color.Black, fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold)
+            }
+        }
+    }
+}
+
+private fun ui2WsMix(a: Color, b: Color, t: Float): Color = Color(
+    red = a.red + (b.red - a.red) * t,
+    green = a.green + (b.green - a.green) * t,
+    blue = a.blue + (b.blue - a.blue) * t,
+    alpha = 1f,
+)
+
+private fun ui2WsBlockBase(blockId: String): Color =
+    when (blockId.substringAfter(':')) {
+        "structure_block" -> Color(0xFF9B8EC4)
+        "command_block" -> Color(0xFFD9822B)
+        "chain_command_block" -> Color(0xFF3FA08A)
+        "repeating_command_block" -> Color(0xFF6C5BB5)
+        "barrier" -> Color(0xFFD8DEE6)
+        "light_block" -> Color(0xFFF2C94C)
+        "structure_void" -> Color(0xFFE5989B)
+        "deny" -> Color(0xFFC0392B)
+        "allow" -> Color(0xFF4C9A5B)
+        "border_block" -> Color(0xFFB7791F)
+        else -> Color(0xFF8A94A6)
+    }
+
+/** 等距方块小图：三面明暗 + 确定性像素纹理 + 面徽记。 */
+@Composable
+private fun Ui2WsBlockIcon(blockId: String, modifier: Modifier = Modifier) {
+    val base = ui2WsBlockBase(blockId)
+    val kind = blockId.substringAfter(':')
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        fun poly(pts: List<Offset>): Path = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+            close()
+        }
+        val top = poly(listOf(
+            Offset(w * 0.50f, h * 0.04f), Offset(w * 0.94f, h * 0.27f),
+            Offset(w * 0.50f, h * 0.50f), Offset(w * 0.06f, h * 0.27f),
+        ))
+        val left = poly(listOf(
+            Offset(w * 0.06f, h * 0.27f), Offset(w * 0.50f, h * 0.50f),
+            Offset(w * 0.50f, h * 0.96f), Offset(w * 0.06f, h * 0.73f),
+        ))
+        val right = poly(listOf(
+            Offset(w * 0.50f, h * 0.50f), Offset(w * 0.94f, h * 0.27f),
+            Offset(w * 0.94f, h * 0.73f), Offset(w * 0.50f, h * 0.96f),
+        ))
+        drawPath(top, ui2WsMix(base, Color.White, 0.38f))
+        drawPath(left, base)
+        drawPath(right, ui2WsMix(base, Color.Black, 0.28f))
+        // 像素纹理：种子只由方块 id 决定，同一方块恒定
+        var seed = blockId.hashCode()
+        fun rnd(): Float {
+            seed = seed * 1103515245 + 12345
+            return ((seed ushr 16) and 0x7FFF) / 32767f
+        }
+        listOf(left, right, top).forEach { face ->
+            clipPath(face) {
+                repeat(26) {
+                    val px = rnd() * w
+                    val py = rnd() * h
+                    val cell = w * 0.09f
+                    drawRect(
+                        color = if (rnd() > 0.5f) {
+                            Color.White.copy(alpha = 0.16f)
+                        } else {
+                            Color.Black.copy(alpha = 0.16f)
+                        },
+                        topLeft = Offset(px, py),
+                        size = Size(cell, cell * 0.7f),
+                    )
+                }
+            }
+        }
+        listOf(top, left, right).forEach { face ->
+            drawPath(face, Color.Black.copy(alpha = 0.35f),
+                style = Stroke(width = w * 0.025f))
+        }
+        // 右面徽记（中心约 0.72w/0.62h）
+        val c = Offset(w * 0.72f, h * 0.62f)
+        val r = w * 0.15f
+        val ink = Color.White.copy(alpha = 0.92f)
+        val lw = w * 0.045f
+        when (kind) {
+            "barrier" -> {
+                drawCircle(Color(0xFFC0392B), r, c)
+                drawLine(ink, Offset(c.x - r * 0.7f, c.y + r * 0.7f),
+                    Offset(c.x + r * 0.7f, c.y - r * 0.7f), lw,
+                    StrokeCap.Round)
+            }
+            "deny" -> {
+                drawLine(ink, Offset(c.x - r, c.y - r),
+                    Offset(c.x + r, c.y + r), lw, StrokeCap.Round)
+                drawLine(ink, Offset(c.x + r, c.y - r),
+                    Offset(c.x - r, c.y + r), lw, StrokeCap.Round)
+            }
+            "allow" -> {
+                drawLine(ink, Offset(c.x - r, c.y),
+                    Offset(c.x - r * 0.25f, c.y + r * 0.8f), lw,
+                    StrokeCap.Round)
+                drawLine(ink, Offset(c.x - r * 0.25f, c.y + r * 0.8f),
+                    Offset(c.x + r, c.y - r * 0.8f), lw, StrokeCap.Round)
+            }
+            "light_block" -> {
+                drawCircle(Color.White, r * 0.55f, c)
+                for (i in 0 until 8) {
+                    val a = i * PI / 4.0
+                    val dx = kotlin.math.cos(a).toFloat()
+                    val dy = kotlin.math.sin(a).toFloat()
+                    drawLine(ink,
+                        Offset(c.x + dx * r * 0.8f, c.y + dy * r * 0.8f),
+                        Offset(c.x + dx * r * 1.25f, c.y + dy * r * 1.25f),
+                        lw, StrokeCap.Round)
+                }
+            }
+            "repeating_command_block" -> {
+                drawArc(ink, -40f, 280f, false,
+                    topLeft = Offset(c.x - r, c.y - r),
+                    size = Size(r * 2, r * 2), style = Stroke(lw,
+                        cap = StrokeCap.Round))
+                drawLine(ink, Offset(c.x + r * 0.75f, c.y - r * 0.75f),
+                    Offset(c.x + r * 1.15f, c.y - r * 0.35f), lw,
+                    StrokeCap.Round)
+            }
+            "chain_command_block" -> {
+                drawCircle(ink, r * 0.62f,
+                    Offset(c.x - r * 0.45f, c.y), style = Stroke(lw))
+                drawCircle(ink, r * 0.62f,
+                    Offset(c.x + r * 0.45f, c.y), style = Stroke(lw))
+            }
+            "structure_void", "border_block", "structure_block" -> {
+                drawRect(ink, Offset(c.x - r, c.y - r),
+                    Size(r * 2, r * 2), style = Stroke(lw))
+                if (kind == "structure_block") {
+                    drawRect(ink, Offset(c.x - r * 0.45f, c.y - r * 0.45f),
+                        Size(r * 0.9f, r * 0.9f))
+                }
+            }
+            else -> { // command_block 等：终端 >_
+                drawLine(ink, Offset(c.x - r, c.y - r * 0.7f),
+                    Offset(c.x - r * 0.1f, c.y), lw, StrokeCap.Round)
+                drawLine(ink, Offset(c.x - r * 0.1f, c.y),
+                    Offset(c.x - r, c.y + r * 0.7f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(c.x + r * 0.15f, c.y + r * 0.7f),
+                    Offset(c.x + r, c.y + r * 0.7f), lw, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+/** 背包预置方块网格：图标 + 名称 + id 后缀，选中描边勾。 */
+@Composable
+private fun Ui2WsBlockGrid(
+    selectedId: String,
+    wide: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val cols = if (wide) 5 else 3
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in HIDDEN_BLOCK_PRESETS.chunked(cols)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for ((id, label) in row) {
+                    Ui2WsPickCard(
+                        selected = selectedId == id,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onSelect(id) },
+                    ) {
+                        Ui2WsBlockIcon(
+                            id,
+                            Modifier.size(if (wide) 54.dp else 44.dp),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(label, color = Color.White, fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text(id.substringAfter(':'),
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 9.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** 背包 36 格可视化选位：选中格放方块图标 + 数量徽。 */
+@Composable
+private fun Ui2WsBackpackGrid(
+    blockId: String,
+    slot: Int,
+    count: Int,
+    wide: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        for (row in (0..35).chunked(9)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                for (index in row) {
+                    val sel = index == slot
+                    Box(
+                        Modifier.weight(1f)
+                            .height(if (wide) 52.dp else 42.dp)
+                            .clip(Ui2.SmallRadius)
+                            .background(
+                                if (sel) {
+                                    Color.White.copy(alpha = 0.24f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.35f)
+                                },
+                            )
+                            .border(
+                                if (sel) 2.dp else 0.5.dp,
+                                if (sel) Color.White else Ui2.Highlight,
+                                Ui2.SmallRadius,
+                            )
+                            .clickable { onSelect(index) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("$index",
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 9.sp,
+                            modifier = Modifier.align(Alignment.TopStart)
+                                .padding(start = 4.dp, top = 2.dp))
+                        if (sel) {
+                            Ui2WsBlockIcon(blockId, Modifier.size(30.dp))
+                            Box(
+                                Modifier.align(Alignment.BottomEnd)
+                                    .clip(Ui2.Capsule)
+                                    .background(Color.White)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text("×$count", color = Color.Black,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 布局示意：dense 蛇形满铺 / spiral 方螺旋路径。 */
+@Composable
+private fun Ui2WsLayoutPreview(kind: LayoutKind, modifier: Modifier) {
+    Canvas(modifier) {
+        val pts = mutableListOf<Offset>()
+        if (kind == LayoutKind.DENSE) {
+            val cols = 7
+            val rows = 4
+            for (r in 0 until rows) {
+                val xs = if (r % 2 == 0) 0 until cols else cols - 1 downTo 0
+                for (cx in xs) {
+                    pts += Offset(
+                        size.width * (0.08f + 0.84f * cx / (cols - 1)),
+                        size.height * (0.14f + 0.72f * r / (rows - 1)),
+                    )
+                }
+            }
+        } else {
+            // 方螺旋：步长 1,1,2,2,3,3…，中心起步
+            var gx = 0
+            var gy = 0
+            val grid = mutableListOf(0 to 0)
+            val dirs = listOf(1 to 0, 0 to 1, -1 to 0, 0 to -1)
+            var step = 1
+            var d = 0
+            while (grid.size < 42) {
+                repeat(2) {
+                    repeat(step) {
+                        gx += dirs[d].first
+                        gy += dirs[d].second
+                        grid += gx to gy
+                    }
+                    d = (d + 1) % 4
+                }
+                step++
+            }
+            val unit = minOf(size.width, size.height) / 8.4f
+            grid.forEach { (x, y) ->
+                pts += Offset(
+                    size.width / 2 + x * unit,
+                    size.height / 2 + y * unit,
+                )
+            }
+        }
+        val path = Path().apply {
+            moveTo(pts.first().x, pts.first().y)
+            pts.drop(1).forEach { lineTo(it.x, it.y) }
+        }
+        drawPath(path, Color.White.copy(alpha = 0.55f),
+            style = Stroke(width = 2.5f, cap = StrokeCap.Round,
+                join = StrokeJoin.Round))
+        pts.forEachIndexed { i, p ->
+            drawCircle(
+                if (i == 0) Color(0xFFF2C94C) else Color.White,
+                radius = if (i == 0) 4.5f else 3f, center = p,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Ui2WsLayoutGrid(
+    selected: LayoutKind,
+    wide: Boolean,
+    onSelect: (LayoutKind) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val items = listOf(
+            Triple(LayoutKind.SPIRAL, "螺旋 spiral",
+                "绕边螺旋上升成塔，长曲占地膨胀"),
+            Triple(LayoutKind.DENSE, "密集 dense",
+                "蛇形满铺紧排，体积≈块数，长曲推荐"),
+        )
+        for ((kind, label, desc) in items) {
+            Ui2WsPickCard(
+                selected = selected == kind,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(kind) },
+            ) {
+                Ui2WsLayoutPreview(
+                    kind,
+                    Modifier.fillMaxWidth()
+                        .height(if (wide) 92.dp else 72.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(label, color = Color.White,
+                    fontSize = if (wide) 15.sp else 14.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(desc, color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 11.sp, maxLines = 2)
+            }
+        }
+    }
+}
+
+private fun ui2WsSoundColor(sound: Sound): Color = when (sound) {
+    Sound.HARP -> Color(0xFFF2C14E)
+    Sound.BASS -> Color(0xFF7FB3D5)
+    Sound.GUITAR -> Color(0xFFE5989B)
+    Sound.FLUTE -> Color(0xFF95D5B2)
+    Sound.BELL -> Color(0xFFF4D35E)
+    Sound.DRUMS -> Color(0xFFB8C0CC)
+}
+
+/** 音色波形：频率/包络按乐器性格程序化绘制。 */
+@Composable
+private fun Ui2WsWaveIcon(sound: Sound, modifier: Modifier) {
+    val color = ui2WsSoundColor(sound)
+    Canvas(modifier) {
+        val midY = size.height / 2
+        val amp = size.height * 0.42f
+        val cycles = when (sound) {
+            Sound.BASS -> 2.0
+            Sound.GUITAR -> 4.0
+            Sound.HARP -> 5.0
+            Sound.FLUTE -> 6.0
+            Sound.BELL -> 9.0
+            Sound.DRUMS -> 3.0
+        }
+        val path = Path()
+        val n = 56
+        for (i in 0..n) {
+            val t = i.toFloat() / n
+            val env = when (sound) {
+                Sound.FLUTE -> 0.75f + 0.25f * sin(t * PI).toFloat()
+                Sound.BASS -> 1f - 0.35f * t
+                Sound.BELL -> exp(-2.2f * t)
+                else -> exp(-3.2f * t)
+            }
+            var y = sin(t * cycles * 2 * PI).toFloat() * env
+            if (sound == Sound.BELL) {
+                y += 0.45f * sin(t * cycles * 5.4 * PI).toFloat() *
+                    exp(-4.5f * t)
+            }
+            if (sound == Sound.GUITAR) {
+                y += 0.3f * sin(t * cycles * 4 * PI).toFloat() * env
+            }
+            val px = t * size.width
+            val py = midY - y.coerceIn(-1f, 1f) * amp
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        drawLine(Color.White.copy(alpha = 0.25f),
+            Offset(0f, midY), Offset(size.width, midY), 1.5f)
+        drawPath(path, color, style = Stroke(width = 3f,
+            cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/** 音色网格（声部/叠加共用）：波形 + 名称 + 基准音高。 */
+@Composable
+private fun Ui2WsSoundGrid(selected: Sound, onSelect: (Sound) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (s in Sound.entries) {
+            if (s == Sound.DRUMS) continue
+            Ui2WsPickCard(
+                selected = selected == s,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(s) },
+            ) {
+                Ui2WsWaveIcon(s, Modifier.fillMaxWidth().height(30.dp))
+                Spacer(Modifier.height(4.dp))
+                Text(s.label, color = Color.White, fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("MIDI ${s.base}",
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 9.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** 语法徽记：跟随=双向箭头，网易=旧终端，国际=地球经纬。 */
+@Composable
+private fun Ui2WsSyntaxIcon(style: CommandStyle, modifier: Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val ink = Color.White.copy(alpha = 0.92f)
+        val lw = 3f
+        when (style) {
+            CommandStyle.FOLLOW -> {
+                drawLine(ink, Offset(w * 0.18f, h * 0.34f),
+                    Offset(w * 0.78f, h * 0.34f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.62f, h * 0.18f),
+                    Offset(w * 0.80f, h * 0.34f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.62f, h * 0.50f),
+                    Offset(w * 0.80f, h * 0.34f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.82f, h * 0.68f),
+                    Offset(w * 0.22f, h * 0.68f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.38f, h * 0.52f),
+                    Offset(w * 0.20f, h * 0.68f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.38f, h * 0.84f),
+                    Offset(w * 0.20f, h * 0.68f), lw, StrokeCap.Round)
+            }
+            CommandStyle.NETEASE -> {
+                drawRoundRect(ink, Offset(w * 0.10f, h * 0.16f),
+                    Size(w * 0.80f, h * 0.68f),
+                    cornerRadius = androidx.compose.ui.geometry
+                        .CornerRadius(8f, 8f), style = Stroke(lw))
+                drawLine(ink, Offset(w * 0.24f, h * 0.36f),
+                    Offset(w * 0.42f, h * 0.50f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.42f, h * 0.50f),
+                    Offset(w * 0.24f, h * 0.64f), lw, StrokeCap.Round)
+                drawLine(ink, Offset(w * 0.52f, h * 0.66f),
+                    Offset(w * 0.76f, h * 0.66f), lw, StrokeCap.Round)
+            }
+            CommandStyle.INTERNATIONAL -> {
+                val c = Offset(w / 2, h / 2)
+                val r = minOf(w, h) * 0.40f
+                drawCircle(ink, r, c, style = Stroke(lw))
+                drawOval(ink, Offset(c.x - r * 0.45f, c.y - r),
+                    Size(r * 0.9f, r * 2), style = Stroke(lw * 0.8f))
+                drawLine(ink, Offset(c.x - r, c.y),
+                    Offset(c.x + r, c.y), lw * 0.8f)
+                drawLine(ink, Offset(c.x - r * 0.85f, c.y - r * 0.55f),
+                    Offset(c.x + r * 0.85f, c.y - r * 0.55f), lw * 0.7f)
+                drawLine(ink, Offset(c.x - r * 0.85f, c.y + r * 0.55f),
+                    Offset(c.x + r * 0.85f, c.y + r * 0.55f), lw * 0.7f)
+            }
+        }
+    }
+}
+
+/** 语法三档卡：徽记 + 名称 + 真实命令样例小字。 */
+@Composable
+private fun Ui2WsSyntaxGrid(
+    selected: CommandStyle,
+    wide: Boolean,
+    onSelect: (CommandStyle) -> Unit,
+) {
+    val items = listOf(
+        Triple(CommandStyle.FOLLOW, "跟随格式",
+            "zip→网易旧语法 · .mcworld→国际新语法，注入时探测存档"),
+        Triple(CommandStyle.NETEASE, "网易旧语法",
+            "execute @a ~ ~1.62 ~ playsound note.harp @a ~~~ 1 1"),
+        Triple(CommandStyle.INTERNATIONAL, "国际新语法",
+            "execute as @a at @s positioned ~ ~1.62 ~ run " +
+                "playsound note.harp @s ~ ~ ~ 1 1"),
+    )
+    if (wide) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for ((style, label, sample) in items) {
+                Ui2WsPickCard(
+                    selected = selected == style,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelect(style) },
+                ) {
+                    Ui2WsSyntaxIcon(style, Modifier.size(44.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Text(label, color = Color.White, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(sample, color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 10.sp, maxLines = 3,
+                        overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((style, label, sample) in items) {
+                Ui2WsPickCard(
+                    selected = selected == style,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSelect(style) },
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Ui2WsSyntaxIcon(style, Modifier.size(38.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(label, color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text(sample,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 10.sp, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 导出格式文件图标：折角文档 + 格式色带 + 用途徽记。 */
+@Composable
+private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
+    val (band, ext) = when (kind) {
+        Ui2ExportKind.FLAT_ZIP -> Color(0xFF4C9A5B) to ".zip"
+        Ui2ExportKind.MCWORLD -> Color(0xFF3E7CB1) to "世界"
+        Ui2ExportKind.STRUCTURE -> Color(0xFF9B8EC4) to "结构"
+        Ui2ExportKind.INJECT -> Color(0xFFD9822B) to "注入"
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Canvas(modifier) {
+            val w = size.width
+            val h = size.height
+            val doc = Path().apply {
+                moveTo(w * 0.22f, h * 0.06f)
+                lineTo(w * 0.62f, h * 0.06f)
+                lineTo(w * 0.82f, h * 0.26f)
+                lineTo(w * 0.82f, h * 0.94f)
+                lineTo(w * 0.22f, h * 0.94f)
+                close()
+            }
+            drawPath(doc, Color.White.copy(alpha = 0.92f))
+            val fold = Path().apply {
+                moveTo(w * 0.62f, h * 0.06f)
+                lineTo(w * 0.62f, h * 0.26f)
+                lineTo(w * 0.82f, h * 0.26f)
+                close()
+            }
+            drawPath(fold, ui2WsMix(band, Color.White, 0.45f))
+            drawRect(band, Offset(w * 0.22f, h * 0.62f),
+                Size(w * 0.60f, h * 0.20f))
+            val ink = Color(0xFF22303E)
+            val lw = 3f
+            when (kind) {
+                Ui2ExportKind.FLAT_ZIP -> {
+                    // 压缩包拉链齿
+                    for (i in 0 until 4) {
+                        val y = h * (0.18f + i * 0.11f)
+                        drawRect(ink, Offset(w * 0.47f, y),
+                            Size(w * 0.10f, h * 0.06f))
+                    }
+                }
+                Ui2ExportKind.MCWORLD, Ui2ExportKind.STRUCTURE -> {
+                    // 等距小方块（结构版虚线感用细描边）
+                    val c = Offset(w * 0.52f, h * 0.40f)
+                    val r = w * 0.17f
+                    val cube = Path().apply {
+                        moveTo(c.x, c.y - r)
+                        lineTo(c.x + r, c.y - r * 0.5f)
+                        lineTo(c.x + r, c.y + r * 0.5f)
+                        lineTo(c.x, c.y + r)
+                        lineTo(c.x - r, c.y + r * 0.5f)
+                        lineTo(c.x - r, c.y - r * 0.5f)
+                        close()
+                    }
+                    drawPath(cube, band)
+                    drawLine(Color.White, c,
+                        Offset(c.x, c.y + r), lw * 0.8f)
+                    drawLine(Color.White, c,
+                        Offset(c.x - r, c.y - r * 0.5f), lw * 0.8f)
+                    drawLine(Color.White, c,
+                        Offset(c.x + r, c.y - r * 0.5f), lw * 0.8f)
+                }
+                Ui2ExportKind.INJECT -> {
+                    // 箭头注入存档盒
+                    drawLine(band, Offset(w * 0.34f, h * 0.30f),
+                        Offset(w * 0.62f, h * 0.30f), lw + 1f,
+                        StrokeCap.Round)
+                    drawLine(band, Offset(w * 0.50f, h * 0.18f),
+                        Offset(w * 0.64f, h * 0.30f), lw + 1f,
+                        StrokeCap.Round)
+                    drawLine(band, Offset(w * 0.50f, h * 0.42f),
+                        Offset(w * 0.64f, h * 0.30f), lw + 1f,
+                        StrokeCap.Round)
+                    drawRect(ink, Offset(w * 0.34f, h * 0.48f),
+                        Size(w * 0.36f, h * 0.08f))
+                }
+            }
+        }
+        Text(ext, color = Color.White.copy(alpha = 0.8f),
+            fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }

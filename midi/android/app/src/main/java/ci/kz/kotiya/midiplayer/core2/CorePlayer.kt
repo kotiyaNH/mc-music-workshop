@@ -61,11 +61,15 @@ import kotlin.math.roundToInt
  *
  * 持久化沿用旧 prefs「midi_player」键：sound_mode / soundfont_id /
  * transpose / master_volume / repeat_mode，与旧引擎互通。
- * 断点续播不归本类：[load] 的 startAt 由调用方（曲库层）传入，
- * 进度经 [positionFlow]/[positionNow] 读回落盘。
+ * 断点续播由本类统一接线：暂停/切歌/停止/删除/播放中每 5 秒
+ * 经 CoreLibrary 单例 saveResume 落盘；[load] 的 startAt<=0 时
+ * 自动读断点恢复（显式传 >0 以传入为准），上下首/队列点播
+ * 同样恢复，自动连播下一首从头播。
  */
 data class CorePlayerState(
     val currentTrack: CoreTrack? = null,
+    /** 当前曲显示名（别名>去哈希>未命名编号，同曲库口径）。 */
+    val currentDisplayTitle: String? = null,
     val parsed: CoreParsed? = null,
     val isPlaying: Boolean = false,
     val isPreparing: Boolean = false,
@@ -220,6 +224,7 @@ object CorePlayer {
     }
 
     @Volatile private var queue: List<CoreTrack> = emptyList()
+    @Volatile private var lastResumeSaveMs: Long = 0L
     @Volatile private var mutedChannels: Set<Int> = emptySet()
     @Volatile private var soloChannels: Set<Int> = emptySet()
     // 每轨用户音量/声像：写时拷贝快照，渲染线程读、控制线程写。
@@ -337,6 +342,8 @@ object CorePlayer {
     fun init(context: Context) {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
+        // 曲库单例尽早建立：面板/服务/断点读写共用同一实例。
+        runCatching { CoreLibrary.getInstance(appContext) }
         try {
             val audioManager = appContext.getSystemService(
                 Context.AUDIO_SERVICE,
@@ -457,8 +464,127 @@ object CorePlayer {
 
     // MARK: - 队列与加载
 
+    private fun library(): CoreLibrary? =
+        if (::appContext.isInitialized) {
+            runCatching { CoreLibrary.getInstance(appContext) }
+                .getOrNull()
+        } else {
+            CoreLibrary.peekInstance()
+        }
+
+    /** 当前曲显示名（同曲库 displayTitle 口径，消哈希）。 */
+    private fun displayTitleOf(track: CoreTrack): String =
+        library()?.displayTitle(track)
+            ?: CoreLibrary.stripHashPrefix(track.title)
+            ?: "未命名曲目"
+
+    /** 别名/曲库变化后刷新 state 里的当前曲显示名（走带/通知读它）。 */
+    fun refreshCurrentDisplayTitle() {
+        val track = _state.value.currentTrack ?: return
+        val title = displayTitleOf(track)
+        if (title != _state.value.currentDisplayTitle) {
+            _state.update { it.copy(currentDisplayTitle = title) }
+            if (::appContext.isInitialized) {
+                CorePlaybackService.refresh(appContext)
+            }
+        }
+    }
+
+    /** 保存当前曲断点（暂停/切歌/退后台/周期保存共用）。 */
+    fun persistResumeNow() {
+        val current = _state.value
+        val track = current.currentTrack ?: return
+        library()?.saveResume(
+            track.id, positionNow(), current.duration,
+        )
+    }
+
+    private fun persistResume(
+        track: CoreTrack?,
+        position: Double,
+        duration: Double,
+    ) {
+        if (track == null) return
+        library()?.saveResume(track.id, position, duration)
+    }
+
+    // 队列是否已被用户/点播显式设定：未设定时曲库刷新可填充，
+    // 设定后刷新只保序更新、绝不重置成全库。
+    @Volatile private var queueExplicit = false
+
+    /**
+     * 曲库刷新/导入后同步队列：保现有顺序与子集（歌单/筛选队列
+     * 不被冲成全库），只换新曲目对象、剔除已删曲；当前曲与
+     * 播放状态不动。队列从未显式设定且为空时才填全库。
+     */
+    fun refreshQueueFromLibrary(tracks: List<CoreTrack>) {
+        if (queue.isEmpty() && !queueExplicit) {
+            queue = tracks.toList()
+            publishQueue()
+            return
+        }
+        if (queue.isEmpty()) return
+        val freshById = tracks.associateBy { it.id }
+        val kept = queue.mapNotNull { freshById[it.id] }
+        if (kept.map { it.id } == queue.map { it.id } &&
+            kept == queue
+        ) {
+            return
+        }
+        queue = kept
+        publishQueue()
+    }
+
+    /**
+     * 曲目被删（移回收站）后调用：移出队列；删的是当前曲则
+     * 停播并清状态/通知（stopAndClear 关前台服务）。
+     */
+    fun onTrackDeleted(id: String) {
+        val normalized = CoreLibrary.normalizeId(id)
+        if (queue.any { it.id == normalized }) {
+            queue = queue.filter { it.id != normalized }
+            publishQueue()
+        }
+        if (_state.value.currentTrack?.id == normalized) {
+            stopAndClear()
+        }
+    }
+
+    /** 重命名后队列/当前曲指向新 id，不打断播放。 */
+    fun replaceTrack(oldId: String, newTrack: CoreTrack) {
+        val normalized = CoreLibrary.normalizeId(oldId)
+        if (queue.any { it.id == normalized }) {
+            queue = queue.map {
+                if (it.id == normalized) newTrack else it
+            }
+        }
+        val isCurrent = _state.value.currentTrack?.id == normalized
+        _state.update {
+            it.copy(
+                queue = queue,
+                currentTrack = if (isCurrent) newTrack else it.currentTrack,
+                currentDisplayTitle = if (isCurrent) {
+                    displayTitleOf(newTrack)
+                } else {
+                    it.currentDisplayTitle
+                },
+                queueIndex = queue.indexOfFirst { t ->
+                    t.id == (if (isCurrent) {
+                        newTrack.id
+                    } else {
+                        it.currentTrack?.id
+                    })
+                },
+            )
+        }
+        if (isCurrent && ::appContext.isInitialized) {
+            CorePlaybackService.refresh(appContext)
+        }
+    }
+
     /** 设置队列（上下首/列表/随机都以它为准），不打断当前播放。 */
     fun setQueue(tracks: List<CoreTrack>) {
+        queueExplicit = true
         queue = tracks.toList()
         val currentId = _state.value.currentTrack?.id
         _state.update {
@@ -484,6 +610,7 @@ object CorePlayer {
 
     /** 追加到队列尾（已在队列内不重复添加）。 */
     fun enqueue(track: CoreTrack) {
+        queueExplicit = true
         if (queue.any { it.id == track.id }) return
         queue = queue + track
         publishQueue()
@@ -491,6 +618,7 @@ object CorePlayer {
 
     /** 插到当前曲之后（下一首播它）；无当前曲则放队首。 */
     fun playNext(track: CoreTrack) {
+        queueExplicit = true
         val rest = queue.filter { it.id != track.id }
         val currentId = _state.value.currentTrack?.id
         val at = rest.indexOfFirst { it.id == currentId }
@@ -524,11 +652,12 @@ object CorePlayer {
 
     /** 清空队列（当前曲继续播，播完即停）。 */
     fun clearQueue() {
+        queueExplicit = true
         queue = emptyList()
         publishQueue()
     }
 
-    /** 直接播放队列第 [index] 首。 */
+    /** 直接播放队列第 [index] 首（断点恢复见 [load]）。 */
     fun playQueueAt(index: Int) {
         val track = queue.getOrNull(index) ?: return
         load(track, autoplay = true)
@@ -536,10 +665,21 @@ object CorePlayer {
 
     /**
      * 加载曲目：读 [CoreTrack.file] 并经 CoreMidi.parse 解析。
-     * [startAt] 为断点续播位置（秒，调用方传入），[autoplay] 自动开播。
+     * [startAt]>0 以传入位置为准；<=0 自动读该曲断点恢复
+     * （无断点从头）。切歌前先保存上一曲断点。
      */
     fun load(track: CoreTrack, autoplay: Boolean, startAt: Double = 0.0) {
-        loadInternal(track, autoplay, startAt) {
+        loadInternal(
+            track, autoplay,
+            if (startAt.isFinite() && startAt > 0) startAt else null,
+        ) {
+            CoreMidi.parse(track.file.readBytes())
+        }
+    }
+
+    /** 自动连播专用：从头播且不清除该曲已有断点。 */
+    private fun loadFromStart(track: CoreTrack) {
+        loadInternal(track, autoplay = true, startAt = 0.0) {
             CoreMidi.parse(track.file.readBytes())
         }
     }
@@ -551,17 +691,28 @@ object CorePlayer {
         autoplay: Boolean,
         startAt: Double = 0.0,
     ) {
-        loadInternal(track, autoplay, startAt) { parsed }
+        loadInternal(
+            track, autoplay,
+            if (startAt.isFinite() && startAt > 0) startAt else null,
+        ) { parsed }
     }
 
     private fun loadInternal(
         track: CoreTrack,
         autoplay: Boolean,
-        startAt: Double,
+        // null = 读断点恢复；非 null = 显式位置（0 = 从头）。
+        startAt: Double?,
         parse: () -> CoreParsed,
     ) {
         controlExecutor.execute {
             val settledPosition = positionNow()
+            val previous = _state.value
+            // 切歌先落上一曲断点（同曲重载也落，恢复时读回当前位置）。
+            persistResume(
+                previous.currentTrack,
+                settledPosition,
+                previous.duration,
+            )
             if (!stopRenderOrReport()) return@execute
             if (!cancelPreviewAndWait()) {
                 reportError("试听未结束，播放引擎忙，请稍后再切歌")
@@ -596,15 +747,22 @@ object CorePlayer {
                 usedChannels = parsed.notes.mapTo(mutableSetOf()) {
                     it.channel
                 }
-                val from = if (startAt.isFinite()) {
-                    startAt.coerceIn(0.0, maxOf(0.0, duration - 0.05))
+                // startAt<=0 = 读断点恢复（点播/上下首/歌单入口
+                // 不再各自传参也不会丢断点）；显式 >0 以传入为准。
+                val resumeAt = if (startAt != null && startAt.isFinite()) {
+                    startAt
                 } else {
-                    0.0
+                    library()?.resumePosition(track.id, duration) ?: 0.0
                 }
+                val from = resumeAt.coerceIn(
+                    0.0, maxOf(0.0, duration - 0.05),
+                )
                 setAnchor(from, playing = false)
+                library()?.recordPlayed(track.id)
                 _state.update {
                     it.copy(
                         currentTrack = track,
+                        currentDisplayTitle = displayTitleOf(track),
                         parsed = parsed,
                         isPlaying = false,
                         isPreparing = false,
@@ -678,10 +836,11 @@ object CorePlayer {
         }
     }
 
-    /** 停止：暂停并回到开头（保留当前曲目）。 */
+    /** 停止：暂停并回到开头（保留当前曲目，清断点）。 */
     fun stop() {
         controlExecutor.execute {
             stopRenderOrReport()
+            persistResume(_state.value.currentTrack, 0.0, 0.0)
             setAnchor(0.0, playing = false)
             _state.update { it.copy(isPlaying = false) }
             if (::appContext.isInitialized) {
@@ -693,12 +852,21 @@ object CorePlayer {
     /** 停止并清空当前曲目，关前台服务、放音频焦点。 */
     fun stopAndClear() {
         controlExecutor.execute {
+            val settledPosition = positionNow()
+            val previous = _state.value
+            // 清空前落断点（删当前曲后从回收站恢复可续播）。
+            persistResume(
+                previous.currentTrack,
+                settledPosition,
+                previous.duration,
+            )
             if (!stopRenderOrReport()) return@execute
             cancelPreviewAndWait()
             setAnchor(0.0, playing = false)
             _state.update {
                 it.copy(
                     currentTrack = null,
+                    currentDisplayTitle = null,
                     parsed = null,
                     isPlaying = false,
                     duration = 0.0,
@@ -738,6 +906,9 @@ object CorePlayer {
                         break
                     }
                     setAnchor(target, playing = false)
+                    persistResume(
+                        current.currentTrack, target, current.duration,
+                    )
                     _state.update { it.copy(isPlaying = false) }
                     if (wasPlaying) {
                         // startLocked 内 applyStateAt 做 chase 追赶
@@ -902,7 +1073,7 @@ object CorePlayer {
         playAdjacent(offset = -1)
     }
 
-    private fun playAdjacent(offset: Int) {
+    private fun playAdjacent(offset: Int, resume: Boolean = true) {
         val tracks = queue
         if (tracks.isEmpty()) return
         val currentIndex = tracks.indexOfFirst {
@@ -913,18 +1084,24 @@ object CorePlayer {
         } else {
             (currentIndex + offset + tracks.size) % tracks.size
         }
-        load(track = tracks[nextIndex], autoplay = true)
+        // 用户上下首读断点；自动连播从头且保留该曲旧断点。
+        if (resume) {
+            load(track = tracks[nextIndex], autoplay = true)
+        } else {
+            loadFromStart(tracks[nextIndex])
+        }
     }
 
     /** 随机下一首（尽量不与当前重复）。 */
-    private fun playRandom() {
+    private fun playRandom(resume: Boolean = true) {
         val tracks = queue
         if (tracks.isEmpty()) return
         val currentId = _state.value.currentTrack?.id
         val candidates = tracks.filter { it.id != currentId }
         val pick = (if (candidates.isEmpty()) tracks else candidates)
             .random()
-        load(track = pick, autoplay = true)
+        if (resume) load(track = pick, autoplay = true)
+        else loadFromStart(pick)
     }
 
     // MARK: - 通道混音（静音/solo/音量/声像）
@@ -1762,8 +1939,10 @@ object CorePlayer {
     private fun pauseLocked() {
         if (!_state.value.isPlaying) return
         val settled = positionNow()
+        val current = _state.value
         stopRenderOrReport()
         setAnchor(settled, playing = false)
+        persistResume(current.currentTrack, settled, current.duration)
         _state.update { it.copy(isPlaying = false) }
         CorePlaybackService.refresh(appContext)
     }
@@ -1819,6 +1998,12 @@ object CorePlayer {
         // 代际已变说明用户已切歌/暂停/seek，旧回调丢弃。
         if (gen != generation) return
         if (_state.value.currentTrack == null) return
+        // 自然播完清断点，自动连播下一首从头（不读其旧断点）。
+        persistResume(
+            _state.value.currentTrack,
+            _state.value.duration,
+            _state.value.duration,
+        )
         setAnchor(_state.value.duration, playing = false)
         _state.update { it.copy(isPlaying = false) }
         CorePlaybackService.refresh(appContext)
@@ -1828,8 +2013,8 @@ object CorePlayer {
             // 尾巴期间才切到单曲，仍重播本曲而非误跳下一首。
             repeatMode == RepeatMode.ONE -> startLocked(0.0)
             repeatMode == RepeatMode.SHUFFLE && queue.isNotEmpty() ->
-                playRandom()
-            queue.isNotEmpty() -> playAdjacent(offset = 1)
+                playRandom(resume = false)
+            queue.isNotEmpty() -> playAdjacent(offset = 1, resume = false)
             else -> {
                 resumeOnFocusGain.set(false)
                 abandonAudioFocus()
@@ -2006,6 +2191,27 @@ object CorePlayer {
                 if (position - lastReported >= 0.25) {
                     lastReported = position
                     _positionFlow.value = audiblePosition
+                    // 播放中每 5 秒落一次断点：退后台/被杀进程
+                    // 也能恢复，不只靠暂停时保存。
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastResumeSaveMs >= 5_000L) {
+                        lastResumeSaveMs = nowMs
+                        val trackId = _state.value.currentTrack?.id
+                        val duration = _state.value.duration
+                        if (trackId != null) {
+                            controlExecutor.execute {
+                                if (_state.value.currentTrack?.id ==
+                                    trackId && _state.value.isPlaying
+                                ) {
+                                    library()?.saveResume(
+                                        trackId,
+                                        positionNow(),
+                                        duration,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 val abEndAt = abEnd
                 val abStartAt = abStart

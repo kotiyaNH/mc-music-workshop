@@ -3,21 +3,29 @@ package ci.kz.kotiya.midiplayer.ui2
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,21 +38,29 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.GmNames
@@ -53,19 +69,26 @@ import ci.kz.kotiya.midiplayer.ScoreRenderer
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.core2.CoreChannelInfo
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CoreParsed
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlayerState
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * UI2 面板（安卓全重建路3）：音轨 / 卷帘 / 混音 / 五线谱。
- * 数据源与当前播放曲同步：无播放曲时单行提示+去曲库按钮，
- * 禁 6 宫格死按钮。每个控件直连 CorePlayer 真接线。
- * 窗内一层玻璃：面板卡实色，模糊只在窗口层（25%）。
+ * UI2 面板（安卓 DAW 改造）：音轨 / 钢琴卷帘 / 混音统一电脑 DAW 样式——
+ * 左侧固定轨道头（名称/M/S/音量/声像/试听，直连 CorePlayer），
+ * 右侧横向时间轴（音符块按通道行绘制 + 密度波形底纹），顶部标尺
+ * （小节/拍刻度，按曲目 beatTimes/拍号推导，无拍点时按 BPM 推导），
+ * 播放头贯通标尺与轨道区全高随 position 移动；横向缩放（工具栏按钮 +
+ * 双指捏合）与横向滚动（原生滚动/惯性）真接线，点按时间轴/拖动标尺跳转。
+ * 平板横屏密度：轨道头 236-256dp、行高紧凑。五线谱保持可读可导出。
+ * 无曲空态单行 + 去曲库。窗内一层玻璃：面板实色，模糊只在窗口层。
  */
 
 private val Ui2TrackColors = listOf(
@@ -84,23 +107,23 @@ private fun ui2InstrumentName(ch: CoreChannelInfo): String =
 private fun ui2TrackDisplayTitle(title: String): String =
     CoreLibrary.stripHashPrefix(title) ?: "未命名曲目"
 
+/** 无曲空态：单行提示 + 去曲库（不堆卡片、不放死按钮）。 */
 @Composable
 internal fun Ui2EmptyPanel(
     title: String,
     onGoLibrary: () -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, color = Win.TextMain, fontSize = 18.sp,
-            fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text("先在曲库打开一首曲目，这里实时跟随播放。",
-            color = Win.TextDim, fontSize = 13.sp)
-        Spacer(Modifier.height(16.dp))
-        Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
+    Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$title · 先在曲库打开一首，这里实时跟随播放",
+                color = Win.TextDim, fontSize = 14.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(14.dp))
+            Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
+        }
     }
 }
 
@@ -110,348 +133,1288 @@ private fun rememberUi2State(): CorePlayerState {
     return state
 }
 
-/** 帧时钟进度（播放中逐帧，暂停静止不烧帧）。 */
+/**
+ * 播放位置：播放中逐帧时钟；暂停时跟随 positionFlow，
+ * 暂停状态下点按时间轴 seek 后播放头立即到位（不冻在旧位置）。
+ */
 @Composable
 private fun rememberUi2Position(playing: Boolean): Double {
-    var pos by remember { mutableDoubleStateOf(CorePlayer.positionNow()) }
+    val flowPos by CorePlayer.positionFlow.collectAsState()
+    var framePos by remember { mutableDoubleStateOf(CorePlayer.positionNow()) }
     LaunchedEffect(playing) {
-        pos = CorePlayer.positionNow()
+        framePos = CorePlayer.positionNow()
         while (playing) {
             withFrameNanos { }
-            pos = CorePlayer.positionNow()
+            framePos = CorePlayer.positionNow()
         }
     }
-    return pos
+    return if (playing) framePos else flowPos
 }
 
-// ---------------- 音轨 ----------------
+// ---------------- DAW 小控件 ----------------
+
+/** 工具栏小按钮（高 30dp，DAW 密度）：选中态白/黑反色，accent 主操作。 */
+@Composable
+private fun Ui2ToolButton(
+    text: String,
+    selected: Boolean = false,
+    accent: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val bg = when {
+        accent && enabled -> if (Win.isDark) Color.White else Color(0xFF101418)
+        selected && Win.isDark -> Color.White
+        selected -> Color(0xFF101418)
+        else -> Ui2.CardFillSoft
+    }
+    Box(
+        Modifier.height(30.dp)
+            .clip(Ui2.SmallRadius)
+            .background(bg)
+            .border(
+                0.5.dp,
+                if (selected || accent) Color.Transparent else Ui2.Highlight,
+                Ui2.SmallRadius,
+            )
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = when {
+                !enabled -> Win.TextDisabled
+                selected || accent -> Win.OnAccent
+                else -> Win.TextMain
+            },
+            fontSize = 12.sp,
+            fontWeight = if (selected || accent) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 轨道头 M/S 小方钮：M 选中红、S 选中黄（DAW 惯例），未选实色。 */
+@Composable
+private fun Ui2MsButton(
+    text: String,
+    selected: Boolean,
+    selectedBg: Color,
+    selectedFg: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(width = 26.dp, height = 22.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) selectedBg else Ui2.CardFillSoft)
+            .border(
+                0.5.dp,
+                if (selected) Color.Transparent else Ui2.Highlight,
+                RoundedCornerShape(6.dp),
+            )
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = if (selected) selectedFg else Win.TextDim,
+            fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 轨道头迷你滑杆（音量/声像/主音量）：点按定位 + 横拖实时回调，
+ * 声像类双极范围画中心刻度。手势只认横向，不抢轨道头纵向滚动。
+ */
+@Composable
+private fun Ui2MiniSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    labelWidth: androidx.compose.ui.unit.Dp = 28.dp,
+    onValueChange: (Float) -> Unit,
+) {
+    val currentOnChange by rememberUpdatedState(onValueChange)
+    val fraction = ((value - range.start) / (range.endInclusive - range.start))
+        .coerceIn(0f, 1f)
+    Row(
+        Modifier.fillMaxWidth().height(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label, color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
+            modifier = Modifier.width(labelWidth),
+        )
+        Box(
+            Modifier.weight(1f).fillMaxHeight()
+                .pointerInput(range) {
+                    detectTapGestures { offset ->
+                        val f = (offset.x / size.width).coerceIn(0f, 1f)
+                        currentOnChange(
+                            range.start + f * (range.endInclusive - range.start),
+                        )
+                    }
+                }
+                .pointerInput(range) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val f = (offset.x / size.width).coerceIn(0f, 1f)
+                            currentOnChange(
+                                range.start +
+                                    f * (range.endInclusive - range.start),
+                            )
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            val f = (change.position.x / size.width)
+                                .coerceIn(0f, 1f)
+                            currentOnChange(
+                                range.start +
+                                    f * (range.endInclusive - range.start),
+                            )
+                            change.consume()
+                        },
+                    )
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val cy = size.height / 2f
+                val trackH = 4.dp.toPx()
+                drawRoundRect(
+                    color = Win.ButtonBg,
+                    topLeft = Offset(0f, cy - trackH / 2f),
+                    size = Size(size.width, trackH),
+                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                )
+                if (range.start < 0f && range.endInclusive > 0f) {
+                    // 双极（声像）中心刻度 + 从中心起填色
+                    val cx = size.width / 2f
+                    drawLine(
+                        Win.TextDim.copy(alpha = 0.7f),
+                        Offset(cx, cy - 6.dp.toPx()),
+                        Offset(cx, cy + 6.dp.toPx()),
+                        strokeWidth = 1.5f,
+                    )
+                    val thumbX = fraction * size.width
+                    drawRoundRect(
+                        color = accent.copy(alpha = 0.85f),
+                        topLeft = Offset(minOf(cx, thumbX), cy - trackH / 2f),
+                        size = Size(abs(thumbX - cx), trackH),
+                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                    )
+                } else {
+                    drawRoundRect(
+                        color = accent.copy(alpha = 0.9f),
+                        topLeft = Offset(0f, cy - trackH / 2f),
+                        size = Size(fraction * size.width, trackH),
+                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                    )
+                }
+                val thumbX = (fraction * size.width)
+                    .coerceIn(7.dp.toPx(), size.width - 7.dp.toPx())
+                drawCircle(Color.White, radius = 6.5.dp.toPx(),
+                    center = Offset(thumbX, cy))
+                drawCircle(accent, radius = 6.5.dp.toPx(),
+                    center = Offset(thumbX, cy), style =
+                    androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+            }
+        }
+        Text(
+            valueText, color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(38.dp),
+        )
+    }
+}
+
+/** 声像数值文案：L50 / C / R50。 */
+private fun ui2PanText(pan: Float): String = when {
+    pan < -0.02f -> "L${(-pan * 100).roundToInt()}"
+    pan > 0.02f -> "R${(pan * 100).roundToInt()}"
+    else -> "C"
+}
+
+// ---------------- 轨道头 ----------------
+
+/**
+ * 左侧固定轨道头：名称 / M / S / 试听 / 音量 / 声像，全部直连 CorePlayer。
+ * 宽头（平板 236-256dp）三行紧凑排布；窄头（手机）控件另起一行保名称可读。
+ */
+@Composable
+private fun Ui2TrackHeader(
+    ch: CoreChannelInfo,
+    rowIndex: Int,
+    rowHeight: androidx.compose.ui.unit.Dp,
+    wide: Boolean,
+    muted: Boolean,
+    solo: Boolean,
+    active: Boolean,
+    volume: Float,
+    pan: Float,
+    onPreview: () -> Unit,
+) {
+    val color = Ui2TrackColors[ch.channel % 16]
+    val gridLine = Win.GridLine
+    Column(
+        Modifier.fillMaxWidth().height(rowHeight)
+            .background(if (rowIndex % 2 == 0) Ui2.CardFill else Ui2.CardFillSoft)
+            .drawBehind {
+                drawLine(
+                    gridLine, Offset(0f, size.height - 0.5f),
+                    Offset(size.width, size.height - 0.5f), strokeWidth = 1f,
+                )
+                drawLine(
+                    gridLine, Offset(size.width - 0.5f, 0f),
+                    Offset(size.width - 0.5f, size.height), strokeWidth = 1f,
+                )
+            }
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        val msButtons: @Composable () -> Unit = {
+            Ui2MsButton("M", muted, Color(0xFFE5484D), Color.White) {
+                CorePlayer.setChannelMuted(ch.channel, !muted)
+            }
+            Spacer(Modifier.width(4.dp))
+            Ui2MsButton("S", solo, Color(0xFFF5C518), Color(0xFF1A1A1A)) {
+                CorePlayer.setSolo(ch.channel, !solo)
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier.height(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Ui2.CardFillSoft)
+                    .border(0.5.dp, Ui2.Highlight, RoundedCornerShape(6.dp))
+                    .clickable { onPreview() }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("试听", color = Win.TextMain, fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(10.dp).clip(CircleShape)
+                    .background(color.copy(alpha = if (active) 1f else 0.35f)),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "通道 ${ch.channel + 1} · ${ui2InstrumentName(ch)}",
+                color = if (muted) Win.TextDim else Win.TextMain,
+                fontSize = 13.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (wide) msButtons()
+        }
+        if (!wide) {
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                msButtons()
+                Spacer(Modifier.width(8.dp))
+                Text("${ch.noteCount} 音符", color = Win.TextDim,
+                    fontSize = 11.sp, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Ui2MiniSlider(
+            "音量", "${(volume * 100).roundToInt()}%", volume, 0f..1f, color,
+        ) { CorePlayer.setChannelVolume(ch.channel, it) }
+        Ui2MiniSlider(
+            "声像", ui2PanText(pan), pan, -1f..1f, color,
+        ) { CorePlayer.setChannelPan(ch.channel, it) }
+    }
+}
+
+// ---------------- 拍格模型 ----------------
+
+/**
+ * 标尺/网格拍格：优先曲目 beatTimes（每拍时间点）+ beatsPerBar 拍号；
+ * SMPTE/无拍点时按 BPM（bpmAt(0)，无速度段默认 120）与时长推导。
+ */
+private class Ui2BeatGrid(
+    val beatTimes: List<Double>,
+    val beatsPerBar: Int,
+    val derived: Boolean,
+) {
+    /** 首小节时长（估算横向密度决定刻度抽稀）。 */
+    fun firstBarSeconds(fallbackBpm: Double): Double {
+        if (beatTimes.size > beatsPerBar) {
+            val d = beatTimes[beatsPerBar] - beatTimes[0]
+            if (d > 0.01) return d
+        }
+        val bpm = if (fallbackBpm > 1.0) fallbackBpm else 120.0
+        return 60.0 / bpm * beatsPerBar
+    }
+
+    /** [time] 处拍序号（0 起，二分定位）。 */
+    fun beatIndexAt(time: Double): Int {
+        if (beatTimes.isEmpty()) return 0
+        val idx = beatTimes.binarySearch(time)
+        return if (idx >= 0) idx else (-idx - 2).coerceAtLeast(0)
+    }
+}
+
+private fun ui2BeatGridOf(parsed: CoreParsed): Ui2BeatGrid {
+    val beatsPerBar = parsed.beatsPerBar.coerceIn(1, 12)
+    if (parsed.beatTimes.size >= 2) {
+        return Ui2BeatGrid(parsed.beatTimes, beatsPerBar, derived = false)
+    }
+    val bpm = parsed.bpmAt(0.0).let { if (it > 1.0) it else 120.0 }
+    val beatDur = 60.0 / bpm
+    val count = (parsed.duration / beatDur).toInt().coerceIn(0, 200_000)
+    val times = ArrayList<Double>(count + 1)
+    for (i in 0..count) times.add(i * beatDur)
+    return Ui2BeatGrid(times, beatsPerBar, derived = true)
+}
+
+private enum class Ui2DawKind { TRACKS, MIXER, ROLL }
+
+// ---------------- DAW 主面板（音轨/混音/卷帘统一） ----------------
+
+@Composable
+private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
+    val state = rememberUi2State()
+    val parsed = state.parsed
+    if (parsed == null || state.currentTrack == null) {
+        Ui2EmptyPanel("未打开曲目", onGoLibrary)
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val densityPx = LocalDensity.current.density
+    val position = rememberUi2Position(state.isPlaying)
+    val duration = parsed.duration.coerceAtLeast(0.001)
+    val beatGrid = remember(parsed) { ui2BeatGridOf(parsed) }
+    val channelRow = remember(parsed) {
+        parsed.channels.mapIndexed { i, ch -> ch.channel to i }.toMap()
+    }
+    // 每通道密度桶（力度加权，全曲归一）：时间轴波形感底纹，按曲缓存
+    val densityBuckets = remember(parsed) {
+        val bucketCount = 512
+        val raw = parsed.channels.associate { ch ->
+            ch.channel to FloatArray(bucketCount)
+        }
+        var globalMax = 1f
+        for (n in parsed.notes) {
+            val b = raw[n.channel] ?: continue
+            val i = ((n.start / duration) * bucketCount).toInt()
+                .coerceIn(0, bucketCount - 1)
+            b[i] += 0.4f + n.velocity / 127f
+            if (b[i] > globalMax) globalMax = b[i]
+        }
+        raw.mapValues { (_, b) -> FloatArray(b.size) { b[it] / globalMax } }
+    }
+    // 活跃通道（四分之一秒粒度，activeAt 二分定位，不逐帧全表扫）
+    val activeChannels = remember(parsed, (position * 4).toInt()) {
+        parsed.activeAt(position).map { it.channel }.toSet()
+    }
+
+    val hScroll = remember(parsed) {
+        androidx.compose.foundation.ScrollState(0)
+    }
+    val vScroll = remember(parsed) {
+        androidx.compose.foundation.ScrollState(0)
+    }
+    var follow by remember(parsed) { mutableStateOf(true) }
+    // 横向缩放：dp/秒，0 = 自动（短曲全曲适配，长曲 16dp/s 起步滚动）
+    var pxPerSec by remember(parsed) { mutableFloatStateOf(0f) }
+    var viewportW by remember { mutableIntStateOf(0) }
+    var programmaticTarget by remember(parsed) {
+        mutableIntStateOf(Int.MIN_VALUE)
+    }
+    val viewportDp = if (viewportW > 0) viewportW / densityPx else 0f
+    val fitPx = if (viewportDp > 0f) {
+        (viewportDp / duration).toFloat()
+    } else {
+        16f
+    }
+    val defaultPx = if (fitPx >= 8f) fitPx.coerceAtMost(32f) else 16f
+    val minPx = minOf(fitPx, 16f).coerceAtLeast(0.05f)
+    val maxPx = maxOf(240f, minPx * 4f)
+    // 旋转/窗口尺寸变化后钳制，避免缩放越界
+    val effectivePx = (if (pxPerSec > 0f) pxPerSec else defaultPx)
+        .coerceIn(minPx, maxPx)
+
+    fun setZoom(
+        newPx: Float,
+        anchorTime: Double,
+        anchorViewportX: Float,
+        immediate: Boolean = false,
+    ) {
+        val clamped = newPx.coerceIn(minPx, maxPx)
+        pxPerSec = clamped
+        val target = (anchorTime * clamped * densityPx - anchorViewportX)
+            .roundToInt().coerceAtLeast(0)
+        scope.launch {
+            if (!immediate) withFrameNanos { }
+            programmaticTarget = target
+            hScroll.scrollTo(target)
+        }
+    }
+
+    fun zoomBy(factor: Float) {
+        val playheadX = (position * effectivePx * densityPx).toFloat() -
+            hScroll.value
+        if (viewportW > 0 && playheadX in 0f..viewportW.toFloat()) {
+            setZoom(effectivePx * factor, position, playheadX)
+        } else {
+            val centerX = viewportW / 2f
+            val centerTime = (hScroll.value + centerX) /
+                (effectivePx * densityPx)
+            setZoom(effectivePx * factor, centerTime.toDouble(), centerX)
+        }
+    }
+
+    // 双指捏合：以指尖中心时间为锚缩放 + 双指平移滚动
+    val currentPinch by rememberUpdatedState {
+        ratio: Float, centroidX: Float, panX: Float, panY: Float ->
+        if (ratio != 1f) {
+            val anchorTime = (hScroll.value + centroidX) /
+                (effectivePx * densityPx)
+            setZoom(
+                effectivePx * ratio, anchorTime.toDouble(), centroidX,
+                immediate = true,
+            )
+        }
+        if (panX != 0f || panY != 0f) {
+            scope.launch {
+                if (panX != 0f) hScroll.scrollBy(-panX)
+                if (panY != 0f) vScroll.scrollBy(-panY)
+            }
+        }
+    }
+    // 点按时间轴/标尺跳转（x 为视口坐标）
+    val currentSeekAt by rememberUpdatedState { viewportX: Float ->
+        val t = (hScroll.value + viewportX) / (effectivePx * densityPx)
+        CorePlayer.seekTo(t.toDouble().coerceIn(0.0, duration))
+    }
+
+    // 跟随播放头：越出视口右缘/左缘时翻页（播放头落到视口 28% 处）
+    LaunchedEffect(position, follow, effectivePx, viewportW) {
+        if (!follow || !state.isPlaying || viewportW <= 0) {
+            return@LaunchedEffect
+        }
+        val px = (position * effectivePx * densityPx).roundToInt()
+        if (px < hScroll.value + 4 || px > hScroll.value + viewportW * 0.92f) {
+            val target = (px - viewportW * 0.28f).roundToInt()
+                .coerceAtLeast(0)
+            programmaticTarget = target
+            hScroll.scrollTo(target)
+        }
+    }
+    // 用户手动横滚即关跟随（程序化翻页/缩放不误关）
+    val followNow by rememberUpdatedState(follow)
+    LaunchedEffect(hScroll) {
+        snapshotFlow { hScroll.value }.collect { v ->
+            if (v == programmaticTarget) {
+                programmaticTarget = Int.MIN_VALUE
+            } else if (followNow && hScroll.isScrollInProgress) {
+                follow = false
+            }
+        }
+    }
+
+    val title = when (kind) {
+        Ui2DawKind.TRACKS -> "音轨"
+        Ui2DawKind.MIXER -> "混音台"
+        Ui2DawKind.ROLL -> "钢琴卷帘"
+    }
+    val barPx = (beatGrid.firstBarSeconds(parsed.bpmAt(0.0)) *
+        effectivePx * densityPx).toFloat()
+    val beatPx = barPx / beatGrid.beatsPerBar
+    val drawBeats = beatPx >= 9f
+    val barStep = when {
+        barPx >= 30f -> 1
+        barPx >= 15f -> 2
+        barPx >= 8f -> 4
+        else -> 8
+    }
+    val labelStep = when {
+        barPx >= 64f -> 1
+        barPx >= 32f -> 2
+        barPx >= 16f -> 4
+        barPx >= 8f -> 8
+        else -> 16
+    }
+    val bpmNow = parsed.bpmAt(position).roundToInt()
+    val beatIdxNow = beatGrid.beatIndexAt(position)
+    val barNow = beatIdxNow / beatGrid.beatsPerBar + 1
+    val beatNow = beatIdxNow % beatGrid.beatsPerBar + 1
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val outerWide = maxWidth >= 820.dp
+        Column(
+            Modifier.fillMaxSize()
+                .padding(if (outerWide) 16.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // 标题行：面板名 + 播放时间 + 播放/回开头
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = Win.TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "${coreFormatTime(position)} / " +
+                        coreFormatTime(state.duration) +
+                        " · 小节 $barNow.$beatNow",
+                    color = Win.TextDim, fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Ui2ToolButton(
+                    if (state.isPlaying) "暂停" else "播放", accent = true,
+                ) { CorePlayer.togglePlay() }
+                Spacer(Modifier.width(6.dp))
+                Ui2ToolButton("回开头") { CorePlayer.seekTo(0.0) }
+            }
+            // 工具栏：跟随 + 横向缩放（按钮真接线）+ 曲目摘要
+            Row(
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Ui2ToolButton("跟随播放", selected = follow) {
+                    follow = !follow
+                }
+                Ui2ToolButton("−", enabled = effectivePx > minPx + 0.01f) {
+                    zoomBy(1f / 1.4f)
+                }
+                Text(
+                    "${(effectivePx / fitPx * 100).roundToInt()
+                        .coerceIn(1, 9999)}%",
+                    color = Win.TextDim, fontSize = 12.sp, maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(48.dp),
+                )
+                Ui2ToolButton("+", enabled = effectivePx < maxPx - 0.01f) {
+                    zoomBy(1.4f)
+                }
+                Ui2ToolButton("全曲") {
+                    pxPerSec = fitPx.coerceIn(minPx, maxPx)
+                    scope.launch {
+                        withFrameNanos { }
+                        programmaticTarget = 0
+                        hScroll.scrollTo(0)
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "${parsed.channels.size} 通道 · ${parsed.notes.size} 音符" +
+                        " · 点按时间轴跳转 · 双指缩放",
+                    color = Win.TextDim, fontSize = 12.sp, maxLines = 1,
+                )
+            }
+            // 混音主控条：主音量 / 速度 / 移调 / 清除 M·S（全真接线）
+            if (kind == Ui2DawKind.MIXER) {
+                val speedButtons: @Composable () -> Unit = {
+                    for (speed in CorePlayer.speeds) {
+                        Ui2ToolButton("${speed}×", selected = state.rate == speed) {
+                            CorePlayer.setSpeed(speed)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                }
+                val transposeButtons: @Composable () -> Unit = {
+                    Text("移调 ${state.transpose}", color = Win.TextMain,
+                        fontSize = 12.sp, maxLines = 1)
+                    Spacer(Modifier.width(6.dp))
+                    Ui2ToolButton("−") {
+                        CorePlayer.setTranspose(state.transpose - 1)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Ui2ToolButton("+") {
+                        CorePlayer.setTranspose(state.transpose + 1)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Ui2ToolButton("归零") { CorePlayer.setTranspose(0) }
+                }
+                val clearButton: @Composable () -> Unit = {
+                    Ui2ToolButton(
+                        "清除 M/S",
+                        enabled = state.mutedChannels.isNotEmpty() ||
+                            state.soloChannels.isNotEmpty(),
+                    ) { CorePlayer.clearMuteSolo() }
+                }
+                Box(
+                    Modifier.fillMaxWidth()
+                        .clip(Ui2.SmallRadius)
+                        .background(Ui2.CardFillSoft)
+                        .border(0.5.dp, Ui2.Highlight, Ui2.SmallRadius)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    if (outerWide) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1.2f)) {
+                                Ui2MiniSlider(
+                                    "主音量",
+                                    "${(state.masterVolume * 100).roundToInt()}%",
+                                    state.masterVolume, 0f..1f,
+                                    Ui2.Accent, labelWidth = 42.dp,
+                                ) { CorePlayer.setMasterVolume(it) }
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            speedButtons()
+                            Spacer(Modifier.width(10.dp))
+                            transposeButtons()
+                            Spacer(Modifier.width(10.dp))
+                            clearButton()
+                        }
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) {
+                                    Ui2MiniSlider(
+                                        "主音量",
+                                        "${(state.masterVolume * 100)
+                                            .roundToInt()}%",
+                                        state.masterVolume, 0f..1f,
+                                        Ui2.Accent, labelWidth = 42.dp,
+                                    ) { CorePlayer.setMasterVolume(it) }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                transposeButtons()
+                            }
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                speedButtons()
+                                Spacer(Modifier.width(6.dp))
+                                clearButton()
+                            }
+                        }
+                    }
+                }
+            }
+            // DAW 框架：标尺行 + 轨道头/时间轴行
+            DawFrame(
+                kind = kind,
+                state = state,
+                parsed = parsed,
+                position = position,
+                duration = duration,
+                beatGrid = beatGrid,
+                channelRow = channelRow,
+                densityBuckets = densityBuckets,
+                activeChannels = activeChannels,
+                hScroll = hScroll,
+                vScroll = vScroll,
+                effectivePx = effectivePx,
+                drawBeats = drawBeats,
+                barStep = barStep,
+                labelStep = labelStep,
+                bpmNow = bpmNow,
+                barNow = barNow,
+                beatNow = beatNow,
+                onViewportWidth = { viewportW = it },
+                onSeekAt = { currentSeekAt(it) },
+                onPinch = { ratio, cx, panX, panY ->
+                    currentPinch(ratio, cx, panX, panY)
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/**
+ * DAW 框架：顶部标尺（小节号/时间/拍刻度/播放头三角）+ 左固定轨道头 +
+ * 右时间轴。时间轴用视口大小 Canvas 按滚动偏移只画可见窗（音符二分定位），
+ * 上层透明滚动层提供原生横/纵滚动与惯性，点按跳转、双指捏合缩放。
+ * 播放头在标尺与轨道区同 x 贯通全高。
+ */
+@Composable
+private fun DawFrame(
+    kind: Ui2DawKind,
+    state: CorePlayerState,
+    parsed: CoreParsed,
+    position: Double,
+    duration: Double,
+    beatGrid: Ui2BeatGrid,
+    channelRow: Map<Int, Int>,
+    densityBuckets: Map<Int, FloatArray>,
+    activeChannels: Set<Int>,
+    hScroll: androidx.compose.foundation.ScrollState,
+    vScroll: androidx.compose.foundation.ScrollState,
+    effectivePx: Float,
+    drawBeats: Boolean,
+    barStep: Int,
+    labelStep: Int,
+    bpmNow: Int,
+    barNow: Int,
+    beatNow: Int,
+    onViewportWidth: (Int) -> Unit,
+    onSeekAt: (Float) -> Unit,
+    onPinch: (Float, Float, Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val densityPx = LocalDensity.current.density
+    val scrollX = hScroll.value
+    val scrollY = vScroll.value
+    val hMax = hScroll.maxValue
+    val vMax = vScroll.maxValue
+    val pxPerSecPx = effectivePx * densityPx
+    val mutedSet = state.mutedChannels
+    val soloSet = state.soloChannels
+    val abStart = state.abStart
+    val abEnd = state.abEnd
+    val barPaint = remember {
+        android.graphics.Paint().apply { isAntiAlias = true }
+    }
+    val timePaint = remember {
+        android.graphics.Paint().apply { isAntiAlias = true }
+    }
+    val density = LocalDensity.current
+    val barTextPx = with(density) { 11.sp.toPx() }
+    val timeTextPx = with(density) { 9.sp.toPx() }
+    val frameShape = RoundedCornerShape(14.dp)
+
+    BoxWithConstraints(
+        modifier.clip(frameShape)
+            .background(Ui2.CardFill)
+            .border(0.5.dp, Ui2.Highlight, frameShape),
+    ) {
+        // 平板横屏密度：轨道头 236-256dp；手机窄头保时间轴可视宽
+        val headerW = when {
+            maxWidth >= 1080.dp -> 256.dp
+            maxWidth >= 720.dp -> 236.dp
+            maxWidth >= 600.dp -> 208.dp
+            else -> 184.dp
+        }
+        val wideHeader = maxWidth >= 600.dp
+        val rulerH = 32.dp
+        val baseRowH = when (kind) {
+            Ui2DawKind.TRACKS -> if (wideHeader) 68.dp else 92.dp
+            Ui2DawKind.MIXER -> if (wideHeader) 76.dp else 96.dp
+            Ui2DawKind.ROLL -> if (wideHeader) 76.dp else 96.dp
+        }
+        val lanesH = (maxHeight - rulerH).coerceAtLeast(baseRowH)
+        val rowH = if (parsed.channels.isNotEmpty()) {
+            (lanesH / parsed.channels.size)
+                .coerceIn(baseRowH, baseRowH * 1.6f)
+        } else {
+            baseRowH
+        }
+        val contentW = (duration * effectivePx).dp + 64.dp
+        val contentH = rowH * parsed.channels.size.coerceAtLeast(1)
+
+        Column(Modifier.fillMaxSize()) {
+            // ---- 标尺行 ----
+            Row(Modifier.fillMaxWidth().height(rulerH)) {
+                val gridLine = Win.GridLine
+                Column(
+                    Modifier.width(headerW).fillMaxHeight()
+                        .background(Win.PanelHigh)
+                        .drawBehind {
+                            drawLine(
+                                gridLine,
+                                Offset(0f, size.height - 0.5f),
+                                Offset(size.width, size.height - 0.5f),
+                                strokeWidth = 1f,
+                            )
+                            drawLine(
+                                gridLine,
+                                Offset(size.width - 0.5f, 0f),
+                                Offset(size.width - 0.5f, size.height),
+                                strokeWidth = 1f,
+                            )
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        "♩ $bpmNow · ${beatGrid.beatsPerBar} 拍/小节",
+                        color = Win.TextMain, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                    )
+                    Text(
+                        "小节 $barNow.$beatNow" +
+                            if (beatGrid.derived) " · 拍格推导" else "",
+                        color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
+                    )
+                }
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .background(Win.PanelHigh)
+                        .pointerInput(parsed) {
+                            detectTapGestures { onSeekAt(it.x) }
+                        }
+                        .pointerInput(parsed) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { onSeekAt(it.x) },
+                                onHorizontalDrag = { change, _ ->
+                                    onSeekAt(change.position.x)
+                                    change.consume()
+                                },
+                            )
+                        },
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val t0 = scrollX / pxPerSecPx
+                        val t1 = (scrollX + size.width) / pxPerSecPx
+                        // 小节/拍刻度（密度抽稀，stride 跳步不逐拍扫）
+                        val stride = if (drawBeats) {
+                            1
+                        } else {
+                            beatGrid.beatsPerBar * barStep
+                        }
+                        var i = beatGrid.beatIndexAt(t0.toDouble())
+                        i -= i % stride
+                        while (i < beatGrid.beatTimes.size) {
+                            val bt = beatGrid.beatTimes[i]
+                            if (bt > t1) break
+                            val x = (bt * pxPerSecPx - scrollX).toFloat()
+                            val isBar = i % beatGrid.beatsPerBar == 0
+                            if (isBar) {
+                                drawLine(
+                                    Win.TextDim.copy(alpha = 0.55f),
+                                    Offset(x, size.height - 12.dp.toPx()),
+                                    Offset(x, size.height),
+                                    strokeWidth = 1.5f,
+                                )
+                                val barIndex = i / beatGrid.beatsPerBar
+                                if (barIndex % labelStep == 0 &&
+                                    x >= 0f && x < size.width - 24.dp.toPx()
+                                ) {
+                                    barPaint.textSize = barTextPx
+                                    barPaint.color = Win.TextMain.toArgb()
+                                    barPaint.isFakeBoldText = true
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        "${barIndex + 1}",
+                                        x + 4.dp.toPx(), 13.dp.toPx(), barPaint,
+                                    )
+                                    timePaint.textSize = timeTextPx
+                                    timePaint.color = Win.TextDim.toArgb()
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        coreFormatTime(bt),
+                                        x + 4.dp.toPx(), 25.dp.toPx(), timePaint,
+                                    )
+                                }
+                            } else {
+                                drawLine(
+                                    Win.TextDim.copy(alpha = 0.30f),
+                                    Offset(x, size.height - 7.dp.toPx()),
+                                    Offset(x, size.height),
+                                    strokeWidth = 1f,
+                                )
+                            }
+                            i += stride
+                        }
+                        // AB 循环标记
+                        if (abStart != null && abEnd != null) {
+                            for ((t, label) in listOf(abStart to "A", abEnd to "B")) {
+                                val x = (t * pxPerSecPx - scrollX).toFloat()
+                                if (x in -8f..size.width + 8f) {
+                                    drawLine(
+                                        Ui2.Accent, Offset(x, 0f),
+                                        Offset(x, size.height),
+                                        strokeWidth = 1.5f,
+                                    )
+                                    barPaint.textSize = barTextPx
+                                    barPaint.color = Ui2.Accent.toArgb()
+                                    barPaint.isFakeBoldText = true
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        label, x + 3.dp.toPx(),
+                                        13.dp.toPx(), barPaint,
+                                    )
+                                }
+                            }
+                        }
+                        drawLine(
+                            Win.GridLine,
+                            Offset(0f, size.height - 0.5f),
+                            Offset(size.width, size.height - 0.5f),
+                            strokeWidth = 1f,
+                        )
+                        // 播放头三角 + 竖线（与轨道区同 x 贯通）
+                        val px = (position * pxPerSecPx - scrollX).toFloat()
+                        if (px in -8f..size.width + 8f) {
+                            val tri = androidx.compose.ui.graphics.Path()
+                            tri.moveTo(px - 6.dp.toPx(), 0f)
+                            tri.lineTo(px + 6.dp.toPx(), 0f)
+                            tri.lineTo(px, 9.dp.toPx())
+                            tri.close()
+                            drawPath(tri, Win.Playhead)
+                            drawLine(
+                                Win.Playhead, Offset(px, 0f),
+                                Offset(px, size.height),
+                                strokeWidth = 2.dp.toPx(),
+                            )
+                        }
+                    }
+                }
+            }
+            // ---- 轨道头 + 时间轴行 ----
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    Modifier.width(headerW).fillMaxHeight().clipToBounds()
+                        .pointerInput(parsed) {
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    scope.launch {
+                                        vScroll.scrollBy(-dragAmount)
+                                    }
+                                    change.consume()
+                                },
+                            )
+                        },
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .offset { IntOffset(0, -vScroll.value) },
+                    ) {
+                        parsed.channels.forEachIndexed { index, ch ->
+                            Ui2TrackHeader(
+                                ch = ch,
+                                rowIndex = index,
+                                rowHeight = rowH,
+                                wide = wideHeader,
+                                muted = ch.channel in mutedSet,
+                                solo = ch.channel in soloSet,
+                                active = ch.channel in activeChannels,
+                                volume = state.channelUserVolumes[ch.channel]
+                                    ?: 1f,
+                                pan = state.channelUserPans[ch.channel] ?: 0f,
+                                onPreview = {
+                                    val note = parsed
+                                        .notesByChannel[ch.channel]
+                                        ?.firstOrNull()
+                                    CorePlayer.previewNote(
+                                        ch.channel, ch.program,
+                                        note?.pitch
+                                            ?: if (ch.isDrums) 36 else 60,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .onSizeChanged { onViewportWidth(it.width) },
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val rowHpx = rowH.toPx()
+                        val t0 = (scrollX / pxPerSecPx).toDouble()
+                        val t1 = ((scrollX + size.width) / pxPerSecPx)
+                            .toDouble()
+                        // 行底色 + 密度波形 + 卷帘八度线
+                        parsed.channels.forEachIndexed { index, ch ->
+                            val rowY = index * rowHpx - scrollY
+                            if (rowY + rowHpx < 0f || rowY > size.height) {
+                                return@forEachIndexed
+                            }
+                            drawRect(
+                                if (index % 2 == 0) {
+                                    Win.LaneEven
+                                } else {
+                                    Win.LaneOdd
+                                },
+                                topLeft = Offset(0f, rowY),
+                                size = Size(size.width, rowHpx),
+                            )
+                            val color = Ui2TrackColors[ch.channel % 16]
+                            val buckets = densityBuckets[ch.channel]
+                            if (buckets != null) {
+                                val bucketDur = duration / buckets.size
+                                val bw = (bucketDur * pxPerSecPx).toFloat()
+                                val i0 = (t0 / bucketDur).toInt()
+                                    .coerceIn(0, buckets.size - 1)
+                                val i1 = (t1 / bucketDur).toInt()
+                                    .coerceIn(0, buckets.size - 1)
+                                val alpha = when {
+                                    ch.channel in mutedSet -> 0.07f
+                                    kind == Ui2DawKind.ROLL -> 0.10f
+                                    else -> 0.20f
+                                }
+                                for (bi in i0..i1) {
+                                    val v = buckets[bi]
+                                    if (v <= 0.01f) continue
+                                    val h = v * rowHpx * 0.74f
+                                    drawRoundRect(
+                                        color = color.copy(alpha = alpha),
+                                        topLeft = Offset(
+                                            (bi * bucketDur * pxPerSecPx -
+                                                scrollX).toFloat(),
+                                            rowY + (rowHpx - h) / 2f,
+                                        ),
+                                        size = Size(
+                                            (bw - 1f).coerceAtLeast(1f), h,
+                                        ),
+                                        cornerRadius = CornerRadius(2f, 2f),
+                                    )
+                                }
+                            }
+                            if (kind == Ui2DawKind.ROLL) {
+                                val range = parsed.pitchRangeByChannel[
+                                    ch.channel]
+                                if (range != null) {
+                                    val lo = range.first
+                                    val hi = range.last
+                                    var c = ((lo + 11) / 12) * 12
+                                    while (c <= hi) {
+                                        val frac = (c - lo).toFloat() /
+                                            (hi - lo).coerceAtLeast(1)
+                                        val y = rowY + 3.dp.toPx() +
+                                            (1f - frac) *
+                                            (rowHpx - 6.dp.toPx())
+                                        drawLine(
+                                            Color.White.copy(alpha = 0.07f),
+                                            Offset(0f, y),
+                                            Offset(size.width, y),
+                                            strokeWidth = 1f,
+                                        )
+                                        c += 12
+                                    }
+                                }
+                            }
+                            drawLine(
+                                Win.GridLine,
+                                Offset(0f, rowY + rowHpx - 0.5f),
+                                Offset(size.width, rowY + rowHpx - 0.5f),
+                                strokeWidth = 1f,
+                            )
+                        }
+                        // AB 循环区底纹
+                        if (abStart != null && abEnd != null && abEnd > abStart) {
+                            val x0 = (abStart * pxPerSecPx - scrollX).toFloat()
+                            val x1 = (abEnd * pxPerSecPx - scrollX).toFloat()
+                            drawRect(
+                                Ui2.Accent.copy(alpha = 0.10f),
+                                topLeft = Offset(x0, 0f),
+                                size = Size(x1 - x0, size.height),
+                            )
+                        }
+                        // 小节/拍竖网格
+                        val stride = if (drawBeats) {
+                            1
+                        } else {
+                            beatGrid.beatsPerBar * barStep
+                        }
+                        var gi = beatGrid.beatIndexAt(t0)
+                        gi -= gi % stride
+                        while (gi < beatGrid.beatTimes.size) {
+                            val bt = beatGrid.beatTimes[gi]
+                            if (bt > t1) break
+                            val x = (bt * pxPerSecPx - scrollX).toFloat()
+                            val isBar = gi % beatGrid.beatsPerBar == 0
+                            drawLine(
+                                if (isBar) {
+                                    Win.GridLine.copy(alpha = 0.85f)
+                                } else {
+                                    Win.GridLine.copy(alpha = 0.40f)
+                                },
+                                Offset(x, 0f), Offset(x, size.height),
+                                strokeWidth = if (isBar) 1.5f else 1f,
+                            )
+                            gi += stride
+                        }
+                        // 音符块：按通道行，行内按音高纵向定位，只画可见窗
+                        val noteRange = parsed.noteRangeIn(t0, t1)
+                        if (!noteRange.isEmpty()) {
+                            for (ni in noteRange) {
+                                val n = parsed.notes[ni]
+                                if (n.end < t0 || n.start > t1) continue
+                                val row = channelRow[n.channel] ?: continue
+                                val rowY = row * rowHpx - scrollY
+                                if (rowY + rowHpx < 0f ||
+                                    rowY > size.height
+                                ) {
+                                    continue
+                                }
+                                val range = parsed.pitchRangeByChannel[
+                                    n.channel] ?: (n.pitch..n.pitch)
+                                val lo = range.first
+                                val hi = range.last
+                                val span = (hi - lo + 1).coerceAtLeast(1)
+                                val noteH = (rowHpx / (span + 2) * 0.9f)
+                                    .coerceIn(
+                                        if (kind == Ui2DawKind.ROLL) {
+                                            4.dp.toPx()
+                                        } else {
+                                            3.dp.toPx()
+                                        },
+                                        rowHpx * 0.36f,
+                                    )
+                                val frac = (n.pitch - lo).toFloat() /
+                                    (hi - lo).coerceAtLeast(1)
+                                val y = rowY + 3.dp.toPx() + (1f - frac) *
+                                    (rowHpx - 6.dp.toPx() - noteH)
+                                val x = (n.start * pxPerSecPx - scrollX)
+                                    .toFloat()
+                                val w = ((n.end - n.start) * pxPerSecPx)
+                                    .toFloat()
+                                    .coerceAtLeast(2.5.dp.toPx())
+                                val sounding = position >= n.start &&
+                                    position < n.end
+                                val alpha = when {
+                                    n.channel in mutedSet -> 0.22f
+                                    soloSet.isNotEmpty() &&
+                                        n.channel !in soloSet -> 0.30f
+                                    sounding -> 1f
+                                    kind == Ui2DawKind.ROLL ->
+                                        0.55f + 0.40f * (n.velocity / 127f)
+                                    else -> 0.80f
+                                }
+                                val color = Ui2TrackColors[n.channel % 16]
+                                drawRoundRect(
+                                    color = color.copy(alpha = alpha),
+                                    topLeft = Offset(x, y),
+                                    size = Size(w, noteH),
+                                    cornerRadius = CornerRadius(2.5f, 2.5f),
+                                )
+                                if (sounding) {
+                                    drawRoundRect(
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        topLeft = Offset(x, y),
+                                        size = Size(w, noteH),
+                                        cornerRadius = CornerRadius(2.5f, 2.5f),
+                                        style = androidx.compose.ui.graphics
+                                            .drawscope.Stroke(1.2f),
+                                    )
+                                }
+                            }
+                        }
+                        // 播放头贯通全高
+                        val px = (position * pxPerSecPx - scrollX).toFloat()
+                        if (px in -8f..size.width + 8f) {
+                            drawLine(
+                                Win.Playhead.copy(alpha = 0.18f),
+                                Offset(px, 0f), Offset(px, size.height),
+                                strokeWidth = 5.dp.toPx(),
+                            )
+                            drawLine(
+                                Win.Playhead,
+                                Offset(px, 0f), Offset(px, size.height),
+                                strokeWidth = 2.dp.toPx(),
+                            )
+                        }
+                        // 滚动指示条（横/纵）
+                        if (hMax > 0) {
+                            val thumbW = size.width * size.width /
+                                (size.width + hMax)
+                            val thumbX = (size.width - thumbW) *
+                                scrollX / hMax
+                            drawRoundRect(
+                                Win.TextDim.copy(alpha = 0.45f),
+                                topLeft = Offset(
+                                    thumbX, size.height - 5.dp.toPx(),
+                                ),
+                                size = Size(thumbW, 3.dp.toPx()),
+                                cornerRadius = CornerRadius(2f, 2f),
+                            )
+                        }
+                        if (vMax > 0) {
+                            val thumbH = size.height * size.height /
+                                (size.height + vMax)
+                            val thumbY = (size.height - thumbH) *
+                                scrollY / vMax
+                            drawRoundRect(
+                                Win.TextDim.copy(alpha = 0.45f),
+                                topLeft = Offset(
+                                    size.width - 5.dp.toPx(), thumbY,
+                                ),
+                                size = Size(3.dp.toPx(), thumbH),
+                                cornerRadius = CornerRadius(2f, 2f),
+                            )
+                        }
+                    }
+                    if (parsed.channels.isEmpty()) {
+                        Text(
+                            "本曲无音符通道",
+                            color = Win.TextDim, fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    // 透明滚动层：原生横/纵滚动+惯性，点按跳转，双指捏合缩放
+                    Box(
+                        Modifier.fillMaxSize()
+                            .verticalScroll(vScroll)
+                            .horizontalScroll(hScroll)
+                            .pointerInput(parsed) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes
+                                            .filter { it.pressed }
+                                        if (pressed.size >= 2) {
+                                            var prevDist = (pressed[0].position -
+                                                pressed[1].position)
+                                                .getDistance()
+                                            var prevCentroid =
+                                                (pressed[0].position +
+                                                    pressed[1].position) / 2f
+                                            pressed.forEach { it.consume() }
+                                            while (true) {
+                                                val e2 = awaitPointerEvent()
+                                                val p2 = e2.changes
+                                                    .filter { it.pressed }
+                                                if (p2.size < 2) {
+                                                    e2.changes.forEach {
+                                                        it.consume()
+                                                    }
+                                                    break
+                                                }
+                                                val dist = (p2[0].position -
+                                                    p2[1].position)
+                                                    .getDistance()
+                                                val centroid =
+                                                    (p2[0].position +
+                                                        p2[1].position) / 2f
+                                                val ratio = if (prevDist > 0f) {
+                                                    dist / prevDist
+                                                } else {
+                                                    1f
+                                                }
+                                                onPinch(
+                                                    ratio, centroid.x,
+                                                    centroid.x - prevCentroid.x,
+                                                    centroid.y - prevCentroid.y,
+                                                )
+                                                prevDist = dist
+                                                prevCentroid = centroid
+                                                p2.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .pointerInput(parsed) {
+                                detectTapGestures { onSeekAt(it.x) }
+                            },
+                    ) {
+                        Box(Modifier.width(contentW).height(contentH))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- 三面板入口（统一 DAW） ----------------
 
 @Composable
 internal fun Ui2TracksPanel(onGoLibrary: () -> Unit) {
-    val state = rememberUi2State()
-    val parsed = state.parsed
-    if (parsed == null || state.currentTrack == null) {
-        Ui2EmptyPanel("未打开曲目", onGoLibrary)
-        return
-    }
-    val position = rememberUi2Position(state.isPlaying)
-    // 活跃通道整表算一次（activeAt 二分定位），不在循环里 remember
-    val activeChannels = remember(parsed, position.toInt()) {
-        parsed.activeAt(position).map { it.channel }.toSet()
-    }
-    // 每轨密度桶按曲缓存，循环内只读
-    val densityBuckets = remember(parsed) {
-        val dur = parsed.duration.coerceAtLeast(0.001)
-        parsed.channels.associate { ch ->
-            val b = FloatArray(48)
-            for (n in parsed.notesByChannel[ch.channel].orEmpty()) {
-                val i = ((n.start / dur) * 48).toInt().coerceIn(0, 47)
-                b[i] += 1f
-            }
-            val maxV = b.max().coerceAtLeast(1f)
-            ch.channel to b.map { it / maxV }
-        }
-    }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Ui2SectionHeader(
-            "01", "音轨",
-            "${parsed.channels.size} 通道 · ${coreFormatTime(position)} / " +
-                coreFormatTime(state.duration),
-        )
-        for ((index, ch) in parsed.channels.withIndex()) {
-            val muted = ch.channel in state.mutedChannels
-            val solo = ch.channel in state.soloChannels
-            val active = ch.channel in activeChannels
-            Ui2Card(Modifier.fillMaxWidth().ui2Enter(index)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(12.dp).clip(CircleShape)
-                            .background(
-                                Ui2TrackColors[ch.channel % 16]
-                                    .copy(alpha = if (active) 1f else 0.4f),
-                            ),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "通道 ${ch.channel + 1} · ${ui2InstrumentName(ch)}",
-                            color = Win.TextMain, fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Text("${ch.noteCount} 音符",
-                            color = Win.TextDim, fontSize = 12.sp)
-                    }
-                    Ui2Chip("M", muted) {
-                        CorePlayer.setChannel(ch.channel, muted)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Ui2Chip("S", solo) {
-                        CorePlayer.setSolo(ch.channel, !solo)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Ui2GhostButton("试听") {
-                        val note = parsed.notesByChannel[ch.channel]
-                            ?.firstOrNull()
-                        CorePlayer.previewNote(
-                            ch.channel, ch.program, note?.pitch ?: 60,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                // 本轨音符密度条（表面预览，不全表逐帧扫）
-                val buckets = densityBuckets[ch.channel]
-                    ?: List(48) { 0f }
-                Canvas(Modifier.fillMaxWidth().height(30.dp)) {
-                    val bw = size.width / buckets.size
-                    buckets.forEachIndexed { i, v ->
-                        val h = (0.15f + 0.85f * v) * size.height
-                        drawRoundRect(
-                            color = Ui2TrackColors[ch.channel % 16]
-                                .copy(alpha = if (muted) 0.25f else 0.9f),
-                            topLeft = Offset(i * bw + 1f, size.height - h),
-                            size = Size((bw - 2f).coerceAtLeast(1f), h),
-                            cornerRadius = CornerRadius(3f, 3f),
-                        )
-                    }
-                    val px = (position / parsed.duration.coerceAtLeast(0.001))
-                        .toFloat() * size.width
-                    drawLine(
-                        Color.White, Offset(px, 0f),
-                        Offset(px, size.height), strokeWidth = 2f,
-                    )
-                }
-            }
-        }
-    }
+    Ui2DawPanel(Ui2DawKind.TRACKS, onGoLibrary)
 }
-
-// ---------------- 混音 ----------------
 
 @Composable
 internal fun Ui2MixerPanel(onGoLibrary: () -> Unit) {
-    val state = rememberUi2State()
-    val parsed = state.parsed
-    if (parsed == null || state.currentTrack == null) {
-        Ui2EmptyPanel("未打开曲目", onGoLibrary)
-        return
-    }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Ui2SectionHeader("01", "混音台", "音量 / 声像 / 静音独奏")
-        Ui2Card(Modifier.fillMaxWidth()) {
-            Ui2SliderRow(
-                "主音量", "${(state.masterVolume * 100).toInt()}%",
-                state.masterVolume, 0f..1f,
-            ) { CorePlayer.setMasterVolume(it) }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (speed in CorePlayer.speeds) {
-                    Ui2Chip("${speed}×", state.rate == speed) {
-                        CorePlayer.setSpeed(speed)
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("移调 ${state.transpose} 半音",
-                    color = Win.TextMain, fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f))
-                Ui2GhostButton("−") {
-                    CorePlayer.setTranspose(state.transpose - 1)
-                }
-                Spacer(Modifier.width(6.dp))
-                Ui2GhostButton("+") {
-                    CorePlayer.setTranspose(state.transpose + 1)
-                }
-                Spacer(Modifier.width(6.dp))
-                Ui2GhostButton("归零") { CorePlayer.setTranspose(0) }
-            }
-        }
-        for ((index, ch) in parsed.channels.withIndex()) {
-            val muted = ch.channel in state.mutedChannels
-            val solo = ch.channel in state.soloChannels
-            val volume = state.channelUserVolumes[ch.channel] ?: 1f
-            val pan = state.channelUserPans[ch.channel] ?: 0f
-            Ui2Card(Modifier.fillMaxWidth().ui2Enter(index)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(12.dp).clip(CircleShape)
-                            .background(Ui2TrackColors[ch.channel % 16]),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "通道 ${ch.channel + 1} · ${ui2InstrumentName(ch)}",
-                        color = Win.TextMain, fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Ui2Chip("M", muted) {
-                        CorePlayer.setChannel(ch.channel, muted)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Ui2Chip("S", solo) {
-                        CorePlayer.setSolo(ch.channel, !solo)
-                    }
-                }
-                Ui2SliderRow(
-                    "音量", "${(volume * 100).toInt()}%",
-                    volume, 0f..1f,
-                ) { CorePlayer.setChannelVolume(ch.channel, it) }
-                Ui2SliderRow(
-                    "声像",
-                    when {
-                        pan < -0.05f -> "左 ${(-pan * 100).toInt()}"
-                        pan > 0.05f -> "右 ${(pan * 100).toInt()}"
-                        else -> "居中"
-                    },
-                    pan, -1f..1f,
-                ) { CorePlayer.setChannelPan(ch.channel, it) }
-            }
-        }
-    }
+    Ui2DawPanel(Ui2DawKind.MIXER, onGoLibrary)
 }
-
-// ---------------- 卷帘 ----------------
 
 @Composable
 internal fun Ui2RollPanel(onGoLibrary: () -> Unit) {
-    val state = rememberUi2State()
-    val parsed = state.parsed
-    if (parsed == null || state.currentTrack == null) {
-        Ui2EmptyPanel("未打开曲目", onGoLibrary)
-        return
-    }
-    val position = rememberUi2Position(state.isPlaying)
-    var windowSec by remember { mutableFloatStateOf(12f) }
-    var follow by remember { mutableStateOf(true) }
-    var manualStart by remember { mutableDoubleStateOf(0.0) }
-    val viewStart = if (follow) {
-        (position - windowSec * 0.3).coerceAtLeast(0.0)
-    } else {
-        manualStart
-    }
-    Column(Modifier.fillMaxSize().padding(14.dp)) {
-        Ui2SectionHeader(
-            "01", "钢琴卷帘",
-            "${coreFormatTime(position)} / ${coreFormatTime(state.duration)}",
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Ui2Chip("跟随播放", follow) { follow = !follow }
-            for (w in listOf(6f, 12f, 24f, 48f)) {
-                Ui2Chip("${w.toInt()}s", windowSec == w) { windowSec = w }
-            }
-            Ui2GhostButton("回开头") {
-                follow = false
-                manualStart = 0.0
-                CorePlayer.seekTo(0.0)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        val density = LocalDensity.current
-        Box(
-            Modifier.weight(1f).fillMaxWidth()
-                .clip(Ui2.CardRadius)
-                .background(Ui2.CardFill)
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                .pointerInput(parsed, viewStart, windowSec) {
-                    detectTapGestures { offset ->
-                        val ratio = offset.x / size.width
-                        val target = viewStart + ratio * windowSec
-                        CorePlayer.seekTo(
-                            target.coerceIn(0.0, parsed.duration),
-                        )
-                    }
-                },
-        ) {
-            Canvas(Modifier.fillMaxSize().padding(10.dp)) {
-                val minP = parsed.minPitch.coerceAtLeast(0)
-                val maxP = parsed.maxPitch.coerceAtMost(127)
-                val span = (maxP - minP + 1).coerceAtLeast(12)
-                val rowH = size.height / span
-                // 黑键行底纹
-                for (p in minP..maxP) {
-                    if (p % 12 in setOf(1, 3, 6, 8, 10)) {
-                        val y = size.height - (p - minP + 1) * rowH
-                        drawRect(
-                            Color.White.copy(alpha = 0.045f),
-                            topLeft = Offset(0f, y),
-                            size = Size(size.width, rowH),
-                        )
-                    }
-                }
-                // 拍线
-                for (beat in parsed.beatTimes) {
-                    if (beat < viewStart) continue
-                    if (beat > viewStart + windowSec) break
-                    val x = ((beat - viewStart) / windowSec).toFloat() *
-                        size.width
-                    drawLine(
-                        Color.White.copy(alpha = 0.10f),
-                        Offset(x, 0f), Offset(x, size.height),
-                        strokeWidth = 1f,
-                    )
-                }
-                // 可见窗音符（二分定位，不全表扫）
-                val range = parsed.noteRangeIn(
-                    viewStart, viewStart + windowSec,
-                )
-                if (!range.isEmpty()) {
-                    for (i in range) {
-                        val n = parsed.notes[i]
-                        if (n.end < viewStart ||
-                            n.start > viewStart + windowSec
-                        ) {
-                            continue
-                        }
-                        val x = ((n.start - viewStart) / windowSec)
-                            .toFloat() * size.width
-                        val w = (((n.end - n.start) / windowSec)
-                            .toFloat() * size.width).coerceAtLeast(3f)
-                        val y = size.height -
-                            (n.pitch - minP + 1) * rowH
-                        val sounding = position >= n.start &&
-                            position < n.end
-                        drawRoundRect(
-                            color = Ui2TrackColors[n.channel % 16]
-                                .copy(alpha = if (sounding) 1f else 0.75f),
-                            topLeft = Offset(x, y + rowH * 0.15f),
-                            size = Size(w, (rowH * 0.7f).coerceAtLeast(2f)),
-                            cornerRadius = CornerRadius(3f, 3f),
-                        )
-                    }
-                }
-                val px = ((position - viewStart) / windowSec).toFloat() *
-                    size.width
-                if (px in 0f..size.width) {
-                    drawLine(
-                        Color.White, Offset(px, 0f),
-                        Offset(px, size.height), strokeWidth = 2.5f,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("点按卷帘任意位置跳转播放",
-            color = Win.TextDim, fontSize = 12.sp)
-        val densityUnused = density
-        check(densityUnused.density > 0f)
-    }
+    Ui2DawPanel(Ui2DawKind.ROLL, onGoLibrary)
 }
 
 // ---------------- 五线谱 ----------------
@@ -481,9 +1444,8 @@ internal fun Ui2ScorePanel(
     val windowSec = 16.0
     val viewStart = (position - windowSec * 0.25).coerceAtLeast(0.0)
     // 无 library 参数：原名去哈希前缀，纯哈希名显示「未命名曲目」
-    val displayTitle = remember(track.id, track.title) {
-        ui2TrackDisplayTitle(track.title)
-    }
+    val displayTitle = state.currentDisplayTitle
+        ?: ui2TrackDisplayTitle(track.title)
     // ScoreRenderer 仍吃旧 ParsedMidi：从曲目文件后台解析，
     // 按 track.id 缓存，切歌自动重解析；失败显式报错不装空谱。
     var scoreParsed by remember(track.id) {
@@ -503,25 +1465,68 @@ internal fun Ui2ScorePanel(
             scoreError = "谱面解析失败：${e.message ?: "未知错误"}"
         }
     }
-    Column(Modifier.fillMaxSize().padding(14.dp)) {
-        Ui2SectionHeader("01", "五线谱", displayTitle)
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (ch in parsed.channels) {
-                Ui2Chip(
-                    "通道 ${ch.channel + 1} · ${ui2InstrumentName(ch)}",
-                    channel == ch.channel,
-                ) { channel = ch.channel }
+    val score = scoreParsed
+    // 通道选择：宽窗竖排侧栏，窄窗横排顶栏
+    val channelPicker: @Composable (Boolean) -> Unit = { vertical ->
+        if (vertical) {
+            // 侧栏双行行：通道号 + 乐器名省略，不挤成一截
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (ch in parsed.channels) {
+                    val sel = channel == ch.channel
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(Ui2.InnerRadius)
+                            .background(
+                                when {
+                                    sel && Win.isDark -> Color.White
+                                    sel -> Color(0xFF101418)
+                                    else -> Ui2.CardFillSoft
+                                },
+                            )
+                            .border(
+                                0.5.dp,
+                                if (sel) Color.Transparent else Ui2.Highlight,
+                                Ui2.InnerRadius,
+                            )
+                            .clickable { channel = ch.channel }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            "通道 ${ch.channel + 1}",
+                            color = if (sel) Win.OnAccent else Win.TextMain,
+                            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Text(
+                            ui2InstrumentName(ch),
+                            color = if (sel) {
+                                Win.OnAccent.copy(alpha = 0.75f)
+                            } else {
+                                Win.TextDim
+                            },
+                            fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (ch in parsed.channels) {
+                    Ui2Chip(
+                        "通道 ${ch.channel + 1} · ${ui2InstrumentName(ch)}",
+                        channel == ch.channel,
+                    ) { channel = ch.channel }
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        val score = scoreParsed
+    }
+    val scoreBox: @Composable (Modifier) -> Unit = { mod ->
         Box(
-            Modifier.weight(1f).fillMaxWidth()
-                .clip(Ui2.CardRadius)
+            mod.clip(Ui2.CardRadius)
                 .background(
                     if (Win.isDark) {
                         Color(0xFF101820).copy(alpha = 0.96f)
@@ -566,7 +1571,8 @@ internal fun Ui2ScorePanel(
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+    }
+    val scoreControls: @Composable () -> Unit = {
         Ui2SliderRow("谱面缩放", "${(scale * 100).toInt()}%",
             scale, 0.6f..2f) { scale = it }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -615,6 +1621,33 @@ internal fun Ui2ScorePanel(
         status?.let {
             Spacer(Modifier.height(10.dp))
             Ui2StatusLine(it, statusError)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 820.dp
+        Column(Modifier.fillMaxSize().padding(if (wide) 20.dp else 14.dp)) {
+            Ui2SectionHeader("01", "五线谱", displayTitle)
+            Spacer(Modifier.height(if (wide) 14.dp else 10.dp))
+            if (wide) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        Modifier.width(216.dp).fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                    ) { channelPicker(true) }
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        scoreBox(Modifier.weight(1f).fillMaxWidth())
+                        Spacer(Modifier.height(10.dp))
+                        scoreControls()
+                    }
+                }
+            } else {
+                channelPicker(false)
+                Spacer(Modifier.height(10.dp))
+                scoreBox(Modifier.weight(1f).fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                scoreControls()
+            }
         }
     }
 }

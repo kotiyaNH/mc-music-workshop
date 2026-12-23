@@ -3,7 +3,7 @@ import PhotosUI
 
 /// MIDI 程序化艺术封面引擎（废弃密排卷帘缩略图）。
 /// 输入签名确定性生成：同曲跨启动/跨设备封面一致。
-struct MidiCoverSignature {
+struct MidiCoverSignature: Codable {
     let fingerprint: String
     let bpm: Double
     let noteDensity: Double
@@ -15,7 +15,7 @@ struct MidiCoverSignature {
     let energyTimeline: [Double]
     let melodyPreviewNotes: [MelodyNote]
 
-    struct MelodyNote {
+    struct MelodyNote: Codable {
         let timeRatio: Double
         let pitchRatio: Double
         let durationRatio: Double
@@ -49,24 +49,120 @@ enum CoverTemplate: String, CaseIterable, Identifiable {
 enum MidiCoverArtEngine {
     // MARK: - 签名提取（后台）
 
-    /// Task.detached 后台提取：读文件算 v2 指纹 + 解析统计。
-    /// 禁止主线程调用（读文件+全曲解析）。
-    static func extractSignature(song: Song) async
+    /// 签名提取：内存缓存 → 磁盘 sidecar（免哈希免解析）
+    /// → 后台真提取。缓存键 track.id + 文件大小/mtime 戳，
+    /// 文件被替换/重命名后戳变自动失效，不喂旧封面。
+    /// 同曲并发请求合并为一次提取（大卡+缩略图+Dock
+    /// 同屏三处不再各解析一遍全曲）。
+    static func extractSignature(track: CoreTrack) async
         -> MidiCoverSignature? {
-        await Task.detached(priority: .utility) {
-            let key = LibrarySyncKeys.fingerprintKey(of: song)
-            let fingerprint = LibrarySyncKeys.parseSongKey(key)?
-                .fingerprint ?? key
-            guard let data = try? Data(contentsOf: song.url),
-                  let parsed = try? ParsedMIDI.parse(data)
-            else { return nil }
-            return makeSignature(fingerprint: fingerprint,
-                                 parsed: parsed)
+        let stamp = fileStamp(track.url)
+        let cacheKey = track.id + "|" + stamp
+        if let hit = CoverCache.shared.signature(for: cacheKey) {
+            return hit
+        }
+        return await CoverCache.shared.task(for: cacheKey) {
+            await Task.detached(priority: .utility) {
+                if let disk = loadDiskSignature(
+                    trackID: track.id, stamp: stamp) {
+                    return disk
+                }
+                let key = CoreSyncKeys.fingerprintKey(of: track)
+                let fingerprint = CoreSyncKeys
+                    .parseKey(key)?.fingerprint ?? key
+                guard let data = try? Data(contentsOf: track.url),
+                      let parsed = try? CoreParsedMIDI.parse(data)
+                else { return nil }
+                let signature = makeSignature(
+                    fingerprint: fingerprint, parsed: parsed)
+                saveDiskSignature(signature, trackID: track.id,
+                                  stamp: stamp)
+                return signature
+            }.value
+        }
+    }
+
+    /// 文件戳：大小 + 修改时间（秒），读不到退空串
+    /// （空戳只走内存缓存，不写磁盘索引防串曲）。
+    static func fileStamp(_ url: URL) -> String {
+        let attrs = try? FileManager.default
+            .attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        let mtime = (attrs?[.modificationDate] as? Date)?
+            .timeIntervalSince1970 ?? -1
+        return "\(size)-\(Int(mtime))"
+    }
+
+    // MARK: 签名磁盘缓存（sidecar + trackID 索引）
+
+    struct DiskIndexEntry: Codable {
+        let fingerprint: String
+        let stamp: String
+    }
+
+    static var diskIndexURLForCache: URL { diskIndexURL }
+
+    private static var diskIndexURL: URL {
+        cacheDirectory.appendingPathComponent("index_v1.json")
+    }
+
+    private static func signatureURL(fingerprint: String) -> URL {
+        cacheDirectory.appendingPathComponent(
+            "\(fingerprint)_sig_v1.json")
+    }
+
+    private static func loadDiskSignature(trackID: String,
+                                          stamp: String)
+        -> MidiCoverSignature? {
+        guard !stamp.hasPrefix("-"),
+              let indexData = try? Data(contentsOf: diskIndexURL),
+              let index = try? JSONDecoder().decode(
+                [String: DiskIndexEntry].self, from: indexData),
+              let entry = index[trackID], entry.stamp == stamp,
+              let data = try? Data(contentsOf: signatureURL(
+                fingerprint: entry.fingerprint)),
+              let signature = try? JSONDecoder().decode(
+                MidiCoverSignature.self, from: data),
+              signature.fingerprint == entry.fingerprint
+        else { return nil }
+        return signature
+    }
+
+    private static func saveDiskSignature(
+        _ signature: MidiCoverSignature,
+        trackID: String, stamp: String) {
+        guard !stamp.hasPrefix("-") else { return }
+        if let data = try? JSONEncoder().encode(signature) {
+            try? data.write(
+                to: signatureURL(
+                    fingerprint: signature.fingerprint),
+                options: .atomic)
+        }
+        CoverCache.shared.updateDiskIndex { index in
+            index[trackID] = DiskIndexEntry(
+                fingerprint: signature.fingerprint, stamp: stamp)
+        }
+    }
+
+    /// 读已渲染封面 PNG（内存 Data 缓存 → 磁盘），
+    /// 无缓存返回 nil，调用方走 Canvas 实时绘制。
+    static func cachedCoverImage(fingerprint: String) async
+        -> UIImage? {
+        if let data = CoverCache.shared.pngData(
+            for: fingerprint) {
+            return UIImage(data: data)
+        }
+        let url = cacheURL(fingerprint: fingerprint)
+        let data = await Task.detached(priority: .utility) {
+            try? Data(contentsOf: url)
         }.value
+        guard let data else { return nil }
+        CoverCache.shared.storePNGData(data, for: fingerprint)
+        return UIImage(data: data)
     }
 
     private static func makeSignature(fingerprint: String,
-                                      parsed: ParsedMIDI)
+                                      parsed: CoreParsedMIDI)
         -> MidiCoverSignature {
         let notes = parsed.notes
         let duration = max(parsed.duration, 0.001)
@@ -157,6 +253,7 @@ enum MidiCoverArtEngine {
         } else {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        CoverCache.shared.evictPNG(for: fingerprint)
         try? FileManager.default.removeItem(
             at: cacheURL(fingerprint: fingerprint))
     }
@@ -177,6 +274,8 @@ enum MidiCoverArtEngine {
         guard let image = renderer.uiImage else { return }
         Task.detached(priority: .utility) {
             if let data = image.pngData() {
+                CoverCache.shared.storePNGData(
+                    data, for: signature.fingerprint)
                 try? data.write(to: url, options: .atomic)
             }
         }
@@ -192,6 +291,81 @@ enum MidiCoverArtEngine {
             try? data.write(to: url, options: .atomic)
         }.value
         return palette
+    }
+}
+
+
+/// 封面内存缓存（签名 / PNG Data / 在途提取合并 /
+/// 磁盘索引串行写），NSLock 保护，容量封顶防长列表
+/// 无限涨内存：签名 256 首、PNG 64 张，超限整体清空
+/// （磁盘缓存仍在，清内存不丢封面）。
+final class CoverCache: @unchecked Sendable {
+    static let shared = CoverCache()
+    private let lock = NSLock()
+    private var signatures: [String: MidiCoverSignature] = [:]
+    private var pngDatas: [String: Data] = [:]
+    private var inFlight: [String: Task<MidiCoverSignature?,
+                                        Never>] = [:]
+
+    func signature(for key: String) -> MidiCoverSignature? {
+        lock.lock(); defer { lock.unlock() }
+        return signatures[key]
+    }
+
+    /// 同键并发合并：已有在途任务直接等同一结果。
+    func task(for key: String,
+              work: @escaping () async -> MidiCoverSignature?)
+        async -> MidiCoverSignature? {
+        lock.lock()
+        if let existing = inFlight[key] {
+            lock.unlock()
+            return await existing.value
+        }
+        let created = Task { await work() }
+        inFlight[key] = created
+        lock.unlock()
+        let result = await created.value
+        lock.lock()
+        inFlight[key] = nil
+        if let result {
+            if signatures.count >= 256 { signatures.removeAll() }
+            signatures[key] = result
+        }
+        lock.unlock()
+        return result
+    }
+
+    func pngData(for fingerprint: String) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        return pngDatas[fingerprint]
+    }
+
+    func storePNGData(_ data: Data, for fingerprint: String) {
+        lock.lock(); defer { lock.unlock() }
+        if pngDatas.count >= 64 { pngDatas.removeAll() }
+        pngDatas[fingerprint] = data
+    }
+
+    func evictPNG(for fingerprint: String) {
+        lock.lock(); defer { lock.unlock() }
+        pngDatas[fingerprint] = nil
+    }
+
+    /// 磁盘索引读-改-写串行化，防并发提取互相覆盖。
+    func updateDiskIndex(
+        _ mutate: (inout [String: MidiCoverArtEngine
+            .DiskIndexEntry]) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        let url = MidiCoverArtEngine.diskIndexURLForCache
+        var index = (try? Data(contentsOf: url)).flatMap {
+            try? JSONDecoder().decode(
+                [String: MidiCoverArtEngine.DiskIndexEntry].self,
+                from: $0)
+        } ?? [:]
+        mutate(&index)
+        if let data = try? JSONEncoder().encode(index) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }
 
@@ -382,14 +556,35 @@ struct CoverArtCanvas: View {
 
 /// 封面视图：缓存图/自定义图/实时模板三级回填，
 /// 长按切换模板或导入相册自定义封面。
-struct CoverArtView: View {
-    let song: Song
+struct CoverArtView: View, Equatable {
+    /// 只比 track.id + 菜单开关：position 20fps 发布时
+    /// 父视图重算，封面 Canvas 不跟着重绘（调用方
+    /// 须加 .equatable()）。onPalette 闭包不参与比较，
+    /// 同曲回调语义不变。
+    static func == (lhs: CoverArtView,
+                    rhs: CoverArtView) -> Bool {
+        lhs.track.id == rhs.track.id
+            && lhs.track.noteCount == rhs.track.noteCount
+            && lhs.track.duration == rhs.track.duration
+            && lhs.menuEnabled == rhs.menuEnabled
+            && lhs.monoGray == rhs.monoGray
+    }
+    let track: CoreTrack
     var onPalette: ((CoverPalette) -> Void)? = nil
     /// Dock 圆钮内禁用长按菜单（与点击冲突），大卡启用
     var menuEnabled = true
+    /// 黑白单色+封面灰度开关（init 时捕获进 Equatable，
+    /// 主题切换时父视图重建本视图、新值参与比较，
+    /// 防 .equatable() 挡住灰度切换）
+    var monoGray: Bool = UI2ThemeStore.shared.isMono
+        && UI2ThemeStore.shared.monoCoverGray
 
     @State private var signature: MidiCoverSignature?
     @State private var customImage: UIImage?
+    @State private var cachedImage: UIImage?
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     @State private var templateOverride: CoverTemplate?
     @State private var showPhotoPicker = false
     @State private var photoItem: PhotosPickerItem?
@@ -398,6 +593,11 @@ struct CoverArtView: View {
         ZStack {
             if let customImage {
                 Image(uiImage: customImage)
+                    .resizable()
+                    .scaledToFill()
+            } else if let cachedImage {
+                // 磁盘/内存 PNG 真读：免 Canvas 重绘
+                Image(uiImage: cachedImage)
                     .resizable()
                     .scaledToFill()
             } else if let signature {
@@ -416,7 +616,13 @@ struct CoverArtView: View {
             }
         }
         .clipped()
-        .task(id: song.id) { await load() }
+        .saturation(monoGray ? 0 : 1)
+        .opacity(appeared ? 1 : 0.35)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.35)), value: appeared)
+        .task(id: "\(track.id)|\(track.noteCount)"
+              + "|\(track.duration)") { await load() }
         .contextMenu {
             if menuEnabled {
             ForEach(CoverTemplate.allCases) { template in
@@ -442,8 +648,19 @@ struct CoverArtView: View {
     }
 
     private func load() async {
+        appeared = false
+        // 切歌先清旧图：新封面就绪前显占位，提取失败
+        // 也不残留上一首封面/自定义图冒充当前曲。
+        signature = nil
+        customImage = nil
+        cachedImage = nil
+        templateOverride = nil
         guard let sig = await MidiCoverArtEngine
-            .extractSignature(song: song) else { return }
+            .extractSignature(track: track) else {
+            appeared = true
+            return
+        }
+        guard !Task.isCancelled else { return }
         signature = sig
         templateOverride = MidiCoverArtEngine
             .templateOverride(fingerprint: sig.fingerprint)
@@ -452,17 +669,28 @@ struct CoverArtView: View {
         if let data = try? Data(contentsOf: custom),
            let image = UIImage(data: data) {
             customImage = image
+            cachedImage = nil
             onPalette?(CoverPalette.fromCustomImage(image))
         } else {
             onPalette?(sig.palette)
-            MidiCoverArtEngine.renderAndCache(
-                signature: sig,
-                template: templateOverride ?? sig.template)
+            // 先读缓存 PNG 真图，读不到才 Canvas 绘制
+            // 并回填缓存（下次冷启动直接读图）
+            let image = await MidiCoverArtEngine
+                .cachedCoverImage(fingerprint: sig.fingerprint)
+            guard !Task.isCancelled else { return }
+            cachedImage = image
+            if cachedImage == nil {
+                MidiCoverArtEngine.renderAndCache(
+                    signature: sig,
+                    template: templateOverride ?? sig.template)
+            }
         }
+        appeared = true
     }
 
     private func applyTemplate(_ template: CoverTemplate) {
         guard let signature else { return }
+        cachedImage = nil
         templateOverride = template
         MidiCoverArtEngine.setTemplateOverride(
             template, fingerprint: signature.fingerprint)
@@ -479,6 +707,7 @@ struct CoverArtView: View {
                                  fingerprint: signature.fingerprint)
         else { return }
         customImage = UIImage(data: data)
+        cachedImage = nil
         onPalette?(palette)
     }
 

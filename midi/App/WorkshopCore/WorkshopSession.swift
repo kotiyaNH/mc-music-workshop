@@ -32,6 +32,10 @@ final class WCWorkshopSession: ObservableObject {
     @Published var layerSound: WCSound = .bell {
         didSet { if layerEnabled { refreshDerived() } }
     }
+    /// 带入混音台设置开关：常驻单例，切页/重进工坊不丢
+    /// （曾是 WorkshopUI 的 @State，页面销毁即重置为关，
+    /// 但 session 里已带入的静音/音量还在，开关与实际脱节）。
+    @Published var applyMixer = false
 
     // MARK: 语法 / 布局 / 标题
 
@@ -172,6 +176,12 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         let opt = previewOptions
+        // 旧估算/预览立即失效：重算完成前不显示过期数字，
+        // 导出守卫也不会拿旧 estimate 放行/拦截。
+        estimate = nil
+        preview = nil
+        previewError = nil
+        commandPreview = []
         // 估算/预览后台算，代际守卫防旧结果写回。
         Task.detached(priority: .userInitiated) { [weak self] in
             let estimate = WCEngine.estimate(song, opt)

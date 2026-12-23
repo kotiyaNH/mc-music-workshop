@@ -1,5 +1,23 @@
 import SwiftUI
 
+/// 优雅动画开关（DesktopStore.config.elegantMotion）的
+/// 统一闸门：关 = 所有 UI2 过渡/滑块/淡入瞬时完成，
+/// 与系统「减弱动态」叠加（任一关即无动画）。
+/// 设置页开关写 DesktopStore，本处为唯一读取口径，
+/// 防各页各读一份读漏成假开关。
+@MainActor
+enum UI2Motion {
+    static var elegantEnabled: Bool {
+        DesktopStore.shared.config.elegantMotion
+    }
+
+    /// 解析动画：减弱动态或优雅动画关 → nil（瞬时）。
+    static func resolve(reduceMotion: Bool,
+                        _ animation: Animation) -> Animation? {
+        (reduceMotion || !elegantEnabled) ? nil : animation
+    }
+}
+
 /// iOS 26 原生 Liquid Glass 封装（强制 .glassEffect，
 /// 禁止 ultraThinMaterial 糊弄 Dock/顶部胶囊）。
 extension View {
@@ -19,14 +37,14 @@ extension View {
                          in: shape)
             .overlay(shape.stroke(
                 LinearGradient(
-                    colors: [Color.white.opacity(0.55),
-                             Color.white.opacity(0.10),
-                             Color.white.opacity(0.28)],
+                    colors: [DesignTokens.glassHighlight,
+                             DesignTokens.glassHighlightLow,
+                             DesignTokens.glassStroke],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing),
                 lineWidth: 0.8)
                 .allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.25),
+            .shadow(color: DesignTokens.shadow,
                     radius: 14, y: 6)
     }
 
@@ -35,42 +53,49 @@ extension View {
         self.background {
             Capsule()
                 .fill(LinearGradient(
-                    colors: [Color.white.opacity(0.38),
-                             Color.white.opacity(0.14)],
+                    colors: [DesignTokens.selectionTop,
+                             DesignTokens.selectionBottom],
                     startPoint: .top, endPoint: .bottom))
                 .overlay(Capsule().stroke(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.65),
-                                 Color.white.opacity(0.12)],
+                        colors: [DesignTokens.glassHighlight,
+                                 DesignTokens.glassHighlightLow],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing),
                     lineWidth: 0.8))
-                .shadow(color: .white.opacity(0.18),
+                .shadow(color: DesignTokens.shadow,
                         radius: 8, y: 2)
         }
     }
 }
 
-/// 纯白实心圆播放键（黑图标），强调操作统一此样式。
+/// 主操作实心圆键（深白底黑图标/浅黑底白图标），强调操作统一此样式。
 struct WhiteCircleButton: View {
     let systemImage: String
     var size: CGFloat = 56
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .snappy(duration: 0.25)),
+                    value: systemImage)
                 .font(.system(size: size * 0.38, weight: .bold))
-                .foregroundStyle(.black)
+                .foregroundStyle(DesignTokens.primaryInk)
                 .frame(width: size, height: size)
-                .background(Circle().fill(.white))
+                .background(Circle().fill(DesignTokens.primaryFill))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
 }
 
-/// 纯白实心胶囊主按钮（黑字），如引导页「开始使用」。
+/// 主操作实心胶囊（深白底黑字/浅黑底白字），如引导页「开始使用」。
 struct WhiteCapsuleButton: View {
     let title: String
     let action: () -> Void
@@ -79,12 +104,12 @@ struct WhiteCapsuleButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(.black)
+                .foregroundStyle(DesignTokens.primaryInk)
                 .frame(maxWidth: .infinity, minHeight: 56)
-                .background(Capsule().fill(.white))
+                .background(Capsule().fill(DesignTokens.primaryFill))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
 }
 
@@ -100,17 +125,17 @@ struct BentoGlassTile: View {
             VStack(alignment: .leading, spacing: 0) {
                 Image(systemName: icon)
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                 Spacer(minLength: 12)
                 Text(title)
                     .font(DesignTokens.headingFont(17))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DesignTokens.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
                 }
             }
@@ -126,7 +151,7 @@ struct BentoGlassTile: View {
                 cornerRadius: DesignTokens.cardRadius,
                 style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
 }
 
@@ -135,18 +160,22 @@ struct GlassSegmented<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
     @Namespace private var ns
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.value) { option in
                 Button {
-                    withAnimation(.snappy(duration: 0.25)) {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.25))) {
                         selection = option.value
                     }
                 } label: {
                     Text(option.title)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 38)
                         .background {
@@ -159,7 +188,7 @@ struct GlassSegmented<T: Hashable>: View {
                         }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
             }
         }
         .padding(4)

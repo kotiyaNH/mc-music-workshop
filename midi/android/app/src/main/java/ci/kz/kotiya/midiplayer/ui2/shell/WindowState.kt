@@ -54,13 +54,15 @@ data class Win2State(
 
 /**
  * 窗口管理器：开/关/最小化/最大化/置顶/拖动/缩放 + 布局持久化。
- * 布局存 SharedPreferences `ui2_shell/window_layout_v1`（相对坐标
+ * 布局存 SharedPreferences `ui2_shell/window_layout_v2_tablet`（相对坐标
  * JSON），损坏或旧版自动回默认，不锁死。设置窗永远可从开始菜单开。
  */
 class Win2Manager(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("ui2_shell", Context.MODE_PRIVATE)
     private var zTop = 0
+    private var desktopWidthDp = 1280f
+    private var desktopHeightDp = 800f
 
     val windows = mutableStateMapOf<Win2Kind, Win2State>()
     var focused by mutableStateOf<Win2Kind?>(null)
@@ -73,8 +75,15 @@ class Win2Manager(context: Context) {
         }
     }
 
+    fun updateDesktopSize(widthDp: Float, heightDp: Float) {
+        if (widthDp > 0f) desktopWidthDp = widthDp
+        if (heightDp > 0f) desktopHeightDp = heightDp
+    }
+
     fun state(kind: Win2Kind): Win2State =
-        windows[kind] ?: Win2State(defaultRect(kind, landscape = true))
+        windows[kind] ?: Win2State(
+            defaultRect(kind, desktopWidthDp >= desktopHeightDp, desktopWidthDp),
+        )
 
     fun open(kind: Win2Kind) {
         val s = state(kind)
@@ -144,7 +153,7 @@ class Win2Manager(context: Context) {
     fun resetLayout(landscape: Boolean) {
         for (kind in Win2Kind.entries) {
             val s = state(kind)
-            windows[kind] = s.copy(rect = defaultRect(kind, landscape), maximized = false)
+            windows[kind] = s.copy(rect = defaultRect(kind, landscape, desktopWidthDp), maximized = false)
         }
         persist()
     }
@@ -166,12 +175,12 @@ class Win2Manager(context: Context) {
                         .put("z", s.z),
                 )
             }
-            prefs.edit().putString("window_layout_v1", arr.toString()).apply()
+            prefs.edit().putString("window_layout_v2_tablet", arr.toString()).apply()
         }
     }
 
     private fun restore() {
-        val raw = prefs.getString("window_layout_v1", null) ?: return
+        val raw = prefs.getString("window_layout_v2_tablet", null) ?: return
         runCatching {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
@@ -201,24 +210,57 @@ class Win2Manager(context: Context) {
     }
 
     companion object {
-        /** 默认布局：横屏按 dp 目标占比，竖屏近全宽错落堆叠。 */
-        fun defaultRect(kind: Win2Kind, landscape: Boolean): Win2Rect {
+        /**
+         * 默认布局按平板优先：横屏大平板左右/上下平铺，窗口默认
+         * 就能双栏/三栏看内容；竖屏平板双列错落；窄屏才近全宽。
+         * 相对坐标保证旋转后仍成比例，不把手机单列硬拉大。
+         */
+        fun defaultRect(
+            kind: Win2Kind,
+            landscape: Boolean,
+            desktopWidthDp: Float = if (landscape) 1280f else 800f,
+        ): Win2Rect {
             if (!landscape) {
-                val i = kind.ordinal % 4
-                return Win2Rect(0.03f + i * 0.015f, 0.04f + i * 0.03f, 0.94f, 0.82f)
+                if (desktopWidthDp < ShellTokens.TabletMinWidthDp) {
+                    val i = kind.ordinal % 4
+                    return Win2Rect(0.03f + i * 0.015f, 0.03f + i * 0.025f, 0.94f, 0.84f)
+                }
+                // 竖屏平板：主窗占左/右约 58%，辅窗可并排露出。
+                return when (kind) {
+                    Win2Kind.LIBRARY -> Win2Rect(0.025f, 0.025f, 0.60f, 0.80f)
+                    Win2Kind.WORKSHOP -> Win2Rect(0.36f, 0.025f, 0.615f, 0.84f)
+                    Win2Kind.SEARCH, Win2Kind.CONTROL ->
+                        Win2Rect(0.20f, 0.04f, 0.60f, 0.80f)
+                    Win2Kind.TRANSPORT -> Win2Rect(0.08f, 0.70f, 0.84f, 0.18f)
+                    Win2Kind.PROJECT, Win2Kind.MIXER ->
+                        Win2Rect(0.08f, 0.06f, 0.84f, 0.76f)
+                    Win2Kind.ROLL, Win2Kind.SCORE, Win2Kind.EDITOR ->
+                        Win2Rect(0.035f, 0.04f, 0.93f, 0.82f)
+                    Win2Kind.SOUND, Win2Kind.SETTINGS ->
+                        Win2Rect(0.22f, 0.05f, 0.56f, 0.80f)
+                    Win2Kind.ABOUT, Win2Kind.LICENSE, Win2Kind.HELP ->
+                        Win2Rect(0.24f, 0.08f, 0.52f, 0.74f)
+                }
             }
+            if (desktopWidthDp < ShellTokens.TabletLandscapeWidthDp) {
+                val i = kind.ordinal % 3
+                return Win2Rect(0.03f + i * 0.04f, 0.04f + i * 0.03f, 0.88f, 0.82f)
+            }
+            // 横屏平板：曲库左栏 + 工坊/工作区右栏，播放条底部居中。
             return when (kind) {
-                Win2Kind.LIBRARY -> Win2Rect(0.04f, 0.06f, 0.52f, 0.82f)
-                Win2Kind.WORKSHOP -> Win2Rect(0.30f, 0.05f, 0.66f, 0.86f)
-                Win2Kind.SEARCH -> Win2Rect(0.24f, 0.08f, 0.52f, 0.80f)
-                Win2Kind.CONTROL -> Win2Rect(0.28f, 0.08f, 0.48f, 0.80f)
-                Win2Kind.TRANSPORT -> Win2Rect(0.20f, 0.62f, 0.60f, 0.28f)
-                Win2Kind.PROJECT, Win2Kind.MIXER -> Win2Rect(0.18f, 0.10f, 0.64f, 0.76f)
+                Win2Kind.LIBRARY -> Win2Rect(0.018f, 0.030f, 0.405f, 0.845f)
+                Win2Kind.WORKSHOP -> Win2Rect(0.438f, 0.030f, 0.544f, 0.845f)
+                Win2Kind.SEARCH -> Win2Rect(0.235f, 0.035f, 0.53f, 0.835f)
+                Win2Kind.CONTROL -> Win2Rect(0.270f, 0.035f, 0.46f, 0.835f)
+                Win2Kind.TRANSPORT -> Win2Rect(0.255f, 0.700f, 0.49f, 0.175f)
+                Win2Kind.PROJECT -> Win2Rect(0.035f, 0.045f, 0.455f, 0.825f)
+                Win2Kind.MIXER -> Win2Rect(0.510f, 0.045f, 0.455f, 0.825f)
                 Win2Kind.ROLL, Win2Kind.SCORE, Win2Kind.EDITOR ->
-                    Win2Rect(0.12f, 0.08f, 0.76f, 0.82f)
-                Win2Kind.SOUND, Win2Kind.SETTINGS -> Win2Rect(0.30f, 0.08f, 0.44f, 0.82f)
+                    Win2Rect(0.055f, 0.035f, 0.89f, 0.84f)
+                Win2Kind.SOUND -> Win2Rect(0.285f, 0.040f, 0.43f, 0.83f)
+                Win2Kind.SETTINGS -> Win2Rect(0.255f, 0.035f, 0.49f, 0.84f)
                 Win2Kind.ABOUT, Win2Kind.LICENSE, Win2Kind.HELP ->
-                    Win2Rect(0.32f, 0.12f, 0.40f, 0.72f)
+                    Win2Rect(0.315f, 0.060f, 0.37f, 0.78f)
             }
         }
     }

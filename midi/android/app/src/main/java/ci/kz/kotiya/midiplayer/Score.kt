@@ -33,8 +33,13 @@ import kotlin.math.min
  *   逐行渲染时短暂持锁，PNG 压缩与落盘在锁外（调用方仍须在后台线程调用，
  *   压缩本身耗时）。导出写同目录临时文件后原子 rename，失败不毁旧导出。
  * - 拍号分母：ParsedMidi 模型暂无 beatUnit 字段（解析器只读了分子），
- *   故谱面分母画「?」、副标题注明未解析，绝不硬编码 4 误导 6/8 等曲目。
- *   模型补字段后此处应改画真分母。
+ *   beatTimes 按四分音符拍推进、小节 = beatsPerBar 个四分拍，故谱面按
+ *   本模型的拍单位画分母 4（与实际小节长度自洽），不再画「?」占位；
+ *   原曲若为 6/8 等，分母与真实拍号的差异待解析器补 beatUnit 后修正。
+ * - 屏幕绘制为电脑 DAW 式多行系统分页：线距有绝对钳制（见 MAX_GAP），
+ *   缩放同时改变线距与每行小节数/每页行数；单页音符数有硬上限抽稀，
+ *   大曲只渲染当前页可见行，不整曲入缓冲。谱号/临时记号/休止符全部
+ *   Canvas 手绘，不依赖字体音乐字形（缺字形曾出占位/巨字）。
  */
 object ScoreRenderer {
 
@@ -91,14 +96,22 @@ object ScoreRenderer {
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SERIF }
     private val serifBold: Typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-    private val serifItalic: Typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
     private val path = Path()
     private val rectF = RectF()
 
-    // 字形可用性缓存：-1 未测，0 无，1 有（minSdk 26，hasGlyph 自 API 23 可用）
-    private var trebleClefGlyph = -1
-    private var bassClefGlyph = -1
-    private var accGlyphMask = -1 // bit0 ♯ bit1 ♭ bit2 ♮ bit3 𝄽
+    // 线距（px）绝对钳制：旧版 gap=areaHeight/14（单谱表 /8）无上限，
+    // 高屏面板 gap 可达 ~100px，谱号字号 4.4*gap、音符头 1.28*gap 随之
+    // 占满全屏。现 gap 只由宽度与缩放决定并钳制在此区间，
+    // 高度只决定每页行数。MAX_GAP=30 时音符头宽 <=19.2px、拍号字 <=58.5px。
+    private const val MIN_GAP = 7f
+    private const val MAX_GAP = 30f
+    // 单页绘制音符硬上限（性能预算）：超出按起音组抽稀（整组保留/丢弃，
+    // 不拆和弦），单组再钳制 MAX_NOTES_PER_GROUP，缓冲容量随之有界，
+    // 17481 音大曲整曲落入一页也不会溢出/逐音绘制。
+    private const val MAX_DRAW_NOTES = 2600
+    private const val MAX_NOTES_PER_GROUP = 16
+    private const val MAX_ROWS_PER_PAGE = 6
+    private const val MAX_BARS_PER_ROW = 8
 
     // 谱表模式缓存（单条目）：避免每帧全扫音域。弱引用持有，
     // 单例不强留最后一首曲子（切歌/关窗后可被 GC 回收）
@@ -131,6 +144,18 @@ object ScoreRenderer {
     }
 
     private val layout = Layout()
+
+    /** 一页多行系统的排布计划（draw 与 noteTimeAt 共用，保证命中一致）。 */
+    private class PagePlan {
+        var gap = 10f
+        var rows = 1
+        var barsPerRow = 1
+        var rowPitch = 0f
+        var pageStart = 0.0
+        var rowDur = 0.0
+    }
+
+    private val pagePlan = PagePlan()
 
     /** 可见音符的平行数组缓冲（容量只增不减，draw/hit 共用）。 */
     private class Buf {
@@ -251,9 +276,11 @@ object ScoreRenderer {
     // ================= 公开 API =================
 
     /**
-     * 在 [canvas] 上画选中轨五线谱，显示 [viewStart, viewStart+windowSeconds] 时间窗。
-     * [position] 处正在响的音高亮；[scale] 谱面缩放（钳制 0.6..2.0，线距/音符随之缩放，
-     * 放大时谱面垂直居中、超出区域的部分被裁剪）。背景透明，由调用方填。
+     * 在 [canvas] 上画选中轨五线谱：电脑 DAW 式多行系统分页，[viewStart] 起
+     * 一页（行数由高度/线距决定、每行小节数由宽度/线距决定），
+     * [windowSeconds] 只作播放头锚点参考（调用方 viewStart=position-window/4）。
+     * [scale] 缩放真生效：放大线距变大且每行小节数/每页行数变少，
+     * 缩小反之。背景透明，由调用方填。
      */
     fun draw(
         canvas: Canvas,
@@ -268,11 +295,18 @@ object ScoreRenderer {
         scale: Float,
     ) {
         synchronized(this) {
-            drawInternal(
-                canvas, parsed, channel, viewStart, windowSeconds, position,
-                areaWidth, areaHeight, dark, scale,
-                showTimeSig = true, finalBar = false,
-            )
+            if (areaWidth <= 0f || areaHeight <= 0f || windowSeconds <= 0.0) return
+            val plan = planPage(parsed, channel, areaWidth, areaHeight, scale, viewStart, windowSeconds)
+            for (row in 0 until plan.rows) {
+                drawSystem(
+                    canvas, parsed, channel,
+                    plan.pageStart + row * plan.rowDur, plan.rowDur, position,
+                    areaWidth, plan.rowPitch, dark, scale,
+                    showTimeSig = row == 0, finalBar = false,
+                    includeEndNote = false, // 行界音只在下一行行首出现，不重复
+                    topOffset = row * plan.rowPitch, forcedGap = plan.gap,
+                )
+            }
         }
     }
 
@@ -293,8 +327,17 @@ object ScoreRenderer {
     ): Double? {
         synchronized(this) {
             if (areaWidth <= 0f || areaHeight <= 0f || windowSeconds <= 0.0) return null
-            computeLayout(parsed, channel, areaWidth, areaHeight, scale, showTimeSig = true)
-            collect(parsed, channel, viewStart, viewStart + windowSeconds, areaHeight, Double.NEGATIVE_INFINITY)
+            val plan = planPage(parsed, channel, areaWidth, areaHeight, scale, viewStart, windowSeconds)
+            val row = (tapY / plan.rowPitch).toInt().coerceIn(0, plan.rows - 1)
+            val rowStart = plan.pageStart + row * plan.rowDur
+            computeLayout(
+                parsed, channel, areaWidth, plan.rowPitch, scale,
+                showTimeSig = row == 0, topOffset = row * plan.rowPitch, forcedGap = plan.gap,
+            )
+            collect(
+                parsed, channel, rowStart, rowStart + plan.rowDur,
+                row * plan.rowPitch, (row + 1) * plan.rowPitch, Double.NEGATIVE_INFINITY,
+            )
             val g = layout.gap
             // 谱号/调号/拍号区不命中（行首钳位的音不能隔区点中）
             if (tapX < layout.musicLeft - 0.7f * g) return null
@@ -396,8 +439,8 @@ object ScoreRenderer {
                 } else {
                     MAJOR_NAMES[fifths + 7] + " 大调"
                 }
-                // 分母模型未解析（见类注释），如实标注不写死 /4
-                val sub = "通道 ${channel + 1} · $bpb/? 拍号（分母未解析）" +
+                // 分母按本模型四分拍单位画 4（见类注释），不画「?」占位
+                val sub = "通道 ${channel + 1} · $bpb/4 拍号" +
                     " · $keyName · 共 $totalBars 小节"
                 canvas.drawText(ellipsize(sub, imgW - 96f), 48f, 118f, textPaint)
             }
@@ -411,7 +454,7 @@ object ScoreRenderer {
                 synchronized(this) {
                     canvas.save()
                     canvas.translate(24f, (titleH + r * rowH).toFloat())
-                    drawInternal(
+                    drawSystem(
                         canvas, parsed, channel, rowStart, win, Double.NEGATIVE_INFINITY,
                         (imgW - 48).toFloat(), (rowH - 14).toFloat(),
                         dark = false, scale = 1f,
@@ -511,6 +554,70 @@ object ScoreRenderer {
         return mode
     }
 
+    /** 系统纵向跨度（线距倍数）：谱表本体 + 上下加线/小节号余量。 */
+    private fun systemSpanGaps(mode: Int): Float = if (mode == MODE_GRAND) 13.2f else 7.4f
+
+    /**
+     * 线距：只由宽度与缩放决定并绝对钳制 [MIN_GAP]..[MAX_GAP]，
+     * 再受宽度（行首谱号/调号/拍号 + 最少乐音区须放得下）与单行高度约束。
+     * 高度不再放大字形，只决定每页行数（见 [planPage]）。
+     */
+    private fun gapFor(areaWidth: Float, rowHeight: Float, scale: Float, mode: Int): Float {
+        var gap = (areaWidth / 46f * scale.coerceIn(0.6f, 2.0f)).coerceIn(MIN_GAP, MAX_GAP)
+        if (areaWidth > 0f) gap = min(gap, areaWidth / 26f)
+        if (rowHeight > 0f) gap = min(gap, rowHeight / systemSpanGaps(mode))
+        return max(gap, 3f)
+    }
+
+    /**
+     * 一页排布：行数 = 高度 / 行高，每行小节数 = 乐音区宽 / 目标小节宽
+     * （12.5 线距），两者都随缩放反向变化。页时长 = 行数*每行小节数*小节时长，
+     * 可超过调用方窗口（缩小看更多）也可小于（放大只看当前几小节）；
+     * 页起点锚定播放头：调用方 viewStart=position-window/4，页比窗口短时
+     * 前移使播放头仍在页内约 1/4 处，页比窗口长时从 viewStart 起。
+     */
+    private fun planPage(
+        parsed: ParsedMidi,
+        channel: Int,
+        areaWidth: Float,
+        areaHeight: Float,
+        scale: Float,
+        viewStart: Double,
+        windowSeconds: Double,
+    ): PagePlan {
+        val mode = modeFor(parsed, channel)
+        val gap = gapFor(areaWidth, areaHeight, scale, mode)
+        val rowPitch = systemSpanGaps(mode) * gap
+        val rows = (areaHeight / rowPitch).toInt().coerceIn(1, MAX_ROWS_PER_PAGE)
+        // 行首占用（谱号+调号+拍号+边距，线距倍数，与 computeLayout 一致）
+        val keyCount = abs(parsed.keyFifths.coerceIn(-7, 7))
+        val keyW = if (keyCount > 0) keyCount * 0.74f + 0.25f else 0.15f
+        val headerGaps = 0.35f + 0.15f + 2.05f + keyW + 1.45f + 0.55f
+        val musicW = max(areaWidth - headerGaps * gap, 4f * gap)
+        val barsPerRow = (musicW / (12.5f * gap)).toInt().coerceIn(1, MAX_BARS_PER_ROW)
+        val barDur = max(1, parsed.beatsPerBar) * beatLenAt(parsed, viewStart)
+        val pageDur = rows * barsPerRow * barDur
+        val pageStart = if (viewStart > 0.0 && pageDur < windowSeconds) {
+            max(0.0, viewStart + windowSeconds * 0.25 - pageDur * 0.25)
+        } else {
+            max(0.0, viewStart)
+        }
+        // 曲末不画整页空系统：行数按剩余时长收紧（至少 1 行）
+        val rowDur = barsPerRow * barDur
+        val rowsUsed = if (parsed.duration > pageStart) {
+            min(rows, max(1, ceil((parsed.duration - pageStart) / rowDur).toInt()))
+        } else {
+            1
+        }
+        pagePlan.gap = gap
+        pagePlan.rows = rowsUsed
+        pagePlan.barsPerRow = barsPerRow
+        pagePlan.rowPitch = rowPitch
+        pagePlan.pageStart = pageStart
+        pagePlan.rowDur = rowDur
+        return pagePlan
+    }
+
     private fun computeLayout(
         parsed: ParsedMidi,
         channel: Int,
@@ -518,18 +625,16 @@ object ScoreRenderer {
         areaHeight: Float,
         scale: Float,
         showTimeSig: Boolean,
+        topOffset: Float = 0f,
+        forcedGap: Float? = null,
     ) {
         val mode = modeFor(parsed, channel)
         layout.mode = mode
-        // 大谱表跨度 F5..G2 共 10 个线距，加上下加线余量按 14 算；单谱表按 8 算
-        val baseGap = areaHeight / if (mode == MODE_GRAND) 14f else 8f
-        var gap = baseGap * scale.coerceIn(0.6f, 2.0f)
-        if (areaWidth > 0f) gap = min(gap, areaWidth / 9f)
-        gap = max(gap, 3f)
+        val gap = forcedGap ?: gapFor(areaWidth, areaHeight, scale, mode)
         layout.gap = gap
 
         val blockH = if (mode == MODE_GRAND) 10f * gap else 4f * gap
-        val top = (areaHeight - blockH) / 2f
+        val top = topOffset + (areaHeight - blockH) / 2f
         when (mode) {
             MODE_TREBLE -> {
                 layout.trebleTop = top
@@ -696,7 +801,8 @@ object ScoreRenderer {
         channel: Int,
         viewStart: Double,
         viewEnd: Double,
-        areaHeight: Float,
+        yTop: Float,
+        yBottom: Float,
         position: Double,
         includeEnd: Boolean = true,
     ) {
@@ -711,7 +817,7 @@ object ScoreRenderer {
 
         // 临时记号预扫：窗口从小节中间开始时，同小节窗口外先出现的
         // 升/降/还原必须计入状态，否则窗口内同音级漏标/多标读错音高。
-        // 扫描起点扩到本小节头（上限 4096 个音，防极端密集小节拖慢每帧），
+        // 扫描起点扩到本小节头（上限 1024 个音，防极端密集小节拖慢每帧），
         // 预扫音只更新记号状态、不入 buf（与可见音同一趟按 start 顺序处理，
         // 长音与短音交错时顺序才对）。
         var scanFirst = range.first
@@ -724,8 +830,8 @@ object ScoreRenderer {
                 if (notes[mid].start < barStart - 1e-9) lo = mid + 1 else hi = mid
             }
             if (lo < scanFirst) scanFirst = lo
-            if (range.first - scanFirst > 4096) {
-                scanFirst = range.first - 4096
+            if (range.first - scanFirst > 1024) {
+                scanFirst = range.first - 1024
             }
         }
 
@@ -747,13 +853,20 @@ object ScoreRenderer {
                 .sortedWith(compareBy({ notes[it].start }, { notes[it].pitch }))
                 .toIntArray()
         }
-        buf.ensure(range.last - scanFirst + 1)
+        // 抽稀步长：窗口音数超单页预算时按起音组整组抽稀（见 MAX_DRAW_NOTES），
+        // 缓冲只按预算分配，不随整曲音数膨胀
+        val windowCount = range.last - range.first + 1
+        val thinStride = max(1, (windowCount + MAX_DRAW_NOTES - 1) / MAX_DRAW_NOTES)
+        buf.ensure(min(windowCount, MAX_DRAW_NOTES + MAX_NOTES_PER_GROUP))
 
         val fifths = parsed.keyFifths.coerceIn(-7, 7)
         val g = layout.gap
         accState.fill(0)
         var lastBar = Int.MIN_VALUE
         var m = 0
+        var groupOrdinal = -1
+        var groupStartTime = Double.NEGATIVE_INFINITY
+        var keptInGroup = 0
         val scanCount = range.last - scanFirst + 1
         for (pos in 0 until scanCount) {
             val i = order?.get(pos) ?: (scanFirst + pos)
@@ -791,7 +904,17 @@ object ScoreRenderer {
             // 以下才是可见性过滤（预扫音在此被挡下，只留记号状态）
             if (note.end < viewStart - 1e-9) continue
             val y = yForD(d)
-            if (y < -2.2f * g || y > areaHeight + 2.2f * g) continue
+            if (y < yTop - 2.2f * g || y > yBottom + 2.2f * g) continue
+            // 抽稀：同起音组整组保留/丢弃（不拆和弦），单组钳制音数；
+            // 记号状态已在上方更新，抽稀不影响后续音的升降判定
+            if (note.start - groupStartTime > 0.015) {
+                groupOrdinal++
+                groupStartTime = note.start
+                keptInGroup = 0
+            }
+            if (groupOrdinal % thinStride != 0) continue
+            if (keptInGroup >= MAX_NOTES_PER_GROUP) continue
+            keptInGroup++
             val cat = classify((note.end - note.start) / beatLen)
             buf.idx[m] = i
             buf.d[m] = d
@@ -1078,7 +1201,8 @@ object ScoreRenderer {
 
     // ================= 绘制 =================
 
-    private fun drawInternal(
+    /** 画一行系统（[topOffset] 为该行在画布上的纵向起点，导出时为 0）。 */
+    private fun drawSystem(
         canvas: Canvas,
         parsed: ParsedMidi,
         channel: Int,
@@ -1092,11 +1216,16 @@ object ScoreRenderer {
         showTimeSig: Boolean,
         finalBar: Boolean,
         includeEndNote: Boolean = true,
+        topOffset: Float = 0f,
+        forcedGap: Float? = null,
     ) {
         if (areaWidth <= 0f || areaHeight <= 0f || windowSeconds <= 0.0) return
-        computeLayout(parsed, channel, areaWidth, areaHeight, scale, showTimeSig)
+        computeLayout(parsed, channel, areaWidth, areaHeight, scale, showTimeSig, topOffset, forcedGap)
         val viewEnd = viewStart + windowSeconds
-        collect(parsed, channel, viewStart, viewEnd, areaHeight, position, includeEndNote)
+        collect(
+            parsed, channel, viewStart, viewEnd,
+            topOffset, topOffset + areaHeight, position, includeEndNote,
+        )
 
         val g = layout.gap
         val noteColor = if (dark) Color.rgb(242, 242, 245) else Color.rgb(18, 18, 20)
@@ -1109,7 +1238,7 @@ object ScoreRenderer {
         drawClefsAndKey(canvas, parsed, noteColor, showTimeSig)
 
         // 播放头
-        if (position >= viewStart && position <= viewEnd) {
+        if (position >= viewStart && position < viewEnd) {
             val px = xForTime(position, viewStart, windowSeconds)
             linePaint.color = accentColor
             linePaint.alpha = 140
@@ -1236,39 +1365,69 @@ object ScoreRenderer {
         }
     }
 
+    /**
+     * 谱号全部 Canvas 手绘：字体音乐字形（𝄞/𝄢）在多数安卓字体缺失，
+     * hasGlyph 误报/回退字母都曾出巨字占位，手绘尺寸只随线距 g 缩放。
+     */
     private fun drawClef(canvas: Canvas, treble: Boolean, top: Float, bottom: Float, color: Int) {
         val g = layout.gap
-        textPaint.color = color
-        textPaint.textAlign = Paint.Align.LEFT
+        val cx = layout.clefX + 0.85f * g
+        strokePaint.color = color
+        strokePaint.strokeWidth = max(1.4f, 0.19f * g)
         if (treble) {
-            if (trebleClefGlyph < 0) {
-                textPaint.typeface = Typeface.SERIF
-                trebleClefGlyph = if (textPaint.hasGlyph("\uD834\uDD1E")) 1 else 0 // 𝄞
-            }
-            if (trebleClefGlyph == 1) {
-                textPaint.typeface = Typeface.SERIF
-                textPaint.textSize = 4.4f * g
-                canvas.drawText("\uD834\uDD1E", layout.clefX, bottom + 0.85f * g, textPaint)
-            } else {
-                // 字体缺字形：回退画 G 字母
-                textPaint.typeface = serifItalic
-                textPaint.textSize = 3.4f * g
-                canvas.drawText("G", layout.clefX + 0.1f * g, bottom - 0.15f * g, textPaint)
-            }
+            val gLineY = bottom - g // G 线（下数第二线），螺旋中心
+            // 主笔画：自谱表上方下行，穿过螺旋，尾部在谱表下方回钩
+            path.reset()
+            path.moveTo(cx + 0.32f * g, top - 0.62f * g)
+            path.cubicTo(
+                cx - 0.42f * g, top + 0.5f * g,
+                cx - 0.58f * g, bottom - 0.35f * g,
+                cx - 0.12f * g, bottom + 0.72f * g,
+            )
+            path.cubicTo(
+                cx + 0.18f * g, bottom + 1.28f * g,
+                cx - 0.52f * g, bottom + 1.42f * g,
+                cx - 0.55f * g, bottom + 0.95f * g,
+            )
+            canvas.drawPath(path, strokePaint)
+            // 螺旋：绕 G 线一圈
+            path.reset()
+            path.arcTo(
+                RectF(cx - 0.62f * g, gLineY - 0.62f * g, cx + 0.62f * g, gLineY + 0.62f * g),
+                90f, 330f,
+            )
+            canvas.drawPath(path, strokePaint)
+            // 上行内笔画连接螺旋与顶端
+            path.reset()
+            path.moveTo(cx + 0.32f * g, top - 0.62f * g)
+            path.cubicTo(
+                cx + 0.55f * g, top + 0.9f * g,
+                cx + 0.42f * g, gLineY - 0.4f * g,
+                cx, gLineY,
+            )
+            canvas.drawPath(path, strokePaint)
+            fillPaint.color = color
+            canvas.drawCircle(cx, gLineY, max(1.2f, 0.13f * g), fillPaint)
         } else {
-            if (bassClefGlyph < 0) {
-                textPaint.typeface = Typeface.SERIF
-                bassClefGlyph = if (textPaint.hasGlyph("\uD834\uDD22")) 1 else 0 // 𝄢
-            }
-            if (bassClefGlyph == 1) {
-                textPaint.typeface = Typeface.SERIF
-                textPaint.textSize = 3.6f * g
-                canvas.drawText("\uD834\uDD22", layout.clefX, top + 2.1f * g, textPaint)
-            } else {
-                textPaint.typeface = serifItalic
-                textPaint.textSize = 3.0f * g
-                canvas.drawText("F", layout.clefX + 0.1f * g, bottom - 0.4f * g, textPaint)
-            }
+            val fLineY = top + g // F 线（上数第二线），两点夹之
+            // 弧线：自 F 线上方起，向右隆起后收回
+            path.reset()
+            path.moveTo(layout.clefX + 0.22f * g, top + 0.28f * g)
+            path.cubicTo(
+                layout.clefX + 1.05f * g, top + 0.18f * g,
+                layout.clefX + 1.42f * g, top + 0.95f * g,
+                layout.clefX + 1.05f * g, top + 1.72f * g,
+            )
+            path.cubicTo(
+                layout.clefX + 0.8f * g, top + 2.18f * g,
+                layout.clefX + 0.35f * g, top + 2.25f * g,
+                layout.clefX + 0.22f * g, top + 2.05f * g,
+            )
+            canvas.drawPath(path, strokePaint)
+            fillPaint.color = color
+            canvas.drawCircle(layout.clefX + 0.28f * g, top + 0.32f * g, max(1.6f, 0.21f * g), fillPaint)
+            canvas.drawCircle(layout.clefX + 1.68f * g, fLineY - 0.48f * g, max(1.3f, 0.15f * g), fillPaint)
+            canvas.drawCircle(layout.clefX + 1.68f * g, fLineY + 0.48f * g, max(1.3f, 0.15f * g), fillPaint)
         }
     }
 
@@ -1299,41 +1458,14 @@ object ScoreRenderer {
         val bpb = max(1, beatsPerBar)
         val numerator = if (bpb in DIGITS.indices) DIGITS[bpb] else bpb.toString()
         canvas.drawText(numerator, cx, staffTop + 1.68f * g, textPaint)
-        // 分母：ParsedMidi 无 beatUnit 字段（见类注释），画「?」如实标注，
-        // 不硬编码 4 把 6/8、2/2 显示成 x/4
-        canvas.drawText("?", cx, staffTop + 3.68f * g, textPaint)
+        // 分母：本模型拍单位为四分音符（见类注释），画 4 与小节长度自洽，
+        // 不再画「?」占位
+        canvas.drawText("4", cx, staffTop + 3.68f * g, textPaint)
     }
 
-    private fun ensureAccGlyphMask() {
-        if (accGlyphMask >= 0) return
-        textPaint.typeface = Typeface.SERIF
-        var mask = 0
-        if (textPaint.hasGlyph("\u266F")) mask = mask or 1 // ♯
-        if (textPaint.hasGlyph("\u266D")) mask = mask or 2 // ♭
-        if (textPaint.hasGlyph("\u266E")) mask = mask or 4 // ♮
-        if (textPaint.hasGlyph("\uD834\uDD3D")) mask = mask or 8 // 𝄽
-        accGlyphMask = mask
-    }
-
-    /** 画一个升/降/还原记号，中心 (cx, cy) 对准音级线/间。字形缺失时手绘。 */
+    /** 画一个升/降/还原记号，中心 (cx, cy) 对准音级线/间。全部手绘，不依赖字体字形。 */
     private fun drawAccidental(canvas: Canvas, cx: Float, cy: Float, type: Int, color: Int) {
         val g = layout.gap
-        ensureAccGlyphMask()
-        val glyph: String? = when (type) {
-            ACC_SHARP -> if (accGlyphMask and 1 != 0) "\u266F" else null
-            ACC_FLAT -> if (accGlyphMask and 2 != 0) "\u266D" else null
-            ACC_NATURAL -> if (accGlyphMask and 4 != 0) "\u266E" else null
-            else -> null
-        }
-        if (glyph != null) {
-            textPaint.typeface = Typeface.SERIF
-            textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = 2.5f * g
-            textPaint.color = color
-            canvas.drawText(glyph, cx, cy + 0.82f * g, textPaint)
-            return
-        }
-        // 手绘回退
         strokePaint.color = color
         strokePaint.strokeWidth = max(1.2f, 0.17f * g)
         when (type) {
@@ -1458,26 +1590,17 @@ object ScoreRenderer {
                 canvas.drawRect(cx - 0.58f * g, middleY - 0.42f * g, cx + 0.58f * g, middleY, fillPaint)
             }
             else -> {
-                // 四分休止：𝄽 字形或手绘折线
-                ensureAccGlyphMask()
-                if (accGlyphMask and 8 != 0) {
-                    textPaint.typeface = Typeface.SERIF
-                    textPaint.textAlign = Paint.Align.CENTER
-                    textPaint.textSize = 3.4f * g
-                    textPaint.color = noteColor
-                    canvas.drawText("\uD834\uDD3D", cx, middleY + 1.15f * g, textPaint)
-                } else {
-                    strokePaint.color = noteColor
-                    strokePaint.strokeWidth = max(1.6f, 0.24f * g)
-                    path.reset()
-                    path.moveTo(cx + 0.2f * g, middleY - 1.55f * g)
-                    path.lineTo(cx - 0.3f * g, middleY - 0.72f * g)
-                    path.lineTo(cx + 0.32f * g, middleY - 0.12f * g)
-                    path.lineTo(cx - 0.26f * g, middleY + 0.58f * g)
-                    path.lineTo(cx + 0.06f * g, middleY + 1.12f * g)
-                    path.lineTo(cx - 0.32f * g, middleY + 1.58f * g)
-                    canvas.drawPath(path, strokePaint)
-                }
+                // 四分休止：手绘折线（不依赖 𝄽 字形）
+                strokePaint.color = noteColor
+                strokePaint.strokeWidth = max(1.6f, 0.24f * g)
+                path.reset()
+                path.moveTo(cx + 0.2f * g, middleY - 1.55f * g)
+                path.lineTo(cx - 0.3f * g, middleY - 0.72f * g)
+                path.lineTo(cx + 0.32f * g, middleY - 0.12f * g)
+                path.lineTo(cx - 0.26f * g, middleY + 0.58f * g)
+                path.lineTo(cx + 0.06f * g, middleY + 1.12f * g)
+                path.lineTo(cx - 0.32f * g, middleY + 1.58f * g)
+                canvas.drawPath(path, strokePaint)
             }
         }
     }
@@ -1506,7 +1629,7 @@ object ScoreRenderer {
             var tieEndX = -1f
             var j = buf.idx[i] + 1
             var scanned = 0
-            while (j < notes.size && scanned++ < 256) {
+            while (j < notes.size && scanned++ < 64) {
                 val next = notes[j]
                 // 提前终止只在输入确已按 start 升序时成立（collect 已校验）
                 if (collectInputSorted && next.start > note.end + tol) break

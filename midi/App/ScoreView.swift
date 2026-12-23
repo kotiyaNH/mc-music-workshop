@@ -6,7 +6,8 @@ import UIKit
 /// 简化记谱：升号临时记号、符干/符尾、附点、休止符、小节号、调号；
 /// 连音线 beam 与连音弧 tie 与安卓 Score.kt 对齐（26.3.0 补齐）。
 struct ScoreView: View {
-    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var engine: CorePlayer
+    @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
     @State private var zoom: Double = 1.0
     @State private var follow = true
@@ -22,12 +23,12 @@ struct ScoreView: View {
         let pal = Palette(isDark: scheme == .dark)
         if let parsed = engine.parsed {
             let measuresPerPage = max(2, min(8, Int((4.0 / zoom).rounded())))
-            let totalMeasures = max(1, parsed.tick(atSeconds: engine.duration)
-                                        / parsed.ticksPerBar + 1)
+            let totalMeasures = max(1, Int(parsed.tick(
+                atSeconds: engine.duration) / parsed.ticksPerBar) + 1)
             let totalPages = max(1, (totalMeasures + measuresPerPage - 1)
                                         / measuresPerPage)
-            let currentMeasure = parsed.tick(atSeconds: engine.position)
-                / parsed.ticksPerBar
+            let currentMeasure = Int(parsed.tick(
+                atSeconds: engine.position) / parsed.ticksPerBar)
             let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
                               : min(totalPages - 1, max(0, manualPage))
             VStack(spacing: 0) {
@@ -71,8 +72,8 @@ struct ScoreView: View {
                 .background(pal.headerBG)
                 Divider()
                 ScoreCanvas(parsed: parsed,
-                            songID: engine.currentSong?.id ?? "",
-                            channel: engine.selectedChannel,
+                            songID: engine.currentTrack?.id ?? "",
+                            channel: selection.effectiveChannel(in: parsed),
                             page: page, measuresPerPage: measuresPerPage,
                             zoom: zoom, position: engine.position,
                             pal: pal) { time in
@@ -135,7 +136,7 @@ struct ScoreView: View {
         }
     }
 
-    private func exportButton(parsed: ParsedMIDI, page: Int,
+    private func exportButton(parsed: CoreParsedMIDI, page: Int,
                               measuresPerPage: Int, pal: Palette,
                               iconOnly: Bool) -> some View {
         Button {
@@ -153,11 +154,11 @@ struct ScoreView: View {
     }
 
     @MainActor
-    private func exportPNG(parsed: ParsedMIDI, page: Int,
+    private func exportPNG(parsed: CoreParsedMIDI, page: Int,
                            measuresPerPage: Int, pal: Palette) {
         let content = ScoreCanvas(parsed: parsed,
-                                  songID: engine.currentSong?.id ?? "",
-                                  channel: engine.selectedChannel,
+                                  songID: engine.currentTrack?.id ?? "",
+                                  channel: selection.effectiveChannel(in: parsed),
                                   page: page,
                                   measuresPerPage: measuresPerPage,
                                   zoom: zoom, position: engine.position,
@@ -191,8 +192,8 @@ struct ShareSheet: UIViewControllerRepresentable {
 // MARK: - 谱面绘制
 
 struct ScoreCanvas: View {
-    let parsed: ParsedMIDI
-    /// 曲目稳定标识（Song.id），布局缓存键的一部分（P1-1）。
+    let parsed: CoreParsedMIDI
+    /// 曲目稳定标识（CoreTrack.id），布局缓存键的一部分（P1-1）。
     var songID: String = ""
     let channel: Int
     let page: Int
@@ -235,7 +236,7 @@ struct ScoreCanvas: View {
     }
 
     private struct PlacedNote {
-        let note: MIDINote
+        let note: CoreNote
         let point: CGPoint
         let treble: Bool
         let sharp: Bool
@@ -250,7 +251,7 @@ struct ScoreCanvas: View {
         let lineGap: CGFloat
         let leftMargin: CGFloat
         let measureWidth: CGFloat
-        let firstMeasure: Int
+        let firstMeasure: Int64
         /// 本页无音符起始的小节偏移（休止判定预计算，
         /// 替代每小节全扫 channelNotes，P1-1）。
         let restMeasures: Set<Int>
@@ -275,8 +276,8 @@ struct ScoreCanvas: View {
         let height: Double
         let notesCount: Int
         let durationBits: UInt64
-        let ticksPerBar: Int
-        let ticksPerBeat: Int
+        let ticksPerBar: Int64
+        let ticksPerBeat: Int64
         let keySharps: Int
         let timeNumerator: Int
         let timeDenominator: Int
@@ -331,13 +332,14 @@ struct ScoreCanvas: View {
         let leftMargin: CGFloat = 74
         let measureWidth = max(60, (size.width - leftMargin - 14)
                                     / CGFloat(measuresPerPage))
-        let firstMeasure = page * measuresPerPage
+        let firstMeasure = Int64(page * measuresPerPage)
         let startTick = firstMeasure * parsed.ticksPerBar
-        let endTick = startTick + measuresPerPage * parsed.ticksPerBar
+        let endTick = startTick + Int64(measuresPerPage) * parsed.ticksPerBar
         var placed: [PlacedNote] = []
         for note in parsed.notes where note.channel == channel
             && note.startTick >= startTick && note.startTick < endTick {
-            let measure = note.startTick / parsed.ticksPerBar - firstMeasure
+            let measure = Int(note.startTick / parsed.ticksPerBar
+                              - firstMeasure)
             let frac = Double(note.startTick % parsed.ticksPerBar)
                 / Double(parsed.ticksPerBar)
             let x = leftMargin + CGFloat(measure) * measureWidth
@@ -361,9 +363,9 @@ struct ScoreCanvas: View {
         // 无起始音符的小节偏移集合（与旧逐小节 contains 等价）。
         var measuresWithNotes = Set<Int>()
         for placedNote in placed {
-            measuresWithNotes.insert(
+            measuresWithNotes.insert(Int(
                 placedNote.note.startTick / parsed.ticksPerBar
-                    - firstMeasure)
+                    - firstMeasure))
         }
         let restMeasures = Set(0..<measuresPerPage)
             .subtracting(measuresWithNotes)
@@ -473,7 +475,8 @@ struct ScoreCanvas: View {
         // 当前小节底色
         let currentMeasure = parsed.tick(atSeconds: position) / parsed.ticksPerBar
         if currentMeasure >= layout.firstMeasure,
-           currentMeasure < layout.firstMeasure + measuresPerPage {
+           currentMeasure < layout.firstMeasure
+               + Int64(measuresPerPage) {
             let x = layout.leftMargin
                 + CGFloat(currentMeasure - layout.firstMeasure) * layout.measureWidth
             context.fill(Path(CGRect(x: x, y: layout.trebleTop - 14,
@@ -529,7 +532,7 @@ struct ScoreCanvas: View {
                 context.stroke(path, with: .color(ink.opacity(0.75)), lineWidth: 1)
             }
             if measure < measuresPerPage {
-                context.draw(Text("\(layout.firstMeasure + measure + 1)")
+                context.draw(Text("\(layout.firstMeasure + Int64(measure) + 1)")
                                 .font(.system(size: 10))
                                 .foregroundColor(pal.secondary),
                              at: CGPoint(x: x + 4, y: layout.trebleTop - 12),
@@ -624,7 +627,8 @@ struct ScoreCanvas: View {
         }
         // 连音弧 tie（26.3.0，与安卓对齐）：同音高同通道、
         // 首尾相接的音符画弧，弧在符干反侧；跨页时画到页尾。
-        let pageEndTick = (layout.firstMeasure + measuresPerPage)
+        let pageEndTick = (layout.firstMeasure
+                           + Int64(measuresPerPage))
             * parsed.ticksPerBar
         for (noteIndex, placed) in layout.notes.enumerated() {
             let note = placed.note

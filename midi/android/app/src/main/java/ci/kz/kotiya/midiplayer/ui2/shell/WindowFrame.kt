@@ -2,6 +2,7 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,15 +11,18 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -27,12 +31,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CropSquare
-import androidx.compose.material.icons.filled.FilterNone
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,11 +53,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.DesktopStore
 import kotlin.math.roundToInt
 
 /**
- * 玻璃窗口框：标题栏拖动、右下角缩放（可见细手柄 + 24dp 不可见
- * 抓取区）、最小化/最大化/关闭三键、双击标题栏最大化、点按置顶。
+ * 玻璃窗口框：标题栏拖动、四边+四角自由缩放（可见细边 +
+ * 大抓取区、最小尺寸、边缘吸附）、左上 Mac 红绿灯、双击最大化。
  * 开合/最小化走 scale+fade 动画；非聚焦压暗且底色加深保对比度。
  * 内容由调用方注入，本框不含任何摆设按钮。
  */
@@ -80,9 +79,33 @@ fun Win2Frame(
     } else {
         state.rect
     }
-    val widthDp = (rect.w * desktopWidthDp).dp
-    val heightDp = (rect.h * desktopHeightDp).dp
     var dragging by remember(kind) { mutableStateOf(false) }
+    var resizing by remember(kind) { mutableStateOf(false) }
+    var resizeStartRect by remember(kind) { mutableStateOf(rect) }
+    var resizeTotalX by remember(kind) { mutableStateOf(0f) }
+    var resizeTotalY by remember(kind) { mutableStateOf(0f) }
+    // 非拖拽时几何走弹簧动画（吸附/最大化/重置更顺），拖拽时直跟手。
+    // 优雅动画开关关 = 几何直接到位（snap），真生效不摆设。
+    val geometrySpec = if (DesktopStore.config.elegantMotion) {
+        spring<Float>(dampingRatio = 0.9f, stiffness = 420f)
+    } else {
+        snap<Float>()
+    }
+    val animX by animateFloatAsState(
+        rect.x, animationSpec = geometrySpec, label = "winX",
+    )
+    val animY by animateFloatAsState(
+        rect.y, animationSpec = geometrySpec, label = "winY",
+    )
+    val animW by animateFloatAsState(
+        rect.w, animationSpec = geometrySpec, label = "winW",
+    )
+    val animH by animateFloatAsState(
+        rect.h, animationSpec = geometrySpec, label = "winH",
+    )
+    val displayRect = Win2Rect(animX, animY, animW, animH)
+    val widthDp = (displayRect.w * desktopWidthDp).dp
+    val heightDp = (displayRect.h * desktopHeightDp).dp
     val elevation by animateFloatAsState(
         targetValue = if (focused) 24f else 8f,
         animationSpec = spring(),
@@ -97,8 +120,8 @@ fun Win2Frame(
         exit = fadeOut() + scaleOut(targetScale = 0.92f),
         modifier = Modifier.offset {
             IntOffset(
-                (rect.x * desktopWidthDp * density.density).roundToInt(),
-                (rect.y * desktopHeightDp * density.density).roundToInt(),
+                (displayRect.x * desktopWidthDp * density.density).roundToInt(),
+                (displayRect.y * desktopHeightDp * density.density).roundToInt(),
             )
         },
     ) {
@@ -168,80 +191,76 @@ fun Win2Frame(
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .background(
-                                if (focused) Color.White else Color.White.copy(alpha = 0.35f),
-                                CircleShape,
-                            ),
+                    TrafficLights(
+                        kind = kind,
+                        maximized = state.maximized,
+                        onClose = { manager.close(kind) },
+                        onMinimize = { manager.minimize(kind) },
+                        onMaximize = { manager.toggleMaximize(kind) },
                     )
-                    Spacer(Modifier.width(9.dp))
+                    Spacer(Modifier.width(12.dp))
                     Text(
                         kind.title,
                         color = if (focused) ShellTokens.TextPrimary else ShellTokens.TextSecondary,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Win2TitleButton("最小化 ${kind.title}") { manager.minimize(kind) }
-                    Win2TitleButton(
-                        if (state.maximized) "还原 ${kind.title}" else "最大化 ${kind.title}",
-                        maximized = state.maximized,
-                    ) { manager.toggleMaximize(kind) }
-                    Win2TitleButton("关闭 ${kind.title}", close = true) { manager.close(kind) }
                 }
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .height(0.5.dp)
-                        .background(Color.White.copy(alpha = 0.10f)),
+                        .background(ShellTokens.TextPrimary.copy(alpha = 0.10f)),
                 )
                 Box(Modifier.fillMaxSize()) { content() }
             }
-            // 缩放手柄：可见细线 + 24dp 不可见抓取区（最大化时隐藏）
+            // 四边+四角缩放：可见细边/角标 + 大抓取区，吸附与最小尺寸。
             if (!state.maximized) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(24.dp)
-                        .semantics { contentDescription = "缩放 ${kind.title}" }
-                        .pointerInput(kind) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    dragging = true
-                                    manager.focus(kind)
-                                },
-                                onDragEnd = {
-                                    dragging = false
-                                    manager.commitLayout()
-                                },
-                                onDragCancel = {
-                                    dragging = false
-                                    manager.commitLayout()
-                                },
-                            ) { change, drag ->
-                                change.consume()
-                                val cur = manager.state(kind).rect
-                                val dw = drag.x / density.density / desktopWidthDp
-                                val dh = drag.y / density.density / desktopHeightDp
-                                manager.move(
-                                    kind,
-                                    cur.copy(w = cur.w + dw, h = cur.h + dh)
-                                        .clamped(minWFrac, minHFrac),
-                                )
-                            }
+                val onResize: (ResizeEdge, Float, Float, Boolean) -> Unit =
+                    { edge, totalXPx, totalYPx, finished ->
+                        if (finished) {
+                            resizing = false
+                            dragging = false
+                            manager.commitLayout()
+                        } else {
+                            val dx = totalXPx / density.density / desktopWidthDp
+                            val dy = totalYPx / density.density / desktopHeightDp
+                            manager.move(
+                                kind,
+                                resizedRect(
+                                    start = resizeStartRect,
+                                    edge = edge,
+                                    dx = dx,
+                                    dy = dy,
+                                    minW = minWFrac,
+                                    minH = minHFrac,
+                                    desktopWidthDp = desktopWidthDp,
+                                    desktopHeightDp = desktopHeightDp,
+                                ),
+                            )
+                        }
+                    }
+                for (edge in ResizeEdge.entries) {
+                    ResizeHandle(
+                        edge = edge,
+                        active = resizing,
+                        onStart = {
+                            resizing = true
+                            dragging = true
+                            resizeStartRect = manager.state(kind).rect
+                            resizeTotalX = 0f
+                            resizeTotalY = 0f
+                            manager.focus(kind)
                         },
-                ) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(5.dp)
-                            .size(width = 12.dp, height = 2.dp)
-                            .background(Color.White.copy(alpha = 0.45f), RoundedCornerShape(1.dp))
-                            .graphicsLayer { rotationZ = -45f },
+                        onDrag = { dragX, dragY ->
+                            resizeTotalX += dragX
+                            resizeTotalY += dragY
+                            onResize(edge, resizeTotalX, resizeTotalY, false)
+                        },
+                        onEnd = { onResize(edge, resizeTotalX, resizeTotalY, true) },
                     )
                 }
             }
@@ -250,46 +269,207 @@ fun Win2Frame(
 }
 
 @Composable
-private fun Win2TitleButton(
+private fun TrafficLights(
+    kind: Win2Kind,
+    maximized: Boolean,
+    onClose: () -> Unit,
+    onMinimize: () -> Unit,
+    onMaximize: () -> Unit,
+) {
+    val groupInteraction = remember(kind) { MutableInteractionSource() }
+    val hovered by groupInteraction.collectIsHoveredAsState()
+    Row(
+        Modifier.hoverable(groupInteraction),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrafficLight(
+            description = "关闭 ${kind.title}",
+            color = Color(0xFFFF5F57),
+            symbol = "×",
+            showSymbol = hovered,
+            onClick = onClose,
+        )
+        TrafficLight(
+            description = "最小化 ${kind.title}",
+            color = Color(0xFFFEBC2E),
+            symbol = "−",
+            showSymbol = hovered,
+            onClick = onMinimize,
+        )
+        TrafficLight(
+            description = if (maximized) "还原 ${kind.title}" else "最大化 ${kind.title}",
+            color = Color(0xFF28C840),
+            symbol = if (maximized) "−" else "+",
+            showSymbol = hovered,
+            onClick = onMaximize,
+        )
+    }
+}
+
+@Composable
+private fun TrafficLight(
     description: String,
-    close: Boolean = false,
-    maximized: Boolean = false,
+    color: Color,
+    symbol: String,
+    showSymbol: Boolean,
     onClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
+    val interaction = remember(description) { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.88f else 1f,
-        label = "titleBtnScale",
+        targetValue = if (pressed) 0.82f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
+        label = "trafficScale",
     )
     Box(
         Modifier
-            .size(32.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(CircleShape)
-            .background(
-                when {
-                    close && pressed -> Color(0xFFE5484D)
-                    pressed -> Color.White.copy(alpha = 0.22f)
-                    else -> Color.Transparent
-                },
-            )
+            .size(22.dp)
+            .hoverable(interaction)
             .semantics { contentDescription = description }
             .clickable(interactionSource = interaction, indication = null) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = when {
-                close -> Icons.Filled.Close
-                description.startsWith("最小化") -> Icons.Filled.Remove
-                maximized -> Icons.Filled.FilterNone
-                else -> Icons.Filled.CropSquare
-            },
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.85f),
-            modifier = Modifier.size(15.dp),
-        )
+        Box(
+            Modifier
+                .size(13.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(CircleShape)
+                .background(if (pressed) color.copy(alpha = 0.72f) else color)
+                .border(0.5.dp, Color.Black.copy(alpha = 0.22f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showSymbol || hovered || pressed) {
+                Text(
+                    symbol,
+                    color = Color.Black.copy(alpha = 0.62f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
     }
+}
+
+private enum class ResizeEdge {
+    LEFT, RIGHT, TOP, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
+    edge: ResizeEdge,
+    active: Boolean,
+    onStart: () -> Unit,
+    onDrag: (Float, Float) -> Unit,
+    onEnd: () -> Unit,
+) {
+    val modifier = when (edge) {
+        ResizeEdge.LEFT -> Modifier
+            .align(Alignment.CenterStart)
+            .fillMaxHeight()
+            .width(16.dp)
+            .padding(vertical = 28.dp)
+        ResizeEdge.RIGHT -> Modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .width(16.dp)
+            .padding(vertical = 28.dp)
+        ResizeEdge.TOP -> Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(14.dp)
+            .padding(horizontal = 28.dp)
+        ResizeEdge.BOTTOM -> Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(16.dp)
+            .padding(horizontal = 28.dp)
+        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(30.dp)
+        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(30.dp)
+        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(30.dp)
+        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(30.dp)
+    }
+    Box(
+        modifier
+            .semantics { contentDescription = "缩放窗口 $edge" }
+            .pointerInput(edge) {
+                detectDragGestures(
+                    onDragStart = { onStart() },
+                    onDragEnd = { onEnd() },
+                    onDragCancel = { onEnd() },
+                ) { change, drag ->
+                    change.consume()
+                    onDrag(drag.x, drag.y)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // 可见细边/角标：平时低调，缩放中提亮。
+        val lineColor = ShellTokens.TextPrimary.copy(alpha = if (active) 0.55f else 0.20f)
+        when (edge) {
+            ResizeEdge.LEFT, ResizeEdge.RIGHT -> Box(
+                Modifier.size(width = 2.dp, height = 44.dp)
+                    .background(lineColor, RoundedCornerShape(1.dp)),
+            )
+            ResizeEdge.TOP, ResizeEdge.BOTTOM -> Box(
+                Modifier.size(width = 44.dp, height = 2.dp)
+                    .background(lineColor, RoundedCornerShape(1.dp)),
+            )
+            else -> Box(
+                Modifier
+                    .size(12.dp)
+                    .border(2.dp, lineColor, RoundedCornerShape(3.dp)),
+            )
+        }
+    }
+}
+
+private fun resizedRect(
+    start: Win2Rect,
+    edge: ResizeEdge,
+    dx: Float,
+    dy: Float,
+    minW: Float,
+    minH: Float,
+    desktopWidthDp: Float,
+    desktopHeightDp: Float,
+): Win2Rect {
+    var left = start.x
+    var top = start.y
+    var right = start.x + start.w
+    var bottom = start.y + start.h
+    val movesLeft = edge in setOf(
+        ResizeEdge.LEFT, ResizeEdge.TOP_LEFT, ResizeEdge.BOTTOM_LEFT,
+    )
+    val movesRight = edge in setOf(
+        ResizeEdge.RIGHT, ResizeEdge.TOP_RIGHT, ResizeEdge.BOTTOM_RIGHT,
+    )
+    val movesTop = edge in setOf(
+        ResizeEdge.TOP, ResizeEdge.TOP_LEFT, ResizeEdge.TOP_RIGHT,
+    )
+    val movesBottom = edge in setOf(
+        ResizeEdge.BOTTOM, ResizeEdge.BOTTOM_LEFT, ResizeEdge.BOTTOM_RIGHT,
+    )
+    if (movesLeft) left = (start.x + dx).coerceIn(0f, right - minW)
+    if (movesRight) right = (start.x + start.w + dx).coerceIn(left + minW, 1f)
+    if (movesTop) top = (start.y + dy).coerceIn(0f, bottom - minH)
+    if (movesBottom) bottom = (start.y + start.h + dy).coerceIn(top + minH, 1f)
+
+    // 吸附：距屏幕边/中线 12dp 内吸住，真机拖拽有明确落点。
+    val snapX = if (desktopWidthDp > 0f) 12f / desktopWidthDp else 0.01f
+    val snapY = if (desktopHeightDp > 0f) 12f / desktopHeightDp else 0.01f
+    fun snap(value: Float, targets: List<Float>, threshold: Float): Float =
+        targets.firstOrNull { kotlin.math.abs(value - it) <= threshold } ?: value
+    if (movesLeft) left = snap(left, listOf(0.018f, 0.5f), snapX)
+        .coerceIn(0f, right - minW)
+    if (movesRight) right = snap(right, listOf(0.5f, 0.982f), snapX)
+        .coerceIn(left + minW, 1f)
+    if (movesTop) top = snap(top, listOf(0.030f, 0.5f), snapY)
+        .coerceIn(0f, bottom - minH)
+    if (movesBottom) bottom = snap(bottom, listOf(0.5f, 0.875f), snapY)
+        .coerceIn(top + minH, 1f)
+    return Win2Rect(left, top, right - left, bottom - top).clamped(minW, minH)
 }
 
 /** 通用按压缩放（Dock/开始菜单/胶囊共用动画口径）。 */

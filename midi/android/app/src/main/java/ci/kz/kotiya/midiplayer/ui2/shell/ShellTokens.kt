@@ -1,6 +1,7 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.ui.graphics.Color
+import ci.kz.kotiya.midiplayer.Win
 import androidx.compose.ui.unit.dp
 
 /**
@@ -9,12 +10,33 @@ import androidx.compose.ui.unit.dp
  * 半径语义与旧版一致：dp = percent * 1.2，25 -> 30dp。
  */
 object ShellTokens {
-    val OledBase = Color(0xFF08090C)
-    val GlassTint = Color(0xFF10141C)
-    val GlassBorder = Color.White.copy(alpha = 0.18f)
-    val TextPrimary = Color.White
-    val TextSecondary = Color.White.copy(alpha = 0.62f)
-    val TextDisabled = Color.White.copy(alpha = 0.38f)
+    // 深浅双态（Win.palette 为唯一主题源，设置页 themeModeV2 驱动）：
+    // 深色 OLED 黑底白字；浅色近白桌面黑字，玻璃改白 tint+黑描边，
+    // 否则浅色下黑桌面+深玻璃窗+浅卡片割裂、状态栏黑图标压黑底不可见。
+    val OledBase: Color
+        get() = if (Win.isDark) Color(0xFF08090C) else Color(0xFFEEF1F6)
+    val GlassTint: Color
+        get() = if (Win.isDark) Color(0xFF10141C) else Color.White
+    val GlassBorder: Color
+        get() = if (Win.isDark) {
+            Color.White.copy(alpha = 0.18f)
+        } else {
+            Color.Black.copy(alpha = 0.12f)
+        }
+    val TextPrimary: Color
+        get() = if (Win.isDark) Color.White else Color(0xFF111418)
+    val TextSecondary: Color
+        get() = if (Win.isDark) {
+            Color.White.copy(alpha = 0.62f)
+        } else {
+            Color.Black.copy(alpha = 0.62f)
+        }
+    val TextDisabled: Color
+        get() = if (Win.isDark) {
+            Color.White.copy(alpha = 0.38f)
+        } else {
+            Color.Black.copy(alpha = 0.38f)
+        }
 
     /** 窗口背景模糊强度（%），用户定版 25。 */
     const val WindowBlurPercent = 25f
@@ -22,11 +44,18 @@ object ShellTokens {
 
     val WindowCorner = 24.dp
     val DockCorner = 28.dp
-    val TitleBarHeight = 44.dp
-    val DockHeight = 56.dp
+    val TitleBarHeight = 48.dp
+    val DockHeight = 60.dp
     val DockBottomMargin = 14.dp
     /** 内容区底部安全间距：Dock 高 + 下边距 + 呼吸。 */
     val BottomSafeInset = 84.dp
+
+    /** 平板断点：600 双栏起步，840 横屏三栏/大面板，1200 大平板。 */
+    const val TabletMinWidthDp = 600f
+    const val TabletLandscapeWidthDp = 840f
+    const val LargeTabletWidthDp = 1200f
+    val StartMenuMaxWidth = 760.dp
+    val StartMenuCorner = 32.dp
 
     /** 玻璃底色不透明度：白字压最亮环境光时保 4.5:1（黑底 >=54%）。 */
     const val GlassTintAlphaFocused = 0.62f

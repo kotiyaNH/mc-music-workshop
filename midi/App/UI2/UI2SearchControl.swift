@@ -6,13 +6,18 @@ import SwiftUI
 /// 搜索为玻璃搜索框 + 干净列表，点播即 load autoplay；
 /// 音色段复用现成 SoundFontView 只换挂载。
 struct UI2SearchSoundView: View {
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.accessibilityReduceMotion)
+    private var searchReduceMotion
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var library: CoreLibrary
 
     @State private var segment = Segment.search
     @State private var query = ""
-    @State private var aliases: [String: String] =
-        LibraryNaming.loadAliases()
+    /// 标题行缓存：position 发布重算 body 时只做
+    /// query 过滤，不重算全库标题/编号。
+    @State private var titledCache:
+        [(track: CoreTrack, title: String)] = []
+    @State private var titledComputed = false
 
     private enum Segment: Hashable { case search, soundFonts }
 
@@ -35,9 +40,14 @@ struct UI2SearchSoundView: View {
         }
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 12)
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(DesignTokens.ink)
+        .onAppear { recomputeTitled() }
+        .onChange(of: library.tracks.map(\.id)) { _, _ in
+            recomputeTitled()
+        }
+        .onChange(of: library.aliases) { _, _ in
+            recomputeTitled()
+        }
     }
 
     // MARK: 玻璃搜索框
@@ -46,19 +56,19 @@ struct UI2SearchSoundView: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
             TextField("搜索曲目", text: $query)
                 .font(.system(size: 16))
-                .foregroundStyle(.white)
+                .foregroundStyle(DesignTokens.ink)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(DesignTokens.inkTertiary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("清除搜索")
             }
         }
@@ -71,14 +81,26 @@ struct UI2SearchSoundView: View {
 
     /// 别名/编号快照只算一次，逐行走快照重载，
     /// 避免 displayTitle(in:) 逐行重读别名表。
-    private var results: [(song: Song, title: String)] {
-        let unnamed = LibraryNaming.unnamedNumbers(
-            songs: library.songs)
-        let titled = library.songs.map { song in
-            (song: song,
-             title: SongTitleFormatter.title(
-                for: song, aliases: aliases, unnamed: unnamed))
+    private func computeTitled()
+        -> [(track: CoreTrack, title: String)] {
+        let unnamed = CoreTitleFormatter.unnamedNumbers(
+            tracks: library.tracks)
+        return library.tracks.map { track in
+            (track: track,
+             title: CoreTitleFormatter.title(
+                for: track, aliases: library.aliases,
+                unnamed: unnamed))
         }
+    }
+
+    private func recomputeTitled() {
+        titledCache = computeTitled()
+        titledComputed = true
+    }
+
+    private var results: [(track: CoreTrack, title: String)] {
+        let titled = titledComputed
+            ? titledCache : computeTitled()
         let needle = query.trimmingCharacters(
             in: .whitespaces).lowercased()
         guard !needle.isEmpty else { return titled }
@@ -95,69 +117,81 @@ struct UI2SearchSoundView: View {
         } else {
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(rows, id: \.song.id) { row in
-                        resultRow(row.song, title: row.title)
+                    ForEach(rows, id: \.track.id) { row in
+                        resultRow(row.track, title: row.title)
                     }
                 }
                 .padding(.bottom, DesignTokens.dockClearance)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: searchReduceMotion,
+                    .snappy(duration: 0.3)),
+                    value: rows.map(\.track.id))
             }
             .scrollIndicators(.hidden)
         }
     }
 
-    private func resultRow(_ song: Song, title: String)
+    private func resultRow(_ track: CoreTrack, title: String)
         -> some View {
-        let isCurrent = engine.currentSong?.id == song.id
+        let isCurrent = engine.currentTrack?.id == track.id
         return Button {
             if isCurrent {
                 engine.isPlaying ? engine.pause() : engine.play()
             } else {
-                engine.load(song: song, autoplay: true)
+                engine.playFromLibrary(track,
+                                       queue: library.tracks,
+                                       library: library)
             }
         } label: {
             HStack(spacing: 12) {
-                CoverArtView(song: song, menuEnabled: false)
+                CoverArtView(track: track, menuEnabled: false)
+                    .equatable()
                     .frame(width: 46, height: 46)
                     .clipShape(RoundedRectangle(
                         cornerRadius: 12, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
-                    Text(song.subtitle)
+                    Text(track.subtitle)
                         .font(.system(size: 12, weight: .medium,
                                       design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(DesignTokens.inkTertiary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: isCurrent && engine.isPlaying
                       ? "pause.fill" : "play.fill")
+                    .contentTransition(.symbolEffect(.replace))
+                    .animation(UI2Motion.resolve(
+                        reduceMotion: searchReduceMotion,
+                        .snappy(duration: 0.25)),
+                        value: isCurrent && engine.isPlaying)
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(isCurrent
-                                     ? .white
-                                     : .white.opacity(0.45))
+                                     ? DesignTokens.accent
+                                     : DesignTokens.inkTertiary)
                     .frame(width: 36, height: 36)
             }
             .padding(.vertical, 7)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("播放 \(title)")
     }
 
-    /// 暗黑留白空态：无大卡、无转盘。
+    /// 双态留白空态：无大卡、无转盘。
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.white.opacity(0.35))
-            Text(library.songs.isEmpty
+                .foregroundStyle(DesignTokens.inkTertiary)
+            Text(library.tracks.isEmpty
                  ? "曲库还是空的"
                  : "没有找到「\(query)」")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, DesignTokens.dockClearance)
@@ -176,21 +210,18 @@ struct UI2ControlView: View {
     let onOpenSettings: () -> Void
     let onOpenDiagnostics: () -> Void
 
-    @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var memory: PlaybackMemory
+    @EnvironmentObject private var engine: CorePlayer
+    @EnvironmentObject private var library: CoreLibrary
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
     @State private var appeared = false
-    @State private var aliases: [String: String] =
-        LibraryNaming.loadAliases()
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 statsBlock
-                if !recentSongs.isEmpty {
+                if !recentTracks.isEmpty {
                     recentStrip
                 }
                 WhiteCapsuleButton(title: "进入 MC 工坊") {
@@ -203,17 +234,13 @@ struct UI2ControlView: View {
             .padding(.bottom, DesignTokens.dockClearance)
         }
         .scrollIndicators(.hidden)
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(DesignTokens.ink)
         .onAppear {
             guard !appeared else { return }
-            if reduceMotion {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .easeOut(duration: 0.45))) {
                 appeared = true
-            } else {
-                withAnimation(.easeOut(duration: 0.45)) {
-                    appeared = true
-                }
             }
         }
     }
@@ -221,18 +248,18 @@ struct UI2ControlView: View {
     // MARK: 大数字统计（纯淡入微缩放，clipped 不飞顶）
 
     private var totalNotes: Int {
-        library.songs.reduce(0) { $0 + $1.noteCount }
+        library.tracks.reduce(0) { $0 + $1.noteCount }
     }
 
     private var statsBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("\(library.songs.count)")
+            Text("\(library.tracks.count)")
                 .font(DesignTokens.titleFont(64))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text("首曲目 · \(totalNotes) 音符")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(DesignTokens.inkSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(appeared ? 1 : 0)
@@ -242,20 +269,16 @@ struct UI2ControlView: View {
 
     // MARK: 近期封面横滑缩略条（lastPlayed 排序，点播）
 
-    private var recentSongs: [(song: Song, title: String)] {
-        let byID = Dictionary(
-            library.songs.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first })
-        let unnamed = LibraryNaming.unnamedNumbers(
-            songs: library.songs)
-        return memory.lastPlayed
-            .sorted { $0.value > $1.value }
-            .compactMap { byID[$0.key] }
+    private var recentTracks: [(track: CoreTrack,
+                                 title: String)] {
+        let unnamed = CoreTitleFormatter.unnamedNumbers(
+            tracks: library.tracks)
+        return library.recentTracks
             .prefix(12)
-            .map { song in
-                (song: song,
-                 title: SongTitleFormatter.title(
-                    for: song, aliases: aliases,
+            .map { track in
+                (track: track,
+                 title: CoreTitleFormatter.title(
+                    for: track, aliases: library.aliases,
                     unnamed: unnamed))
             }
     }
@@ -266,27 +289,34 @@ struct UI2ControlView: View {
                 .font(DesignTokens.headingFont(17))
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
-                    ForEach(recentSongs, id: \.song.id) { row in
-                        recentThumb(row.song, title: row.title)
+                    ForEach(recentTracks, id: \.track.id) { row in
+                        recentThumb(row.track, title: row.title)
                     }
                 }
             }
             .scrollIndicators(.hidden)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3)),
+                value: recentTracks.map(\.track.id))
         }
     }
 
-    private func recentThumb(_ song: Song, title: String)
+    private func recentThumb(_ track: CoreTrack, title: String)
         -> some View {
-        let isCurrent = engine.currentSong?.id == song.id
+        let isCurrent = engine.currentTrack?.id == track.id
         return Button {
             if isCurrent {
                 engine.isPlaying ? engine.pause() : engine.play()
             } else {
-                engine.load(song: song, autoplay: true)
+                engine.playFromLibrary(track,
+                                       queue: library.tracks,
+                                       library: library)
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                CoverArtView(song: song, menuEnabled: false)
+                CoverArtView(track: track, menuEnabled: false)
+                    .equatable()
                     .frame(width: 76, height: 76)
                     .clipShape(RoundedRectangle(
                         cornerRadius: 16, style: .continuous))
@@ -295,19 +325,19 @@ struct UI2ControlView: View {
                             RoundedRectangle(
                                 cornerRadius: 16,
                                 style: .continuous)
-                                .stroke(Color.white.opacity(0.85),
+                                .stroke(DesignTokens.accent,
                                         lineWidth: 1.5)
                         }
                     }
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(DesignTokens.ink.opacity(0.75))
                     .lineLimit(1)
                     .frame(width: 76, alignment: .leading)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("播放 \(title)")
     }
 

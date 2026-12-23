@@ -6,14 +6,14 @@ import SwiftUI
 /// 分层：
 /// - 纯逻辑：`EditableNote` / `MidiEditorDocument` /
 ///   `MidiEditorState`（选中、改音高/时值/位置、删/加/复制、
-///   撤销/重做栈）与 `MidiSMFWriter`（写 Standard MIDI File
-///   字节），不依赖 SwiftUI 视图，可单测；
+///   撤销/重做栈），导出把编辑结果组装回 `CoreParsedMIDI`
+///   走 `renderSMF` 写出，不依赖 SwiftUI 视图，可单测；
 /// - UI：`MidiEditorView` 编号模块玻璃黑白灰（01 工具 / 02 卷帘 /
 ///   03 检查器 / 04 音符列表），只调用逻辑层 API。
 ///
 /// 集成方式（父级负责窗口/导航与落盘，本文件不写文件、不改曲库）：
 /// ```
-/// MidiEditorView(parsed: parsed, title: song.title, songID: song.id,
+/// MidiEditorView(parsed: parsed, title: track.title, songID: track.id,
 ///                onExport: { data, suggestedName in
 ///                    // 存为新文件并入库；返回是否真的落盘成功，
 ///                    // 失败返回 false，编辑器保留 dirty 与草稿
@@ -23,14 +23,14 @@ import SwiftUI
 /// 父级须给编辑器加 `.id(songID)`：换歌强制重建编辑状态，
 /// 否则 @StateObject 初值只生效一次会串曲（26.4.6 P0-1）。
 /// ```
-/// 导出的是全新 SMF（format 1：指挥轨 + 每通道一轨，含标题/拍号/
-/// 速度图/每通道 program）。原曲的 CC、弯音、歌词、SysEx 不保留
+/// 导出的是全新 SMF（`CoreParsedMIDI.renderSMF` format 0，
+/// 含拍号/速度图/每通道 program 与默认控制器快照）。
+/// 原曲的 CC、弯音、歌词、SysEx、标题 meta 不保留
 /// （编辑器只编辑音符层）；需要保真合并时在集成层另行处理。
 ///
-/// iOS `MIDINote` 自带 startTick/endTick、`ParsedMIDI.division`
-/// 公开，故 tick 与原曲逐一保留；速度图在 `ParsedMIDI` 内私有，
-/// `fromParsed` 用 `bpm(atSeconds:)` 探针 + 二分定位变化点重建
-/// （见该函数注释）。SMPTE 分辨率曲目退化为 PPQ 480 按秒换算。
+/// `CoreNote` 自带 startTick/endTick、`CoreParsedMIDI` 的
+/// division/tempoSegments 公开，故 tick 与速度图逐一保留。
+/// SMPTE 分辨率曲目退化为 PPQ 480 按秒换算。
 
 // MARK: - 纯逻辑：模型
 
@@ -453,11 +453,127 @@ final class MidiEditorState: ObservableObject {
         return true
     }
 
-    /// 导出为新 MIDI 数据（SMF format 1）。
+    /// 导出为新 MIDI 数据：编辑结果组装回 CoreParsedMIDI，
+    /// 走 renderSMF 写出（拍号/速度图/program 保留，
+    /// CC/弯音/歌词/标题 meta 不保留，见文件头）。
     func exportData() -> Data {
         var doc = document
         doc.notes = notes
-        return MidiSMFWriter.write(doc)
+        return Self.coreParsed(from: doc)
+            .renderSMF(options: CoreParsedMIDI.CoreRenderOptions())
+    }
+
+    /// 编辑文档 → CoreParsedMIDI（renderSMF 的输入）。
+    /// 事件序：同 tick note-off 先于 note-on（同音高紧接
+    /// 重触发不被旧 off 掐掉），再按通道/音高升序。
+    private static func coreParsed(from doc: MidiEditorDocument)
+        -> CoreParsedMIDI {
+        let division = min(0x7FFF, max(1, doc.division))
+        // 速度段：同 tick 后到覆盖，补 tick 0 段
+        var tempos: [EditorTempo] = []
+        for tempo in doc.tempos.sorted(by: { $0.tick < $1.tick }) {
+            if tempos.last?.tick == max(0, tempo.tick) {
+                tempos[tempos.count - 1] = tempo
+            } else {
+                tempos.append(EditorTempo(
+                    tick: max(0, tempo.tick),
+                    microsPerQuarter: tempo.microsPerQuarter))
+            }
+        }
+        if tempos.first?.tick != 0 {
+            tempos.insert(EditorTempo(tick: 0,
+                                      microsPerQuarter: 500_000), at: 0)
+        }
+        var segments: [CoreParsedMIDI.TempoSegment] = []
+        var seconds = 0.0
+        var lastTick: Int64 = 0
+        var lastMPQ = 500_000
+        for tempo in tempos {
+            let tick = Int64(tempo.tick)
+            if tick > lastTick {
+                seconds += Double(tick - lastTick)
+                    * Double(lastMPQ) / 1_000_000.0 / Double(division)
+                lastTick = tick
+            }
+            lastMPQ = min(0xFF_FFFF, max(1, tempo.microsPerQuarter))
+            segments.append(CoreParsedMIDI.TempoSegment(
+                tick: tick, secondsAtStart: seconds,
+                secondsPerTick: Double(lastMPQ) / 1_000_000.0
+                    / Double(division),
+                microsPerQuarter: lastMPQ))
+        }
+        func secondsAt(_ tick: Int64) -> Double {
+            let seg = segments.last { $0.tick <= tick } ?? segments[0]
+            return seg.secondsAtStart
+                + Double(max(0, tick - seg.tick)) * seg.secondsPerTick
+        }
+        let sortedNotes = doc.notes.sorted {
+            ($0.startTick, $0.channel, $0.pitch, $0.id)
+                < ($1.startTick, $1.channel, $1.pitch, $1.id)
+        }
+        var coreNotes: [CoreNote] = []
+        var maxDuration = 0.0
+        for (index, note) in sortedNotes.enumerated() {
+            let start = Int64(max(0, note.startTick))
+            let end = Int64(max(max(0, note.startTick) + 1,
+                                note.endTick))
+            let startSec = secondsAt(start)
+            let endSec = max(secondsAt(end), startSec + 0.01)
+            maxDuration = max(maxDuration, endSec - startSec)
+            coreNotes.append(CoreNote(
+                id: index, start: startSec, end: endSec,
+                startTick: start, endTick: end,
+                pitch: min(127, max(0, note.pitch)),
+                channel: min(15, max(0, note.channel)),
+                velocity: min(127, max(1, note.velocity))))
+        }
+        let channelIDs = Array(Set(doc.programs.keys)
+            .union(coreNotes.map(\.channel))).sorted()
+        let channels = channelIDs.map { channel in
+            CoreChannelInfo(
+                channel: channel,
+                program: min(127, max(0, doc.programs[channel] ?? 0)),
+                noteCount: coreNotes.filter {
+                    $0.channel == channel
+                }.count)
+        }
+        var events: [CoreChannelEvent] = channels.map { info in
+            CoreChannelEvent(
+                tick: 0, time: 0,
+                status: 0xC0 | UInt8(info.channel),
+                data1: UInt8(info.program), data2: 0)
+        }
+        for note in coreNotes {
+            let byte = UInt8(note.channel)
+            events.append(CoreChannelEvent(
+                tick: note.startTick, time: note.start,
+                status: 0x90 | byte, data1: UInt8(note.pitch),
+                data2: UInt8(note.velocity)))
+            events.append(CoreChannelEvent(
+                tick: note.endTick, time: note.end,
+                status: 0x80 | byte, data1: UInt8(note.pitch),
+                data2: 64))
+        }
+        events.sort {
+            if $0.tick != $1.tick { return $0.tick < $1.tick }
+            let lhsOff = $0.kind == 0x80 ? 0 : 1
+            let rhsOff = $1.kind == 0x80 ? 0 : 1
+            if lhsOff != rhsOff { return lhsOff < rhsOff }
+            if $0.channel != $1.channel { return $0.channel < $1.channel }
+            return $0.data1 < $1.data1
+        }
+        return CoreParsedMIDI(
+            title: doc.title,
+            duration: coreNotes.map(\.end).max() ?? 0,
+            notes: coreNotes, channels: channels, events: events,
+            lyrics: [],
+            minPitch: coreNotes.map(\.pitch).min() ?? 60,
+            maxPitch: coreNotes.map(\.pitch).max() ?? 60,
+            division: division, isSMPTE: false,
+            timeSignatureNumerator: min(255, max(1, doc.beatsPerBar)),
+            timeSignatureDenominator: max(1, doc.beatUnit),
+            keySignatureSharps: 0, maxNoteDuration: maxDuration,
+            tempoSegments: segments)
     }
 
     /// 最短时值：网格（十六分）的一半，避免缩放出零长音。
@@ -496,18 +612,16 @@ final class MidiEditorState: ObservableObject {
         }
     }
 
-    /// 从已解析曲目建编辑会话：tick 原生保留；速度图靠探针重建
-    /// （`ParsedMIDI` 速度段私有）——按步长扫 `bpm(atSeconds:)`，
-    /// 变化处二分定位到毫秒级再换 tick。步长内两次变速会合并
-    /// 为一次（极罕见）；SMPTE 曲目退化 PPQ 480 按秒换算。
-    static func fromParsed(_ parsed: ParsedMIDI,
+    /// 从已解析曲目建编辑会话：tick 与速度图逐一保留
+    /// （tempoSegments 公开）；SMPTE 曲目退化 PPQ 480
+    /// 按起始 BPM 把秒换成 tick。
+    static func fromParsed(_ parsed: CoreParsedMIDI,
                            title: String? = nil) -> MidiEditorState {
         let programs = Dictionary(uniqueKeysWithValues:
             parsed.channels.map {
                 ($0.channel, min(127, max(0, $0.program)))
             })
-        if parsed.division & 0x8000 != 0 || parsed.division <= 0 {
-            // SMPTE：无 PPQ，按起始 BPM 把秒换成 480 PPQ tick
+        if parsed.isSMPTE || parsed.division <= 0 {
             let bpm = max(1, parsed.bpm(atSeconds: 0))
             func tick(_ seconds: Double) -> Int {
                 Int((seconds * Double(editorPPQ) * bpm / 60).rounded())
@@ -535,11 +649,18 @@ final class MidiEditorState: ObservableObject {
         let notes = parsed.notes.map { note in
             EditableNote(
                 id: note.id,
-                startTick: max(0, note.startTick),
-                endTick: max(max(0, note.startTick) + 1, note.endTick),
+                startTick: Int(max(0, note.startTick)),
+                endTick: Int(max(max(0, note.startTick) + 1,
+                                 note.endTick)),
                 pitch: min(127, max(0, note.pitch)),
                 channel: min(15, max(0, note.channel)),
                 velocity: min(127, max(1, note.velocity)))
+        }
+        let tempos = parsed.tempoSegments.map { segment in
+            EditorTempo(
+                tick: Int(max(0, segment.tick)),
+                microsPerQuarter: min(0xFF_FFFF,
+                                      max(1, segment.microsPerQuarter)))
         }
         return MidiEditorState(document: MidiEditorDocument(
             title: title ?? parsed.title,
@@ -547,52 +668,9 @@ final class MidiEditorState: ObservableObject {
             beatsPerBar: min(16, max(1, parsed.timeSignatureNumerator)),
             beatUnit: parsed.timeSignatureDenominator,
             notes: notes, programs: programs,
-            tempos: probeTempos(parsed)))
-    }
-
-    /// 探针重建速度图：扫 bpm 变化 + 二分定位变化秒 + 换 tick。
-    private static func probeTempos(_ parsed: ParsedMIDI) -> [EditorTempo] {
-        func tempo(tick: Int, bpm: Double) -> EditorTempo {
-            EditorTempo(tick: tick,
-                        microsPerQuarter: min(0xFF_FFFF, max(1,
-                            Int((60_000_000 / max(1, bpm)).rounded()))))
-        }
-        let duration = max(0, parsed.duration)
-        var result = [tempo(tick: 0, bpm: parsed.bpm(atSeconds: 0))]
-        guard duration > 0 else { return result }
-        // 探针数封顶约 8000，步长至少 50ms
-        let step = max(0.05, duration / 8000)
-        var prevTime = 0.0
-        var prevBpm = parsed.bpm(atSeconds: 0)
-        var t = step
-        while t <= duration + step {
-            let probe = min(t, duration)
-            let bpm = parsed.bpm(atSeconds: probe)
-            if abs(bpm - prevBpm) > 0.01 {
-                // 二分定位 (prevTime, probe] 内 bpm 变化点
-                var lo = prevTime
-                var hi = probe
-                for _ in 0..<40 {
-                    let mid = (lo + hi) / 2
-                    if abs(parsed.bpm(atSeconds: mid) - prevBpm) <= 0.01 {
-                        lo = mid
-                    } else {
-                        hi = mid
-                    }
-                }
-                let tick = max(0, parsed.tick(atSeconds: hi))
-                if tick > (result.last?.tick ?? -1) {
-                    result.append(tempo(tick: tick, bpm: bpm))
-                } else if let last = result.last, last.tick == tick {
-                    result[result.count - 1] = tempo(tick: tick, bpm: bpm)
-                }
-                prevBpm = bpm
-            }
-            prevTime = probe
-            if probe >= duration { break }
-            t += step
-        }
-        return result
+            tempos: tempos.isEmpty
+                ? [EditorTempo(tick: 0, microsPerQuarter: 500_000)]
+                : tempos))
     }
 
     /// 空白新曲（单通道起步，集成层「新建 MIDI」可用）。
@@ -609,155 +687,12 @@ final class MidiEditorState: ObservableObject {
     }
 }
 
-// MARK: - 纯逻辑：SMF 写出
-
-/// 写 Standard MIDI File：format 1，轨 0 = 指挥轨（标题/拍号/速度），
-/// 其后每通道一轨（program change + note on/off）。同 tick 事件顺序：
-/// note-off 先于 note-on（同音高紧接重触发不被旧 off 掐掉），
-/// 再按音高升序，输出确定性字节（同文档必同字节，便于去重/测试）。
-enum MidiSMFWriter {
-    static func write(_ document: MidiEditorDocument) -> Data {
-        let division = min(0x7FFF, max(1, document.division))
-        let channels = Array(Set(document.programs.keys)
-            .union(document.notes.map(\.channel))).sorted()
-        var tracks: [[UInt8]] = [conductorTrack(document)]
-        for channel in channels {
-            tracks.append(channelTrack(document, channel: channel))
-        }
-        var out: [UInt8] = []
-        out += Array("MThd".utf8)
-        out += u32(6)
-        out += u16(1)
-        out += u16(tracks.count)
-        out += u16(division)
-        for track in tracks {
-            out += Array("MTrk".utf8)
-            out += u32(track.count)
-            out += track
-        }
-        return Data(out)
-    }
-
-    private struct Event {
-        let tick: Int
-        let order: Int
-        let bytes: [UInt8]
-    }
-
-    private static func conductorTrack(_ document: MidiEditorDocument)
-        -> [UInt8] {
-        var events: [Event] = []
-        if let title = document.title,
-           !title.trimmingCharacters(in: .whitespaces).isEmpty {
-            let payload = Array(title.utf8)
-            events.append(Event(tick: 0, order: 0,
-                                bytes: [0xFF, 0x03] + vlq(payload.count)
-                                    + payload))
-        }
-        let denPow: UInt8
-        switch document.beatUnit {
-        case 1: denPow = 0
-        case 2: denPow = 1
-        case 8: denPow = 3
-        case 16: denPow = 4
-        case 32: denPow = 5
-        default: denPow = 2
-        }
-        events.append(Event(tick: 0, order: 1, bytes: [
-            0xFF, 0x58, 0x04,
-            UInt8(min(255, max(1, document.beatsPerBar))), denPow, 24, 8,
-        ]))
-        var seenTicks = Set<Int>()
-        var tempos: [EditorTempo] = []
-        for tempo in document.tempos.sorted(by: { $0.tick < $1.tick })
-        where seenTicks.insert(tempo.tick).inserted {
-            tempos.append(tempo)
-        }
-        if tempos.isEmpty {
-            tempos = [EditorTempo(tick: 0, microsPerQuarter: 500_000)]
-        }
-        for tempo in tempos {
-            let mpq = min(0xFF_FFFF, max(1, tempo.microsPerQuarter))
-            events.append(Event(tick: max(0, tempo.tick), order: 2, bytes: [
-                0xFF, 0x51, 0x03,
-                UInt8((mpq >> 16) & 0xFF),
-                UInt8((mpq >> 8) & 0xFF),
-                UInt8(mpq & 0xFF),
-            ]))
-        }
-        return encodeTrack(events, endTick: document.endTick)
-    }
-
-    private static func channelTrack(_ document: MidiEditorDocument,
-                                     channel: Int) -> [UInt8] {
-        let ch = UInt8(min(15, max(0, channel)))
-        var events: [Event] = []
-        if let program = document.programs[channel] {
-            events.append(Event(tick: 0, order: 0, bytes: [
-                0xC0 | ch, UInt8(min(127, max(0, program))),
-            ]))
-        }
-        var endTick = 0
-        for note in document.notes where note.channel == channel {
-            let pitch = min(127, max(0, note.pitch))
-            let start = max(0, note.startTick)
-            let end = max(start + 1, note.endTick)
-            endTick = max(endTick, end)
-            events.append(Event(tick: start, order: 10 + pitch, bytes: [
-                0x90 | ch, UInt8(pitch),
-                UInt8(min(127, max(1, note.velocity))),
-            ]))
-            events.append(Event(tick: end, order: pitch, bytes: [
-                0x80 | ch, UInt8(pitch), 0,
-            ]))
-        }
-        return encodeTrack(events, endTick: endTick)
-    }
-
-    private static func encodeTrack(_ events: [Event],
-                                    endTick: Int) -> [UInt8] {
-        let sorted = events.sorted {
-            ($0.tick, $0.order) < ($1.tick, $1.order)
-        }
-        var body: [UInt8] = []
-        var lastTick = 0
-        for event in sorted {
-            body += vlq(max(0, event.tick - lastTick))
-            body += event.bytes
-            lastTick = max(lastTick, event.tick)
-        }
-        body += vlq(max(0, endTick - lastTick))
-        body += [0xFF, 0x2F, 0x00]
-        return body
-    }
-
-    private static func vlq(_ value: Int) -> [UInt8] {
-        var remaining = max(0, value)
-        var bytes: [UInt8] = [UInt8(remaining & 0x7F)]
-        remaining >>= 7
-        while remaining > 0 {
-            bytes.insert(UInt8(remaining & 0x7F) | 0x80, at: 0)
-            remaining >>= 7
-        }
-        return bytes
-    }
-
-    private static func u16(_ value: Int) -> [UInt8] {
-        [UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
-    }
-
-    private static func u32(_ value: Int) -> [UInt8] {
-        [UInt8((value >> 24) & 0xFF), UInt8((value >> 16) & 0xFF),
-         UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)]
-    }
-}
-
 // MARK: - UI：编号模块玻璃黑白灰（复用 Theme 的 Palette / ModuleCard）
 
 /// 编辑器整屏（整页滚动，窗口/页面内均可放）。
 /// `onExport` 收到新 MIDI 数据与已消毒的建议文件名，落盘/入库
 /// 由父级负责并返回是否成功；失败保留 dirty 与草稿（P0-2）。
-/// `songID` 为曲目稳定标识（Song.id），草稿按它存取，父级须
+/// `songID` 为曲目稳定标识（CoreTrack.id），草稿按它存取，父级须
 /// 同时 `.id(songID)` 强制换歌重建（P0-1）。点卷帘音符选中，
 /// 点空白设加音光标，长按空白直接加音。
 struct MidiEditorView: View {
@@ -783,7 +718,7 @@ struct MidiEditorView: View {
     @State private var draftRestoredAt: Date?
     @State private var draftWork: DispatchWorkItem?
 
-    init(parsed: ParsedMIDI, title: String, songID: String = "",
+    init(parsed: CoreParsedMIDI, title: String, songID: String = "",
          onExport: @escaping (Data, String) -> Bool,
          onClose: (() -> Void)? = nil,
          onRegisterActions: ((String, MidiEditorActions?) -> Void)? = nil) {
@@ -1229,7 +1164,7 @@ struct MidiEditorView: View {
     private func channelLabel(_ channel: Int) -> String {
         if channel == 9 { return "10 鼓组" }
         let program = state.document.programs[channel] ?? 0
-        return "\(channel + 1) \(GMNames.name(forProgram: program))"
+        return "\(channel + 1) \(CoreGMNames.name(forProgram: program))"
     }
 
     private func ensureVisible(_ tick: Int, _ document: MidiEditorDocument) {

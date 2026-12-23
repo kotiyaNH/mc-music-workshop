@@ -2,8 +2,13 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -13,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,47 +31,68 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Article
-import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.ExportHistoryStore
+import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CorePlayer
+import ci.kz.kotiya.midiplayer.core2.CoreTrack
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 导入动作：必填非空，杜绝死按钮（parent 接文件选择器）。 */
 data class ShellImportActions(
@@ -100,81 +127,83 @@ fun Win2Kind.icon(): ImageVector = when (this) {
     Win2Kind.HELP -> Icons.Filled.HelpOutline
 }
 
+private fun Win2Kind.tileColor(): Color = when (this) {
+    Win2Kind.LIBRARY -> Color(0xFF315C9E)
+    Win2Kind.WORKSHOP -> Color(0xFF8A4B2A)
+    Win2Kind.SEARCH -> Color(0xFF2F6F73)
+    Win2Kind.CONTROL -> Color(0xFF5B4B9E)
+    Win2Kind.TRANSPORT -> Color(0xFF2E7D5B)
+    Win2Kind.PROJECT -> Color(0xFF35618E)
+    Win2Kind.ROLL -> Color(0xFF6D4C8F)
+    Win2Kind.MIXER -> Color(0xFF7A5A2E)
+    Win2Kind.SCORE -> Color(0xFF4E6E46)
+    Win2Kind.EDITOR -> Color(0xFF8E3F5C)
+    Win2Kind.SOUND -> Color(0xFF2E6E8E)
+    Win2Kind.SETTINGS -> Color(0xFF4A5568)
+    Win2Kind.ABOUT -> Color(0xFF3E6B8F)
+    Win2Kind.LICENSE -> Color(0xFF5E5A4E)
+    Win2Kind.HELP -> Color(0xFF2F7A6B)
+}
+
 /**
- * 底部悬浮 Dock：左下 + 开始菜单圆钮 / 中胶囊任务栏（已开窗口
- * 图标+运行指示点，点按聚焦/最小化）/ 右圆形封面+进度环。
- * 纯图标无文字标签（与 iOS 同口径），开始菜单里才有文字。
+ * Windows 11 式底部居中任务栏：一整条悬浮玻璃胶囊居中，
+ * 内含四格开始按钮、固定/运行窗口、分隔线与圆形封面进度钮。
+ * 平板横屏不贴边、不靠左，空间利用与 Win11 一致。
  */
 @Composable
 fun ShellDock(
     manager: Win2Manager,
+    hiddenKinds: Set<Win2Kind> = emptySet(),
     cover: ShellCoverState,
     startMenuOpen: Boolean,
     onToggleStartMenu: () -> Unit,
     onCoverClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 隐藏模块即时从 Dock 消失（固定位与运行位都不列）
+    val pinned = listOf(
+        Win2Kind.LIBRARY, Win2Kind.WORKSHOP, Win2Kind.SEARCH, Win2Kind.CONTROL,
+    ).filter { it !in hiddenKinds }
+    val running = Win2Kind.entries.filter {
+        it !in pinned && it !in hiddenKinds && manager.state(it).open
+    }
     Row(
         modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = ShellTokens.DockBottomMargin),
+            .padding(bottom = ShellTokens.DockBottomMargin)
+            .shadow(18.dp, RoundedCornerShape(ShellTokens.DockCorner))
+            .height(ShellTokens.DockHeight)
+            .clip(RoundedCornerShape(ShellTokens.DockCorner))
+            .background(ShellTokens.GlassTint.copy(alpha = 0.78f))
+            .border(0.5.dp, ShellTokens.GlassBorder, RoundedCornerShape(ShellTokens.DockCorner))
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // 左：开始菜单 + 圆钮
         val startInteraction = remember { MutableInteractionSource() }
         Box(
             Modifier
                 .size(48.dp)
                 .pressScale(startInteraction)
-                .clip(CircleShape)
-                .background(
-                    if (startMenuOpen) Color.White else ShellTokens.GlassTint.copy(alpha = 0.72f),
-                )
-                .border(0.5.dp, ShellTokens.GlassBorder, CircleShape)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (startMenuOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f))
                 .semantics { contentDescription = "开始菜单" }
                 .clickable(interactionSource = startInteraction, indication = null) {
                     onToggleStartMenu()
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                Icons.Filled.Add,
-                contentDescription = null,
-                tint = if (startMenuOpen) Color.Black else Color.White,
-                modifier = Modifier.size(24.dp),
+            WindowsMark(color = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary)
+        }
+        DockDivider()
+        for (kind in pinned + running) {
+            DockIcon(
+                kind = kind,
+                running = manager.state(kind).open,
+                focused = manager.focused == kind && !manager.state(kind).minimized,
+                onClick = { manager.dockTap(kind) },
             )
         }
-        Spacer(Modifier.width(12.dp))
-        // 中：任务栏胶囊（只显示已注册且已开/最小化的窗口 + 四主入口常驻）
-        val pinned = listOf(
-            Win2Kind.LIBRARY, Win2Kind.WORKSHOP, Win2Kind.SEARCH, Win2Kind.CONTROL,
-        )
-        val running = Win2Kind.entries.filter {
-            it !in pinned && manager.state(it).open
-        }
-        Row(
-            Modifier
-                .height(ShellTokens.DockHeight)
-                .clip(RoundedCornerShape(ShellTokens.DockCorner))
-                .background(ShellTokens.GlassTint.copy(alpha = 0.72f))
-                .border(0.5.dp, ShellTokens.GlassBorder, RoundedCornerShape(ShellTokens.DockCorner))
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for (kind in pinned + running) {
-                DockIcon(
-                    kind = kind,
-                    running = manager.state(kind).open,
-                    focused = manager.focused == kind && !manager.state(kind).minimized,
-                    onClick = { manager.dockTap(kind) },
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        // 右：圆形封面 + 2pt 进度环
+        DockDivider()
         val coverInteraction = remember { MutableInteractionSource() }
         val progress by animateFloatAsState(
             targetValue = cover.progress.coerceIn(0f, 1f),
@@ -192,21 +221,21 @@ fun ShellDock(
         ) {
             Box(
                 Modifier
-                    .size(42.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(cover.accent.copy(alpha = 0.85f)),
+                    .background(cover.accent.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Filled.MusicNote,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
-            Canvas(Modifier.size(48.dp)) {
+            Canvas(Modifier.size(46.dp)) {
                 drawArc(
-                    color = Color.White.copy(alpha = 0.25f),
+                    color = ShellTokens.TextPrimary.copy(alpha = 0.25f),
                     startAngle = -90f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -215,7 +244,7 @@ fun ShellDock(
                     style = Stroke(width = 2.dp.toPx()),
                 )
                 drawArc(
-                    color = Color.White,
+                    color = ShellTokens.TextPrimary,
                     startAngle = -90f,
                     sweepAngle = 360f * progress,
                     useCenter = false,
@@ -229,6 +258,33 @@ fun ShellDock(
 }
 
 @Composable
+private fun WindowsMark(color: Color) {
+    Canvas(Modifier.size(22.dp)) {
+        val gap = 2.dp.toPx()
+        val cell = (size.width - gap) / 2f
+        for (row in 0..1) {
+            for (col in 0..1) {
+                drawRect(
+                    color = color,
+                    topLeft = Offset(col * (cell + gap), row * (cell + gap)),
+                    size = Size(cell, cell),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockDivider() {
+    Box(
+        Modifier
+            .padding(horizontal = 3.dp)
+            .size(width = 0.5.dp, height = 30.dp)
+            .background(ShellTokens.TextPrimary.copy(alpha = 0.16f)),
+    )
+}
+
+@Composable
 private fun DockIcon(
     kind: Win2Kind,
     running: Boolean,
@@ -239,12 +295,10 @@ private fun DockIcon(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .size(width = 46.dp, height = 50.dp)
+            .size(width = 48.dp, height = 52.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (focused) Color.White.copy(alpha = 0.20f) else Color.Transparent,
-            )
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (focused) ShellTokens.TextPrimary.copy(alpha = 0.20f) else Color.Transparent)
             .semantics { contentDescription = kind.title }
             .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(top = 7.dp),
@@ -252,25 +306,22 @@ private fun DockIcon(
         Icon(
             kind.icon(),
             contentDescription = null,
-            tint = if (focused || running) Color.White else Color.White.copy(alpha = 0.62f),
+            tint = if (focused || running) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.62f),
             modifier = Modifier.size(23.dp),
         )
         Spacer(Modifier.height(4.dp))
         Box(
             Modifier
                 .size(5.dp)
-                .background(
-                    if (running) Color.White else Color.Transparent,
-                    CircleShape,
-                ),
+                .background(if (running) ShellTokens.TextPrimary else Color.Transparent, CircleShape),
         )
     }
 }
 
 /**
- * 开始菜单：全部窗口入口 + 导入三项 + 重置布局。每项真接线：
- * 窗口项打开/聚焦对应窗口，导入项调 parent 回调。
- * 只列已注册内容的窗口（registered），未注册不露死入口。
+ * Windows 11 开始菜单：底部居中大圆角玻璃面板（模糊 25），
+ * 顶部真搜索（窗口 + 曲目）、固定应用网格（全部已注册窗口）、
+ * 推荐区（最近曲目 + 最近导出真数据）、底部用户/电源行。
  */
 @Composable
 fun StartMenu(
@@ -279,104 +330,637 @@ fun StartMenu(
     registered: Set<Win2Kind>,
     importActions: ShellImportActions,
     landscape: Boolean,
+    ambient: AmbientLayer,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val library = remember { CoreLibrary(context.applicationContext) }
+    val tracks by library.tracks.collectAsState()
+    val displayTitles by library.displayTitles.collectAsState()
+    val lastPlayed by library.lastPlayed.collectAsState()
+    val exports = remember(visible) {
+        if (visible) ExportHistoryStore.load(context) else emptyList()
+    }
+    var query by remember { mutableStateOf("") }
+    var powerOpen by remember { mutableStateOf(false) }
+    val q = query.trim().lowercase(Locale.ROOT)
+    val kinds = Win2Kind.entries.filter { it in registered }
+    val filteredKinds = if (q.isEmpty()) kinds else kinds.filter {
+        it.title.lowercase(Locale.ROOT).contains(q) || it.name.lowercase(Locale.ROOT).contains(q)
+    }
+    val filteredTracks = if (q.isEmpty()) emptyList() else tracks.filter { track ->
+        val title = displayTitles[track.id] ?: track.title
+        title.lowercase(Locale.ROOT).contains(q) ||
+            track.id.lowercase(Locale.ROOT).contains(q)
+    }.take(8)
+    val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(4) }
+    val recentExports = exports.take(4)
+
+    fun play(track: CoreTrack) {
+        if (CorePlayer.state.value.currentTrack?.id == track.id) {
+            CorePlayer.togglePlay()
+        } else {
+            CorePlayer.setQueue(tracks)
+            library.recordPlayed(track.id)
+            CorePlayer.load(
+                track,
+                autoplay = true,
+                startAt = library.resumePosition(track.id, track.duration),
+            )
+        }
+        onDismiss()
+    }
+
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + slideInVertically(initialOffsetY = { it / 3 }),
-        exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 3 }),
+        enter = fadeIn() + slideInVertically(
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f),
+            initialOffsetY = { it / 4 },
+        ) + scaleIn(initialScale = 0.97f),
+        exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 4 }) +
+            scaleOut(targetScale = 0.97f),
         modifier = modifier,
     ) {
-        Column(
+        BoxWithConstraints(
             Modifier
-                .width(300.dp)
-                .heightIn(max = 520.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(ShellTokens.GlassTint.copy(alpha = 0.92f))
-                .border(0.5.dp, ShellTokens.GlassBorder, RoundedCornerShape(24.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
+                .fillMaxWidth()
+                .heightIn(max = 780.dp)
+                .shadow(28.dp, RoundedCornerShape(ShellTokens.StartMenuCorner))
+                .clip(RoundedCornerShape(ShellTokens.StartMenuCorner))
+                .windowGlassBlur(ambient, ShellTokens.StartMenuCorner.value) { false }
+                .background(ShellTokens.GlassTint.copy(alpha = 0.68f))
+                .border(
+                    0.5.dp,
+                    ShellTokens.GlassBorder,
+                    RoundedCornerShape(ShellTokens.StartMenuCorner),
+                ),
         ) {
-            Text(
-                "MC音乐工坊",
-                color = ShellTokens.TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(10.dp))
-            for (kind in Win2Kind.entries.filter { it in registered }) {
-                StartMenuRow(
-                    icon = kind.icon(),
-                    title = kind.title,
-                    subtitle = when {
-                        manager.state(kind).minimized -> "已最小化"
-                        manager.state(kind).open -> "运行中"
-                        else -> null
-                    },
-                ) {
-                    manager.open(kind)
-                    onDismiss()
-                }
+            val panelWidth = maxWidth
+            val columns = when {
+                panelWidth >= 680.dp -> 6
+                panelWidth >= 540.dp -> 5
+                panelWidth >= 420.dp -> 4
+                else -> 3
             }
-            Spacer(Modifier.height(8.dp))
-            Box(
+            val twoColumnRecommend = panelWidth >= 600.dp
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(Color.White.copy(alpha = 0.12f)),
-            )
-            Spacer(Modifier.height(8.dp))
-            StartMenuRow(Icons.Filled.UploadFile, "导入 MIDI", null) {
-                importActions.onImportMidi()
-                onDismiss()
-            }
-            StartMenuRow(Icons.Filled.Waves, "导入音色 .sf2", null) {
-                importActions.onImportSoundFont()
-                onDismiss()
-            }
-            StartMenuRow(Icons.Filled.SwapHoriz, "导入同步包", null) {
-                importActions.onImportSyncPackage()
-                onDismiss()
-            }
-            StartMenuRow(Icons.Filled.Article, "重置窗口布局", null) {
-                manager.resetLayout(landscape)
-                onDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+            ) {
+                StartSearchField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    onClear = { query = "" },
+                    onSearch = {
+                        filteredKinds.firstOrNull()?.let {
+                            manager.open(it)
+                            onDismiss()
+                        } ?: filteredTracks.firstOrNull()?.let { play(it) }
+                    },
+                )
+                Spacer(Modifier.height(22.dp))
+
+                if (q.isNotEmpty()) {
+                    SectionHeader("搜索结果", "${filteredKinds.size + filteredTracks.size} 项")
+                    Spacer(Modifier.height(10.dp))
+                    if (filteredKinds.isEmpty() && filteredTracks.isEmpty()) {
+                        EmptyLine("没有找到窗口或曲目，换个关键词试试")
+                    }
+                    PinnedGrid(
+                        kinds = filteredKinds,
+                        columns = columns,
+                        manager = manager,
+                        onOpen = {
+                            manager.open(it)
+                            onDismiss()
+                        },
+                    )
+                    for (track in filteredTracks) {
+                        RecommendRow(
+                            icon = Icons.Filled.MusicNote,
+                            title = displayTitles[track.id] ?: track.title,
+                            subtitle = track.subtitle,
+                            accent = Color(0xFF315C9E),
+                        ) { play(track) }
+                    }
+                } else {
+                    SectionHeader("已固定", "全部应用")
+                    Spacer(Modifier.height(12.dp))
+                    PinnedGrid(
+                        kinds = filteredKinds,
+                        columns = columns,
+                        manager = manager,
+                        onOpen = {
+                            manager.open(it)
+                            onDismiss()
+                        },
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    SectionHeader("推荐", "最近使用")
+                    Spacer(Modifier.height(10.dp))
+                    if (twoColumnRecommend) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                RecommendGroupTitle("最近曲目")
+                                if (recentTracks.isEmpty()) {
+                                    EmptyLine("暂无最近曲目")
+                                    RecommendRow(
+                                        Icons.Filled.UploadFile,
+                                        "导入 MIDI",
+                                        "导入后会出现在这里",
+                                        Color(0xFF2E7D5B),
+                                    ) {
+                                        importActions.onImportMidi()
+                                        onDismiss()
+                                    }
+                                } else {
+                                    for (track in recentTracks) {
+                                        RecommendRow(
+                                            Icons.Filled.MusicNote,
+                                            displayTitles[track.id] ?: track.title,
+                                            track.subtitle,
+                                            Color(0xFF315C9E),
+                                        ) { play(track) }
+                                    }
+                                }
+                            }
+                            Column(Modifier.weight(1f)) {
+                                RecommendGroupTitle("最近导出")
+                                if (recentExports.isEmpty()) {
+                                    EmptyLine("暂无导出记录")
+                                    RecommendRow(
+                                        Icons.Filled.ViewInAr,
+                                        "打开 MC 工坊",
+                                        "导出后会出现在这里",
+                                        Color(0xFF8A4B2A),
+                                    ) {
+                                        manager.open(Win2Kind.WORKSHOP)
+                                        onDismiss()
+                                    }
+                                } else {
+                                    for (record in recentExports) {
+                                        RecommendRow(
+                                            Icons.Filled.FileDownload,
+                                            record.fileName,
+                                            "${record.kind} · ${formatExportTime(record.timeMs)}",
+                                            Color(0xFF8A4B2A),
+                                        ) {
+                                            manager.open(Win2Kind.WORKSHOP)
+                                            onDismiss()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        RecommendGroupTitle("最近曲目")
+                        if (recentTracks.isEmpty()) {
+                            EmptyLine("暂无最近曲目")
+                        } else {
+                            for (track in recentTracks) {
+                                RecommendRow(
+                                    Icons.Filled.MusicNote,
+                                    displayTitles[track.id] ?: track.title,
+                                    track.subtitle,
+                                    Color(0xFF315C9E),
+                                ) { play(track) }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        RecommendGroupTitle("最近导出")
+                        if (recentExports.isEmpty()) {
+                            EmptyLine("暂无导出记录")
+                        } else {
+                            for (record in recentExports) {
+                                RecommendRow(
+                                    Icons.Filled.FileDownload,
+                                    record.fileName,
+                                    "${record.kind} · ${formatExportTime(record.timeMs)}",
+                                    Color(0xFF8A4B2A),
+                                ) {
+                                    manager.open(Win2Kind.WORKSHOP)
+                                    onDismiss()
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ImportChip(
+                            Icons.Filled.UploadFile,
+                            "导入 MIDI",
+                            Modifier.weight(1f),
+                        ) {
+                            importActions.onImportMidi()
+                            onDismiss()
+                        }
+                        ImportChip(
+                            Icons.Filled.Waves,
+                            "导入 .sf2",
+                            Modifier.weight(1f),
+                        ) {
+                            importActions.onImportSoundFont()
+                            onDismiss()
+                        }
+                        ImportChip(
+                            Icons.Filled.SwapHoriz,
+                            "同步包",
+                            Modifier.weight(1f),
+                        ) {
+                            importActions.onImportSyncPackage()
+                            onDismiss()
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(ShellTokens.TextPrimary.copy(alpha = 0.12f)),
+                )
+                AnimatedVisibility(
+                    visible = powerOpen,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ImportChip(Icons.Filled.Article, "重置布局", Modifier.weight(1f)) {
+                            manager.resetLayout(landscape)
+                            powerOpen = false
+                            onDismiss()
+                        }
+                        ImportChip(Icons.Filled.Settings, "设置", Modifier.weight(1f)) {
+                            manager.open(Win2Kind.SETTINGS)
+                            powerOpen = false
+                            onDismiss()
+                        }
+                        ImportChip(Icons.Filled.Info, "关于", Modifier.weight(1f)) {
+                            manager.open(Win2Kind.ABOUT)
+                            powerOpen = false
+                            onDismiss()
+                        }
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val userInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier
+                            .pressScale(userInteraction)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(
+                                interactionSource = userInteraction,
+                                indication = null,
+                            ) {
+                                manager.open(Win2Kind.ABOUT)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF315C9E)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "K",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                "kotiya",
+                                color = ShellTokens.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "MC音乐工坊",
+                                color = ShellTokens.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val powerInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .pressScale(powerInteraction)
+                            .clip(CircleShape)
+                            .background(
+                                if (powerOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f),
+                            )
+                            .semantics { contentDescription = "电源与布局" }
+                            .clickable(
+                                interactionSource = powerInteraction,
+                                indication = null,
+                            ) { powerOpen = !powerOpen },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.PowerSettingsNew,
+                            contentDescription = null,
+                            tint = if (powerOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StartMenuRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String?,
+private fun StartSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onSearch: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(RoundedCornerShape(23.dp))
+            .background(ShellTokens.TextPrimary.copy(alpha = 0.10f))
+            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(23.dp))
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.Search,
+            contentDescription = null,
+            tint = ShellTokens.TextSecondary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    "搜索窗口、曲目",
+                    color = ShellTokens.TextSecondary,
+                    fontSize = 15.sp,
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(color = ShellTokens.TextPrimary, fontSize = 15.sp),
+                cursorBrush = SolidColor(ShellTokens.TextPrimary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (query.isNotEmpty()) {
+            val interaction = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .pressScale(interaction)
+                    .clip(CircleShape)
+                    .clickable(interactionSource = interaction, indication = null) { onClear() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "清除搜索",
+                    tint = ShellTokens.TextSecondary,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, trailing: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            title,
+            color = ShellTokens.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+        )
+        Text(trailing, color = ShellTokens.TextSecondary, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun PinnedGrid(
+    kinds: List<Win2Kind>,
+    columns: Int,
+    manager: Win2Manager,
+    onOpen: (Win2Kind) -> Unit,
+) {
+    if (kinds.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (rowKinds in kinds.chunked(columns)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (kind in rowKinds) {
+                    PinnedTile(
+                        kind = kind,
+                        running = manager.state(kind).open,
+                        modifier = Modifier.weight(1f),
+                    ) { onOpen(kind) }
+                }
+                repeat(columns - rowKinds.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinnedTile(
+    kind: Win2Kind,
+    running: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val interaction = remember(title) { MutableInteractionSource() }
+    val interaction = remember(kind) { MutableInteractionSource() }
+    Column(
+        modifier
+            .height(92.dp)
+            .pressScale(interaction)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(contentAlignment = Alignment.BottomCenter) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(kind.tileColor()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    kind.icon(),
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(25.dp),
+                )
+            }
+            if (running) {
+                Box(
+                    Modifier
+                        .padding(bottom = 3.dp)
+                        .size(5.dp)
+                        .background(ShellTokens.TextPrimary, CircleShape),
+                )
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            kind.title,
+            color = ShellTokens.TextPrimary,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun RecommendGroupTitle(title: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            Icons.Filled.History,
+            contentDescription = null,
+            tint = ShellTokens.TextSecondary,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            title,
+            color = ShellTokens.TextSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    Spacer(Modifier.height(6.dp))
+}
+
+@Composable
+private fun RecommendRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember(title, subtitle) { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(21.dp))
-        Spacer(Modifier.width(12.dp))
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
                 color = ShellTokens.TextPrimary,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle != null) {
-                Text(subtitle, color = ShellTokens.TextSecondary, fontSize = 12.sp)
-            }
+            Text(
+                subtitle,
+                color = ShellTokens.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
+}
+
+@Composable
+private fun ImportChip(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val interaction = remember(title) { MutableInteractionSource() }
+    Row(
+        modifier
+            .height(42.dp)
+            .pressScale(interaction)
+            .clip(RoundedCornerShape(14.dp))
+            .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))
+            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = ShellTokens.TextPrimary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(title, color = ShellTokens.TextPrimary, fontSize = 13.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun EmptyLine(text: String) {
+    Text(
+        text,
+        color = ShellTokens.TextSecondary,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(vertical = 8.dp),
+    )
+}
+
+private fun formatExportTime(timeMs: Long): String {
+    if (timeMs <= 0L) return "未知时间"
+    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timeMs))
 }

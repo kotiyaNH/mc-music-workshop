@@ -6,8 +6,8 @@ import Combine
 /// 命令方块塔：左下虚拟摇杆平移、拖动画布转视角、右下按住
 /// 前进/后退/升/降、点选命令方块（或红按钮）在下方显示其
 /// 真实命令文本（可选中复制），可飞到此块。
-/// 坐标口径与 McSimulatorView/MusicExporter.buildSimulation
-/// 完全一致：方块 (x,y,z) 占 [x,x+1]×[y,y+1]×[z,z+1]，
+/// 坐标口径与 WCPreview 完全一致：方块 (x,y,z) 占
+/// [x,x+1]×[y,y+1]×[z,z+1]，渲染只吃 surfaceBlocks，
 /// y 向上，index 即链序。与安卓 McSimulator3D.kt 同数学、
 /// 同常量（视距 30 / 点选 48 / 候选上限 1100 / 近平面
 /// 0.12 / 速度 7 格每秒 / 焦距=高×0.85）。
@@ -26,12 +26,12 @@ import Combine
 /// 无碰撞（可穿墙飞），避免密塔内卡死；眼位钳在塔外扩 40 格内。
 ///
 /// 接入（与 McSimulatorModule 同签名）：
-///  McSimulator3DModule(simulation: store.simulation,
-///                      resetKey: estimateKey, pal: pal,
-///                      entranceIndex: 8)
+///  McSimulator3DModule(preview: session.preview,
+///                      resetKey: resetKey, pal: pal,
+///                      entranceIndex: 5)
 struct McSimulator3DModule: View {
-    let simulation: Simulation?
-    /// 曲目+设置指纹（工坊 estimateKey）：变化即复位视角
+    let preview: WCPreview?
+    /// 曲目+设置指纹（工坊 resetKey）：变化即复位视角
     /// 与选中，旧塔状态不串新塔（同 McSimulatorModule）。
     var resetKey = ""
     let pal: Palette
@@ -42,7 +42,7 @@ struct McSimulator3DModule: View {
     var body: some View {
         ModuleCard(number: "10", title: "工坊 3D 漫游", pal: pal,
                    entranceIndex: entranceIndex) {
-            if let sim = simulation {
+            if let sim = preview {
                 McSimulator3DContent(sim: sim, resetKey: resetKey,
                                      pal: pal,
                                      onToggleFull: { showFull = true })
@@ -54,7 +54,7 @@ struct McSimulator3DModule: View {
             }
         }
         .fullScreenCover(isPresented: $showFull) {
-            if let sim = simulation {
+            if let sim = preview {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("工坊 3D 漫游 · 全屏")
@@ -131,8 +131,8 @@ private let fpButtonRGB = (0.5, 0.5, 0.5)
 /// @State 持有 holder、body 每帧刷新，advance/step
 /// 永远读最新塔（同 09 McSimLatest 法）。
 private final class McSim3DLatest {
-    var sim: Simulation?
-    init(sim: Simulation) { self.sim = sim }
+    var sim: WCPreview?
+    init(sim: WCPreview) { self.sim = sim }
 }
 
 /// 玻璃胶囊按住按钮：@GestureState 驱动，按下/抬起/
@@ -185,15 +185,15 @@ private func fpHash01(_ seed: Int, _ salt: Int) -> Double {
 private final class FpSpatialIndex {
     /// 方块种类：0 命令（橙）/ 1 连锁（青）/ 2 循环（紫）
     let kind: [Int]
-    /// 表面块标记（预览一一对应、渲染只表面）：六邻居
-    /// 任一为空才是表面块；内部块永不进候选，预算全
-    /// 花在表面，计数/导出不受渲染裁剪影响。
+    /// 表面块标记（吃 WCPreview.surfaceBlocks）：内部块
+    /// 永不进候选，预算全花在表面，计数/导出不受
+    /// 渲染裁剪影响。
     let surface: [Bool]
     /// 占位集：隐藏面剔除（相邻有块的面不绘，密塔省大半面）
     private var occupied: Set<Int64> = []
     private var buckets: [Int64: [Int]] = [:]
 
-    init(sim: Simulation) {
+    init(sim: WCPreview) {
         kind = sim.blocks.map {
             $0.blockName.contains("repeating") ? 2
                 : $0.blockName.contains("chain") ? 1 : 0
@@ -208,15 +208,10 @@ private final class FpSpatialIndex {
         // 按钮坐标一并占位（同安卓）：贴按钮的面不绘
         occupied.insert(Self.pack(sim.buttonX, sim.buttonY,
                                   sim.buttonZ))
-        let offsets = [(0, 1, 0), (0, -1, 0), (0, 0, -1),
-                       (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
-        let occupiedSet = occupied
-        surface = sim.blocks.map { b in
-            offsets.contains { n in
-                !occupiedSet.contains(Self.pack(
-                    b.x + n.0, b.y + n.1, b.z + n.2))
-            }
-        }
+        // 表面标记直接吃引擎 surfaceBlocks，不再本地
+        // 按占位集复算（与导出/等距预览同一口径）。
+        let surfaceIndices = Set(sim.surfaceBlocks.map(\.index))
+        surface = sim.blocks.map { surfaceIndices.contains($0.index) }
     }
 
     func isOccupied(_ x: Int, _ y: Int, _ z: Int) -> Bool {
@@ -264,9 +259,9 @@ private final class FpSpatialIndex {
 /// 朝向约定与安卓一致：yaw=0 朝 +Z，增大向右转（朝 -X）；
 /// pitch>0 抬头。前向 f=(-sinYaw·cosPitch, sinPitch,
 /// cosYaw·cosPitch)，右向 r=(-cosYaw,0,-sinYaw)，上向 u=r×f。
-/// selected：nil 无选中，-1 红按钮，>=0 为 SimBlock.index。
+/// selected：nil 无选中，-1 红按钮，>=0 为 WCPreviewBlock.index。
 private struct McSimulator3DContent: View {
-    let sim: Simulation
+    let sim: WCPreview
     let resetKey: String
     let pal: Palette
     var full = false
@@ -321,7 +316,7 @@ private struct McSimulator3DContent: View {
     /// 或逐 tick 点亮时订阅，停下即取消。
     @State private var clock: AnyCancellable? = nil
 
-    init(sim: Simulation, resetKey: String, pal: Palette,
+    init(sim: WCPreview, resetKey: String, pal: Palette,
          full: Bool = false,
          onToggleFull: (() -> Void)? = nil) {
         self.sim = sim
@@ -340,7 +335,7 @@ private struct McSimulator3DContent: View {
     }
 
     /// 出生点：塔正前方（-Z 侧）外，望向塔心。
-    private static func spawn(_ sim: Simulation)
+    private static func spawn(_ sim: WCPreview)
         -> (x: Double, y: Double, z: Double,
             yaw: Double, pitch: Double) {
         // 出生距离钳到视距内（≤24 < 视距 30/雾全距
@@ -503,7 +498,7 @@ private struct McSimulator3DContent: View {
     }
 
     /// 一帧移动：摇杆 + 按住键合成，水平面内走、升降独立。
-    private func step(dt: Double, sim: Simulation) {
+    private func step(dt: Double, sim: WCPreview) {
         guard dt > 0 else { return }
         var strafe = joyX
         var forward = joyY + (holdFwd ? 1 : 0) - (holdBack ? 1 : 0)
@@ -795,7 +790,7 @@ private struct McSimulator3DContent: View {
     /// 选中信息：命令方块显示链序/tick/坐标/方块名/命令
     /// 文本（可选中复制），按钮显示触发说明。
     private var selectedInfo: some View {
-        let block: SimBlock? = selected.flatMap { sel in
+        let block: WCPreviewBlock? = selected.flatMap { sel in
             sel >= 0 && sel < sim.blocks.count ? sim.blocks[sel] : nil
         }
         return VStack(alignment: .leading, spacing: 4) {
@@ -1357,7 +1352,7 @@ private struct McSimulator3DContent: View {
             }
         }
 
-        func baseColor(_ block: SimBlock, _ bi: Int)
+        func baseColor(_ block: WCPreviewBlock, _ bi: Int)
             -> (Double, Double, Double) {
             let material = fpMaterials[index.kind[bi]]
             if selected == block.index { return (1, 1, 1) }
