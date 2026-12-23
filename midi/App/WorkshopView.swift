@@ -15,9 +15,13 @@ struct WorkshopView: View {
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
-    @StateObject private var store = WorkshopStore()
-    /// nil = 跟随当前播放曲；非 nil = 在工坊里手动选的曲库曲目
-    @State private var selectedSongID: String?
+    @ObservedObject private var store = WorkshopStore.shared
+    /// nil = 跟随当前播放曲；非 nil = 手选（存 store 常驻，
+    /// 切页回来不丢）
+    private var selectedSongID: String? {
+        get { store.selectedSongID }
+        nonmutating set { store.selectedSongID = newValue }
+    }
     /// 别名/未命名编号缓存：displayTitle 每行都调，不再每次
     /// 全量 loadAliases+重算编号（大曲库 O(n²)）；曲库变化
     /// 或进工坊时刷新。
@@ -31,7 +35,9 @@ struct WorkshopView: View {
            let song = library.songs.first(where: { $0.id == selectedSongID }) {
             return song
         }
-        return engine.currentSong
+        // 无播放曲时兜底曲库第一首：否则工坊只剩 01 曲目+
+        // 记录两模块，其余功能全隐藏（真机「全面异常」）
+        return engine.currentSong ?? library.songs.first
     }
 
     /// 工坊显示名与曲库同口径：别名 > 哈希名「未命名曲目 N」
@@ -309,7 +315,7 @@ struct WorkshopView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(pal.secondary)
             if library.songs.isEmpty {
-                Text("曲库是空的，用开始菜单或曲库窗口的「导入」添加 MIDI 文件。")
+                Text("曲库是空的，用顶栏或曲库页的「导入」添加 MIDI 文件。")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.faint)
             } else {

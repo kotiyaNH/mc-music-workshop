@@ -161,6 +161,12 @@ struct WorkshopShareSheet: UIViewControllerRepresentable {
 
 @MainActor
 final class WorkshopStore: ObservableObject {
+    /// 单例常驻：单页化后切页会销毁 WorkshopView，
+    /// store 若随视图重建，选曲/解析/估算/导出设置全丢
+    /// （真机「工坊全面异常」根因之一），故提升为常驻。
+    static let shared = WorkshopStore()
+    /// 工坊手选曲目（nil=跟随当前播放），随 store 常驻。
+    @Published var selectedSongID: String?
     static let defaultStructureName = "mystructure:音乐"
     /// 解析上限（与安卓口径一致量级）：超限明确报错，不整读 OOM。
     static let maxMidiBytes = 64 * 1024 * 1024
