@@ -2,6 +2,8 @@ package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -11,6 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -20,9 +23,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
@@ -39,6 +44,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.winGlassBackdrop
+import android.os.SystemClock
 
 /**
  * UI2 设计层（安卓全重建路3）。
@@ -102,7 +114,20 @@ internal fun ui2EnsureBlur25() {
 }
 
 
-/** 按压缩放 0.96 回弹（全 UI2 统一）。 */
+/** 防重复点按守卫：窗口期内第二次点按直接吞掉（连点导出/导入/删除
+ *  不再重复触发）。步进/测速等需连点的按钮走 repeatable 豁免。 */
+internal class Ui2ClickGuard(private val windowMs: Long) {
+    private var lastAt = 0L
+    fun tryAcquire(): Boolean {
+        if (windowMs <= 0L) return true
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAt < windowMs) return false
+        lastAt = now
+        return true
+    }
+}
+
+/** 按压缩放 0.96 回弹（全 UI2 统一）；优雅动画关时直接到位不回弹。 */
 @Composable
 internal fun rememberPressScale(
     interaction: MutableInteractionSource,
@@ -110,7 +135,11 @@ internal fun rememberPressScale(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         if (pressed) 0.96f else 1f,
-        spring(dampingRatio = 0.55f, stiffness = 650f),
+        if (DesktopStore.config.elegantMotion) {
+            spring(dampingRatio = 0.55f, stiffness = 650f)
+        } else {
+            snap()
+        },
         label = "ui2Press",
     )
     return scale
@@ -154,8 +183,11 @@ internal fun Ui2PrimaryButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interaction)
+    val guard = remember { Ui2ClickGuard(500L) }
     Box(
         modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Ui2.Capsule)
             .background(
@@ -165,11 +197,16 @@ internal fun Ui2PrimaryButton(
                     Win.ButtonBg
                 },
             )
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+                if (!enabled) stateDescription = "已禁用"
+            }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
-            ) { onClick() }
+                role = Role.Button,
+            ) { if (guard.tryAcquire()) onClick() }
             .padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -179,32 +216,45 @@ internal fun Ui2PrimaryButton(
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** 次按钮：实色胶囊+细描边。 */
+/** 次按钮：实色胶囊+细描边。[repeatable] 给步进/测速/排序等
+ *  需连点的按钮豁免防重复守卫，其余 350ms 内第二次点按吞掉。 */
 @Composable
 internal fun Ui2GhostButton(
     text: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     danger: Boolean = false,
+    repeatable: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interaction)
+    val guard = remember(repeatable) {
+        Ui2ClickGuard(if (repeatable) 0L else 350L)
+    }
     Box(
         modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+                if (!enabled) stateDescription = "已禁用"
+            }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
-            ) { onClick() }
+                role = Role.Button,
+            ) { if (guard.tryAcquire()) onClick() }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -218,11 +268,13 @@ internal fun Ui2GhostButton(
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** 选中胶囊（分段/筛选）：选中白底黑字，未选实色。 */
+/** 选中胶囊（分段/筛选）：选中白底黑字，未选实色。
+ *  外层触控区 48dp、内层视觉胶囊不变高，不撑大筛选行。 */
 @Composable
 internal fun Ui2Chip(
     text: String,
@@ -233,41 +285,59 @@ internal fun Ui2Chip(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interaction)
+    val guard = remember { Ui2ClickGuard(250L) }
     Box(
         modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.Capsule)
-            .background(
-                when {
-                    selected && Win.isDark -> Color.White
-                    selected -> Color(0xFF101418)
-                    else -> Ui2.CardFillSoft
-                },
-            )
-            .border(
-                0.5.dp,
-                if (selected) Color.Transparent else Ui2.Highlight,
-                Ui2.Capsule,
-            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+                stateDescription = when {
+                    !enabled -> "已禁用"
+                    selected -> "已选中"
+                    else -> "未选中"
+                }
+            }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
-            ) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+                role = Role.Button,
+            ) { if (guard.tryAcquire()) onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text,
-            color = when {
-                !enabled -> Win.TextDisabled
-                selected -> Win.OnAccent
-                else -> Win.TextMain
-            },
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-        )
+        Box(
+            Modifier
+                .clip(Ui2.Capsule)
+                .background(
+                    when {
+                        selected && Win.isDark -> Color.White
+                        selected -> Color(0xFF101418)
+                        else -> Ui2.CardFillSoft
+                    },
+                )
+                .border(
+                    0.5.dp,
+                    if (selected) Color.Transparent else Ui2.Highlight,
+                    Ui2.Capsule,
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text,
+                color = when {
+                    !enabled -> Win.TextDisabled
+                    selected -> Win.OnAccent
+                    else -> Win.TextMain
+                },
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -280,20 +350,33 @@ internal fun Ui2SwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(
+                value = checked,
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Switch,
+            ) { onCheckedChange(it) }
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = Win.TextMain, fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold)
+                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
-                Text(subtitle, color = Win.TextDim, fontSize = 12.sp)
+                Text(subtitle, color = Win.TextDim, fontSize = 12.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            // 整行已是开关语义，Switch 本体不再单独收点按防双触发
+            onCheckedChange = null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
@@ -320,9 +403,12 @@ internal fun Ui2SliderRow(
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = Win.TextMain, fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
-            Text(valueText, color = Win.TextDim, fontSize = 13.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(valueText, color = Win.TextDim, fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
@@ -330,6 +416,9 @@ internal fun Ui2SliderRow(
             onValueChangeFinished = onValueChangeFinished,
             valueRange = range,
             enabled = enabled,
+            modifier = Modifier.semantics {
+                contentDescription = "$title，当前 $valueText"
+            },
             colors = SliderDefaults.colors(
                 thumbColor = Color.White,
                 activeTrackColor = Color(0xFF22A8C7),
@@ -353,7 +442,8 @@ internal fun Ui2SectionHeader(
         )
         Spacer(Modifier.width(8.dp))
         Text(number, color = Win.TextDim, fontSize = 12.sp,
-            fontWeight = FontWeight.Bold)
+            fontWeight = FontWeight.Bold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(6.dp))
         Text(title, color = Win.TextMain, fontSize = 16.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
@@ -373,8 +463,14 @@ internal fun Ui2SectionHeader(
 internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = expanded,
-        enter = expandVertically(tween(280)) + fadeIn(tween(220)),
-        exit = shrinkVertically(tween(240)) + fadeOut(tween(160)),
+        enter = expandVertically(
+            tween(280, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top,
+        ) + fadeIn(tween(220)),
+        exit = shrinkVertically(
+            tween(240, easing = FastOutSlowInEasing),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(tween(160)),
     ) {
         Column { content() }
     }
@@ -385,11 +481,30 @@ internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {
 internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
     AnimatedVisibility(
         visible = text.isNotBlank(),
-        enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(150)),
+        // 高度展开+淡入同步，不再整行突然插入顶走下方内容
+        enter = expandVertically(
+            tween(260, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top,
+        ) + fadeIn(tween(200)),
+        exit = shrinkVertically(
+            tween(220, easing = FastOutSlowInEasing),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(tween(150)),
     ) {
         Box(
             Modifier.fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    liveRegion = if (isError) {
+                        LiveRegionMode.Assertive
+                    } else {
+                        LiveRegionMode.Polite
+                    }
+                    contentDescription = when {
+                        text.isBlank() -> ""
+                        isError -> "错误：$text"
+                        else -> "状态：$text"
+                    }
+                }
                 .clip(Ui2.InnerRadius)
                 .background(
                     if (isError) {
@@ -410,21 +525,74 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
     }
 }
 
-/** 入场交错：alpha+上移，index 决定延迟档。 */
+/** 统一空态：标题+一句指引+可选真动作，居中不堆卡片。
+ *  替代拿状态行冒充空态的旧写法，读屏按 polite 播报。 */
+@Composable
+internal fun Ui2EmptyState(
+    title: String,
+    hint: String? = null,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(Ui2.InnerRadius)
+            .background(Ui2.CardFillSoft)
+            .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription =
+                    if (hint.isNullOrBlank()) title else "$title。$hint"
+            }
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            title, color = Win.TextMain, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold, maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!hint.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                hint, color = Win.TextDim, fontSize = 13.sp,
+                maxLines = 3, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (actionText != null && onAction != null) {
+            Spacer(Modifier.height(12.dp))
+            Ui2GhostButton(actionText) { onAction() }
+        }
+    }
+}
+
+/** 入场交错：alpha+上移+微缩放，index 决定延迟档；
+ *  优雅动画关时直接到位，不强塞入场动画。 */
 @Composable
 internal fun Modifier.ui2Enter(index: Int): Modifier {
-    var shown = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val elegant = DesktopStore.config.elegantMotion
+    var shown = remember {
+        androidx.compose.runtime.mutableStateOf(!elegant)
+    }
     androidx.compose.runtime.LaunchedEffect(Unit) { shown.value = true }
     val progress by animateFloatAsState(
         if (shown.value) 1f else 0f,
-        tween(
-            durationMillis = 340,
-            delayMillis = 60 + index.coerceIn(0, 8) * 55,
-        ),
+        if (elegant) {
+            tween(
+                durationMillis = 340,
+                delayMillis = 60 + index.coerceIn(0, 8) * 55,
+                easing = FastOutSlowInEasing,
+            )
+        } else {
+            snap()
+        },
         label = "ui2Enter",
     )
     return this.graphicsLayer {
         alpha = progress
         translationY = (1f - progress) * 26f
+        val s = 0.99f + 0.01f * progress
+        scaleX = s
+        scaleY = s
     }
 }

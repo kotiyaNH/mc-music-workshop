@@ -44,8 +44,10 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -464,14 +466,21 @@ private fun TrafficLight(
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
         label = "trafficScale",
     )
-    // 触控区 20x40（标题栏高 48 内），可见圆点 13dp、点间隙约 9dp，
-    // 红绿灯收紧成 Mac 式一簇，不再三颗散开。
+    // 触控区 36x48（标题栏高 48 满高），可见圆点 13dp。
+    // 宽不拉满 48：三颗各 48 会把 Mac 红绿灯簇撑散成 144dp，
+    // 与定版形态冲突；36 宽为本批明示保留的唯一例外。
     Box(
         Modifier
-            .size(width = 20.dp, height = 40.dp)
+            .size(width = 36.dp, height = 48.dp)
             .hoverable(interaction)
-            .semantics { contentDescription = description }
-            .clickable(interactionSource = interaction, indication = null) { onClick() },
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+            ) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -536,9 +545,22 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
         ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(30.dp)
         ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(30.dp)
     }
+    val edgeName = when (edge) {
+        ResizeEdge.LEFT -> "左边缘"
+        ResizeEdge.RIGHT -> "右边缘"
+        ResizeEdge.TOP -> "上边缘"
+        ResizeEdge.BOTTOM -> "下边缘"
+        ResizeEdge.TOP_LEFT -> "左上角"
+        ResizeEdge.TOP_RIGHT -> "右上角"
+        ResizeEdge.BOTTOM_LEFT -> "左下角"
+        ResizeEdge.BOTTOM_RIGHT -> "右下角"
+    }
     Box(
         modifier
-            .semantics { contentDescription = "缩放窗口 $edge" }
+            .semantics {
+                contentDescription = "缩放窗口，$edgeName"
+                stateDescription = "拖动缩放"
+            }
             .pointerInput(edge) {
                 detectDragGestures(
                     onDragStart = { onStart() },
@@ -638,6 +660,11 @@ fun Modifier.pressScale(interaction: MutableInteractionSource): Modifier {
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = if (DesktopStore.config.elegantMotion) {
+            spring(dampingRatio = 0.6f, stiffness = 600f)
+        } else {
+            snap()
+        },
         label = "pressScale",
     )
     return this.graphicsLayer { scaleX = scale; scaleY = scale }

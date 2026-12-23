@@ -15,6 +15,15 @@ import UniformTypeIdentifiers
 struct UI2RootContainer: View {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑（高约 390pt）：设置 Sheet
+    /// 强制大 detent 占满可用高，内容页各自切
+    /// 紧凑布局；竖屏 detent 不变。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
     @EnvironmentObject private var library: CoreLibrary
     @EnvironmentObject private var engine: CorePlayer
     // 音色库目录/下载/导入（见文件头）
@@ -89,12 +98,19 @@ struct UI2RootContainer: View {
                        reduceMotion: reduceMotion,
                        .easeInOut(duration: 0.3)),
                    value: onboardingDone)
+        // 旋转切横竖屏：布局尺寸经闸门平滑过渡
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .easeInOut(duration: 0.3)),
+                   value: isLandscape)
         .sheet(isPresented: $showSettings) {
             UI2SettingsSheet(
                 onOpenWorkshop: { tab = .workshop },
                 onOpenSoundFont: { tab = .searchSound },
                 onOpenHelp: nil,
                 anchor: settingsAnchor)
+                // 横屏高只有约 390pt，恒大 detent 占满
+                .presentationDetents([.large])
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }

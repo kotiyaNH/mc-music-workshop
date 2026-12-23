@@ -124,6 +124,16 @@ struct UI2SettingsSheet: View {
     @State private var cacheBytes: Int64?
     @State private var syncShareURL: URL?
     @State private var logShareURL: URL?
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑：分组双列、标题栏收窄；
+    /// 竖屏单列原样零变化。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
 
     private var trashFiles: [URL] {
         _ = trashTick
@@ -136,26 +146,43 @@ struct UI2SettingsSheet: View {
         // + 关闭钮悬浮压内容、边缘 mask 切黑带。
         ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading,
+                       spacing: isLandscape ? 14 : 22) {
                     if let statusText {
                         Text(statusText)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(DesignTokens.themed(hex: 0x1F8A4C))
                     }
-                    appearanceGroup
-                    playbackGroup
-                    syntaxGroup
-                    modulesGroup
-                    libraryGroup
-                    aboutGroup
-                    diagnosticsGroup
-                        .id("settings-diagnostics")
+                    if isLandscape {
+                        // 横屏双列分组：宽换高，
+                        // 一屏多看一组，不再单列长滚
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(),
+                                         spacing: 16,
+                                         alignment: .top),
+                                GridItem(.flexible(),
+                                         spacing: 16,
+                                         alignment: .top),
+                            ],
+                            alignment: .leading,
+                            spacing: 16) {
+                            settingsGroups
+                        }
+                    } else {
+                        settingsGroups
+                    }
                 }
                 .padding(.horizontal, DesignTokens.margin)
-                .padding(.top, 8)
-                .padding(.bottom, 40)
-                .frame(maxWidth: 680, alignment: .leading)
+                .padding(.top, isLandscape ? 4 : 8)
+                .padding(.bottom, isLandscape ? 24 : 40)
+                .frame(maxWidth: isLandscape ? 980 : 680,
+                       alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeInOut(duration: 0.3)),
+                    value: isLandscape)
             }
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
@@ -170,7 +197,9 @@ struct UI2SettingsSheet: View {
             }
             try? await Task.sleep(for: .milliseconds(380))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.35)) {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .easeInOut(duration: 0.35))) {
                 proxy.scrollTo(scrollID, anchor: .top)
             }
         }
@@ -178,19 +207,20 @@ struct UI2SettingsSheet: View {
         .safeAreaBar(edge: .top, spacing: 0) {
             HStack {
                 Text(anchor.title)
-                    .font(DesignTokens.titleFont(30))
+                    .font(DesignTokens.titleFont(
+                        isLandscape ? 22 : 30))
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 WhiteCircleButton(systemImage: "checkmark",
-                                  size: 48) {
+                                  size: isLandscape ? 44 : 48) {
                     dismiss()
                 }
                 .accessibilityLabel("完成并关闭设置")
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-            .frame(maxWidth: 680)
+            .padding(.top, isLandscape ? 8 : 14)
+            .padding(.bottom, isLandscape ? 6 : 10)
+            .frame(maxWidth: isLandscape ? 980 : 680)
             .frame(maxWidth: .infinity)
         }
         .background(DesignTokens.canvas)
@@ -330,21 +360,37 @@ struct UI2SettingsSheet: View {
         }
     }
 
+    /// 全部分组（竖屏单列 / 横屏双列共用同一份，
+    /// 锚点 id 只挂诊断组一份）
+    @ViewBuilder
+    private var settingsGroups: some View {
+        appearanceGroup
+        playbackGroup
+        syntaxGroup
+        modulesGroup
+        libraryGroup
+        aboutGroup
+        diagnosticsGroup
+            .id("settings-diagnostics")
+    }
+
     // MARK: 分组卡骨架
 
     private func group<Content: View>(
         _ title: String, icon: String, color: Color,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading,
+               spacing: isLandscape ? 7 : 10) {
             Label(title, systemImage: icon)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(color)
                 .tracking(1)
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading,
+                   spacing: isLandscape ? 10 : 14) {
                 content()
             }
-            .padding(18)
+            .padding(isLandscape ? 14 : 18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.card,
                         in: RoundedRectangle(
@@ -848,18 +894,25 @@ struct UI2SettingsSheet: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Button("重命名") {
+                    Button {
                         renameTarget = track
                         renameText = library.displayTitle(for: track)
+                    } label: {
+                        Text("重命名")
+                            .font(.system(size: 13,
+                                          weight: .semibold))
+                            .foregroundStyle(DesignTokens.ink)
+                            .expandedTouchTarget(horizontal: 6,
+                                                 vertical: 13)
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
                     .buttonStyle(PressScaleButtonStyle())
                     Button(role: .destructive) {
                         deleteTarget = track
                     } label: {
                         Image(systemName: "trash")
                             .foregroundStyle(DesignTokens.themed(hex: 0xE5484D))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel(
@@ -881,16 +934,22 @@ struct UI2SettingsSheet: View {
                             .font(.system(size: 14))
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         Spacer()
-                        Button("恢复") {
+                        Button {
                             let title = trashDisplayTitle(trashed)
                             statusText = library.restoreTrash(trashed)
                                 ? "已恢复「\(title)」到曲库"
                                 : "恢复失败，文件还在回收站"
                             trashTick += 1
+                        } label: {
+                            Text("恢复")
+                                .font(.system(size: 13,
+                                              weight: .semibold))
+                                .foregroundStyle(DesignTokens.ink)
+                                .expandedTouchTarget(
+                                    horizontal: 8, vertical: 13)
                         }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
                         .buttonStyle(PressScaleButtonStyle())
                     }
                 }
@@ -928,7 +987,7 @@ struct UI2SettingsSheet: View {
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 Spacer()
-                Button("清理缓存") {
+                Button {
                     let freed = MidiCoverArtEngine.clearCache()
                     cacheBytes = MidiCoverArtEngine
                         .clearableCacheBytes()
@@ -938,11 +997,17 @@ struct UI2SettingsSheet: View {
                                 fromByteCount: freed,
                                 countStyle: .file)
                         : "缓存已是空的"
+                } label: {
+                    Text("清理缓存")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .expandedTouchTarget(horizontal: 6,
+                                             vertical: 13)
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled((cacheBytes ?? 0) == 0)
+                // 禁用态明示：空缓存/计算中不再长得能点
+                .opacity((cacheBytes ?? 0) == 0 ? 0.4 : 1)
             }
             .task {
                 cacheBytes = await Task.detached(
@@ -1124,10 +1189,15 @@ struct UI2SettingsSheet: View {
             if showLogs {
                 HStack {
                     Spacer()
-                    Button("刷新") { logTick += 1 }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                        .buttonStyle(PressScaleButtonStyle())
+                    Button { logTick += 1 } label: {
+                        Text("刷新")
+                            .font(.system(size: 13,
+                                          weight: .semibold))
+                            .foregroundStyle(DesignTokens.ink)
+                            .expandedTouchTarget(horizontal: 8,
+                                                 vertical: 13)
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
                 }
                 ScrollView(.vertical, showsIndicators: false) {
                     Text(logText)
@@ -1137,7 +1207,7 @@ struct UI2SettingsSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollEdgeGradientBlur(top: 28, bottom: 36)
-                .frame(height: 240)
+                .frame(height: isLandscape ? 140 : 240)
                 .padding(12)
                 .background(DesignTokens.card,
                             in: RoundedRectangle(cornerRadius: 14,
@@ -1176,7 +1246,8 @@ struct UI2SettingsSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("使用说明")
-                    .font(DesignTokens.titleFont(24))
+                    .font(DesignTokens.titleFont(
+                        isLandscape ? 20 : 24))
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 WhiteCircleButton(systemImage: "checkmark", size: 44) {
@@ -1204,7 +1275,8 @@ struct UI2SettingsSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
         .background(DesignTokens.canvas)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(isLandscape
+            ? [.large] : [.medium, .large])
     }
 
     private func helpLine(_ title: String, _ body: String) -> some View {
@@ -1230,6 +1302,14 @@ struct UI2OnboardingView: View {
     @ObservedObject private var themeStore = UI2ThemeStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑：Bento 磁贴压扁限宽居中，
+    /// 390pt 高内标题+磁贴+按钮一屏放下。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
     @AppStorage("ui2OnboardingDone") private var onboardingDone = false
     @State private var selected = 0
 
@@ -1263,27 +1343,32 @@ struct UI2OnboardingView: View {
                          Color.clear],
                 center: .top, startRadius: 0, endRadius: 520)
                 .ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading,
+                   spacing: isLandscape ? 10 : 18) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("MC音乐工坊")
-                        .font(DesignTokens.titleFont(34))
+                        .font(DesignTokens.titleFont(
+                            isLandscape ? 26 : 34))
                         .foregroundStyle(DesignTokens.ink)
                     Text("把 MIDI 变成游戏里能响的音乐")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(
+                            size: isLandscape ? 14 : 16,
+                            weight: .medium))
                         .foregroundStyle(DesignTokens.ink.opacity(0.7))
                 }
-                .padding(.top, 18)
+                .padding(.top, isLandscape ? 6 : 18)
 
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top,
+                       spacing: isLandscape ? 10 : 12) {
                     tileView(tiles[0], tall: true)
                         .frame(maxWidth: .infinity)
-                    VStack(spacing: 12) {
+                    VStack(spacing: isLandscape ? 10 : 12) {
                         tileView(tiles[1], tall: false)
                         tileView(tiles[2], tall: false)
                     }
                     .frame(maxWidth: .infinity)
                 }
-                HStack(spacing: 12) {
+                HStack(spacing: isLandscape ? 10 : 12) {
                     tileView(tiles[3], tall: false)
                     tileView(tiles[4], tall: false)
                 }
@@ -1291,7 +1376,8 @@ struct UI2OnboardingView: View {
                 Text(tiles[selected].detail)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(DesignTokens.ink.opacity(0.85))
-                    .frame(minHeight: 40, alignment: .topLeading)
+                    .frame(minHeight: isLandscape ? 28 : 40,
+                           alignment: .topLeading)
                     .animation(UI2Motion.resolve(
                                    reduceMotion: reduceMotion,
                                    .easeInOut(duration: 0.2)),
@@ -1303,8 +1389,9 @@ struct UI2OnboardingView: View {
                     onStart()
                 }
             }
+            .frame(maxWidth: isLandscape ? 860 : .infinity)
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, 24)
+            .padding(.bottom, isLandscape ? 14 : 24)
         }
     }
 
@@ -1319,16 +1406,20 @@ struct UI2OnboardingView: View {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Image(systemName: tile.icon)
-                    .font(.system(size: 24, weight: .semibold))
+                    .font(.system(size: isLandscape ? 20 : 24,
+                                  weight: .semibold))
                     .foregroundStyle(DesignTokens.ink)
-                Spacer(minLength: 14)
+                Spacer(minLength: isLandscape ? 8 : 14)
                 Text(tile.title)
-                    .font(DesignTokens.headingFont(18))
+                    .font(DesignTokens.headingFont(
+                        isLandscape ? 16 : 18))
                     .foregroundStyle(DesignTokens.ink)
             }
-            .padding(18)
+            .padding(isLandscape ? 12 : 18)
             .frame(maxWidth: .infinity,
-                   minHeight: tall ? 220 : 110,
+                   minHeight: tall
+                       ? (isLandscape ? 118 : 220)
+                       : (isLandscape ? 62 : 110),
                    alignment: .leading)
             .background(isSelected ? DesignTokens.cardStrong
                             : DesignTokens.card,

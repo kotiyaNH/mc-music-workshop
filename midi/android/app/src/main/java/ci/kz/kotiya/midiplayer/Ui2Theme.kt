@@ -153,6 +153,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1063,7 +1064,7 @@ internal fun TitleBarButton(
     closeStyle: Boolean = false,
     onClick: () -> Unit,
 ) {
-    // 窗口按钮统一：热区 44x36 不缩小，内芯圆角矩形 30x24；
+    // 窗口按钮统一：热区 48x48，内芯圆角矩形 30x24 不变；
     // 最小化/最大化灰底，关闭红底红字（深浅走 Win 调色板）。
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -1080,8 +1081,10 @@ internal fun TitleBarButton(
         label = "captionScale",
     )
     Box(
-        Modifier.width(44.dp).height(36.dp)
-            .semantics { contentDescription = description }
+        Modifier.width(48.dp).height(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+            }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -1113,6 +1116,7 @@ internal fun TitleBarButton(
                 color = if (closeStyle) Win.Danger else Win.TextMain,
                 fontSize = 11.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1152,6 +1156,11 @@ internal fun LatestMenu(
     if (!expanded) return
     val density = LocalDensity.current
     val scheme = MaterialTheme.colorScheme
+    val reduceMotion = rememberReduceMotion()
+    val enter = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!reduceMotion) enter.animateTo(1f, tween(200))
+    }
     Popup(
         alignment = alignment,
         offset = IntOffset(0, with(density) { offsetYDp.dp.roundToPx() }),
@@ -1165,6 +1174,13 @@ internal fun LatestMenu(
             tonalElevation = 0.dp,
             shadowElevation = 16.dp,
             modifier = Modifier.widthIn(min = 252.dp, max = 368.dp)
+                .graphicsLayer {
+                    alpha = enter.value
+                    translationY = (1f - enter.value) * -8f * density.density
+                    val s = 0.98f + 0.02f * enter.value
+                    scaleX = s
+                    scaleY = s
+                }
                 .border(1.dp, Win.GlassHighlight, WinRadius.Window),
         ) {
             Column(
@@ -1175,7 +1191,7 @@ internal fun LatestMenu(
             ) {
                 entries.forEach { entry ->
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .clip(WinRadius.Inner)
                             .background(
                                 if (entry.checked) {
@@ -1184,7 +1200,18 @@ internal fun LatestMenu(
                                     Color.Transparent
                                 }
                             )
-                            .clickable(enabled = entry.enabled) {
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = entry.label
+                                stateDescription = when {
+                                    !entry.enabled -> "已禁用"
+                                    entry.checked -> "已选中"
+                                    else -> "未选中"
+                                }
+                            }
+                            .clickable(
+                                enabled = entry.enabled,
+                                role = Role.Button,
+                            ) {
                                 onDismiss()
                                 entry.action()
                             }

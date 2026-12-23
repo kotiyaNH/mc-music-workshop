@@ -158,6 +158,8 @@ struct ChannelStrip: View, Equatable {
     let onSolo: () -> Void
     let onVolume: (Float, Bool) -> Void
     let onPan: (Float, Bool) -> Void
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
 
     static func == (lhs: ChannelStrip, rhs: ChannelStrip) -> Bool {
         lhs.info.channel == rhs.info.channel
@@ -229,7 +231,9 @@ struct ChannelStrip: View, Equatable {
         .overlay(RoundedRectangle(cornerRadius: 14)
             .stroke(selected ? pal.borderStrong : pal.border,
                     lineWidth: 1))
-        .animation(.easeInOut(duration: 0.2), value: selected)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.2)), value: selected)
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
     }

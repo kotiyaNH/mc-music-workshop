@@ -888,6 +888,8 @@ struct TrackHeaderRow: View, Equatable {
     let onMute: () -> Void
     let onSolo: () -> Void
     let onVolume: (Float, Bool) -> Void
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
 
     static func == (lhs: TrackHeaderRow, rhs: TrackHeaderRow) -> Bool {
         lhs.info.channel == rhs.info.channel
@@ -962,7 +964,9 @@ struct TrackHeaderRow: View, Equatable {
         .frame(width: width, height: rowHeight)
         .background(dragHighlighted ? pal.accent.opacity(0.14)
                     : selected ? pal.greenSoft : pal.headerBG)
-        .animation(.easeInOut(duration: 0.2), value: selected)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.2)), value: selected)
         .overlay(alignment: .bottom) {
             Rectangle().fill(pal.border).frame(height: 1)
         }

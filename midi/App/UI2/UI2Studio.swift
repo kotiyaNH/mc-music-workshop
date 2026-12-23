@@ -16,6 +16,15 @@ struct UI2StudioView: View {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    /// iPhone 横屏 verticalSizeClass=.compact（高约
+    /// 390pt）：纵向堆叠必溢出，改左右分栏/紧凑行。
+    /// 竖屏恒 .regular，下方所有 compact 分支不触发，
+    /// 竖屏布局零变化。iPad 横竖屏均 .regular 不受影响。
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
     @ObservedObject private var themeStore = UI2ThemeStore.shared
     @ObservedObject private var desktop = DesktopStore.shared
     /// 显示歌词开关（同旧引擎 UserDefaults 键，
@@ -82,6 +91,11 @@ struct UI2StudioView: View {
                        reduceMotion: reduceMotion,
                        .snappy(duration: 0.34)),
                    value: panelExpanded)
+        // 旋转横竖屏布局切换走同一动画闸门平滑过渡
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .snappy(duration: 0.34)),
+                   value: isCompactHeight)
         .onChange(of: showLyrics) { _, show in
             if !show, panel == .lyrics {
                 panel = .none
@@ -217,12 +231,53 @@ struct UI2StudioView: View {
         Group {
             if panel != .none, panelExpanded {
                 // 全屏：面板占满，标题收进面板头一行，
-                // 只留进度+播控，不再三处重复标题挤轨道区
-                VStack(spacing: 14) {
+                // 只留进度+播控，不再三处重复标题挤轨道区。
+                // 横屏进度与播控同行，面板内容拿到
+                // 240+ 高，混音通道条（最小 200）整条
+                // 可见不用纵滚。
+                VStack(spacing: isCompactHeight ? 8 : 14) {
                     panelBlock
-                    UI2SeekLeaf(seekDrag: $seekDrag,
+                    if isCompactHeight {
+                        HStack(spacing: 16) {
+                            UI2SeekLeaf(
+                                seekDrag: $seekDrag,
                                 accent: DesignTokens.accent)
-                    controls
+                                .frame(maxWidth: .infinity)
+                            controls
+                                .fixedSize(horizontal: true,
+                                           vertical: false)
+                        }
+                    } else {
+                        UI2SeekLeaf(seekDrag: $seekDrag,
+                                    accent: DesignTokens.accent)
+                        controls
+                    }
+                }
+            } else if panel != .none, isCompactHeight {
+                // 横屏半屏：面板全宽占上（轨道/卷帘吃满
+                // 横向宽度），底部两紧凑行——进度与播控
+                // 同行、AB/变速/移调与工具栏同行，标题
+                // 收进面板头（见 panelHeader），收起钮
+                // 也在面板头。390 高下固定件约 128，
+                // 面板仍有 210+，不像竖屏分屏被压到 109。
+                VStack(spacing: 8) {
+                    panelBlock
+                    HStack(spacing: 16) {
+                        UI2SeekLeaf(
+                            seekDrag: $seekDrag,
+                            accent: DesignTokens.accent)
+                            .frame(maxWidth: .infinity)
+                        // 播控按自然宽单行，剩余全给进度条
+                        controls
+                            .fixedSize(horizontal: true,
+                                       vertical: false)
+                    }
+                    HStack(spacing: 12) {
+                        secondaryControls
+                            .fixedSize(horizontal: true,
+                                       vertical: false)
+                        toolbar
+                    }
                 }
             } else if panel != .none {
                 // 半屏分屏：中间分屏条拖动自分配面板/
@@ -262,10 +317,43 @@ struct UI2StudioView: View {
                         Spacer(minLength: 0)
                     }
                 }
+            } else if isCompactHeight {
+                // 横屏播放页：封面左、标题/进度/播控/
+                // 次级/工具栏右栏纵排，顶栏通栏。封面
+                // 边长按可用高与宽钳制（小屏 SE 横屏
+                // 667×375 也不溢出），右栏固定件约
+                // 286 高，390 屏高内完整放下不滚动。
+                VStack(spacing: 8) {
+                    header
+                    GeometryReader { geo in
+                        let side = min(
+                            geo.size.height,
+                            max(150, geo.size.width * 0.38))
+                        HStack(alignment: .center,
+                               spacing: 20) {
+                            coverBlock(side: side)
+                                .transition(
+                                    .gradientBlurPop)
+                            VStack(spacing: 8) {
+                                titleRow
+                                UI2SeekLeaf(
+                                    seekDrag: $seekDrag,
+                                    accent: DesignTokens
+                                        .accent)
+                                controls
+                                secondaryControls
+                                toolbar
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
+                    }
+                }
             } else {
                 VStack(spacing: 14) {
                     header
-                    coverBlock
+                    coverBlock()
                         .transition(.gradientBlurPop)
                     titleRow
                     UI2SeekLeaf(seekDrag: $seekDrag,
@@ -276,10 +364,13 @@ struct UI2StudioView: View {
                 }
             }
         }
+        // 横向安全区（灵动岛侧）由系统安全区避让，
+        // 这里只加常规边距；横屏放宽 720 上限吃满
+        // 宽度、上下边距收紧给内容让高。
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, 10)
-        .padding(.bottom, 16)
-        .frame(maxWidth: 720)
+        .padding(.top, isCompactHeight ? 6 : 10)
+        .padding(.bottom, isCompactHeight ? 10 : 16)
+        .frame(maxWidth: isCompactHeight ? .infinity : 720)
         .frame(maxWidth: .infinity)
     }
 
@@ -359,16 +450,21 @@ struct UI2StudioView: View {
     }
 
     private func glassRoundButton(_ icon: String, label: String,
+                                  size: CGFloat = 44,
                                   action: @escaping () -> Void)
         -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
-                .frame(width: 44, height: 44)
+                .frame(width: size, height: size)
                 .liquidGlassSurface(in: Circle(),
                                     interactive: true)
                 .contentShape(Circle())
+                // 横屏面板头视觉 38，命中补回 44
+                .expandedTouchTarget(
+                    horizontal: max(0, (44 - size) / 2),
+                    vertical: max(0, (44 - size) / 2))
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
@@ -376,8 +472,11 @@ struct UI2StudioView: View {
 
     // MARK: - 大封面（柔投影，无生硬描边）
 
+    /// side 非空=横屏定边长小封面；空=竖屏大封面
+    /// 原样（上限 420、占满剩余空间居中）。
     @ViewBuilder
-    private var coverBlock: some View {
+    private func coverBlock(side: CGFloat? = nil)
+        -> some View {
         if let track {
             CoverArtView(track: track,
                          onPalette: { newPalette in
@@ -388,7 +487,8 @@ struct UI2StudioView: View {
                          })
                 .equatable()
                 .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 420, maxHeight: 420)
+                .frame(maxWidth: side ?? 420,
+                       maxHeight: side ?? 420)
                 .overlay {
                     // 封面底部渐变模糊融进环境色
                     ZStack {
@@ -433,7 +533,8 @@ struct UI2StudioView: View {
                                reduceMotion: reduceMotion,
                                .easeInOut(duration: 0.35)),
                            value: engine.isPlaying)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: side ?? .infinity,
+                       maxHeight: side ?? .infinity)
         }
     }
 
@@ -444,7 +545,8 @@ struct UI2StudioView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.map { library.displayTitle(for: $0) }
                      ?? "未在播放")
-                    .font(DesignTokens.titleFont(26))
+                    .font(DesignTokens.titleFont(
+                        isCompactHeight ? 22 : 26))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(subtitleText)
@@ -485,7 +587,9 @@ struct UI2StudioView: View {
 
 extension UI2StudioView {
     private var controls: some View {
-        HStack(spacing: 26) {
+        // 横屏单行紧凑：间距 26→14、主钮 76→60，
+        // 与进度同行/进右栏都不挤；竖屏原尺寸。
+        HStack(spacing: isCompactHeight ? 14 : 26) {
             plainIconButton(loopIcon,
                             label: engine.loopMode.label,
                             active: engine.loopMode != .list) {
@@ -499,7 +603,7 @@ extension UI2StudioView {
                 systemImage: engine.isPlaying
                     || engine.isLoadingSoundFont
                     ? "pause.fill" : "play.fill",
-                size: 76) {
+                size: isCompactHeight ? 60 : 76) {
                 togglePlay()
             }
             .contentTransition(.symbolEffect(.replace))
@@ -598,7 +702,8 @@ extension UI2StudioView {
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(active ? DesignTokens.accent
                                         : DesignTokens.ink)
-                .frame(width: 48, height: 48)
+                .frame(width: isCompactHeight ? 44 : 48,
+                       height: isCompactHeight ? 44 : 48)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -607,7 +712,7 @@ extension UI2StudioView {
 
     /// AB 设点/清除 + 变速 Menu + 移调 ±
     private var secondaryControls: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: isCompactHeight ? 8 : 10) {
             abCapsule
             speedMenu
             transposeCapsule
@@ -633,6 +738,8 @@ extension UI2StudioView {
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .frame(width: 30, height: 36)
                         .contentShape(Rectangle())
+                        .expandedTouchTarget(horizontal: 7,
+                                             vertical: 4)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("清除 AB 循环")
@@ -659,11 +766,15 @@ extension UI2StudioView {
                     }
                 }
                 .contentShape(Circle())
+                .expandedTouchTarget(horizontal: 4,
+                                     vertical: 4)
         }
         .buttonStyle(PressScaleButtonStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel("设 AB 循环 \(label) 点")
+        .accessibilityValue(set ? "已设置" : "未设置")
+        .accessibilityAddTraits(set ? .isSelected : [])
     }
 
     private var speedMenu: some View {
@@ -698,6 +809,7 @@ extension UI2StudioView {
                 Image(systemName: "minus")
                     .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
+                    .expandedTouchTarget(horizontal: 3)
             }
             .disabled(engine.transpose <= -12)
             .opacity(engine.transpose <= -12 ? 0.35 : 1)
@@ -712,6 +824,7 @@ extension UI2StudioView {
                 Image(systemName: "plus")
                     .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
+                    .expandedTouchTarget(horizontal: 3)
             }
             .disabled(engine.transpose >= 12)
             .opacity(engine.transpose >= 12 ? 0.35 : 1)
@@ -761,7 +874,9 @@ extension UI2StudioView {
 
     private var toolbar: some View {
         GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+            // 横屏工具栏单行不换行：按钮收窄、组距
+            // 收紧，图标不截断（纯图标无文字可截）
+            HStack(spacing: isCompactHeight ? 8 : 12) {
                 HStack(spacing: 2) {
                     if panelVisible(.lyrics) {
                         toolButton("text.quote",
@@ -775,7 +890,7 @@ extension UI2StudioView {
                                    target: .sound)
                     }
                 }
-                .padding(4)
+                .padding(isCompactHeight ? 3 : 4)
                 .liquidGlassSurface(in: Capsule(),
                                     interactive: true)
                 Spacer(minLength: 0)
@@ -795,7 +910,7 @@ extension UI2StudioView {
                                 target: .rollScore)
                         }
                     }
-                    .padding(4)
+                    .padding(isCompactHeight ? 3 : 4)
                     .liquidGlassSurface(in: Capsule(),
                                         interactive: true)
                 }
@@ -811,7 +926,8 @@ extension UI2StudioView {
                 .foregroundStyle(panel == target
                                  ? DesignTokens.primaryInk
                                  : DesignTokens.ink)
-                .frame(width: 52, height: 44)
+                .frame(width: isCompactHeight ? 46 : 52,
+                       height: 44)
                 .background {
                     if panel == target {
                         Capsule().fill(DesignTokens.primaryFill)
@@ -826,7 +942,7 @@ extension UI2StudioView {
     /// 面板：cardStrong 卡面 + clipped，防玻璃叠影/内容溢出。
     @ViewBuilder
     private var panelBlock: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: isCompactHeight ? 6 : 10) {
             panelHeader
             panelContent
                 .frame(maxWidth: .infinity,
@@ -854,6 +970,15 @@ extension UI2StudioView {
     @ViewBuilder
     private var panelHeader: some View {
         HStack(spacing: 10) {
+            // 横屏半屏撤了通栏顶栏：收起工作室入口
+            // 挪到面板头最左，不让横屏无路可退
+            if isCompactHeight, !panelExpanded {
+                glassRoundButton("chevron.down",
+                                 label: "收起工作室",
+                                 size: 38) {
+                    onClose()
+                }
+            }
             // 标题可截断压缩，分段/圆钮固定尺寸：
             // 旧版分段标签被挤成竖排两字（音/轨）
             VStack(alignment: .leading, spacing: 1) {
@@ -861,7 +986,9 @@ extension UI2StudioView {
                     .font(DesignTokens.headingFont(17))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if panelExpanded, let track {
+                // 横屏半屏标题行已撤，曲名收进面板头
+                if panelExpanded || isCompactHeight,
+                   let track {
                     Text(library.displayTitle(for: track))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(
@@ -890,14 +1017,16 @@ extension UI2StudioView {
                 panelExpanded
                     ? "arrow.down.right.and.arrow.up.left"
                     : "arrow.up.left.and.arrow.down.right",
-                label: panelExpanded ? "收回半屏" : "展开全屏") {
+                label: panelExpanded ? "收回半屏" : "展开全屏",
+                size: isCompactHeight ? 38 : 44) {
                 withAnimation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
                     .snappy(duration: 0.34))) {
                     panelExpanded.toggle()
                 }
             }
-            glassRoundButton("xmark", label: "关闭面板") {
+            glassRoundButton("xmark", label: "关闭面板",
+                             size: isCompactHeight ? 38 : 44) {
                 panel = .none
                 panelExpanded = false
             }
@@ -963,14 +1092,40 @@ extension UI2StudioView {
         }
     }
 
-    /// 音轨面板上下布局：上轨道（lane）下混音
-    /// （通道条）同屏，中间分屏条拖动自分配高度，
-    /// 双击复位 58%。隐藏哪段只撤哪段，另一段占满。
+    /// 音轨面板布局：竖屏上轨道（lane）下混音
+    /// （通道条）同屏；横屏改左右分栏——左轨道
+    /// 吃横向宽度看更多小节、右混音通道条整高
+    /// 横排。中间分屏条拖动自分配（比例与竖屏
+    /// 共用持久化），双击复位 58%。隐藏哪段只
+    /// 撤哪段，另一段占满。
     @ViewBuilder
     private var tracksMixerSplit: some View {
         let showTracks = !desktop.isHidden(.project)
         let showMixer = !desktop.isHidden(.mixer)
-        if showTracks, showMixer {
+        if showTracks, showMixer, isCompactHeight {
+            GeometryReader { geo in
+                let dividerW: CGFloat = 28
+                let avail = max(0, geo.size.width - dividerW)
+                // 左右各留底线：轨道至少 240、混音
+                // 至少 200（约 3 条通道条+Master），
+                // 面板太窄时按比例分不挤没任一段
+                let minLeft = min(240, avail * 0.45)
+                let minRight = min(200, avail * 0.35)
+                let leftW = min(max(avail * trackMixerRatio,
+                                    minLeft),
+                                max(minLeft, avail - minRight))
+                HStack(spacing: 0) {
+                    ProjectView(embedded: true)
+                        .frame(width: leftW)
+                        .clipped()
+                    trackMixerDivider(total: geo.size.width,
+                                      horizontal: true)
+                    MixerView(embedded: true)
+                        .frame(width: max(0, avail - leftW))
+                        .clipped()
+                }
+            }
+        } else if showTracks, showMixer {
             GeometryReader { geo in
                 let dividerH: CGFloat = 28
                 let avail = max(0, geo.size.height - dividerH)
@@ -1000,13 +1155,20 @@ extension UI2StudioView {
         }
     }
 
-    /// 轨道/混音分屏条：抓取区 28 高、可见线细，
-    /// 拖动分配上下空间，双击复位，无障碍可调。
-    private func trackMixerDivider(total: CGFloat) -> some View {
+    /// 轨道/混音分屏条：抓取区 28、可见线细，拖动
+    /// 分配空间（竖屏上下/横屏左右），双击复位，
+    /// 无障碍可调。
+    private func trackMixerDivider(total: CGFloat,
+                                   horizontal: Bool = false)
+        -> some View {
         Capsule()
             .fill(DesignTokens.inkSecondary.opacity(0.55))
-            .frame(width: 48, height: 5)
-            .frame(maxWidth: .infinity, minHeight: 28)
+            .frame(width: horizontal ? 5 : 48,
+                   height: horizontal ? 48 : 5)
+            .frame(minWidth: horizontal ? 28 : nil,
+                   maxWidth: horizontal ? nil : .infinity,
+                   minHeight: horizontal ? nil : 28,
+                   maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -1016,10 +1178,12 @@ extension UI2StudioView {
                         }
                         let start = trackMixerDragStart
                             ?? trackMixerRatio
+                        let delta = horizontal
+                            ? value.translation.width
+                            : value.translation.height
                         trackMixerRatio = min(0.8, max(0.3,
                             start + Double(
-                                value.translation.height
-                                    / max(1, total))))
+                                delta / max(1, total))))
                     }
                     .onEnded { _ in
                         trackMixerDragStart = nil
@@ -1032,7 +1196,9 @@ extension UI2StudioView {
                         trackMixerRatio = 0.58
                     }
                 })
-            .accessibilityLabel("调整轨道与混音高度")
+            .accessibilityLabel(horizontal
+                                ? "调整轨道与混音宽度"
+                                : "调整轨道与混音高度")
             .accessibilityValue(
                 "轨道 \(Int((trackMixerRatio * 100).rounded()))%")
             .accessibilityAdjustableAction { direction in

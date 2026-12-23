@@ -22,6 +22,23 @@ import SwiftUI
 // 4. 三个导入回调与 showStudio 绑定由父级接线
 //    （文件选择器 / 同步包处理），本文件不做导入逻辑。
 
+// MARK: - 横屏紧凑判定（iPhone 横屏）
+
+/// iPhone 横屏 verticalSizeClass == .compact（高约
+/// 390pt），竖屏与 iPad 均为 .regular。各页以此切
+/// 紧凑布局，竖屏数值原样保留零变化；左右安全区
+/// （灵动岛侧）由系统 safe area 避让，内容/Dock
+/// 均在安全区内排布，不贴岛。
+enum UI2Landscape {
+    static func isCompact(
+        _ sizeClass: UserInterfaceSizeClass?) -> Bool {
+        sizeClass == .compact
+    }
+    /// 横屏 Dock 避让高：胶囊 46 + 底距 6 + 余量，
+    /// 各页滚动内容末行滚出 Dock 之上用。
+    static let dockClearance: CGFloat = 64
+}
+
 // MARK: - Tab
 
 /// 根导航四页：曲库 / 工坊 / 搜索音色 / 中控。
@@ -265,7 +282,22 @@ struct UI2Dock: View {
     @Namespace private var dockNS
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
     @ObservedObject private var desktop = DesktopStore.shared
+
+    /// 横屏紧凑：Dock 整体缩小并限宽居中，
+    /// 390pt 高里不挤内容、不遮末行。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    private var roundSize: CGFloat {
+        isLandscape ? 44 : DesignTokens.dockRoundSize
+    }
+    private var capsuleHeight: CGFloat {
+        isLandscape ? 46 : DesignTokens.dockCapsuleHeight
+    }
+    private var iconSize: CGFloat { isLandscape ? 19 : 22 }
 
     /// 模块隐藏消费：被隐藏的 tab 不进 Dock；
     /// 走带（transport）隐藏时右封面钮一并移除，
@@ -279,16 +311,24 @@ struct UI2Dock: View {
 
     var body: some View {
         GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: isLandscape ? 10 : 12) {
                 importMenuButton
                 tabCapsule
                 if !desktop.isHidden(.transport) {
-                    UI2DockCoverButton(action: onOpenStudio)
+                    UI2DockCoverButton(size: roundSize,
+                                       action: onOpenStudio)
                 }
             }
         }
+        // 横屏限宽居中（安全区内，左右避灵动岛），
+        // 不再横贯整屏压内容
+        .frame(maxWidth: isLandscape ? 560 : .infinity)
         .padding(.horizontal, 16)
-        .padding(.bottom, 10)
+        .padding(.bottom, isLandscape ? 6 : 10)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.3)),
+            value: isLandscape)
     }
 
     // MARK: 左：导入菜单
@@ -307,10 +347,9 @@ struct UI2Dock: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
-                .frame(width: DesignTokens.dockRoundSize,
-                       height: DesignTokens.dockRoundSize)
+                .frame(width: roundSize, height: roundSize)
                 .liquidGlassSurface(in: Circle(),
                                     interactive: true,
                                     clear: true)
@@ -330,7 +369,7 @@ struct UI2Dock: View {
         }
         .padding(4)
         .frame(maxWidth: .infinity)
-        .frame(height: DesignTokens.dockCapsuleHeight)
+        .frame(height: capsuleHeight)
         .liquidGlassSurface(in: Capsule(),
                             interactive: true,
                             clear: true)
@@ -346,13 +385,13 @@ struct UI2Dock: View {
             }
         } label: {
             Image(systemName: item.icon)
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(
                     tab == item
                         ? Color.white
                         : DesignTokens.ink)
                 .frame(maxWidth: .infinity)
-                .frame(height: DesignTokens.dockCapsuleHeight - 8)
+                .frame(height: capsuleHeight - 8)
                 .background {
                     if tab == item {
                         selectionSlider
@@ -370,7 +409,8 @@ struct UI2Dock: View {
     private var selectionSlider: some View {
         Circle()
             .fill(Color.black.opacity(0.72))
-            .frame(width: 48, height: 48)
+            .frame(width: isLandscape ? 38 : 48,
+                   height: isLandscape ? 38 : 48)
             .matchedGeometryEffect(id: "ui2DockSelection",
                                    in: dockNS)
     }
@@ -383,6 +423,8 @@ struct UI2Dock: View {
 /// 外圈 2pt 进度环 = position / duration。
 /// 独立叶子订阅 engine，position 高频发布只重绘本钮。
 struct UI2DockCoverButton: View {
+    /// 总径（竖屏 56 / 横屏紧凑 44，由 Dock 传入）
+    var size: CGFloat = DesignTokens.dockRoundSize
     let action: () -> Void
 
     @EnvironmentObject private var engine: CorePlayer
@@ -401,8 +443,7 @@ struct UI2DockCoverButton: View {
                 coverContent
                 progressRing
             }
-            .frame(width: DesignTokens.dockRoundSize,
-                   height: DesignTokens.dockRoundSize)
+            .frame(width: size, height: size)
             .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -436,8 +477,7 @@ struct UI2DockCoverButton: View {
             Image(systemName: "music.note")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(DesignTokens.inkSecondary)
-                .frame(width: DesignTokens.dockRoundSize,
-                       height: DesignTokens.dockRoundSize)
+                .frame(width: size, height: size)
                 .liquidGlassSurface(in: Circle(),
                                     interactive: true,
                                     clear: true)
@@ -445,9 +485,7 @@ struct UI2DockCoverButton: View {
     }
 
     /// 封面直径：48 总径减进度环占位（环外径 48）
-    private var coverDiameter: CGFloat {
-        DesignTokens.dockRoundSize - 4
-    }
+    private var coverDiameter: CGFloat { size - 4 }
 
     /// 仅当前曲封面 palette 上报播放弱光；
     /// 未播放时展示的首曲不上报，保持中性底。
@@ -460,7 +498,7 @@ struct UI2DockCoverButton: View {
     // MARK: 进度环（叶子观察时钟，15fps 只重绘环）
 
     private var progressRing: some View {
-        UI2DockProgressRingLeaf()
+        UI2DockProgressRingLeaf(size: size)
     }
 
     // MARK: 无障碍
@@ -499,7 +537,13 @@ struct UI2RootView: View {
 
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
     @ObservedObject private var desktop = DesktopStore.shared
+
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
 
     private let explore: () -> AnyView
     private let workshop: () -> AnyView
@@ -594,7 +638,8 @@ struct UI2RootView: View {
         // （工坊截图底栏下「模拟器」透出实证）；
         // 色雾延到屏幕底边，无直角切线。
         ZStack(alignment: .bottom) {
-            GradientBlurScrim(edge: .bottom, height: 160)
+            GradientBlurScrim(edge: .bottom,
+                              height: isLandscape ? 96 : 160)
                 .ignoresSafeArea(.container, edges: .bottom)
             UI2Dock(tab: $tab,
                     onImportMidi: onImportMidi,
@@ -610,6 +655,7 @@ struct UI2RootView: View {
 /// Dock 进度环叶子：单独观察播放时钟，
 /// position 高频发布不重绘 Dock/封面/根容器。
 private struct UI2DockProgressRingLeaf: View {
+    var size: CGFloat = DesignTokens.dockRoundSize
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var clock: PlaybackClock
 
@@ -628,8 +674,7 @@ private struct UI2DockProgressRingLeaf: View {
                                            lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: DesignTokens.dockRoundSize - 2,
-               height: DesignTokens.dockRoundSize - 2)
+        .frame(width: size - 2, height: size - 2)
         .allowsHitTesting(false)
     }
 

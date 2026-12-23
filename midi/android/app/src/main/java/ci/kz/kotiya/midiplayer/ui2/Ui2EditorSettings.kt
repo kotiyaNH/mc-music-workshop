@@ -588,11 +588,11 @@ private fun Ui2SettingsDetail(
                             color = Win.TextMain, fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f))
-                        Ui2GhostButton("−") {
+                        Ui2GhostButton("−", repeatable = true) {
                             CorePlayer.setTranspose(state.transpose - 1)
                         }
                         Spacer(Modifier.width(6.dp))
-                        Ui2GhostButton("+") {
+                        Ui2GhostButton("+", repeatable = true) {
                             CorePlayer.setTranspose(state.transpose + 1)
                         }
                         Spacer(Modifier.width(6.dp))

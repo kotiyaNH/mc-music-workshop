@@ -112,6 +112,8 @@ struct ChipButtonStyle: ButtonStyle {
                                startPoint: .top, endPoint: .bottom),
                 lineWidth: 1))
             .contentShape(Capsule())
+            // chip 视觉 32 高，命中扩到 44
+            .expandedTouchTarget(vertical: 6)
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -375,8 +377,12 @@ struct PressScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7),
-                       value: configuration.isPressed)
+            // 与全 App 同闸门：减弱动态/优雅动画关 = 瞬时，
+            // 不再只停缩放却留弹簧动画在跑
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .spring(response: 0.25, dampingFraction: 0.7)),
+                value: configuration.isPressed)
     }
 }
 
@@ -620,13 +626,18 @@ struct ModuleEntrance: ViewModifier {
     @State private var shown = false
 
     func body(content: Content) -> some View {
+        // 减弱动态或优雅动画关：直接显示，不留隐形帧
+        let instant = reduceMotion || !UI2Motion.elegantEnabled
         content
-            .opacity(shown || reduceMotion ? 1 : 0)
-            .offset(y: shown || reduceMotion ? 0 : 8)
+            .opacity(shown || instant ? 1 : 0)
+            .offset(y: shown || instant ? 0 : 8)
             .onAppear {
-                guard !reduceMotion, !shown else { return }
-                withAnimation(.easeOut(duration: 0.32)
-                    .delay(0.26 + Double(min(index, 8)) * 0.045)) {
+                guard !instant, !shown else { return }
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeOut(duration: 0.32)
+                        .delay(0.26
+                               + Double(min(index, 8)) * 0.045))) {
                     shown = true
                 }
             }

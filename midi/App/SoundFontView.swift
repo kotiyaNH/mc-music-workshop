@@ -683,6 +683,8 @@ final class CoreSoundFontCatalog: ObservableObject {
  /// 选用/下载/删除逻辑不变，只换呈现。
 struct SoundFontView: View {
     @EnvironmentObject private var engine: CorePlayer
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     @ObservedObject private var catalog = CoreSoundFontCatalog.shared
     @State private var pendingDelete: (item: CoreSoundFontItem,
                                        downloaded: Bool,
@@ -705,10 +707,14 @@ struct SoundFontView: View {
             .padding(.bottom, DesignTokens.dockClearance)
             .frame(maxWidth: 680, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .animation(.snappy(duration: 0.3),
-                       value: catalog.items.map(\.id))
-            .animation(.easeInOut(duration: 0.2),
-                       value: selectedCoreID)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3)),
+                value: catalog.items.map(\.id))
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .easeInOut(duration: 0.2)),
+                value: selectedCoreID)
         }
         .scrollDismissesKeyboard(.interactively)
         .foregroundStyle(DesignTokens.ink)
@@ -843,6 +849,7 @@ struct SoundFontView: View {
                         .background(DesignTokens.primaryFill,
                                     in: Capsule())
                         .contentShape(Capsule())
+                        .expandedTouchTarget(vertical: 5)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .fixedSize()
@@ -856,10 +863,15 @@ struct SoundFontView: View {
                         .fixedSize(horizontal: false,
                                    vertical: true)
                     Spacer(minLength: 0)
-                    Button("知道了") {
+                    Button {
                         catalog.errorMessage = nil
+                    } label: {
+                        Text("知道了")
+                            .font(.system(size: 12,
+                                          weight: .semibold))
+                            .expandedTouchTarget(
+                                horizontal: 6, vertical: 13)
                     }
-                    .font(.system(size: 12, weight: .semibold))
                     .buttonStyle(.plain)
                     .fixedSize()
                 }
@@ -880,6 +892,13 @@ struct SoundFontView: View {
     ///   旧版只下载不落选中，下载完仍显示没选。
     /// - 已下载/自定义：校验失败不切换并明说。
     private func apply(_ item: CoreSoundFontItem) {
+        // 上一库还在后台加载时连点选用会叠加载、
+        // 选中态与实际生效库脱节；明说并拦下
+        guard !engine.isLoadingSoundFont else {
+            catalog.errorMessage =
+                "音色库加载中，稍等片刻再切换。"
+            return
+        }
         if selectedCoreID == item.id,
            engine.soundMode == .soundFont,
            !(item.isDownloadable && !item.isDownloaded) {
@@ -903,6 +922,11 @@ struct SoundFontView: View {
     }
 
     private func importSoundFont() {
+        guard !engine.isLoadingSoundFont else {
+            catalog.errorMessage =
+                "音色库加载中，稍等片刻再导入。"
+            return
+        }
         let types = ["sf2", "sf3", "dls"].compactMap {
             UTType(filenameExtension: $0)
         }
@@ -936,6 +960,7 @@ struct SoundFontView: View {
 
     private func pillButton(
         _ title: String, primary: Bool = false,
+        disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -944,6 +969,7 @@ struct SoundFontView: View {
                 .foregroundStyle(primary
                     ? DesignTokens.primaryInk
                     : DesignTokens.ink)
+                .lineLimit(1)
                 .padding(.horizontal, 14)
                 .frame(height: 34)
                 .background(primary
@@ -951,8 +977,12 @@ struct SoundFontView: View {
                     : DesignTokens.cardStrong,
                     in: Capsule())
                 .contentShape(Capsule())
+                // 视觉 34 高，命中扩到 44
+                .expandedTouchTarget(vertical: 5)
         }
         .buttonStyle(PressScaleButtonStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
         .fixedSize()
     }
 
@@ -971,6 +1001,8 @@ struct SoundFontView: View {
                 .background(DesignTokens.cardStrong,
                             in: Circle())
                 .contentShape(Circle())
+                .expandedTouchTarget(horizontal: 5,
+                                     vertical: 5)
         }
         .buttonStyle(PressScaleButtonStyle())
         .fixedSize()
@@ -999,10 +1031,14 @@ struct SoundFontView: View {
                 Text(soundFontSubtitle(item, state: state))
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if isSelected, needsDownload {
                     Text("已选为全局，下载前播放回退 TimGM6mb")
                         .font(.system(size: 12))
                         .foregroundStyle(DesignTokens.accent)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 if let message = state?.errorMessage {
                     Text(message)
@@ -1059,7 +1095,9 @@ struct SoundFontView: View {
             } else {
                 if !isSelected
                     || engine.soundMode != .soundFont {
-                    pillButton("选用", primary: true) {
+                    pillButton("选用", primary: true,
+                               disabled:
+                                   engine.isLoadingSoundFont) {
                         apply(item)
                     }
                 }
@@ -1086,7 +1124,8 @@ struct SoundFontView: View {
                 ? DesignTokens.accent.opacity(0.55)
                 : DesignTokens.glassStroke,
                 lineWidth: DesignTokens.glassStrokeWidth))
-        .transition(.opacity.combined(with: .move(edge: .top)))
+        // 行增删统一渐变模糊过渡，不直角滑切
+        .transition(.gradientBlurPop)
     }
 
     private func soundFontSubtitle(

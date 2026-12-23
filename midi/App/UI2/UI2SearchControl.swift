@@ -8,6 +8,18 @@ import SwiftUI
 struct UI2SearchSoundView: View {
     @Environment(\.accessibilityReduceMotion)
     private var searchReduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑：双段+搜索框并排一行、
+    /// 列表双列、Dock 避让缩小；竖屏零变化。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    private var dockClearance: CGFloat {
+        isLandscape ? UI2Landscape.dockClearance
+            : DesignTokens.dockClearance
+    }
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
 
@@ -87,30 +99,64 @@ struct UI2SearchSoundView: View {
                     .scrollEdgeEffectStyle(
                         .soft, for: [.top, .bottom])
                     .contentMargins(
-                        .bottom, DesignTokens.dockClearance,
+                        .bottom, dockClearance,
                         for: .scrollContent)
                     .transition(.gradientBlurPop)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaBar(edge: .top, spacing: 0) {
-            VStack(spacing: 12) {
-                GlassSegmented(
-                    options: [(Segment.search, "曲库搜索"),
-                              (Segment.soundFonts, "音色库")],
-                    selection: $segment)
-                    .frame(maxWidth: .infinity)
-                if segment == .search {
-                    searchField
-                        .transition(.gradientBlurPop)
-                    sortFilterBar
-                        .transition(.gradientBlurPop)
+            Group {
+                if isLandscape {
+                    // 横屏：双段+搜索框横向并排一行，
+                    // 筛选栏第二行压扁，顶栏总高约
+                    // 46+8+30（竖屏三行约 160）
+                    VStack(spacing: 8) {
+                        HStack(spacing: 12) {
+                            GlassSegmented(
+                                options: [
+                                    (Segment.search, "曲库搜索"),
+                                    (Segment.soundFonts,
+                                     "音色库")],
+                                selection: $segment)
+                            if segment == .search {
+                                searchField
+                                    .transition(.gradientBlurPop)
+                            } else {
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        if segment == .search {
+                            sortFilterBar
+                                .transition(.gradientBlurPop)
+                        }
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, 6)
+                } else {
+                    VStack(spacing: 12) {
+                        GlassSegmented(
+                            options: [(Segment.search, "曲库搜索"),
+                                      (Segment.soundFonts, "音色库")],
+                            selection: $segment)
+                            .frame(maxWidth: .infinity)
+                        if segment == .search {
+                            searchField
+                                .transition(.gradientBlurPop)
+                            sortFilterBar
+                                .transition(.gradientBlurPop)
+                        }
+                    }
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
             .frame(maxWidth: .infinity)
+            .animation(UI2Motion.resolve(
+                reduceMotion: searchReduceMotion,
+                .easeInOut(duration: 0.3)),
+                value: isLandscape)
         }
         .animation(UI2Motion.resolve(
             reduceMotion: searchReduceMotion,
@@ -121,8 +167,7 @@ struct UI2SearchSoundView: View {
             if selecting, segment == .search {
                 batchBar
                     .padding(.horizontal, DesignTokens.margin)
-                    .padding(.bottom,
-                             DesignTokens.dockClearance + 10)
+                    .padding(.bottom, dockClearance + 10)
                     .transition(.gradientBlurPop)
             }
         }
@@ -204,13 +249,15 @@ struct UI2SearchSoundView: View {
                         .foregroundStyle(DesignTokens.inkTertiary)
                         .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
+                        .expandedTouchTarget(horizontal: 4,
+                                             vertical: 4)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 50)
+        .frame(minHeight: isLandscape ? 44 : 50)
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
@@ -298,7 +345,7 @@ struct UI2SearchSoundView: View {
                             ? DesignTokens.primaryInk
                             : DesignTokens.ink)
                         .padding(.horizontal, 14)
-                        .frame(height: 34)
+                        .frame(height: isLandscape ? 30 : 34)
                         .background(filterKind == kind
                             ? DesignTokens.primaryFill
                             : DesignTokens.cardStrong,
@@ -332,7 +379,7 @@ struct UI2SearchSoundView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DesignTokens.ink)
                     .padding(.horizontal, 12)
-                    .frame(height: 34)
+                    .frame(height: isLandscape ? 30 : 34)
                     .liquidGlassSurface(in: Capsule())
                     .contentShape(Capsule())
             }
@@ -343,7 +390,7 @@ struct UI2SearchSoundView: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(height: isLandscape ? 30 : 34)
             .liquidGlassSurface(in: Capsule())
             .buttonStyle(PressScaleButtonStyle())
         }
@@ -399,7 +446,7 @@ struct UI2SearchSoundView: View {
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(DesignTokens.ink)
         .padding(.horizontal, 16)
-        .frame(height: 52)
+        .frame(height: isLandscape ? 46 : 52)
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
@@ -450,6 +497,29 @@ struct UI2SearchSoundView: View {
         let rows = filteredRows
         if rows.isEmpty {
             emptyState
+        } else if isLandscape {
+            // 横屏双列：宽裕高紧，一屏多看一倍行；
+            // 左滑动作让位，长按菜单保留全功能
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 8),
+                              GridItem(.flexible(), spacing: 8)],
+                    spacing: 2) {
+                    ForEach(rows, id: \.track.id) { row in
+                        resultRow(row.track, title: row.title)
+                    }
+                }
+                .padding(.horizontal, DesignTokens.margin)
+            }
+            .contentMargins(.bottom, dockClearance,
+                            for: .scrollContent)
+            .scrollEdgeEffectStyle(.soft,
+                                   for: [.top, .bottom])
+            .scrollIndicators(.hidden)
+            .animation(UI2Motion.resolve(
+                reduceMotion: searchReduceMotion,
+                .snappy(duration: 0.3)),
+                value: rows.map(\.track.id))
         } else {
             // 原生 List 承载官方 swipeActions 左滑删除/
             // 右滑收藏，不自绘手势与滚动打架
@@ -494,8 +564,7 @@ struct UI2SearchSoundView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .contentMargins(.bottom,
-                            DesignTokens.dockClearance,
+            .contentMargins(.bottom, dockClearance,
                             for: .scrollContent)
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
@@ -530,12 +599,14 @@ struct UI2SearchSoundView: View {
             HStack(spacing: 12) {
                 CoverArtView(track: track, menuEnabled: false)
                     .equatable()
-                    .frame(width: 46, height: 46)
+                    .frame(width: isLandscape ? 40 : 46,
+                           height: isLandscape ? 40 : 46)
                     .clipShape(RoundedRectangle(
                         cornerRadius: 12, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: isLandscape ? 15 : 16,
+                                      weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(track.subtitle(displayTitle: title))
@@ -569,7 +640,7 @@ struct UI2SearchSoundView: View {
                     .frame(width: 36, height: 36)
                 }
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, isLandscape ? 5 : 7)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -578,7 +649,12 @@ struct UI2SearchSoundView: View {
                               queue: library.tracks,
                               title: title)
         }
-        .accessibilityLabel("播放 \(title)")
+        .accessibilityLabel(selecting
+            ? (isSelected ? "取消选择 \(title)"
+                          : "选择 \(title)")
+            : "播放 \(title)")
+        .accessibilityAddTraits(
+            selecting && isSelected ? .isSelected : [])
     }
 
     /// 双态留白空态：无大卡、无转盘。
@@ -592,12 +668,16 @@ struct UI2SearchSoundView: View {
                  : "没有找到「\(debouncedNeedle)」")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
+                // 长搜索词空态居中换行，不横向溢出
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
             if !library.tracks.isEmpty, !query.isEmpty {
                 Button("清除搜索") { query = "" }
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(DesignTokens.ink)
                     .padding(.horizontal, 18)
-                    .frame(height: 40)
+                    .frame(minHeight: 44)
                     .liquidGlassSurface(
                         in: Capsule(), interactive: true)
                     .buttonStyle(PressScaleButtonStyle())
@@ -605,7 +685,7 @@ struct UI2SearchSoundView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.bottom, DesignTokens.dockClearance)
+        .padding(.bottom, dockClearance)
     }
 }
 
@@ -625,6 +705,18 @@ struct UI2ControlView: View {
     @EnvironmentObject private var library: CoreLibrary
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑：统计与近期横向并排、
+    /// Bento 一行四格；竖屏零变化。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    private var dockClearance: CGFloat {
+        isLandscape ? UI2Landscape.dockClearance
+            : DesignTokens.dockClearance
+    }
 
     @State private var appeared = false
     @StateObject private var trackActions =
@@ -632,10 +724,25 @@ struct UI2ControlView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                statsBlock
-                if !recentTracks.isEmpty {
-                    recentStrip
+            VStack(alignment: .leading,
+                   spacing: isLandscape ? 14 : 22) {
+                if isLandscape {
+                    // 横屏：大数字与近期条横向并排，
+                    // 不再纵向叠高挤 Bento 出屏
+                    HStack(alignment: .top, spacing: 24) {
+                        statsBlock
+                            .frame(width: 230, alignment: .leading)
+                        if !recentTracks.isEmpty {
+                            recentStrip
+                                .frame(maxWidth: .infinity,
+                                       alignment: .leading)
+                        }
+                    }
+                } else {
+                    statsBlock
+                    if !recentTracks.isEmpty {
+                        recentStrip
+                    }
                 }
                 WhiteCapsuleButton(title: "进入 MC 工坊") {
                     onOpenWorkshop()
@@ -643,8 +750,8 @@ struct UI2ControlView: View {
                 bentoGrid
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 16)
-            .padding(.bottom, DesignTokens.dockClearance)
+            .padding(.top, isLandscape ? 10 : 16)
+            .padding(.bottom, dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
@@ -671,7 +778,8 @@ struct UI2ControlView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("\(library.tracks.count)")
                 .monospacedDigit()
-                .font(DesignTokens.titleFont(64))
+                .font(DesignTokens.titleFont(
+                    isLandscape ? 44 : 64))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text("首曲目 · \(totalNotes.formatted()) 音符")
@@ -736,7 +844,8 @@ struct UI2ControlView: View {
             VStack(alignment: .leading, spacing: 6) {
                 CoverArtView(track: track, menuEnabled: false)
                     .equatable()
-                    .frame(width: 76, height: 76)
+                    .frame(width: isLandscape ? 60 : 76,
+                           height: isLandscape ? 60 : 76)
                     .clipShape(RoundedRectangle(
                         cornerRadius: 16, style: .continuous))
                     .overlay {
@@ -752,7 +861,8 @@ struct UI2ControlView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DesignTokens.ink.opacity(0.75))
                     .lineLimit(1)
-                    .frame(width: 76, alignment: .leading)
+                    .frame(width: isLandscape ? 60 : 76,
+                           alignment: .leading)
             }
             .contentShape(Rectangle())
         }
@@ -769,33 +879,34 @@ struct UI2ControlView: View {
 
     private var bentoGrid: some View {
         LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 12),
-                      GridItem(.flexible(), spacing: 12)],
+            columns: Array(
+                repeating: GridItem(.flexible(), spacing: 12),
+                count: isLandscape ? 4 : 2),
             spacing: 12) {
             BentoGlassTile(icon: "pencil.and.list.clipboard",
                            title: "MIDI 编辑",
                            subtitle: "改音符与轨道") {
                 onOpenEditor()
             }
-            .frame(height: 116)
+            .frame(height: isLandscape ? 88 : 116)
             BentoGlassTile(icon: "trash",
                            title: "回收站与同步",
                            subtitle: "恢复与跨端对齐") {
                 onOpenTrashSync()
             }
-            .frame(height: 116)
+            .frame(height: isLandscape ? 88 : 116)
             BentoGlassTile(icon: "gearshape",
                            title: "设置",
                            subtitle: "播放与外观") {
                 onOpenSettings()
             }
-            .frame(height: 116)
+            .frame(height: isLandscape ? 88 : 116)
             BentoGlassTile(icon: "stethoscope",
                            title: "诊断日志",
                            subtitle: "排查播放问题") {
                 onOpenDiagnostics()
             }
-            .frame(height: 116)
+            .frame(height: isLandscape ? 88 : 116)
         }
     }
 }

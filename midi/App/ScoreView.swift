@@ -11,6 +11,8 @@ struct ScoreView: View {
     @EnvironmentObject private var clock: PlaybackClock
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     @State private var zoom: Double = 1.0
     @State private var follow = true
     @State private var manualPage = 0
@@ -110,17 +112,24 @@ struct ScoreView: View {
                 manualPage = max(0, page - 1)
             } label: { Image(systemName: "chevron.left") }
             .buttonStyle(ChipButtonStyle(pal: pal))
+            // 到界禁用明示，不再点了无反应装死
+            .disabled(page <= 0)
+            .opacity(page <= 0 ? 0.4 : 1)
             .accessibilityLabel("上一页")
             Text("第 \(page + 1)/\(totalPages) 页")
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
                 .keyText().fixedSize()
                 .contentTransition(.numericText())
-                .animation(.easeInOut(duration: 0.25), value: page)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeInOut(duration: 0.25)), value: page)
             Button {
                 follow = false
                 manualPage = min(totalPages - 1, page + 1)
             } label: { Image(systemName: "chevron.right") }
             .buttonStyle(ChipButtonStyle(pal: pal))
+            .disabled(page >= totalPages - 1)
+            .opacity(page >= totalPages - 1 ? 0.4 : 1)
             .accessibilityLabel("下一页")
             CompactSwitch(label: "跟随", isOn: $follow,
                           tint: pal.controlTint).fixedSize()

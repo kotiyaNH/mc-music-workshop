@@ -3,6 +3,7 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -80,8 +81,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -164,14 +169,14 @@ fun ShellDock(
     modifier: Modifier = Modifier,
     desktopWidthDp: Float = 1280f,
 ) {
-    // 图标槽随屏宽分档（手机 44 / 竖屏平板 48 / 横屏 50 / 大平板 52），
-    // 触控区始终 >=44dp；窗口开多了图标行横向滚动，开始钮与封面钮
+    // 图标槽随屏宽分档（手机 48 / 竖屏平板 48 / 横屏 50 / 大平板 52），
+    // 触控区始终 >=48dp；窗口开多了图标行横向滚动，开始钮与封面钮
     // 固定两端不被挤出屏外（原固定 48 槽开满 15 窗需约 900dp 必溢出）。
     val slotDp = when {
         desktopWidthDp >= ShellTokens.LargeTabletWidthDp -> 52.dp
         desktopWidthDp >= ShellTokens.TabletLandscapeWidthDp -> 50.dp
         desktopWidthDp >= ShellTokens.TabletMinWidthDp -> 48.dp
-        else -> 44.dp
+        else -> 48.dp
     }
     // 隐藏模块即时从 Dock 消失（固定位与运行位都不列）
     val pinned = listOf(
@@ -200,8 +205,15 @@ fun ShellDock(
                 .pressScale(startInteraction)
                 .clip(RoundedCornerShape(14.dp))
                 .background(if (startMenuOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f))
-                .semantics { contentDescription = "开始菜单" }
-                .clickable(interactionSource = startInteraction, indication = null) {
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "开始菜单"
+                    stateDescription = if (startMenuOpen) "已打开" else "已关闭"
+                }
+                .clickable(
+                    interactionSource = startInteraction,
+                    indication = null,
+                    role = Role.Button,
+                ) {
                     onToggleStartMenu()
                 },
             contentAlignment = Alignment.Center,
@@ -237,8 +249,15 @@ fun ShellDock(
             Modifier
                 .size(slotDp)
                 .pressScale(coverInteraction)
-                .semantics { contentDescription = "当前曲目 ${cover.title}" }
-                .clickable(interactionSource = coverInteraction, indication = null) {
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "当前曲目 ${cover.title}"
+                    stateDescription = if (cover.isPlaying) "正在播放" else "已暂停"
+                }
+                .clickable(
+                    interactionSource = coverInteraction,
+                    indication = null,
+                    role = Role.Button,
+                ) {
                     onCoverClick()
                 },
             contentAlignment = Alignment.Center,
@@ -324,8 +343,19 @@ private fun DockIcon(
             .pressScale(interaction)
             .clip(RoundedCornerShape(14.dp))
             .background(if (focused) ShellTokens.TextPrimary.copy(alpha = 0.20f) else Color.Transparent)
-            .semantics { contentDescription = kind.title }
-            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = kind.title
+                stateDescription = when {
+                    focused -> "当前窗口"
+                    running -> "已打开"
+                    else -> "未打开"
+                }
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+            ) { onClick() }
             .padding(top = 6.dp),
     ) {
         Icon(
@@ -401,12 +431,13 @@ fun StartMenu(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + slideInVertically(
+        enter = fadeIn(tween(220)) + slideInVertically(
             animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f),
             initialOffsetY = { it / 4 },
-        ) + scaleIn(initialScale = 0.97f),
-        exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 4 }) +
-            scaleOut(targetScale = 0.97f),
+        ) + scaleIn(tween(260), initialScale = 0.97f),
+        exit = fadeOut(tween(180)) + slideOutVertically(
+            tween(220), targetOffsetY = { it / 4 },
+        ) + scaleOut(tween(220), targetScale = 0.97f),
         modifier = modifier,
     ) {
         BoxWithConstraints(
@@ -659,8 +690,10 @@ fun StartMenu(
               }
                 AnimatedVisibility(
                     visible = powerOpen,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
+                    enter = fadeIn(tween(200)) +
+                        expandVertically(tween(260)),
+                    exit = fadeOut(tween(150)) +
+                        shrinkVertically(tween(240)),
                 ) {
                     Row(
                         Modifier
@@ -701,11 +734,16 @@ fun StartMenu(
                     val userInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
+                            .heightIn(min = 48.dp)
                             .pressScale(userInteraction)
                             .clip(RoundedCornerShape(16.dp))
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "kotiya，打开关于"
+                            }
                             .clickable(
                                 interactionSource = userInteraction,
                                 indication = null,
+                                role = Role.Button,
                             ) {
                                 manager.open(Win2Kind.ABOUT)
                                 onDismiss()
@@ -733,22 +771,29 @@ fun StartMenu(
                             color = ShellTokens.TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.weight(1f))
                     val powerInteraction = remember { MutableInteractionSource() }
                     Box(
                         Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .pressScale(powerInteraction)
                             .clip(RoundedCornerShape(8.dp))
                             .background(
                                 if (powerOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f),
                             )
-                            .semantics { contentDescription = "电源与布局" }
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "电源与布局"
+                                stateDescription =
+                                    if (powerOpen) "已展开" else "已收起"
+                            }
                             .clickable(
                                 interactionSource = powerInteraction,
                                 indication = null,
+                                role = Role.Button,
                             ) { powerOpen = !powerOpen },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -775,8 +820,8 @@ private fun StartSearchField(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(24.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.08f))
             .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
             .padding(horizontal = 16.dp),
@@ -795,6 +840,8 @@ private fun StartSearchField(
                     "在此处键入以搜索窗口、曲目",
                     color = ShellTokens.TextSecondary,
                     fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             BasicTextField(
@@ -812,15 +859,22 @@ private fun StartSearchField(
             val interaction = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .pressScale(interaction)
                     .clip(CircleShape)
-                    .clickable(interactionSource = interaction, indication = null) { onClear() },
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "清除搜索"
+                    }
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Button,
+                    ) { onClear() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Filled.Close,
-                    contentDescription = "清除搜索",
+                    contentDescription = null,
                     tint = ShellTokens.TextSecondary,
                     modifier = Modifier.size(17.dp),
                 )
@@ -837,9 +891,15 @@ private fun SectionHeader(title: String, trailing: String) {
             color = ShellTokens.TextPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Text(trailing, color = ShellTokens.TextSecondary, fontSize = 12.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            trailing, color = ShellTokens.TextSecondary, fontSize = 12.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -887,7 +947,15 @@ private fun PinnedTile(
             .heightIn(min = 88.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = kind.title
+                stateDescription = if (running) "已打开" else "未打开"
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+            ) { onClick() }
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Top,
@@ -952,6 +1020,8 @@ private fun RecommendGroupTitle(title: String) {
             color = ShellTokens.TextSecondary,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
     Spacer(Modifier.height(6.dp))
@@ -972,7 +1042,14 @@ private fun RecommendRow(
             .heightIn(min = 52.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$title，$subtitle"
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+            ) { onClick() }
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1015,30 +1092,52 @@ private fun ImportChip(
     val interaction = remember(title) { MutableInteractionSource() }
     Row(
         modifier
-            .height(40.dp)
+            .heightIn(min = 48.dp)
             .pressScale(interaction)
             .clip(RoundedCornerShape(13.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))
             .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = title
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+            ) { onClick() }
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         Icon(icon, contentDescription = null, tint = ShellTokens.TextPrimary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(7.dp))
-        Text(title, color = ShellTokens.TextPrimary, fontSize = 13.sp, maxLines = 1)
+        Text(
+            title, color = ShellTokens.TextPrimary, fontSize = 13.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 private fun EmptyLine(text: String) {
-    Text(
-        text,
-        color = ShellTokens.TextSecondary,
-        fontSize = 13.sp,
-        modifier = Modifier.padding(vertical = 8.dp),
-    )
+    Box(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = text
+            }
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text,
+            color = ShellTokens.TextSecondary,
+            fontSize = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 private fun formatExportTime(timeMs: Long): String {

@@ -368,7 +368,10 @@ private fun PlaylistsTab(
         }
         status?.let { Ui2StatusLine(it) }
         if (playlists.isEmpty()) {
-            Ui2StatusLine("还没有歌单。新建一个，把曲库里的曲加进来整单播放。")
+            Ui2EmptyState(
+                "还没有歌单",
+                "在上方输入名称新建一个，把曲库里的曲加进来整单播放。",
+            )
         }
         val playlistCard: @Composable (CorePlaylist) -> Unit = { playlist ->
             val (resolved, missing) = store.resolve(playlist, tracks)
@@ -491,12 +494,12 @@ private fun PlaylistsTab(
                                 }
                         }
                         if (tracks.isEmpty()) {
-                            Ui2StatusLine("曲库是空的，先导入 MIDI。")
+                            Ui2EmptyState("曲库是空的", "先导入 MIDI，再回来往歌单加曲。")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (resolved.isEmpty()) {
-                        Ui2StatusLine("歌单是空的，点「添加曲目」选曲。")
+                        Ui2EmptyState("歌单是空的", "点「添加曲目」从曲库选曲进来。")
                     }
                     // 已入单行带 ↑↓移除三钮，最多双列保标题可读
                     FeatureGrid(
@@ -513,6 +516,7 @@ private fun PlaylistsTab(
                                         Ui2GhostButton(
                                             "↑",
                                             enabled = index > 0,
+                                            repeatable = true,
                                         ) {
                                             store.moveTrack(
                                                 playlist.id, track.id,
@@ -523,6 +527,7 @@ private fun PlaylistsTab(
                                             "↓",
                                             enabled =
                                                 index < resolved.lastIndex,
+                                            repeatable = true,
                                         ) {
                                             store.moveTrack(
                                                 playlist.id, track.id,
@@ -794,7 +799,7 @@ private fun BatchTab(
         }
         Spacer(Modifier.height(10.dp))
         if (tracks.isEmpty()) {
-            Ui2StatusLine("曲库是空的，先导入 MIDI。")
+            Ui2EmptyState("曲库是空的", "先导入 MIDI，再回来批量导出。")
         }
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -1335,7 +1340,7 @@ private fun ToolsTab(wide: Boolean) {
                 ) {
                     if (running) stopMetronome() else startMetronome()
                 }
-                Ui2GhostButton("点按测速") {
+                Ui2GhostButton("点按测速", repeatable = true) {
                     val now = System.currentTimeMillis()
                     val gap = now - lastTap
                     if (gap in 250..2000) {

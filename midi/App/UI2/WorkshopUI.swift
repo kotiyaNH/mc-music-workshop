@@ -206,6 +206,14 @@ struct UI2WorkshopView: View {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    /// iPhone 横屏 .compact（高约 390pt）：流水线
+    /// 改左步骤栏+右内容分栏；竖屏 .regular 恒走
+    /// 原 Wallet 层叠，零变化。
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
     /// 观察主题中枢：单色/强调色切换即时重绘彩卡与 tint
     @ObservedObject private var theme = UI2ThemeStore.shared
     @ObservedObject private var ambient = UI2AmbientStore.shared
@@ -310,8 +318,13 @@ struct UI2WorkshopView: View {
         // 黑带（真机截图实证），禁止回退。
         Group {
             if tab == 0 {
-                pipeline
-                    .transition(.gradientBlurPop)
+                if isCompactHeight {
+                    compactPipeline
+                        .transition(.gradientBlurPop)
+                } else {
+                    pipeline
+                        .transition(.gradientBlurPop)
+                }
             } else {
                 recordsList
                     .transition(.gradientBlurPop)
@@ -322,6 +335,10 @@ struct UI2WorkshopView: View {
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.32)), value: tab)
+        // 旋转横竖屏分栏切换走同一动画闸门
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.34)), value: isCompactHeight)
         // 不铺不透明画布：根 Backdrop 环境光/壁纸透出
         .onAppear {
             loadEffective()
@@ -496,7 +513,8 @@ struct UI2WorkshopView: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("MC 工坊")
-                    .font(DesignTokens.titleFont(24))
+                    .font(DesignTokens.titleFont(
+                        isCompactHeight ? 20 : 24))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .foregroundStyle(DesignTokens.ink)
@@ -531,8 +549,8 @@ struct UI2WorkshopView: View {
             .accessibilityLabel("跳到导出步骤")
         }
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, isCompactHeight ? 4 : 10)
+        .padding(.bottom, isCompactHeight ? 6 : 12)
         .frame(maxWidth: .infinity)
     }
 
@@ -555,6 +573,125 @@ struct UI2WorkshopView: View {
             .padding(.bottom, DesignTokens.dockClearance + 28)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+    }
+
+    /// 横屏流水线左右分栏：左栏 6 步常驻可选
+    /// （不再钱包层叠滚找步骤），右栏当前步内容
+    /// 独立滚动。两栏底部都留 Dock 避让，末行可
+    /// 滚出悬浮 Dock 之上；左右安全区由系统避让
+    /// （灵动岛侧），只加常规边距。
+    private var compactPipeline: some View {
+        GeometryReader { geo in
+            let railW = min(300, max(230,
+                                      geo.size.width * 0.38))
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 8) {
+                        ForEach(UI2WorkshopStep.allCases) {
+                            step in
+                            stepRailRow(step)
+                        }
+                    }
+                    .padding(.bottom,
+                             DesignTokens.dockClearance + 12)
+                }
+                .frame(width: railW)
+                .scrollEdgeEffectStyle(.soft,
+                                       for: [.top, .bottom])
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 14) {
+                        stepCard(expanded)
+                        statusLine
+                    }
+                    .padding(.bottom,
+                             DesignTokens.dockClearance + 12)
+                }
+                .frame(maxWidth: .infinity)
+                .scrollEdgeEffectStyle(.soft,
+                                       for: [.top, .bottom])
+            }
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.top, 8)
+        }
+    }
+
+    /// 左栏步骤行：选中步用其彩卡色（与右栏卡同源），
+    /// 未选玻璃卡面；摘要单行截断不撑宽栏。
+    private func stepRailRow(_ step: UI2WorkshopStep)
+        -> some View {
+        let isOpen = step == expanded
+        return Button {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.32))) {
+                stepRaw = step.rawValue
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: step.icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isOpen ? .white
+                                     : DesignTokens.ink)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(step.number)
+                            .font(.system(size: 10,
+                                          weight: .bold,
+                                          design: .monospaced))
+                            .foregroundStyle(isOpen
+                                ? .white.opacity(0.85)
+                                : DesignTokens.inkSecondary)
+                        Text(step.title)
+                            .font(.system(size: 15,
+                                          weight: .bold))
+                            .foregroundStyle(isOpen ? .white
+                                             : DesignTokens.ink)
+                            .lineLimit(1)
+                    }
+                    Text(stepSummary(step))
+                        .font(.system(size: 11))
+                        .foregroundStyle(isOpen
+                            ? .white.opacity(0.72)
+                            : DesignTokens.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(isOpen
+                        ? .white.opacity(0.85)
+                        : DesignTokens.inkTertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 52)
+            .background {
+                if isOpen {
+                    RoundedRectangle(
+                        cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: cardColors(step),
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                } else {
+                    RoundedRectangle(
+                        cornerRadius: 18, style: .continuous)
+                        .fill(DesignTokens.card)
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 18,
+                                      style: .continuous)
+                .stroke(isOpen
+                        ? Color.white.opacity(0.22)
+                        : DesignTokens.glassStroke,
+                        lineWidth: DesignTokens.glassStrokeWidth))
+            .contentShape(RoundedRectangle(cornerRadius: 18,
+                                           style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("\(step.title)步骤")
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
 
     private func stepCard(_ step: UI2WorkshopStep) -> some View {
@@ -602,7 +739,7 @@ struct UI2WorkshopView: View {
                         .rotationEffect(.degrees(isOpen ? 180 : 0))
                 }
                 .padding(.horizontal, 18)
-                .frame(height: 74)
+                .frame(height: isCompactHeight ? 60 : 74)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -629,7 +766,7 @@ struct UI2WorkshopView: View {
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 24)
+                .padding(.bottom, isCompactHeight ? 18 : 24)
                 .transition(.gradientBlurPop)
             }
         }
@@ -964,6 +1101,8 @@ struct UI2WorkshopView: View {
                     } label: {
                         Text(sound.label)
                             .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(
                                 session.layerSound == sound
                                     ? .black : .white)
@@ -1047,6 +1186,8 @@ struct UI2WorkshopView: View {
                             .font(.system(size: 13,
                                           weight: .semibold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.6))
@@ -1073,6 +1214,7 @@ struct UI2WorkshopView: View {
                         .background(Color.white.opacity(0.12),
                                     in: Capsule())
                         .contentShape(Capsule())
+                        .expandedTouchTarget(vertical: 4)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 // 混音带入中静音/音量以混音台为准，手动改
@@ -1451,7 +1593,7 @@ struct UI2WorkshopView: View {
     /// 数量步进：到界禁用变淡，不假装可点。
     private var countStepper: some View {
         HStack(spacing: 0) {
-            stepperButton("minus",
+            stepperButton("minus", label: "背包数量减少",
                           disabled: session.inventoryPreset.count <= 1) {
                 var preset = session.inventoryPreset
                 preset.count -= 1
@@ -1459,7 +1601,7 @@ struct UI2WorkshopView: View {
             }
             Divider().frame(height: 20)
                 .overlay(Color.white.opacity(0.2))
-            stepperButton("plus",
+            stepperButton("plus", label: "背包数量增加",
                           disabled: session.inventoryPreset.count >= 64) {
                 var preset = session.inventoryPreset
                 preset.count += 1
@@ -1472,7 +1614,7 @@ struct UI2WorkshopView: View {
     }
 
     private func stepperButton(
-        _ icon: String, disabled: Bool,
+        _ icon: String, label: String, disabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1481,10 +1623,13 @@ struct UI2WorkshopView: View {
                 .foregroundStyle(.white)
                 .frame(width: 46, height: 34)
                 .contentShape(Capsule())
+                // 视觉 34 高，命中扩到 44
+                .expandedTouchTarget(vertical: 5)
         }
         .buttonStyle(PressScaleButtonStyle())
         .disabled(disabled)
         .opacity(disabled ? 0.3 : 1)
+        .accessibilityLabel(label)
     }
 
     /// 背包预置绑定：改任一字段都整份写回 session，
@@ -1767,6 +1912,8 @@ struct UI2WorkshopView: View {
                               systemImage: choice.icon)
                             .font(.system(size: 12,
                                           weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(selected
                                              ? .black : .white)
                             .padding(.horizontal, 12)
@@ -2077,41 +2224,23 @@ struct UI2WorkshopView: View {
                         .buttonStyle(PressScaleButtonStyle())
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 60)
+                    .padding(.vertical,
+                             isCompactHeight ? 28 : 60)
+                } else if isCompactHeight {
+                    // 横屏记录双列，利用宽度少滚动
+                    LazyVGrid(columns: [
+                        GridItem(.flexible(), spacing: 10),
+                        GridItem(.flexible(), spacing: 10),
+                    ], spacing: 10) {
+                        ForEach(session.exportRecords) { record in
+                            recordRow(record)
+                                .frame(maxHeight: .infinity,
+                                       alignment: .top)
+                        }
+                    }
                 } else {
                     ForEach(session.exportRecords) { record in
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(canvasSuccess)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(record.fileName)
-                                    .font(.system(size: 13,
-                                                  weight: .semibold))
-                                    .foregroundStyle(DesignTokens.ink)
-                                    .lineLimit(2)
-                                Text(record.kindLabel)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(
-                                        DesignTokens.inkSecondary)
-                            }
-                            Spacer()
-                            Text(record.date.formatted(
-                                .dateTime.month().day().hour().minute()
-                                    .locale(Locale(identifier: "zh_CN"))))
-                                .font(.system(size: 11,
-                                              design: .monospaced))
-                                .foregroundStyle(
-                                    DesignTokens.inkSecondary)
-                        }
-                        .padding(14)
-                        .background(DesignTokens.card,
-                                    in: RoundedRectangle(cornerRadius: 18,
-                                                         style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 18,
-                                                  style: .continuous)
-                            .stroke(DesignTokens.glassStroke,
-                                    lineWidth:
-                                        DesignTokens.glassStrokeWidth))
+                        recordRow(record)
                     }
                 }
             }
@@ -2120,6 +2249,43 @@ struct UI2WorkshopView: View {
             .padding(.bottom, DesignTokens.dockClearance + 28)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+    }
+
+    private func recordRow(_ record: WCExportRecord)
+        -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(canvasSuccess)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(record.fileName)
+                    .font(.system(size: 13,
+                                  weight: .semibold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .lineLimit(2)
+                Text(record.kindLabel)
+                    .font(.system(size: 11))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+            }
+            Spacer()
+            Text(record.date.formatted(
+                .dateTime.month().day().hour().minute()
+                    .locale(Locale(identifier: "zh_CN"))))
+                .font(.system(size: 11,
+                              design: .monospaced))
+                .foregroundStyle(
+                    DesignTokens.inkSecondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.card,
+                    in: RoundedRectangle(cornerRadius: 18,
+                                         style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18,
+                                  style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth:
+                        DesignTokens.glassStrokeWidth))
     }
 
     @ViewBuilder
@@ -2171,6 +2337,9 @@ struct UI2WorkshopView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
         .background(DesignTokens.canvas)
-        .presentationDetents([.medium])
+        // 横屏 medium 档只剩约 195 高，说明文字
+        // 会被截；横屏直接全高
+        .presentationDetents(isCompactHeight
+                             ? [.large] : [.medium])
     }
 }

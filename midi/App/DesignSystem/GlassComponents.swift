@@ -18,6 +18,24 @@ enum UI2Motion {
     }
 }
 
+extension View {
+    /// 触控区扩展（视觉不变）：先 padding 撑大命中面、
+    /// contentShape 锁定、再负 padding 还原布局尺寸。
+    /// 小胶囊/图标键靠此达 ≥44pt 命中高（HIG），
+    /// 不靠放大视觉本体挤占相邻布局。扩张量须落在
+    /// 祖先 bounds 内才吃得到命中，调用方按行高选。
+    func expandedTouchTarget(horizontal: CGFloat = 0,
+                             vertical: CGFloat = 0)
+        -> some View {
+        self
+            .padding(.horizontal, horizontal)
+            .padding(.vertical, vertical)
+            .contentShape(Rectangle())
+            .padding(.horizontal, -horizontal)
+            .padding(.vertical, -vertical)
+    }
+}
+
 /// iOS 26 原生 Liquid Glass 封装（强制 .glassEffect，
 /// 禁止 ultraThinMaterial 糊弄 Dock/顶部胶囊）。
 extension View {
@@ -338,9 +356,12 @@ struct WhiteCircleButton: View {
                     reduceMotion: reduceMotion,
                     .snappy(duration: 0.25)),
                     value: systemImage)
-                .font(.system(size: size * 0.38, weight: .bold))
+                .font(.system(size: max(size, 44) * 0.38,
+                              weight: .bold))
                 .foregroundStyle(DesignTokens.primaryInk)
-                .frame(width: size, height: size)
+                // 命中下限 44：调用方传小 size 也不缩水
+                .frame(width: max(size, 44),
+                       height: max(size, 44))
                 .background(Circle().fill(DesignTokens.primaryFill))
                 .contentShape(Circle())
         }
@@ -391,6 +412,7 @@ struct BentoGlassTile: View {
                         .font(.system(size: 12))
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
             .padding(18)
@@ -463,6 +485,8 @@ struct GlassSegmented<T: Hashable>: View {
                             }
                         }
                         .contentShape(Capsule())
+                        // 视觉 38 高，命中扩到 44
+                        .expandedTouchTarget(vertical: 3)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled(options.count < 2)

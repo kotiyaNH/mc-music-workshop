@@ -516,6 +516,8 @@ struct UI2EditorView: View {
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink.opacity(0.75))
+                .lineLimit(1)
+                .truncationMode(.tail)
             Button {
                 set(value - 1)
             } label: {
@@ -525,6 +527,8 @@ struct UI2EditorView: View {
                     .frame(width: 34, height: 34)
                     .background(DesignTokens.cardStrong, in: Circle())
                     .contentShape(Circle())
+                    .expandedTouchTarget(horizontal: 5,
+                                         vertical: 5)
             }
             .buttonStyle(PressScaleButtonStyle())
             .disabled(value <= range.lowerBound)
@@ -544,6 +548,8 @@ struct UI2EditorView: View {
                     .frame(width: 34, height: 34)
                     .background(DesignTokens.cardStrong, in: Circle())
                     .contentShape(Circle())
+                    .expandedTouchTarget(horizontal: 5,
+                                         vertical: 5)
             }
             .buttonStyle(PressScaleButtonStyle())
             .disabled(value >= range.upperBound)
@@ -582,11 +588,14 @@ struct UI2EditorView: View {
                                  + "\(note.durationTicks) tick")
                                 .font(.system(size: 12))
                                 .foregroundStyle(DesignTokens.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Spacer()
                             if note.id == state.selectedID {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(DesignTokens.accent)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .padding(.horizontal, 14)
@@ -599,6 +608,9 @@ struct UI2EditorView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityAddTraits(
+                        note.id == state.selectedID
+                            ? .isSelected : [])
                 }
                 if windowNotes.count > 200 {
                     Text("仅列前 200 个，缩小窗口或按通道过滤查看其余。")

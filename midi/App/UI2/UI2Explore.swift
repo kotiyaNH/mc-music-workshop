@@ -88,6 +88,38 @@ struct UI2ExploreView: View {
     @EnvironmentObject private var library: CoreLibrary
     @EnvironmentObject private var engine: CorePlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑（高约 390pt）：顶栏/头像行
+    /// 横向并排、转盘压扁、大卡按可用高钳制；
+    /// 竖屏全部原数值零变化。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    /// 大卡/列表顶部避让（顶栏+头像行）
+    private var chromeTopInset: CGFloat {
+        if chromeHidden { return isLandscape ? 40 : 52 }
+        return isLandscape ? 62 : 186
+    }
+    /// 大卡/列表底部避让（转盘+Dock）
+    private var chromeBottomInset: CGFloat {
+        if chromeHidden {
+            return isLandscape ? UI2Landscape.dockClearance : 108
+        }
+        return isLandscape ? 124 : 262
+    }
+    /// 网格/详情顶部避让（只有顶栏）
+    private var gridTopInset: CGFloat {
+        if chromeHidden { return isLandscape ? 40 : 52 }
+        return isLandscape ? 62 : 118
+    }
+    private var gridBottomInset: CGFloat {
+        isLandscape ? UI2Landscape.dockClearance : 104
+    }
+    private var chromeButtonSize: CGFloat {
+        isLandscape ? 44 : 52
+    }
     @ObservedObject private var themeStore = UI2ThemeStore.shared
     /// 导出记录来源（工坊导出/清空后导出状态行随之刷新）。
     @ObservedObject private var workshopSession =
@@ -270,13 +302,15 @@ struct UI2ExploreView: View {
             // 色雾铺满到状态栏：旧版只在安全区内，
             // 卡片色透进状态栏且在安全区边切出黑线
             // （真机实证）；延到屏顶渐变同相位。
-            GradientBlurScrim(edge: .top, height: 250,
+            GradientBlurScrim(edge: .top,
+                              height: isLandscape ? 120 : 250,
                               strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
             // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                GradientBlurScrim(edge: .bottom, height: 250,
+                GradientBlurScrim(edge: .bottom,
+                                      height: isLandscape ? 110 : 250,
                                   strength: 0.8)
                     .ignoresSafeArea(.container,
                                      edges: .bottom)
@@ -284,19 +318,25 @@ struct UI2ExploreView: View {
             .allowsHitTesting(false)
             VStack(spacing: 0) {
                 topBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                if collectionMode == .tracks,
+                    .padding(.horizontal, isLandscape ? 20 : 16)
+                    .padding(.top, isLandscape ? 6 : 10)
+                // 横屏头像行并入顶栏横向排布，不再
+                // 单独占一整行高（见 topBar）
+                if !isLandscape, collectionMode == .tracks,
                    !library.tracks.isEmpty {
                     avatarRow
                         .padding(.top, 10)
                 }
                 Spacer(minLength: 0)
                 if collectionMode == .tracks {
-                    tickRow
-                        .padding(.horizontal, 16)
+                    // 横屏隐刻度行（分类标签与转盘重复，
+                    // 歌单工具入口左上菜单已有），省 30pt
+                    if !isLandscape {
+                        tickRow
+                            .padding(.horizontal, 16)
+                    }
                     doubleArcDial
-                        .padding(.bottom, 96)
+                        .padding(.bottom, isLandscape ? 56 : 96)
                 }
             }
             // 沉浸隐藏：整组 chrome 渐变模糊上移淡出，
@@ -388,15 +428,35 @@ extension UI2ExploreView {
     /// 顶栏（2ONE 图二）：左 52 圆钮 + 中玻璃胶囊
     /// 真居中，无右钮（音色/单曲入口收进左菜单）。
     private var topBar: some View {
-        ZStack {
-            collectionSegment
-            HStack {
-                menuCircle
-                Spacer(minLength: 0)
-                hideChromeButton
+        Group {
+            if isLandscape {
+                // 横屏：菜单+分段+头像行+隐藏钮一排
+                // 横向并排（宽裕高紧），头像行吃满中段
+                HStack(spacing: 12) {
+                    menuCircle
+                    collectionSegment
+                    if collectionMode == .tracks,
+                       !library.tracks.isEmpty {
+                        avatarRow
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    hideChromeButton
+                }
+                .frame(height: 52)
+            } else {
+                ZStack {
+                    collectionSegment
+                    HStack {
+                        menuCircle
+                        Spacer(minLength: 0)
+                        hideChromeButton
+                    }
+                }
+                .frame(height: 56)
             }
         }
-        .frame(height: 56)
     }
 
     /// 右圆钮：隐藏顶栏/头像/转盘进沉浸大卡，
@@ -406,9 +466,11 @@ extension UI2ExploreView {
             chromeHidden = true
         } label: {
             Image(systemName: "chevron.up")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: isLandscape ? 15 : 17,
+                              weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
-                .frame(width: 52, height: 52)
+                .frame(width: chromeButtonSize,
+                       height: chromeButtonSize)
                 .liquidGlassSurface(in: Circle(),
                                     interactive: true,
                                     clear: true)
@@ -463,9 +525,11 @@ extension UI2ExploreView {
             }
         } label: {
             Image(systemName: "line.3.horizontal")
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: isLandscape ? 17 : 20,
+                              weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
-                .frame(width: 52, height: 52)
+                .frame(width: chromeButtonSize,
+                       height: chromeButtonSize)
                 .liquidGlassSurface(in: Circle(),
                                     interactive: true,
                                     clear: true)
@@ -498,14 +562,16 @@ extension UI2ExploreView {
                     }
                 } label: {
                     Text(mode.label)
-                        .font(.system(size: 16,
+                        .font(.system(size: isLandscape ? 14 : 16,
                                       weight: collectionMode == mode
                                           ? .bold : .semibold))
                         .foregroundStyle(collectionMode == mode
                                          ? Color.white
                                          : DesignTokens.ink)
                         .frame(width: segmentModes.count == 2
-                               ? 86 : 64, height: 48)
+                               ? (isLandscape ? 72 : 86)
+                               : (isLandscape ? 54 : 64),
+                               height: isLandscape ? 40 : 48)
                         .background {
                             if collectionMode == mode {
                                 Capsule()
@@ -618,11 +684,13 @@ extension UI2ExploreView {
                     .tint(DesignTokens.accent)
             } else {
             Image(systemName: icon)
-                .font(.system(size: 34, weight: .light))
+                .font(.system(size: isLandscape ? 26 : 34,
+                              weight: .light))
                 .foregroundStyle(DesignTokens.inkSecondary)
             }
             Text(title)
-                .font(DesignTokens.headingFont(20))
+                .font(DesignTokens.headingFont(
+                    isLandscape ? 17 : 20))
                 .foregroundStyle(DesignTokens.ink)
             Text(message)
                 .font(.system(size: 13))
@@ -643,16 +711,16 @@ extension UI2ExploreView {
                 .padding(.top, 4)
             }
         }
-        .padding(28)
-        .frame(maxWidth: 340)
+        .padding(isLandscape ? 18 : 28)
+        .frame(maxWidth: isLandscape ? 460 : 340)
         .liquidGlassSurface(
             in: RoundedRectangle(
                 cornerRadius: DesignTokens.largeCardRadius,
                 style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 16)
-        .padding(.top, 82)
-        .padding(.bottom, 104)
+        .padding(.top, isLandscape ? gridTopInset : 82)
+        .padding(.bottom, gridBottomInset)
     }
 }
 
@@ -666,12 +734,20 @@ extension UI2ExploreView {
     /// 居中卡 zIndex 最高，邻卡倾斜时不压播放键。
     private var carousel: some View {
         GeometryReader { geo in
-            let cardWidth = min(440, geo.size.width * 0.84)
-            let cardHeight = min(max(geo.size.height - 8, 0),
-                                 cardWidth * 1.58)
+            // 横屏：卡高先按可用高钳制，卡宽随高反推
+            // 成横向大卡（邻卡露边更多），绝不溢出；
+            // 竖屏原 84% 宽 / 1.58 高比不变。
+            let cardHeight = isLandscape
+                ? max(geo.size.height - 8, 0)
+                : min(max(geo.size.height - 8, 0),
+                      min(440, geo.size.width * 0.84) * 1.58)
+            let cardWidth = isLandscape
+                ? min(geo.size.width * 0.46,
+                      max(cardHeight * 1.85, 220))
+                : min(440, geo.size.width * 0.84)
             let sideMargin = max((geo.size.width - cardWidth) / 2, 0)
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 14) {
+                LazyHStack(spacing: isLandscape ? 18 : 14) {
                     ForEach(filtered) { track in
                         heroCard(track)
                             .frame(width: cardWidth,
@@ -726,11 +802,14 @@ extension UI2ExploreView {
             .scrollIndicators(.hidden)
         }
         // chrome 隐藏时大卡放大占满（只留恢复胶囊/Dock）
-        .padding(.top, chromeHidden ? 52 : 186)
-        .padding(.bottom, chromeHidden ? 108 : 262)
+        .padding(.top, chromeTopInset)
+        .padding(.bottom, chromeBottomInset)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.32)), value: chromeHidden)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.32)), value: isLandscape)
     }
 
     private func heroCard(_ track: CoreTrack) -> some View {
@@ -755,8 +834,11 @@ extension UI2ExploreView {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 cardInfo(track, isCurrent: isCurrent)
+                // 横屏卡高有限：融底曲目行让位给封面
+                // 与标题/播放键（列表模式仍可浏览全队）
                 meltTrackList(anchor: track, queue: filtered,
-                              melt: melt, limit: 3)
+                              melt: melt,
+                              limit: isLandscape ? 0 : 3)
             }
             cardMenu(track)
         }
@@ -825,15 +907,19 @@ extension UI2ExploreView {
 
     private func cardInfo(_ track: CoreTrack, isCurrent: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(track.channelCount) 通道 · \(track.noteCount) 音符")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
+            VStack(alignment: .leading,
+                   spacing: isLandscape ? 3 : 6) {
+                if !isLandscape {
+                    Text("\(track.channelCount) 通道 · \(track.noteCount) 音符")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                }
                 Text(displayTitle(track))
-                    .font(DesignTokens.titleFont(34))
+                    .font(DesignTokens.titleFont(
+                        isLandscape ? 24 : 34))
                     .foregroundStyle(.white)
-                    .lineLimit(2)
+                    .lineLimit(isLandscape ? 1 : 2)
                     .truncationMode(.tail)
                     .minimumScaleFactor(0.7)
                     .allowsTightening(true)
@@ -855,7 +941,8 @@ extension UI2ExploreView {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.78))
                 .lineLimit(1)
-                if let detail = track.unnamedDetailSubtitle(
+                if !isLandscape,
+                   let detail = track.unnamedDetailSubtitle(
                     displayTitle: displayTitle(track)) {
                     Text(detail)
                         .font(.system(size: 11, weight: .medium))
@@ -872,15 +959,18 @@ extension UI2ExploreView {
             // 随机/播放键在层外仍可点
             .allowsHitTesting(false)
             Spacer(minLength: 8)
-            shuffleButton(queue: filtered)
+            shuffleButton(queue: filtered,
+                          size: isLandscape ? 44 : 56)
             // 2ONE 白色大圆播放键：恒白底黑图标（不随深浅反转）
             Button { playOrToggle(track) } label: {
                 Image(systemName: isCurrent && engine.isPlaying
                       ? "pause.fill" : "play.fill")
                     .contentTransition(.symbolEffect(.replace))
-                    .font(.system(size: 24, weight: .bold))
+                    .font(.system(size: isLandscape ? 19 : 24,
+                                  weight: .bold))
                     .foregroundStyle(.black)
-                    .frame(width: 64, height: 64)
+                    .frame(width: isLandscape ? 48 : 64,
+                           height: isLandscape ? 48 : 64)
                     .background(Circle().fill(.white))
                     .contentShape(Circle())
             }
@@ -892,8 +982,8 @@ extension UI2ExploreView {
                     ? "暂停 \(displayTitle(track))"
                     : "播放 \(displayTitle(track))")
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 14)
+        .padding(.horizontal, isLandscape ? 16 : 20)
+        .padding(.bottom, isLandscape ? 10 : 14)
     }
 
     /// SINGLE/EP 胶囊（2ONE 图二）：半透灰底白字全圆。
@@ -918,7 +1008,8 @@ extension UI2ExploreView {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: isLandscape ? 34 : 38,
+                               height: isLandscape ? 34 : 38)
                         .background(.black.opacity(0.30), in: Circle())
                         .liquidGlassSurface(in: Circle())
                         .contentShape(Circle())
@@ -927,7 +1018,7 @@ extension UI2ExploreView {
             }
             Spacer()
         }
-        .padding(14)
+        .padding(isLandscape ? 10 : 14)
     }
 
     private func trackMenuItems(
@@ -995,9 +1086,9 @@ extension UI2ExploreView {
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollContentBackground(.hidden)
-        .contentMargins(.top, chromeHidden ? 52 : 186,
+        .contentMargins(.top, chromeTopInset,
                         for: .scrollContent)
-        .contentMargins(.bottom, chromeHidden ? 108 : 262,
+        .contentMargins(.bottom, chromeBottomInset,
                         for: .scrollContent)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -1015,7 +1106,8 @@ extension UI2ExploreView {
                     receivePalette(palette, for: track.id)
                 }, menuEnabled: false)
                 .equatable()
-                .frame(width: 54, height: 54)
+                .frame(width: isLandscape ? 44 : 54,
+                       height: isLandscape ? 44 : 54)
                 .clipShape(RoundedRectangle(cornerRadius: 14,
                                             style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
@@ -1036,17 +1128,28 @@ extension UI2ExploreView {
                     Image(systemName: "star.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(DesignTokens.accent)
+                        .accessibilityHidden(true)
                 }
                 if isCurrent {
                     Image(systemName: engine.isPlaying
                           ? "waveform" : "play.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(DesignTokens.accent)
+                        .accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(displayTitle(track))
+        .accessibilityValue(
+            [library.isFavorite(track) ? "已收藏" : nil,
+             isCurrent
+                ? (engine.isPlaying ? "正在播放" : "当前曲目")
+                : nil]
+                .compactMap { $0 }
+                .joined(separator: "，"))
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
         // 左滑删除/右滑收藏由外层 List 行官方
         // swipeActions 承载，此处不重复挂（双挂
         // 会叠手势、动作重复出现）
@@ -1129,7 +1232,8 @@ extension UI2ExploreView {
                                     spacing: spacing)
                 }
             }
-            .frame(width: geo.size.width, height: 116)
+            .frame(width: geo.size.width,
+                   height: isLandscape ? 64 : 116)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.28)), value: filter)
@@ -1139,7 +1243,7 @@ extension UI2ExploreView {
             .contentShape(Rectangle())
             .gesture(dialDrag)
         }
-        .frame(height: 116)
+        .frame(height: isLandscape ? 64 : 116)
         .sensoryFeedback(.selection, trigger: filter)
         .sensoryFeedback(.selection, trigger: exportFilter)
     }
@@ -1162,19 +1266,23 @@ extension UI2ExploreView {
             selectFilter(item)
         } label: {
             Text(item.label)
-                .font(.system(size: selected ? 15 : 13,
+                .font(.system(size: selected
+                                  ? (isLandscape ? 14 : 15)
+                                  : (isLandscape ? 12 : 13),
                               weight: selected ? .bold : .medium))
                 .foregroundStyle(selected
                                  ? DesignTokens.ink
                                  : DesignTokens.inkTertiary)
                 .lineLimit(1)
                 .fixedSize()
-                .frame(width: spacing - 8, height: 34)
+                .frame(width: spacing - 8,
+                       height: isLandscape ? 28 : 34)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
         .rotationEffect(.radians(Double(x / 520)))
-        .offset(x: x, y: -44 + arcDrop(x))
+        .offset(x: x,
+                y: (isLandscape ? -24 : -44) + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1194,19 +1302,23 @@ extension UI2ExploreView {
             }
         } label: {
             Text(item.label)
-                .font(.system(size: selected ? 13 : 12,
+                .font(.system(size: selected
+                                  ? (isLandscape ? 12 : 13)
+                                  : (isLandscape ? 11 : 12),
                               weight: selected ? .bold : .medium))
                 .foregroundStyle(selected
                                  ? DesignTokens.ink
                                  : DesignTokens.inkTertiary)
                 .lineLimit(1)
                 .fixedSize()
-                .frame(width: spacing - 8, height: 32)
+                .frame(width: spacing - 8,
+                       height: isLandscape ? 26 : 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
         .rotationEffect(.radians(Double(x / 520)))
-        .offset(x: x, y: 0 + arcDrop(x))
+        .offset(x: x,
+                y: (isLandscape ? 6 : 0) + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1221,7 +1333,7 @@ extension UI2ExploreView {
                 .frame(width: center ? 2 : 1.5,
                        height: center ? 13 : 7)
                 .rotationEffect(.radians(Double(x / 520)))
-                .offset(x: x, y: 38 + arcDrop(x))
+                .offset(x: x, y: (isLandscape ? 26 : 38) + arcDrop(x))
         }
     }
 
@@ -1369,12 +1481,13 @@ extension UI2ExploreView {
     /// 放大、名在下、选中项下箭头；映射全部/收藏/最近/歌单。
     private var avatarRow: some View {
         ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: 22) {
+            LazyHStack(alignment: .top,
+                       spacing: isLandscape ? 14 : 22) {
                 ForEach(avatarItems) { item in
                     avatarCell(item)
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, isLandscape ? 4 : 24)
         }
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
         .scrollIndicators(.hidden)
@@ -1384,7 +1497,7 @@ extension UI2ExploreView {
     private func avatarCell(_ item: UI2AvatarItem) -> some View {
         let selected = avatarSelected(item)
         return Button { tapAvatar(item) } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: isLandscape ? 2 : 5) {
                 Group {
                     if let track = item.track {
                         CoverArtView(track: track,
@@ -1400,7 +1513,8 @@ extension UI2ExploreView {
                         }
                     }
                 }
-                .frame(width: 62, height: 62)
+                .frame(width: isLandscape ? 34 : 62,
+                       height: isLandscape ? 34 : 62)
                 .scaleEffect(selected ? 1 : 0.84)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(
@@ -1410,7 +1524,7 @@ extension UI2ExploreView {
                 .shadow(color: DesignTokens.shadow,
                         radius: selected ? 10 : 4, y: 3)
                 Text(item.label)
-                    .font(.system(size: 12,
+                    .font(.system(size: isLandscape ? 10 : 12,
                                   weight: selected
                                       ? .bold : .medium))
                     .foregroundStyle(selected
@@ -1418,12 +1532,16 @@ extension UI2ExploreView {
                                      : DesignTokens.inkSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(maxWidth: 76)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(DesignTokens.inkTertiary)
-                    .opacity(selected ? 1 : 0)
-                    .frame(height: 14)
+                    .frame(maxWidth: isLandscape ? 56 : 76)
+                // 横屏隐选中箭头（白圈已表选中），省 14pt
+                if !isLandscape {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(DesignTokens.inkTertiary)
+                        .opacity(selected ? 1 : 0)
+                        .frame(height: 14)
+                        .accessibilityHidden(true)
+                }
             }
             .contentShape(Rectangle())
         }
@@ -1453,9 +1571,13 @@ extension UI2ExploreView {
         -> (columns: [GridItem], cardWidth: CGFloat) {
         let spacing: CGFloat = 14
         let available = max(width - 32, 200)
-        let count = available >= 980 ? 4
-            : (available >= 640 ? 3 : 2)
-        let cardWidth = min(210,
+        // 横屏宽裕：增列 + 卡宽封顶更小，一行完整
+        // 露出且第二行露头，不再一张卡占满屏高
+        let count = isLandscape
+            ? (available >= 620 ? 4 : 3)
+            : (available >= 980 ? 4
+               : (available >= 640 ? 3 : 2))
+        let cardWidth = min(isLandscape ? 180 : 210,
             (available - spacing * CGFloat(count - 1))
                 / CGFloat(count))
         let columns = Array(
@@ -1489,8 +1611,8 @@ extension UI2ExploreView {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
-                    .padding(.top, chromeHidden ? 52 : 118)
-                    .padding(.bottom, 104)
+                    .padding(.top, gridTopInset)
+                    .padding(.bottom, gridBottomInset)
                 }
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
@@ -1540,7 +1662,7 @@ extension UI2ExploreView {
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
-        .frame(width: width, height: width / 0.76)
+        .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .clipShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
         .overlay(RoundedRectangle(
@@ -1591,8 +1713,8 @@ extension UI2ExploreView {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16)
-                .padding(.top, chromeHidden ? 52 : 118)
-                .padding(.bottom, 104)
+                .padding(.top, gridTopInset)
+                .padding(.bottom, gridBottomInset)
             }
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .scrollIndicators(.hidden)
@@ -1653,7 +1775,7 @@ extension UI2ExploreView {
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
-        .frame(width: width, height: width / 0.76)
+        .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .clipShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
         .overlay(RoundedRectangle(
@@ -1750,7 +1872,7 @@ extension UI2ExploreView {
                 style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-        .frame(width: width, height: width / 0.76)
+        .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .accessibilityLabel("新建歌单")
     }
 
@@ -1810,8 +1932,8 @@ extension UI2ExploreView {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, chromeHidden ? 52 : 118)
-            .padding(.bottom, 104)
+            .padding(.top, gridTopInset)
+            .padding(.bottom, gridBottomInset)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
@@ -1829,7 +1951,7 @@ extension UI2ExploreView {
                         receivePalette(palette, for: first.id)
                     }, menuEnabled: false)
                     .equatable()
-                    .frame(height: 300)
+                    .frame(height: isLandscape ? 190 : 300)
                     .clipped()
                     cardBottomShade(melt: melt, track: first)
                     HStack(alignment: .bottom, spacing: 12) {
@@ -1840,7 +1962,8 @@ extension UI2ExploreView {
                                 .foregroundStyle(
                                     .white.opacity(0.72))
                             Text(playlist.name)
-                                .font(DesignTokens.titleFont(32))
+                                .font(DesignTokens.titleFont(
+                                    isLandscape ? 26 : 32))
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.6)
@@ -1848,17 +1971,21 @@ extension UI2ExploreView {
                         }
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
-                        shuffleButton(queue: tracks)
+                        shuffleButton(queue: tracks,
+                                          size: isLandscape ? 44 : 56)
                         Button {
                             engine.playFromLibrary(
                                 first, queue: tracks,
                                 library: library)
                         } label: {
                             Image(systemName: "play.fill")
-                                .font(.system(size: 24,
-                                              weight: .bold))
+                                .font(.system(
+                                    size: isLandscape ? 19 : 24,
+                                    weight: .bold))
                                 .foregroundStyle(.black)
-                                .frame(width: 64, height: 64)
+                                .frame(
+                                    width: isLandscape ? 48 : 64,
+                                    height: isLandscape ? 48 : 64)
                                 .background(Circle().fill(.white))
                                 .contentShape(Circle())
                         }
@@ -2010,7 +2137,8 @@ extension UI2ExploreView {
 
     /// 随机玻璃圆（2ONE）：切 loopMode 随机⇄列表；
     /// 开随机且未在播本队时随机起一首，真接线。
-    private func shuffleButton(queue: [CoreTrack]) -> some View {
+    private func shuffleButton(queue: [CoreTrack],
+                               size: CGFloat = 56) -> some View {
         let on = engine.loopMode == .shuffle
         return Button {
             if on {
@@ -2027,10 +2155,10 @@ extension UI2ExploreView {
             }
         } label: {
             Image(systemName: "shuffle")
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: size * 0.36, weight: .bold))
                 .foregroundStyle(on ? DesignTokens.accent
                                      : Color.white)
-                .frame(width: 56, height: 56)
+                .frame(width: size, height: size)
                 .background(.black.opacity(0.30), in: Circle())
                 .liquidGlassSurface(in: Circle())
                 .contentShape(Circle())

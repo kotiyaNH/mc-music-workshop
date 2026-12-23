@@ -2,8 +2,12 @@ package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,8 +58,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -279,7 +285,7 @@ private fun SearchField(
             .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .padding(horizontal = if (metrics.isTablet) 18.dp else 16.dp, vertical = 4.dp),
+            .padding(horizontal = if (metrics.isTablet) 18.dp else 16.dp, vertical = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -289,12 +295,17 @@ private fun SearchField(
             textStyle = TextStyle(color = Win.TextMain, fontSize = fieldSp),
             cursorBrush = SolidColor(Win.AccentBright),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.weight(1f).padding(
-                vertical = if (metrics.isWide) 12.dp else if (metrics.isTablet) 11.dp else 9.dp,
-            ),
+            modifier = Modifier.weight(1f)
+                .semantics { contentDescription = placeholder }
+                .padding(
+                    vertical = if (metrics.isWide) 12.dp else if (metrics.isTablet) 11.dp else 9.dp,
+                ),
             decorationBox = { inner ->
                 if (query.isEmpty()) {
-                    Text(placeholder, color = Win.TextDim, fontSize = fieldSp)
+                    Text(
+                        placeholder, color = Win.TextDim, fontSize = fieldSp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 inner()
             },
@@ -306,7 +317,7 @@ private fun SearchField(
     }
 }
 
-/** 曲目行图标钮：36dp 圆，触控区不缩水，横向只占图标宽。 */
+/** 曲目行图标钮：外层触控区 48dp，内层视觉圆 36dp 不撑行高观感。 */
 @Composable
 private fun TrackRowIconButton(
     glyph: String,
@@ -315,31 +326,40 @@ private fun TrackRowIconButton(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(36.dp)
-            .clip(CircleShape)
-            .background(
-                if (selected) {
-                    if (Win.isDark) Color.White else Color(0xFF101418)
-                } else {
-                    Ui2.CardFillSoft
-                },
-            )
-            .border(
-                0.5.dp,
-                if (selected) Color.Transparent else Ui2.Highlight,
-                CircleShape,
-            )
-            .semantics { contentDescription = description }
-            .clickable { onClick() },
+        Modifier.size(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                stateDescription = if (selected) "已选中" else "未选中"
+            }
+            .clickable(role = Role.Button) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            glyph,
-            color = if (selected) Win.OnAccent else Win.TextMain,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+        Box(
+            Modifier.size(36.dp)
+                .clip(CircleShape)
+                .background(
+                    if (selected) {
+                        if (Win.isDark) Color.White else Color(0xFF101418)
+                    } else {
+                        Ui2.CardFillSoft
+                    },
+                )
+                .border(
+                    0.5.dp,
+                    if (selected) Color.Transparent else Ui2.Highlight,
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                glyph,
+                color = if (selected) Win.OnAccent else Win.TextMain,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1191,8 +1211,14 @@ internal fun Ui2SearchPanel(
 
         AnimatedVisibility(
             visible = segment == 0,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = expandVertically(
+                tween(260, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(200)),
+            exit = shrinkVertically(
+                tween(220, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(150)),
         ) {
             SearchField(query, "输入曲名搜索…", metrics = m) { query = it }
         }
@@ -1851,8 +1877,14 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
     val lyricCard: @Composable () -> Unit = {
         AnimatedVisibility(
             visible = currentLyric != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = expandVertically(
+                tween(280, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(220)),
+            exit = shrinkVertically(
+                tween(240, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(160)),
         ) {
             Ui2Card(Modifier.fillMaxWidth()) {
                 Text(
@@ -1860,6 +1892,8 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     color = Win.TextMain,
                     fontSize = (m.titleSp.value + 1f).sp,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (nextLyric != null) {
                     Spacer(Modifier.height(4.dp))

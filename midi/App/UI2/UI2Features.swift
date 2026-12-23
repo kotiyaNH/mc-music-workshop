@@ -223,6 +223,13 @@ struct UI2FeaturesView: View {
     @State private var tab: UI2FeatureTab = .playlists
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    /// iPhone 横屏 .compact：Sheet 头改单行、列表
+    /// 双列；竖屏 .regular 原样零变化。
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
     let onClose: () -> Void
 
     var body: some View {
@@ -247,45 +254,51 @@ struct UI2FeaturesView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaBar(edge: .top, spacing: 0) {
-            VStack(spacing: 12) {
-                HStack {
-                    Text("歌单与工具")
-                        .font(.system(size: 22, weight: .heavy))
-                        .foregroundStyle(DesignTokens.ink)
-                    Spacer()
-                    Button("关闭") { onClose() }
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(DesignTokens.ink)
-                        .padding(.horizontal, 16)
-                        .frame(height: 44)
-                        .liquidGlassSurface(
-                            in: Capsule(), interactive: true)
-                        .buttonStyle(PressScaleButtonStyle())
-                }
-                ScrollView(.horizontal,
-                           showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(UI2FeatureTab.allCases) { item in
-                            featureChip(item.label,
-                                        tab == item) {
-                                tab = item
-                            }
-                        }
+            // 横屏头单行：标题+页签 chip 横滚+关闭，
+            // 不占两行高度（390 屏高下省约 50）；
+            // chip 不换行、标题单行截断。
+            Group {
+                if isCompactHeight {
+                    HStack(spacing: 12) {
+                        Text("歌单与工具")
+                            .font(.system(size: 18,
+                                          weight: .heavy))
+                            .foregroundStyle(DesignTokens.ink)
+                            .lineLimit(1)
+                            .fixedSize()
+                        featureTabChips
+                        closeButton
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                } else {
+                    VStack(spacing: 12) {
+                        HStack {
+                            Text("歌单与工具")
+                                .font(.system(size: 22,
+                                              weight: .heavy))
+                                .foregroundStyle(
+                                    DesignTokens.ink)
+                            Spacer()
+                            closeButton
+                        }
+                        featureTabChips
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 10)
                 }
-                .scrollEdgeGradientBlur(
-                    axis: .horizontal,
-                    leading: 24, trailing: 24)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 10)
             .frame(maxWidth: .infinity)
         }
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.32)), value: tab)
-        .padding(.horizontal, 20)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.34)), value: isCompactHeight)
+        .padding(.horizontal, isCompactHeight ? 16 : 20)
         .background(DesignTokens.canvas)
         .ui2TrackActions(trackActions)
         .onAppear {
@@ -321,6 +334,31 @@ struct UI2FeaturesView: View {
                 "「\($0.name)」将被删除，曲目本身不受影响。"
             } ?? "")
         }
+    }
+
+    private var featureTabChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(UI2FeatureTab.allCases) { item in
+                    featureChip(item.label, tab == item) {
+                        tab = item
+                    }
+                }
+            }
+        }
+        .scrollEdgeGradientBlur(axis: .horizontal,
+                                leading: 24, trailing: 24)
+    }
+
+    private var closeButton: some View {
+        Button("关闭") { onClose() }
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .liquidGlassSurface(in: Capsule(),
+                                interactive: true)
+            .buttonStyle(PressScaleButtonStyle())
     }
 
     private func playQueue(_ queue: [CoreTrack],
@@ -376,8 +414,22 @@ struct UI2FeaturesView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
-                ForEach(store.playlists) { playlist in
-                    playlistCard(playlist)
+                if isCompactHeight {
+                    // 横屏歌单卡双列，利用宽度少滚动
+                    LazyVGrid(columns: [
+                        GridItem(.flexible(), spacing: 12),
+                        GridItem(.flexible(), spacing: 12),
+                    ], spacing: 12) {
+                        ForEach(store.playlists) { playlist in
+                            playlistCard(playlist)
+                                .frame(maxHeight: .infinity,
+                                       alignment: .top)
+                        }
+                    }
+                } else {
+                    ForEach(store.playlists) { playlist in
+                        playlistCard(playlist)
+                    }
                 }
             }
         }
@@ -586,25 +638,40 @@ struct UI2FeaturesView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 8) {
-                    ForEach(list) { track in
-                        HStack(spacing: 6) {
-                            trackRow(track, trailing: "▶",
-                                     queue: list) {
-                                playQueue(list, start: track)
-                            }
-                            featureChip(
-                                library.isFavorite(track)
-                                    ? "♥ 已收藏" : "♡ 收藏",
-                                library.isFavorite(track)) {
-                                library.toggleFavorite(track)
-                            }
+                if isCompactHeight {
+                    LazyVGrid(columns: [
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8),
+                    ], spacing: 8) {
+                        ForEach(list) { track in
+                            smartRow(track, list: list)
+                        }
+                    }
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(list) { track in
+                            smartRow(track, list: list)
                         }
                     }
                 }
             }
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .contentMargins(.bottom, 24, for: .scrollContent)
+        }
+    }
+
+    private func smartRow(_ track: CoreTrack,
+                          list: [CoreTrack]) -> some View {
+        HStack(spacing: 6) {
+            trackRow(track, trailing: "▶", queue: list) {
+                playQueue(list, start: track)
+            }
+            featureChip(
+                library.isFavorite(track)
+                    ? "♥ 已收藏" : "♡ 收藏",
+                library.isFavorite(track)) {
+                library.toggleFavorite(track)
+            }
         }
     }
 
@@ -678,6 +745,7 @@ func featureChip(_ title: String, _ selected: Bool,
     Button(action: action) {
         Text(title)
             .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1)
             .foregroundStyle(
                 danger ? DesignTokens.themed(.red)
                     : selected ? DesignTokens.primaryInk
@@ -719,6 +787,11 @@ private struct UI2ShareSheet: UIViewControllerRepresentable {
 
 struct UI2BatchExportView: View {
     @EnvironmentObject private var library: CoreLibrary
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
     @State private var selected: Set<String> = []
     @State private var kind: WCExportKind = .structure
     @State private var exporting = false
@@ -791,6 +864,30 @@ struct UI2BatchExportView: View {
                 featureChip("取消导出", false, danger: true) {
                     // detached 不继承外层取消，必须
                     // 直接取消批量任务本体
+                    batchTask?.cancel()
+                    task?.cancel()
+                }
+            } else {
+                featureChip(exportTitle, true) { startExport() }
+                    .disabled(chosenCount == 0)
+                    .opacity(chosenCount == 0 ? 0.4 : 1)
+            }
+        }
+    }
+
+    /// 横屏操作行：无 Spacer 的自然宽版，与格式
+    /// 选择同行不互相挤压（actionRow 的 Spacer
+    /// 在同行时宽度不可控）。
+    private var compactActionRow: some View {
+        HStack(spacing: 8) {
+            featureChip("全选", false) {
+                selected = Set(library.tracks.map(\.id))
+            }
+            .disabled(exporting)
+            featureChip("清空", false) { selected = [] }
+                .disabled(exporting)
+            if exporting {
+                featureChip("取消导出", false, danger: true) {
                     batchTask?.cancel()
                     task?.cancel()
                 }
@@ -899,9 +996,21 @@ struct UI2BatchExportView: View {
 
     private var trackList: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(spacing: 8) {
-                ForEach(library.tracks) { track in
-                    trackRow(track)
+            if isCompactHeight {
+                // 横屏勾选列表双列，少滚动
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                ], spacing: 8) {
+                    ForEach(library.tracks) { track in
+                        trackRow(track)
+                    }
+                }
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(library.tracks) { track in
+                        trackRow(track)
+                    }
                 }
             }
         }
@@ -910,13 +1019,32 @@ struct UI2BatchExportView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            kindPicker
-            Text(hintText)
-                .font(.system(size: 12))
-                .foregroundStyle(DesignTokens.inkSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            actionRow
+        // 横屏格式/全选/导出同行、提示单行，
+        // 高度让给勾选列表；竖屏原三行堆叠。
+        VStack(spacing: isCompactHeight ? 8 : 12) {
+            if isCompactHeight {
+                HStack(spacing: 8) {
+                    kindPicker
+                    compactActionRow
+                }
+                Text(hintText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+            } else {
+                kindPicker
+                Text(hintText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+                actionRow
+            }
             progressView
             receiptsView
             emptyView
@@ -1329,6 +1457,11 @@ final class UI2ToneEngine: ObservableObject {
 }
 
 struct UI2ToolsView: View {
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
     @StateObject private var tone = UI2ToneEngine.shared
     @State private var bpm = 100
     @State private var beatsPerBar = 4
@@ -1341,9 +1474,20 @@ struct UI2ToolsView: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 12) {
-                metronomeCard
-                tunerCard
+            // 横屏节拍器/调音器左右并排，各占半宽；
+            // 竖屏原上下堆叠
+            if isCompactHeight {
+                HStack(alignment: .top, spacing: 12) {
+                    metronomeCard
+                        .frame(maxWidth: .infinity)
+                    tunerCard
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 12) {
+                    metronomeCard
+                    tunerCard
+                }
             }
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])

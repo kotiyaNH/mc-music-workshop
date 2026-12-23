@@ -228,9 +228,13 @@ struct MSButton: View {
                     : pal.panelAlt, in: Capsule())
                 .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
+                // 视觉 26×20，命中扩到 34×44（混音条宽
+                // 82 内双键并排，横向只能扩 4 不重叠）
+                .expandedTouchTarget(horizontal: 4, vertical: 12)
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label == "M" ? "静音" : "独奏")
+        .accessibilityValue(active ? "已开启" : "已关闭")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
@@ -322,9 +326,14 @@ struct CompactSwitch: View {
     let label: String
     @Binding var isOn: Bool
     let tint: Color
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     var body: some View {
         Button {
-            withAnimation(.snappy(duration: 0.2)) { isOn.toggle() }
+            // 同全 App 闸门：减弱动态/优雅动画关 = 瞬时
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.2))) { isOn.toggle() }
         } label: {
             HStack(spacing: 5) {
                 // 标签单行不换行（跟随曾被挤竖排）
@@ -343,6 +352,8 @@ struct CompactSwitch: View {
                 }
             }
             .contentShape(Rectangle())
+            // 轨视觉 26 高，命中扩到 44
+            .expandedTouchTarget(vertical: 9)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -359,14 +370,22 @@ struct CompactSlider: View {
     var onEditingChanged: ((Bool) -> Void)? = nil
     private var percentText: String {
         let span = max(0.0001, range.upperBound - range.lowerBound)
-        let pct = Int((value - range.lowerBound) / span * 100)
+        // value 非有限时 Int() 直接 trap，先钳再转
+        let raw = value.isFinite
+            ? (value - range.lowerBound) / span : 0
+        let pct = Int(min(1, max(0, raw)) * 100)
         return "\(pct)%"
     }
     var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width - 16)
+            // 非有限 value 钳到起点，防 NaN 宽度塌布局
+            let safeValue = value.isFinite
+                ? min(range.upperBound,
+                      max(range.lowerBound, value))
+                : range.lowerBound
             let fraction = CGFloat(
-                (value - range.lowerBound)
+                (safeValue - range.lowerBound)
                 / max(0.0001, range.upperBound - range.lowerBound))
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.gray.opacity(0.35))
@@ -392,7 +411,10 @@ struct CompactSlider: View {
                 }
                 .onEnded { _ in onEditingChanged?(false) })
         }
-        .frame(height: 24)
+        // 手势面 44 高（轨/钮视觉不变、居中），
+        // 负 padding 还原 24 布局高不撑工具栏
+        .frame(height: 44)
+        .padding(.vertical, -10)
         .accessibilityElement()
         .accessibilityValue(percentText)
         .accessibilityAdjustableAction { direction in
