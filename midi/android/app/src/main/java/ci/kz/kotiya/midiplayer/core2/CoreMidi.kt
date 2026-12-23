@@ -1,0 +1,799 @@
+package ci.kz.kotiya.midiplayer.core2
+
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+
+/**
+ * core2 全新 MIDI 解析（Standard MIDI File format 0/1/2）。
+ *
+ * 与旧 `ParsedMidi` 的关系：输出口径对齐（通道只统计有音符的通道、
+ * program 取首次出现、歌词 0x05 优先于文本 0x01、未闭合音符延到曲尾），
+ * 但不保留原始轨道字节（无 filteredData），类型一律 Core 前缀防撞。
+ *
+ * 资源预算（超限抛 [CoreMidiParseException]，不吃爆内存/CPU）：
+ * 输入 64MB、音符 100 万、事件 200 万、轨道 1024、单条 meta/SysEx 1MB。
+ * VLQ 超 4 字节时钳制到 0x0FFFFFFF 并继续消费 continuation 字节对齐，
+ * tick 累计钳制到 10 亿，不因溢出回绕成负数。
+ */
+
+class CoreMidiParseException(message: String) : Exception(message)
+
+/** 一个音符，时间单位秒。[id] 为按 start 升序后的下标。 */
+data class CoreNote(
+    val id: Int,
+    val start: Double,
+    val end: Double,
+    val pitch: Int,
+    val channel: Int,
+    val velocity: Int,
+) {
+    val duration: Double get() = end - start
+}
+
+/** 有音符的通道汇总。[program] 为该通道首次 program change（无则 0）。 */
+data class CoreChannelInfo(
+    val channel: Int,
+    val program: Int,
+    val noteCount: Int,
+) {
+    val isDrums: Boolean get() = channel == 9
+}
+
+/**
+ * 通道事件（时间已换算成秒），按 tick 稳定排序（同时刻保持文件顺序，
+ * 保证 program/CC 先于同刻 note 的原始次序不被打乱）。
+ *
+ * [kind] 为状态字节高半字节：0x80 noteOff / 0x90 noteOn（data2=0 即
+ * noteOff）/ 0xA0 复音触后（data1=音高，data2=压力）/ 0xB0 CC /
+ * 0xC0 program（data1=音色号，data2=0）/ 0xD0 通道触后（data1=压力，
+ * data2=0）/ 0xE0 弯音（data1=LSB，data2=MSB，见 [pitchBendValue]）。
+ */
+data class CoreEvent(
+    val time: Double,
+    val tick: Int,
+    val kind: Int,
+    val channel: Int,
+    val data1: Int,
+    val data2: Int,
+) {
+    val isNoteOn: Boolean get() = kind == NOTE_ON && data2 > 0
+    val isNoteOff: Boolean get() = kind == NOTE_OFF || (kind == NOTE_ON && data2 == 0)
+
+    /** 弯音 14 位值 0..16383，中位 8192（仅 kind==[PITCH_BEND] 有意义）。 */
+    val pitchBendValue: Int get() = (data2 shl 7) or data1
+
+    companion object {
+        const val NOTE_OFF = 0x80
+        const val NOTE_ON = 0x90
+        const val POLY_AFTERTOUCH = 0xA0
+        const val CONTROL_CHANGE = 0xB0
+        const val PROGRAM_CHANGE = 0xC0
+        const val CHANNEL_AFTERTOUCH = 0xD0
+        const val PITCH_BEND = 0xE0
+    }
+}
+
+/** 歌词/文本行（meta lyric 0x05 优先，无歌词时用 text 0x01）。 */
+data class CoreLyricLine(val time: Double, val text: String)
+
+/** 速度段：[time] 秒起 BPM 变为 [bpm]。同 tick 多条 tempo 只留最后一条。 */
+data class CoreTempoSegment(val time: Double, val tick: Int, val bpm: Double)
+
+/**
+ * [CoreParsed.chaseState] 的单通道快照：seek 后把合成器恢复到该时刻
+ * 应有的状态。回放顺序建议：先发 [controls] 中的 bank select
+ * （CC0/CC32），再发 [program]，再发其余 CC，最后发弯音/触后。
+ *
+ * [program] 为 null 表示该时刻前从未设过音色（调用方按默认 0 处理，
+ * 见 [programOrDefault]）。[controls] 为 CC 号 -> 最后值，按最后更新
+ * 顺序迭代；CC120/121/123 是瞬时命令不入快照，CC121 会清掉此前
+ * 全部 CC/弯音/触后并把弯音范围复位 ±2（program 不受影响）。
+ * [pitchBend] 为 14 位值，中位 8192。[bendRangeSemitones] 由
+ * RPN 0（CC101/100 选 0 后 CC6 半音 + CC38 音分）跟踪，默认 2。
+ */
+data class CoreChannelState(
+    val channel: Int,
+    val program: Int?,
+    val controls: Map<Int, Int>,
+    val pitchBend: Int,
+    val channelAftertouch: Int?,
+    val polyAftertouch: Map<Int, Int>,
+    val bendRangeSemitones: Double,
+) {
+    val programOrDefault: Int get() = program ?: 0
+}
+
+/**
+ * 解析结果。[notes] 按 start 升序、[events] 按 time 升序（二分定位
+ * 方法依赖此序，[CoreMidi.parse] 保证；手工构造时须自行保证）。
+ * [minPitch]/[maxPitch] 为实际音高范围（旧版带 ±2 padding，新版不带；
+ * 无音符时 60/72）。[beatTimes] 为每拍（四分音符）时间点，SMPTE
+ * 曲或拍数超 20 万时为空。[beatsPerBar] 取首个合法拍号分子。
+ * [keyFifths] 调号升降数 -7..7，[keyMinor] 是否小调（无 meta 时
+ * 0/false）。[maxNoteDuration] 供窗口二分回退定位。
+ */
+class CoreParsed(
+    val title: String?,
+    val duration: Double,
+    val notes: List<CoreNote>,
+    val channels: List<CoreChannelInfo>,
+    val events: List<CoreEvent>,
+    val lyrics: List<CoreLyricLine>,
+    val tempoSegments: List<CoreTempoSegment>,
+    val beatTimes: List<Double>,
+    val beatsPerBar: Int,
+    val keyFifths: Int,
+    val keyMinor: Boolean,
+    val minPitch: Int,
+    val maxPitch: Int,
+    val maxNoteDuration: Double,
+    /** SMF format（0/1/2）。 */
+    val format: Int = 1,
+    /** 原始 division 字段（PPQ 或 SMPTE 编码）。 */
+    val division: Int = 480,
+    /** division 是否 SMPTE 时间码（此时 tempo 不参与计时）。 */
+    val isSmpte: Boolean = false,
+) {
+    /** 每通道音符（按 start 升序），lane 绘制用。 */
+    val notesByChannel: Map<Int, List<CoreNote>> by lazy {
+        notes.groupBy { it.channel }
+    }
+
+    /** 每通道音高范围（带 padding，至少一个八度高），lane 纵轴压缩用。 */
+    val pitchRangeByChannel: Map<Int, IntRange> by lazy {
+        notesByChannel.mapValues { (_, list) ->
+            val lo = list.minOf { it.pitch }
+            val hi = list.maxOf { it.pitch }
+            val pad = maxOf(2, (12 - (hi - lo)) / 2)
+            maxOf(0, lo - pad)..minOf(127, hi + pad)
+        }
+    }
+
+    // notes 已按 start 升序。二分找第一个 start > time 的下标。
+    private fun firstNoteStartingAfter(time: Double): Int {
+        var lo = 0
+        var hi = notes.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (notes[mid].start <= time) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    /**
+     * 与 [from, to] 时间窗相交的音符下标区间（卷帘绘制零分配用）。
+     * 只回退扫描一个最长音符时长，不全表扫。空时 first > last。
+     */
+    fun noteRangeIn(from: Double, to: Double): IntRange {
+        if (notes.isEmpty() || to < from) return IntRange.EMPTY
+        val endExclusive = firstNoteStartingAfter(to)
+        var start = firstNoteStartingAfter(from - maxNoteDuration)
+        if (start > 0) start -= 1
+        return start until endExclusive
+    }
+
+    /** 与 [from, to] 时间窗相交的音符（start <= to 且 end >= from）。 */
+    fun notesIn(from: Double, to: Double): List<CoreNote> {
+        val range = noteRangeIn(from, to)
+        if (range.isEmpty()) return emptyList()
+        val result = ArrayList<CoreNote>()
+        for (i in range) {
+            val note = notes[i]
+            if (note.start <= to && note.end >= from) result.add(note)
+        }
+        return result
+    }
+
+    /**
+     * [atSeconds] 处正在响的音符（start <= t < end；seek/取消静音
+     * 恢复长音用）。注意恰在 t 开始的音符也包含在内：若调用方同时
+     * 从 t 起调度 [events]，须避免重复触发（或调度起点取 t 之后）。
+     */
+    fun activeAt(atSeconds: Double): List<CoreNote> {
+        if (!atSeconds.isFinite()) return emptyList()
+        val range = noteRangeIn(atSeconds, atSeconds)
+        if (range.isEmpty()) return emptyList()
+        val result = ArrayList<CoreNote>()
+        for (i in range) {
+            val note = notes[i]
+            if (note.start <= atSeconds && atSeconds < note.end) {
+                result.add(note)
+            }
+        }
+        return result
+    }
+
+    /** 第一个 time >= [time] 的事件下标（seek 后调度起点）。 */
+    fun eventIndexAtOrAfter(time: Double): Int {
+        var lo = 0
+        var hi = events.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].time < time) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    /** [time] 处的 BPM（无速度段时 120；SMPTE 曲为名义值）。 */
+    fun bpmAt(time: Double): Double {
+        var lo = 0
+        var hi = tempoSegments.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (tempoSegments[mid].time <= time) lo = mid + 1 else hi = mid
+        }
+        return if (lo == 0) 120.0 else tempoSegments[lo - 1].bpm
+    }
+
+    /**
+     * [atSeconds] 处（含该时刻事件）每通道 program/CC/弯音/触后快照，
+     * 恒返回 0..15 全部 16 通道。线性扫描该时刻前事件，O(事件数)；
+     * AB 循环等高频同点 seek 请调用方按 position 缓存结果。
+     */
+    fun chaseState(atSeconds: Double): Map<Int, CoreChannelState> {
+        val at = when {
+            atSeconds.isNaN() || atSeconds < 0.0 -> 0.0
+            else -> atSeconds
+        }
+        // time <= at 的事件上界（二分），+Inf 时为全部
+        var lo = 0
+        var hi = events.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].time <= at) lo = mid + 1 else hi = mid
+        }
+        val endExclusive = lo
+
+        val programs = arrayOfNulls<Int>(16)
+        val controls = Array(16) { LinkedHashMap<Int, Int>() }
+        val bends = IntArray(16) { 8192 }
+        val channelAt = arrayOfNulls<Int>(16)
+        val polyAt = Array(16) { LinkedHashMap<Int, Int>() }
+        val bendRanges = DoubleArray(16) { 2.0 }
+        // RPN 选择状态（仅扫描期）：-1 未选；NRPN 选择后置 -2 失效
+        val rpnMsb = IntArray(16) { -1 }
+        val rpnLsb = IntArray(16) { -1 }
+
+        for (i in 0 until endExclusive) {
+            val event = events[i]
+            val ch = event.channel
+            if (ch !in 0..15) continue
+            when (event.kind) {
+                CoreEvent.PROGRAM_CHANGE -> programs[ch] = event.data1
+                CoreEvent.PITCH_BEND -> bends[ch] = event.pitchBendValue
+                CoreEvent.CHANNEL_AFTERTOUCH -> channelAt[ch] = event.data1
+                CoreEvent.POLY_AFTERTOUCH -> {
+                    // 压力 0 视为释放，不留在快照里
+                    if (event.data2 == 0) {
+                        polyAt[ch].remove(event.data1)
+                    } else {
+                        polyAt[ch][event.data1] = event.data2
+                    }
+                }
+                CoreEvent.CONTROL_CHANGE -> {
+                    val cc = event.data1
+                    val value = event.data2
+                    when (cc) {
+                        121 -> {
+                            // Reset All Controllers：清 CC/弯音/触后，
+                            // 弯音范围复位；program 保留
+                            controls[ch].clear()
+                            bends[ch] = 8192
+                            channelAt[ch] = null
+                            polyAt[ch].clear()
+                            bendRanges[ch] = 2.0
+                            rpnMsb[ch] = -1
+                            rpnLsb[ch] = -1
+                        }
+                        120, 123 -> Unit // 瞬时命令，不入快照
+                        else -> {
+                            // 更新已有键时移到末尾，保持最后更新序
+                            controls[ch].remove(cc)
+                            controls[ch][cc] = value
+                            when (cc) {
+                                101 -> rpnMsb[ch] = value
+                                100 -> rpnLsb[ch] = value
+                                99, 98 -> {
+                                    // NRPN 选择：数据入口不再是 RPN
+                                    rpnMsb[ch] = -2
+                                    rpnLsb[ch] = -2
+                                }
+                                6 -> if (rpnMsb[ch] == 0 && rpnLsb[ch] == 0) {
+                                    val cents = (bendRanges[ch] % 1.0) * 100.0
+                                    bendRanges[ch] =
+                                        value.coerceIn(0, 24) + cents / 100.0
+                                }
+                                38 -> if (rpnMsb[ch] == 0 && rpnLsb[ch] == 0) {
+                                    bendRanges[ch] =
+                                        bendRanges[ch].toInt() +
+                                        value.coerceIn(0, 99) / 100.0
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val result = LinkedHashMap<Int, CoreChannelState>(16)
+        for (ch in 0 until 16) {
+            result[ch] = CoreChannelState(
+                channel = ch,
+                program = programs[ch],
+                controls = LinkedHashMap(controls[ch]),
+                pitchBend = bends[ch],
+                channelAftertouch = channelAt[ch],
+                polyAftertouch = LinkedHashMap(polyAt[ch]),
+                bendRangeSemitones = bendRanges[ch],
+            )
+        }
+        return result
+    }
+}
+
+object CoreMidi {
+    const val MAX_INPUT_BYTES = 64 * 1024 * 1024
+    const val MAX_TRACKS = 1024
+    const val MAX_EVENTS = 2_000_000
+    const val MAX_NOTES = 1_000_000
+    const val MAX_META_BYTES = 1 * 1024 * 1024
+
+    private const val MAX_TEMPO_EVENTS = 100_000
+    private const val MAX_BEATS = 200_000
+    private const val MAX_TICK = 1_000_000_000
+    private const val MAX_VLQ = 0x0FFFFFFF
+
+    private data class RawNote(
+        val startTick: Int,
+        val endTick: Int,
+        val pitch: Int,
+        val channel: Int,
+        val velocity: Int,
+    )
+
+    private data class RawEvent(
+        val tick: Int,
+        val kind: Int,
+        val channel: Int,
+        val data1: Int,
+        val data2: Int,
+    )
+
+    /**
+     * 解析 SMF 字节。损坏/超预算抛 [CoreMidiParseException]；
+     * 单轨内部损坏（数据字节失步、meta 越界等）只截断该轨，
+     * 其余轨道照常解析（与旧版容错口径一致）。
+     */
+    fun parse(data: ByteArray): CoreParsed {
+        if (data.size > MAX_INPUT_BYTES) {
+            throw CoreMidiParseException("文件太大了（超过 64MB），不是正常的 MIDI")
+        }
+        val b = data
+        fun byteAt(i: Int): Int = b[i].toInt() and 0xFF
+        if (b.size < 14 || String(b, 0, 4, Charsets.US_ASCII) != "MThd") {
+            throw CoreMidiParseException("这不是有效的 MIDI 文件")
+        }
+        fun u16(i: Int): Int = (byteAt(i) shl 8) or byteAt(i + 1)
+        // u32 按无符号 Long 读，防 >=0x80000000 时 Int 变负绕过校验
+        fun u32(i: Int): Long =
+            (byteAt(i).toLong() shl 24) or
+                (byteAt(i + 1).toLong() shl 16) or
+                (byteAt(i + 2).toLong() shl 8) or byteAt(i + 3).toLong()
+
+        val headerLen = u32(4)
+        if (headerLen < 6 || headerLen > b.size - 8L) {
+            throw CoreMidiParseException("MIDI 文件不完整或已损坏")
+        }
+        val format = u16(8)
+        val trackCount = u16(10)
+        val division = u16(12)
+        if (format > 2 || division == 0 || trackCount > MAX_TRACKS) {
+            throw CoreMidiParseException("这不是有效的 MIDI 文件")
+        }
+        val isSmpte = division and 0x8000 != 0
+        if (isSmpte) {
+            // 高字节为负的帧率（-24/-25/-29/-30），低字节每帧 tick 数
+            val fpsCode = -(division shr 8).toByte().toInt()
+            val ticksPerFrame = division and 0xFF
+            if (fpsCode !in intArrayOf(24, 25, 29, 30) ||
+                ticksPerFrame == 0
+            ) {
+                throw CoreMidiParseException("这不是有效的 MIDI 文件")
+            }
+        }
+
+        var pos = 8 + headerLen.toInt()
+        val tempoEvents = mutableListOf<Pair<Int, Int>>() // tick -> 微秒/拍
+        var title: String? = null
+        val rawLyrics = mutableListOf<Pair<Int, String>>()
+        val rawTexts = mutableListOf<Pair<Int, String>>()
+        var beatsPerBar = 4
+        var beatsPerBarSeen = false
+        var keyFifths = 0
+        var keyMinor = false
+        var keySeen = false
+        val firstProgramByChannel = mutableMapOf<Int, Int>()
+        val noteCountByChannel = mutableMapOf<Int, Int>()
+        // (channel<<8|pitch) -> FIFO 队列 (startTick, velocity)
+        val active = mutableMapOf<Int, ArrayDeque<Pair<Int, Int>>>()
+        val rawNotes = mutableListOf<RawNote>()
+        val rawEvents = mutableListOf<RawEvent>()
+        var maxTick = 0
+
+        var eventBudget = MAX_EVENTS
+        var notesSeen = 0
+        var tracksRead = 0
+        // 未知 chunk 不消耗 trackCount 名额，只数真正读到的 MTrk
+        while (tracksRead < trackCount) {
+            if (pos + 8 > b.size) break
+            val chunkId = String(b, pos, 4, Charsets.US_ASCII)
+            val chunkLen = u32(pos + 4)
+            pos += 8
+            if (chunkLen > b.size - pos) {
+                throw CoreMidiParseException("MIDI 文件不完整或已损坏")
+            }
+            val trackEnd = pos + chunkLen.toInt()
+            if (chunkId != "MTrk") {
+                pos = trackEnd
+                continue
+            }
+            tracksRead += 1
+            var tick = 0
+            var runningStatus = 0
+            var p = pos
+
+            // VLQ：标准上限 4 字节/28 位。超长时钳制到 MAX_VLQ 并
+            // 继续消费 continuation 字节保持对齐；连吃 8 字节仍不
+            // 结束视为损坏返回 null。越过轨道尾返回 null。
+            fun readVlq(): Int? {
+                var value = 0L
+                var saturated = false
+                for (i in 0 until 8) {
+                    if (p >= trackEnd) return null
+                    val byte = byteAt(p)
+                    p += 1
+                    if (!saturated) {
+                        value = (value shl 7) or (byte and 0x7F).toLong()
+                        if (value > MAX_VLQ) {
+                            value = MAX_VLQ.toLong()
+                            saturated = true
+                        }
+                    }
+                    if (byte and 0x80 == 0) return value.toInt()
+                }
+                return null
+            }
+
+            var trackBroken = false
+            while (p < trackEnd && !trackBroken) {
+                if (--eventBudget < 0) {
+                    throw CoreMidiParseException("MIDI 事件太多，文件可能已损坏")
+                }
+                val delta = readVlq() ?: break
+                // tick 钳制不回绕：恶意大 delta 只把时间轴顶到上限
+                tick = minOf(MAX_TICK.toLong(), tick.toLong() + delta).toInt()
+                if (p >= trackEnd) break
+                var status = byteAt(p)
+                if (status and 0x80 == 0) {
+                    if (runningStatus == 0) break
+                    status = runningStatus
+                } else {
+                    p += 1
+                    // meta/SysEx 不清 running status（兼容现存曲库
+                    // 文件，与旧版一致；严格 SMF 本应清除）
+                    if (status < 0xF0) runningStatus = status
+                }
+                when {
+                    status == 0xFF -> {
+                        if (p >= trackEnd) break
+                        val type = byteAt(p)
+                        p += 1
+                        val len = readVlq()
+                        if (len == null || len > MAX_META_BYTES ||
+                            len > trackEnd - p
+                        ) {
+                            trackBroken = true
+                        } else {
+                            val payload = b.copyOfRange(p, p + len)
+                            when (type) {
+                                0x51 -> if (len == 3) {
+                                    val mpq =
+                                        ((payload[0].toInt() and 0xFF) shl 16) or
+                                            ((payload[1].toInt() and 0xFF) shl 8) or
+                                            (payload[2].toInt() and 0xFF)
+                                    if (mpq > 0 &&
+                                        tempoEvents.size < MAX_TEMPO_EVENTS
+                                    ) {
+                                        tempoEvents.add(Pair(tick, mpq))
+                                    }
+                                }
+                                0x59 -> if (len >= 2 && !keySeen) {
+                                    keyFifths =
+                                        payload[0].toInt().coerceIn(-7, 7)
+                                    keyMinor = payload[1].toInt() != 0
+                                    keySeen = true
+                                }
+                                0x58 -> if (len >= 1 && !beatsPerBarSeen) {
+                                    val numerator =
+                                        payload[0].toInt() and 0xFF
+                                    if (numerator in 1..32) {
+                                        beatsPerBar = numerator
+                                        beatsPerBarSeen = true
+                                    }
+                                }
+                                0x05, 0x01 -> {
+                                    val text = decodeMetaText(payload)
+                                    if (text.isNotEmpty()) {
+                                        if (type == 0x05) {
+                                            rawLyrics.add(Pair(tick, text))
+                                        } else {
+                                            rawTexts.add(Pair(tick, text))
+                                        }
+                                    }
+                                }
+                                0x03 -> if (title == null) {
+                                    val text = decodeMetaText(payload)
+                                    if (text.isNotEmpty()) title = text
+                                }
+                            }
+                            p += len
+                        }
+                    }
+                    status == 0xF0 || status == 0xF7 -> {
+                        val len = readVlq()
+                        if (len == null || len > MAX_META_BYTES ||
+                            len > trackEnd - p
+                        ) {
+                            trackBroken = true
+                        } else {
+                            p += len // SysEx 内容不入事件表
+                        }
+                    }
+                    status in 0x80..0xEF -> {
+                        val kind = status and 0xF0
+                        val channel = status and 0x0F
+                        val dataLen =
+                            if (kind == 0xC0 || kind == 0xD0) 1 else 2
+                        if (p + dataLen > trackEnd) {
+                            trackBroken = true
+                        } else {
+                            val d1 = byteAt(p)
+                            val d2 = if (dataLen == 2) byteAt(p + 1) else 0
+                            if (d1 >= 0x80 || d2 >= 0x80) {
+                                // 数据字节最高位必须为 0，否则已失步
+                                trackBroken = true
+                                break
+                            }
+                            p += dataLen
+                            rawEvents.add(
+                                RawEvent(tick, kind, channel, d1, d2)
+                            )
+                            when {
+                                kind == 0x90 && d2 > 0 -> {
+                                    if (++notesSeen > MAX_NOTES) {
+                                        throw CoreMidiParseException(
+                                            "MIDI 音符太多，文件可能已损坏"
+                                        )
+                                    }
+                                    val key = (channel shl 8) or d1
+                                    active.getOrPut(key) { ArrayDeque() }
+                                        .addLast(Pair(tick, d2))
+                                    noteCountByChannel[channel] =
+                                        (noteCountByChannel[channel] ?: 0) + 1
+                                }
+                                kind == 0x80 || kind == 0x90 -> {
+                                    val key = (channel shl 8) or d1
+                                    val queue = active[key]
+                                    if (queue != null && queue.isNotEmpty()) {
+                                        val start = queue.removeFirst()
+                                        rawNotes.add(
+                                            RawNote(
+                                                startTick = start.first,
+                                                endTick = maxOf(
+                                                    tick, start.first + 1
+                                                ),
+                                                pitch = d1,
+                                                channel = channel,
+                                                velocity = start.second,
+                                            )
+                                        )
+                                    }
+                                }
+                                kind == 0xC0 -> {
+                                    if (channel !in firstProgramByChannel) {
+                                        firstProgramByChannel[channel] = d1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> trackBroken = true
+                }
+                if (tick > maxTick) maxTick = tick
+            }
+            pos = trackEnd
+        }
+        if (tracksRead == 0) {
+            throw CoreMidiParseException("这不是有效的 MIDI 文件")
+        }
+
+        // 未闭合音符延到曲尾
+        for ((key, queue) in active) {
+            for (start in queue) {
+                rawNotes.add(
+                    RawNote(
+                        startTick = start.first,
+                        endTick = maxOf(maxTick, start.first + 1),
+                        pitch = key and 0xFF,
+                        channel = key shr 8,
+                        velocity = start.second,
+                    )
+                )
+            }
+        }
+
+        // 同 tick 多条 tempo 只留最后一条（文件序）
+        val tempos = tempoEvents
+            .sortedBy { it.first }
+            .fold(mutableListOf<Pair<Int, Int>>()) { acc, tempo ->
+                if (acc.lastOrNull()?.first == tempo.first) {
+                    acc[acc.lastIndex] = tempo
+                } else {
+                    acc.add(tempo)
+                }
+                acc
+            }
+        val tickToSeconds = makeTickConverter(division, tempos)
+
+        val notes = rawNotes
+            .sortedBy { it.startTick }
+            .mapIndexed { index, note ->
+                val startSec = tickToSeconds(note.startTick)
+                CoreNote(
+                    id = index,
+                    start = startSec,
+                    end = maxOf(tickToSeconds(note.endTick), startSec + 0.05),
+                    pitch = note.pitch,
+                    channel = note.channel,
+                    velocity = note.velocity,
+                )
+            }
+        val channels = noteCountByChannel.keys.sorted().map { channel ->
+            CoreChannelInfo(
+                channel = channel,
+                program = firstProgramByChannel[channel] ?: 0,
+                noteCount = noteCountByChannel[channel] ?: 0,
+            )
+        }
+        val events = rawEvents
+            .sortedBy { it.tick }
+            .map { event ->
+                CoreEvent(
+                    time = tickToSeconds(event.tick),
+                    tick = event.tick,
+                    kind = event.kind,
+                    channel = event.channel,
+                    data1 = event.data1,
+                    data2 = event.data2,
+                )
+            }
+
+        return CoreParsed(
+            title = title,
+            duration = tickToSeconds(maxTick),
+            notes = notes,
+            channels = channels,
+            events = events,
+            lyrics = (if (rawLyrics.isNotEmpty()) rawLyrics else rawTexts)
+                .sortedBy { it.first }
+                .map { CoreLyricLine(tickToSeconds(it.first), it.second) }
+                .fold(mutableListOf<CoreLyricLine>()) { acc, line ->
+                    if (acc.lastOrNull()?.text != line.text) acc.add(line)
+                    acc
+                },
+            tempoSegments = tempos
+                .map {
+                    CoreTempoSegment(
+                        time = tickToSeconds(it.first),
+                        tick = it.first,
+                        bpm = 60_000_000.0 / it.second,
+                    )
+                }
+                .ifEmpty { listOf(CoreTempoSegment(0.0, 0, 120.0)) },
+            beatTimes = if (isSmpte || maxTick / division > MAX_BEATS) {
+                emptyList()
+            } else {
+                val beats = ArrayList<Double>(maxTick / division + 1)
+                var beatTick = 0
+                while (beatTick <= maxTick) {
+                    beats.add(tickToSeconds(beatTick))
+                    beatTick += division
+                }
+                beats
+            },
+            beatsPerBar = beatsPerBar,
+            keyFifths = keyFifths,
+            keyMinor = keyMinor,
+            minPitch = notes.minOfOrNull { it.pitch } ?: 60,
+            maxPitch = notes.maxOfOrNull { it.pitch } ?: 72,
+            maxNoteDuration = notes.maxOfOrNull { it.end - it.start } ?: 0.0,
+            format = format,
+            division = division,
+            isSmpte = isSmpte,
+        )
+    }
+
+    /** meta 文本解码：严格 UTF-8，失败回退 GBK，再回退 Latin-1。 */
+    private fun decodeMetaText(payload: ByteArray): String {
+        val trimmed =
+            payload.dropLastWhile { it == 0.toByte() }.toByteArray()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(trimmed)).toString().trim()
+        } catch (_: Exception) {
+            try {
+                String(trimmed, Charset.forName("GBK")).trim()
+            } catch (_: Exception) {
+                String(trimmed, Charsets.ISO_8859_1).trim()
+            }
+        }
+    }
+
+    private fun makeTickConverter(
+        division: Int,
+        tempos: List<Pair<Int, Int>>,
+    ): (Int) -> Double {
+        if (division and 0x8000 != 0) {
+            // SMPTE：帧率 29 按 drop-frame 29.97 计
+            val fpsCode = -(division shr 8).toByte().toInt()
+            val fps = if (fpsCode == 29) 29.97 else fpsCode.toDouble()
+            val ticksPerFrame = (division and 0xFF).toDouble()
+            val rate = maxOf(1.0, fps * ticksPerFrame)
+            return { tick -> tick.toDouble() / rate }
+        }
+        val ppq = maxOf(1, division).toDouble()
+        val sorted = tempos.toMutableList()
+        if (sorted.isEmpty() || sorted.first().first != 0) {
+            sorted.add(0, Pair(0, 500_000)) // 默认 120 BPM
+        }
+        data class Segment(
+            val tick: Int,
+            val secondsAtStart: Double,
+            val secondsPerTick: Double,
+        )
+        val segments = mutableListOf<Segment>()
+        var acc = 0.0
+        for (i in sorted.indices) {
+            val tempo = sorted[i]
+            if (i > 0) {
+                val prev = sorted[i - 1]
+                acc += (tempo.first - prev.first).toDouble() *
+                    (prev.second.toDouble() / 1_000_000.0 / ppq)
+            }
+            segments.add(
+                Segment(
+                    tick = tempo.first,
+                    secondsAtStart = acc,
+                    secondsPerTick =
+                        tempo.second.toDouble() / 1_000_000.0 / ppq,
+                )
+            )
+        }
+        return { tick ->
+            // 二分定位 tempo 段，防 O(音符×tempo) 被多 tempo 曲拖死
+            var lo = 0
+            var hi = segments.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (segments[mid].tick <= tick) lo = mid + 1 else hi = mid
+            }
+            val segment = segments[maxOf(0, lo - 1)]
+            segment.secondsAtStart +
+                (tick - segment.tick).toDouble() * segment.secondsPerTick
+        }
+    }
+}

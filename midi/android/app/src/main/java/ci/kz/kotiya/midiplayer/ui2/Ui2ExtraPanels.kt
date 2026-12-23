@@ -1,0 +1,1843 @@
+package ci.kz.kotiya.midiplayer.ui2
+
+import androidx.core.content.pm.PackageInfoCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.RepeatMode
+import ci.kz.kotiya.midiplayer.SoundFontEntry
+import ci.kz.kotiya.midiplayer.SoundMode
+import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.core2.CoreCoverArt
+import ci.kz.kotiya.midiplayer.core2.CoreCoverEngine
+import ci.kz.kotiya.midiplayer.core2.CoreCoverSignature
+import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CoreNote
+import ci.kz.kotiya.midiplayer.core2.CorePlayer
+import ci.kz.kotiya.midiplayer.core2.CoreTrack
+import ci.kz.kotiya.midiplayer.core2.coreFormatTime
+import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
+import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * UI2 补齐面板（安卓集成 B）：曲库 / 搜索与音色 / 中控台 /
+ * 走带 / 音色 / 关于 / 许可证 / 使用说明。
+ *
+ * 全部真接线：曲库与收藏走 [CoreLibrary]，播放与音色走
+ * [CorePlayer]（音色库列表走其 soundFonts() 的 StateFlow），
+ * 窗口跳转走 onOpenWindow 回调；无空闭包、无摆设按钮。
+ * 玻璃一屏一层：窗内卡片实色（[Ui2Card]），封面图上压字
+ * 一律加 ≥54% 黑罩保白字对比。
+ */
+
+// ---------------------------------------------------------------------
+// 共用小件
+// ---------------------------------------------------------------------
+
+/**
+ * 曲库列表只有元数据、没有 parsed：封面签名由曲目真实
+ * 元数据（时长/音符数/通道数）+ id 哈希确定性生成，
+ * 同一首曲封面永远一致；走带里有 parsed 时用真签名。
+ */
+private fun syntheticSignature(track: CoreTrack): CoreCoverSignature {
+    val hash = CoreCoverEngine.hashOf(track.id)
+    var seed = hash
+    fun next(bound: Int): Int {
+        seed = seed * 6364136223846793005L + 1442695040888963407L
+        return ((seed ushr 33) % bound).toInt()
+    }
+    val duration = track.duration.coerceAtLeast(1.0)
+    val density = track.noteCount / duration
+    val histogram = List(12) { 0.2 + next(100) / 100.0 }
+    val histSum = histogram.sum().coerceAtLeast(0.001)
+    val energy = List(40) { 0.15 + next(100) / 100.0 * 0.85 }
+    val energyMax = energy.max().coerceAtLeast(0.001)
+    val melody = List(56) { i ->
+        val start = duration * i / 56.0
+        CoreNote(
+            id = i,
+            start = start,
+            end = start + duration / 56.0 * (0.6 + next(80) / 100.0),
+            pitch = 48 + next(36),
+            channel = if (track.channelCount > 0) {
+                next(track.channelCount)
+            } else {
+                0
+            },
+            velocity = 55 + next(65),
+        )
+    }
+    return CoreCoverSignature(
+        fingerprint = track.id,
+        bpm = (88.0 + density * 5.0).coerceIn(72.0, 168.0),
+        noteDensity = density,
+        avgPitch = 56.0 + (abs(hash) % 13).toDouble(),
+        trackCount = track.channelCount,
+        pitchClassHistogram = histogram.map { it / histSum },
+        energyTimeline = energy.map { it / energyMax },
+        melody = melody,
+    )
+}
+
+@Composable
+private fun TrackCover(
+    track: CoreTrack,
+    modifier: Modifier = Modifier,
+) {
+    val signature = remember(track.id, track.noteCount) {
+        syntheticSignature(track)
+    }
+    CoreCoverArt(signature, modifier.clip(Ui2.InnerRadius))
+}
+
+/** 点播：设队列（上下首以它为准）+ 记最近 + 断点续播。 */
+private fun playTrack(
+    library: CoreLibrary,
+    track: CoreTrack,
+    queue: List<CoreTrack>,
+) {
+    CorePlayer.setQueue(queue.ifEmpty { listOf(track) })
+    library.recordPlayed(track.id)
+    CorePlayer.load(
+        track,
+        autoplay = true,
+        startAt = library.resumePosition(track.id, track.duration),
+    )
+}
+
+/** 点当前曲 = 暂停/继续，点别的曲 = 切歌点播。 */
+private fun playOrToggle(
+    library: CoreLibrary,
+    track: CoreTrack,
+    queue: List<CoreTrack>,
+) {
+    if (CorePlayer.state.value.currentTrack?.id == track.id) {
+        CorePlayer.togglePlay()
+    } else {
+        playTrack(library, track, queue)
+    }
+}
+
+@Composable
+private fun SearchField(
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(Ui2.Capsule)
+            .background(Ui2.CardFillSoft)
+            .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            textStyle = TextStyle(color = Win.TextMain, fontSize = 14.sp),
+            cursorBrush = SolidColor(Win.AccentBright),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            modifier = Modifier.weight(1f).padding(vertical = 9.dp),
+            decorationBox = { inner ->
+                if (query.isEmpty()) {
+                    Text(placeholder, color = Win.TextDim, fontSize = 14.sp)
+                }
+                inner()
+            },
+        )
+        if (query.isNotEmpty()) {
+            Spacer(Modifier.width(8.dp))
+            Ui2Chip("清除", selected = false) { onQueryChange("") }
+        }
+    }
+}
+
+/**
+ * 曲目行：封面 + 显示名（displayTitles 防哈希）+ 副标题，
+ * 当前曲高亮并标播放状态，收藏星、删除（进回收站）真动作。
+ * [onDelete] 为 null 时不显示删除键（搜索干净列表）。
+ */
+@Composable
+private fun TrackRow(
+    track: CoreTrack,
+    displayTitle: String,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    isFavorite: Boolean,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val fill = when {
+        isCurrent && Win.isDark -> Color(0xFF0E3A4A).copy(alpha = 0.96f)
+        isCurrent -> Color(0xFFD8EEF5).copy(alpha = 0.96f)
+        else -> Ui2.CardFill
+    }
+    Ui2Card(
+        modifier.fillMaxWidth().clip(Ui2.CardRadius).clickable { onPlay() },
+        fill = fill,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TrackCover(track, Modifier.size(56.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    displayTitle,
+                    color = Win.TextMain,
+                    fontSize = 15.sp,
+                    fontWeight = if (isCurrent) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.SemiBold
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    when {
+                        isCurrent && isPlaying -> "正在播放 · ${track.subtitle}"
+                        isCurrent -> "已暂停 · ${track.subtitle}"
+                        else -> track.subtitle
+                    },
+                    color = if (isCurrent) Win.AccentBright else Win.TextDim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Ui2Chip(if (isFavorite) "★" else "☆", selected = isFavorite) {
+                onToggleFavorite()
+            }
+            if (onDelete != null) {
+                Spacer(Modifier.width(6.dp))
+                Ui2GhostButton("删除", danger = true) { onDelete() }
+            }
+        }
+    }
+}
+
+private fun formatCount(value: Long): String =
+    String.format(Locale.US, "%,d", value)
+
+private fun formatRate(rate: Float): String =
+    String.format(Locale.US, "%.2f", rate)
+        .trimEnd('0').trimEnd('.') + "×"
+
+// ---------------------------------------------------------------------
+// 曲库
+// ---------------------------------------------------------------------
+
+@Composable
+internal fun Ui2LibraryPanel(
+    library: CoreLibrary,
+    onImportMidi: () -> Unit,
+    onOpenWindow: (Win2Kind) -> Unit,
+) {
+    val tracks by library.tracks.collectAsState()
+    val displayTitles by library.displayTitles.collectAsState()
+    val favorites by library.favorites.collectAsState()
+    val lastPlayed by library.lastPlayed.collectAsState()
+    val trash by library.trash.collectAsState()
+    val isLoading by library.isLoading.collectAsState()
+    val playerState by CorePlayer.state.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var query by rememberSaveable { mutableStateOf("") }
+    // 全部 / 收藏 / 最近
+    var filter by rememberSaveable { mutableStateOf("all") }
+    var status by remember { mutableStateOf("") }
+
+    val filtered = remember(tracks, displayTitles, favorites, lastPlayed, query, filter) {
+        val base = when (filter) {
+            "fav" -> tracks.filter { it.id in favorites }
+            "recent" -> tracks.filter { it.id in lastPlayed }
+                .sortedByDescending { lastPlayed[it.id] ?: 0.0 }
+            else -> tracks
+        }
+        val q = query.trim()
+        if (q.isEmpty()) {
+            base
+        } else {
+            base.filter { track ->
+                (displayTitles[track.id] ?: track.title)
+                    .contains(q, ignoreCase = true) ||
+                    track.title.contains(q, ignoreCase = true)
+            }
+        }
+    }
+    val featured = remember(tracks, favorites, lastPlayed) {
+        val recent = tracks.filter { it.id in lastPlayed }
+            .sortedByDescending { lastPlayed[it.id] ?: 0.0 }
+        (recent + tracks.filter { it.id in favorites } + tracks)
+            .distinctBy { it.id }
+            .take(8)
+    }
+
+    fun deleteTrack(track: CoreTrack) {
+        if (playerState.currentTrack?.id == track.id) {
+            CorePlayer.stopAndClear()
+        }
+        scope.launch {
+            val moved = withContext(Dispatchers.IO) { library.delete(track) }
+            status = if (moved) {
+                "「${displayTitles[track.id] ?: track.title}」已移入回收站，可在设置中恢复"
+            } else {
+                "删除失败：文件可能已被移动，刷新曲库后再试"
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Ui2SectionHeader(
+                "01", "曲库",
+                if (isLoading) "正在扫描…" else "${tracks.size} 首",
+            )
+            Spacer(Modifier.weight(1f))
+            Ui2GhostButton("走带") { onOpenWindow(Win2Kind.TRANSPORT) }
+            Spacer(Modifier.width(8.dp))
+            Ui2PrimaryButton("导入 MIDI") { onImportMidi() }
+        }
+        SearchField(query, "搜索曲名…") { query = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Ui2Chip("全部 ${tracks.size}", filter == "all") { filter = "all" }
+            Ui2Chip("收藏 ${favorites.size}", filter == "fav") { filter = "fav" }
+            Ui2Chip("最近", filter == "recent") { filter = "recent" }
+            if (trash.isNotEmpty()) {
+                Ui2Chip("回收站 ${trash.size}", selected = false) {
+                    onOpenWindow(Win2Kind.SETTINGS)
+                }
+            }
+        }
+        playerState.errorMessage?.let { error ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Ui2StatusLine(error, isError = true)
+                }
+                Spacer(Modifier.width(8.dp))
+                Ui2GhostButton("知道了") { CorePlayer.clearError() }
+            }
+        }
+        Ui2StatusLine(status)
+
+        when {
+            isLoading && tracks.isEmpty() -> {
+                Ui2Card(Modifier.fillMaxWidth()) {
+                    Text(
+                        "正在扫描曲库…",
+                        color = Win.TextMain, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "大曲库首次扫描要逐首解析，稍等一下。",
+                        color = Win.TextDim, fontSize = 13.sp,
+                    )
+                }
+            }
+            tracks.isEmpty() -> {
+                Ui2Card(Modifier.fillMaxWidth()) {
+                    Text(
+                        "曲库还是空的",
+                        color = Win.TextMain, fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "导入 .mid / .midi 文件后，这里会出现封面墙：点一首直接播放，" +
+                            "星标收藏，删除先进回收站不会真丢。之后还能在 MC 工坊" +
+                            "把曲子转成命令方块音乐导出到游戏里。",
+                        color = Win.TextDim, fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row {
+                        Ui2PrimaryButton("导入第一首 MIDI") { onImportMidi() }
+                        Spacer(Modifier.width(8.dp))
+                        Ui2GhostButton("搜索与音色") {
+                            onOpenWindow(Win2Kind.SEARCH)
+                        }
+                    }
+                }
+            }
+            filtered.isEmpty() -> {
+                Ui2Card(Modifier.fillMaxWidth()) {
+                    Text(
+                        if (query.isNotBlank()) {
+                            "没有找到「${query.trim()}」"
+                        } else if (filter == "fav") {
+                            "还没有收藏"
+                        } else {
+                            "还没有最近播放"
+                        },
+                        color = Win.TextMain, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        when {
+                            query.isNotBlank() -> "换个关键词，或清除搜索看全部曲目。"
+                            filter == "fav" -> "在曲目右侧点 ☆ 就能收藏到这里。"
+                            else -> "播放任意一首后，它会出现在这里。"
+                        },
+                        color = Win.TextDim, fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row {
+                        if (query.isNotBlank()) {
+                            Ui2PrimaryButton("清除搜索") { query = "" }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Ui2GhostButton("看全部曲目") {
+                            filter = "all"
+                            query = ""
+                        }
+                    }
+                }
+            }
+            else -> {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (query.isBlank() && filter == "all" && featured.size > 1) {
+                        item(key = "featured") {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(featured, key = { "feat-${it.id}" }) { track ->
+                                    val title = displayTitles[track.id] ?: track.title
+                                    Box(
+                                        Modifier.size(width = 150.dp, height = 172.dp)
+                                            .clip(Ui2.CardRadius)
+                                            .clickable {
+                                                playOrToggle(library, track, tracks)
+                                            },
+                                    ) {
+                                        TrackCover(track, Modifier.fillMaxSize())
+                                        Column(
+                                            Modifier.align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            Color.Transparent,
+                                                            Ui2.Scrim,
+                                                        ),
+                                                    ),
+                                                )
+                                                .padding(12.dp),
+                                        ) {
+                                            Text(
+                                                title,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                track.subtitle,
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (playerState.currentTrack?.id == track.id) {
+                                            Box(
+                                                Modifier.align(Alignment.TopEnd)
+                                                    .padding(10.dp)
+                                                    .clip(Ui2.Capsule)
+                                                    .background(Ui2.Scrim)
+                                                    .padding(
+                                                        horizontal = 10.dp,
+                                                        vertical = 5.dp,
+                                                    ),
+                                            ) {
+                                                Text(
+                                                    if (playerState.isPlaying) {
+                                                        "播放中"
+                                                    } else {
+                                                        "已暂停"
+                                                    },
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    items(filtered, key = { it.id }) { track ->
+                        TrackRow(
+                            track = track,
+                            displayTitle = displayTitles[track.id] ?: track.title,
+                            isCurrent = playerState.currentTrack?.id == track.id,
+                            isPlaying = playerState.isPlaying,
+                            isFavorite = track.id in favorites,
+                            onPlay = { playOrToggle(library, track, filtered) },
+                            onToggleFavorite = { library.toggleFavorite(track.id) },
+                            onDelete = { deleteTrack(track) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// 音色库列表（搜索窗音色段与音色窗共用）
+// ---------------------------------------------------------------------
+
+/**
+ * 音色库真接线列表：entries / downloadStates / importState
+ * 三条 StateFlow 实时驱动；选用走 CorePlayer.selectSoundFont
+ * （自动切真实乐器），下载走 store.download（断点续传），
+ * 删除先把路由切回随包 TimGM6mb 再删文件，两步确认防误删
+ * 大库。导入 .sf2 走父级文件选择回调。
+ */
+@Composable
+private fun SoundFontList(
+    onImportSoundFont: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val playerState by CorePlayer.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+
+    if (!CorePlayer.isInitialized) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Ui2StatusLine("播放引擎尚未初始化，音色库列表稍后出现。", isError = true)
+            Ui2PrimaryButton("导入 .sf2 音色库") { onImportSoundFont() }
+        }
+        return
+    }
+
+    val store = remember { CorePlayer.soundFonts() }
+    val entries by store.entries.collectAsState()
+    val downloadStates by store.downloadStates.collectAsState()
+    val importState by store.importState.collectAsState()
+
+    fun deleteEntry(entry: SoundFontEntry) {
+        // 正用着的库先切回随包 TimGM6mb，免得删完路由悬空无声
+        if (playerState.soundFontId == entry.id) {
+            CorePlayer.selectSoundFont(store.fallbackEntry())
+        }
+        if (entry.isDownloadable) {
+            scope.launch {
+                val removed = withContext(Dispatchers.IO) {
+                    store.deleteDownloaded(entry)
+                }
+                status = if (removed) {
+                    "「${entry.shortName}」下载文件已删除，需要时可重新下载"
+                } else {
+                    "删除失败：该库可能正在下载，等下载结束再删"
+                }
+            }
+        } else {
+            store.delete(entry)
+            status = "「${entry.shortName}」已删除"
+        }
+        confirmDeleteId = null
+    }
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "当前音色库",
+                    color = Win.TextDim, fontSize = 12.sp,
+                )
+                Text(
+                    playerState.soundFontName +
+                        if (playerState.soundFontLoading) "（加载中…）" else "",
+                    color = Win.TextMain, fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Ui2PrimaryButton("导入 .sf2") { onImportSoundFont() }
+        }
+        importState.importingName?.let { name ->
+            val progress = importState.progress
+            Ui2StatusLine(
+                if (progress >= 0f) {
+                    "正在导入「$name」 ${(progress * 100).toInt()}%"
+                } else {
+                    "正在导入「$name」…"
+                },
+            )
+            if (progress >= 0f) {
+                ProgressBar(progress)
+            }
+        }
+        Ui2StatusLine(status)
+
+        if (entries.isEmpty()) {
+            Ui2Card(Modifier.fillMaxWidth()) {
+                Text(
+                    "音色库列表加载中…",
+                    color = Win.TextMain, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "随包 TimGM6mb 开箱可用；大库在列表里按需下载。",
+                    color = Win.TextDim, fontSize = 13.sp,
+                )
+            }
+        }
+        for (entry in entries) {
+            val download = downloadStates[entry.id]
+            val downloading = download?.downloading == true
+            val selected = playerState.soundFontId == entry.id
+            val inUse = selected && playerState.soundMode == SoundMode.REAL
+            val canDelete = entry.isDownloaded ||
+                (!entry.isBuiltin && entry.file != null)
+            Ui2Card(
+                Modifier.fillMaxWidth(),
+                fill = if (inUse) {
+                    if (Win.isDark) {
+                        Color(0xFF0E3A4A).copy(alpha = 0.96f)
+                    } else {
+                        Color(0xFFD8EEF5).copy(alpha = 0.96f)
+                    }
+                } else {
+                    Ui2.CardFill
+                },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.name,
+                            color = Win.TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            buildString {
+                                append(entry.sizeLabel)
+                                append(" · ")
+                                append(
+                                    when {
+                                        entry.assetName != null -> "随包内置"
+                                        entry.isDownloaded -> "已下载"
+                                        entry.isDownloadable -> "未下载"
+                                        else -> "已导入"
+                                    },
+                                )
+                                if (inUse) append(" · 使用中")
+                                else if (selected) append(" · 已选（当前为音符盒）")
+                            },
+                            color = if (inUse) Win.AccentBright else Win.TextDim,
+                            fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    when {
+                        downloading -> Ui2Chip("下载中", selected = true) {
+                            status = "「${entry.shortName}」正在下载，进度见下方"
+                        }
+                        entry.isDownloadable && !entry.isDownloaded ->
+                            Ui2PrimaryButton(
+                                if (download?.error != null) "重试下载" else "下载",
+                            ) {
+                                status = ""
+                                store.download(entry)
+                            }
+                        inUse -> Ui2Chip("使用中", selected = true) {
+                            status = "「${entry.shortName}」正在使用"
+                        }
+                        else -> Ui2PrimaryButton("选用") {
+                            status = ""
+                            confirmDeleteId = null
+                            CorePlayer.selectSoundFont(entry)
+                        }
+                    }
+                    if (canDelete && !downloading) {
+                        Spacer(Modifier.width(6.dp))
+                        if (confirmDeleteId == entry.id) {
+                            Ui2GhostButton("确认删除", danger = true) {
+                                deleteEntry(entry)
+                            }
+                        } else {
+                            Ui2GhostButton("删除", danger = true) {
+                                confirmDeleteId = entry.id
+                                status = if (entry.isDownloadable) {
+                                    "再点一次「确认删除」删掉「${entry.shortName}」" +
+                                        "的下载文件（${entry.sizeLabel}）"
+                                } else {
+                                    "再点一次「确认删除」删掉导入的「${entry.shortName}」"
+                                }
+                            }
+                        }
+                    }
+                }
+                if (downloading) {
+                    Spacer(Modifier.height(10.dp))
+                    val progress = download?.progress ?: -1f
+                    if (progress >= 0f) {
+                        ProgressBar(progress)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "下载中 ${(progress * 100).toInt()}% · 中断后可断点续传",
+                            color = Win.TextDim, fontSize = 12.sp,
+                        )
+                    } else {
+                        Text(
+                            "下载中… · 中断后可断点续传",
+                            color = Win.TextDim, fontSize = 12.sp,
+                        )
+                    }
+                }
+                download?.error?.let { error ->
+                    Spacer(Modifier.height(8.dp))
+                    Ui2StatusLine(error, isError = true)
+                }
+            }
+        }
+        Text(
+            "只支持 .sf2 音色库，SF3 / DLS 不支持。大库下载后本地缓存、" +
+                "离线可用，下载文件经 SHA-256 校验才落库。",
+            color = Win.TextDim, fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun ProgressBar(fraction: Float) {
+    Box(
+        Modifier.fillMaxWidth().height(6.dp)
+            .clip(Ui2.Capsule)
+            .background(Win.ButtonBg),
+    ) {
+        Box(
+            Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp)
+                .clip(Ui2.Capsule)
+                .background(Color(0xFF22A8C7)),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------
+// 搜索与音色
+// ---------------------------------------------------------------------
+
+@Composable
+internal fun Ui2SearchPanel(
+    library: CoreLibrary,
+    onImportMidi: () -> Unit,
+    onImportSoundFont: () -> Unit,
+    onOpenWindow: (Win2Kind) -> Unit,
+) {
+    val tracks by library.tracks.collectAsState()
+    val displayTitles by library.displayTitles.collectAsState()
+    val favorites by library.favorites.collectAsState()
+    val isLoading by library.isLoading.collectAsState()
+    val playerState by CorePlayer.state.collectAsState()
+
+    // 0 = 搜索曲目，1 = 音色库
+    var segment by rememberSaveable { mutableStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+
+    val results = remember(tracks, displayTitles, query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            tracks
+        } else {
+            tracks.filter { track ->
+                (displayTitles[track.id] ?: track.title)
+                    .contains(q, ignoreCase = true) ||
+                    track.title.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2SectionHeader(
+            "01", "搜索与音色",
+            if (segment == 0) "${results.size} 首" else "真实乐器音色库",
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Ui2Chip("搜索曲目", segment == 0) { segment = 0 }
+            Ui2Chip("音色库", segment == 1) { segment = 1 }
+            Spacer(Modifier.weight(1f))
+            if (segment == 0) {
+                Ui2GhostButton("导入 MIDI") { onImportMidi() }
+            } else {
+                Ui2GhostButton("打开音色窗") { onOpenWindow(Win2Kind.SOUND) }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = segment == 0,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            SearchField(query, "输入曲名搜索…") { query = it }
+        }
+
+        if (segment == 1) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SoundFontList(onImportSoundFont, Modifier.fillMaxWidth())
+            }
+        } else {
+            when {
+                isLoading && tracks.isEmpty() -> {
+                    Ui2StatusLine("正在扫描曲库，扫完就能搜索…")
+                }
+                tracks.isEmpty() -> {
+                    Ui2Card(Modifier.fillMaxWidth()) {
+                        Text(
+                            "还没有可搜索的曲目",
+                            color = Win.TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "先导入 .mid / .midi 文件，曲名会按显示名搜索，" +
+                                "哈希文件名不会出现在结果里。",
+                            color = Win.TextDim, fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row {
+                            Ui2PrimaryButton("导入 MIDI") { onImportMidi() }
+                            Spacer(Modifier.width(8.dp))
+                            Ui2GhostButton("去曲库") {
+                                onOpenWindow(Win2Kind.LIBRARY)
+                            }
+                        }
+                    }
+                }
+                results.isEmpty() -> {
+                    Ui2Card(Modifier.fillMaxWidth()) {
+                        Text(
+                            "没有找到「${query.trim()}」",
+                            color = Win.TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "试试只输入曲名的一部分，或清除搜索浏览全部 ${tracks.size} 首。",
+                            color = Win.TextDim, fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Ui2PrimaryButton("清除搜索") { query = "" }
+                    }
+                }
+                else -> {
+                    if (query.isBlank()) {
+                        Text(
+                            "全部曲目，点一首直接播放",
+                            color = Win.TextDim, fontSize = 12.sp,
+                        )
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(results, key = { it.id }) { track ->
+                            TrackRow(
+                                track = track,
+                                displayTitle = displayTitles[track.id] ?: track.title,
+                                isCurrent = playerState.currentTrack?.id == track.id,
+                                isPlaying = playerState.isPlaying,
+                                isFavorite = track.id in favorites,
+                                onPlay = { playOrToggle(library, track, results) },
+                                onToggleFavorite = {
+                                    library.toggleFavorite(track.id)
+                                },
+                                onDelete = null,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// 音色
+// ---------------------------------------------------------------------
+
+@Composable
+internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
+    val playerState by CorePlayer.state.collectAsState()
+
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2SectionHeader(
+            "01", "音色",
+            when (playerState.soundMode) {
+                SoundMode.NOTEBLOCK -> "音符盒"
+                SoundMode.REAL -> playerState.soundFontName
+            },
+        )
+        Ui2Card(Modifier.fillMaxWidth()) {
+            Text(
+                "发声模式",
+                color = Win.TextMain, fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when (playerState.soundMode) {
+                    SoundMode.NOTEBLOCK ->
+                        "音符盒：GM 乐器映射到 harp / bell / guitar / bass 等" +
+                            " MC 音色，自研合成，开箱即响。"
+                    SoundMode.REAL ->
+                        "真实乐器：用下方选中的 SF2 音色库发声，" +
+                            "当前为「${playerState.soundFontName}」。"
+                },
+                color = Win.TextDim, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Ui2Chip(
+                    "音符盒",
+                    playerState.soundMode == SoundMode.NOTEBLOCK,
+                ) { CorePlayer.setSoundMode(SoundMode.NOTEBLOCK) }
+                Ui2Chip(
+                    "真实乐器",
+                    playerState.soundMode == SoundMode.REAL,
+                ) { CorePlayer.setSoundMode(SoundMode.REAL) }
+            }
+            if (playerState.soundFontLoading) {
+                Spacer(Modifier.height(10.dp))
+                Ui2StatusLine("正在加载音色库…")
+            }
+        }
+        playerState.errorMessage?.let { error ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Ui2StatusLine(error, isError = true)
+                }
+                Spacer(Modifier.width(8.dp))
+                Ui2GhostButton("知道了") { CorePlayer.clearError() }
+            }
+        }
+        Ui2SectionHeader("02", "音色库", "选用即切到真实乐器")
+        SoundFontList(onImportSoundFont, Modifier.fillMaxWidth())
+    }
+}
+
+// ---------------------------------------------------------------------
+// 中控台
+// ---------------------------------------------------------------------
+
+@Composable
+private fun BigStat(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Ui2Card(modifier) {
+        Text(
+            value,
+            color = Win.TextMain, fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = Win.TextDim, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun BentoTile(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Ui2Card(modifier.clip(Ui2.CardRadius).clickable { onClick() }) {
+        Text(
+            title,
+            color = Win.TextMain, fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            subtitle,
+            color = Win.TextDim, fontSize = 12.sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "打开 →",
+            color = Win.AccentBright, fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+internal fun Ui2ControlPanel(
+    library: CoreLibrary,
+    onOpenWindow: (Win2Kind) -> Unit,
+) {
+    val tracks by library.tracks.collectAsState()
+    val displayTitles by library.displayTitles.collectAsState()
+    val favorites by library.favorites.collectAsState()
+    val trash by library.trash.collectAsState()
+    val lastPlayed by library.lastPlayed.collectAsState()
+    val isLoading by library.isLoading.collectAsState()
+    val playerState by CorePlayer.state.collectAsState()
+
+    val totalNotes = remember(tracks) {
+        tracks.sumOf { it.noteCount.toLong() }
+    }
+    val totalDuration = remember(tracks) { tracks.sumOf { it.duration } }
+    val recent = remember(tracks, lastPlayed) { library.recentTracks(10) }
+    val strip = recent.ifEmpty { tracks.take(10) }
+    val current = playerState.currentTrack
+
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2SectionHeader(
+            "01", "中控台",
+            if (isLoading) "正在扫描曲库…" else "曲库与工坊总览",
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigStat(
+                formatCount(tracks.size.toLong()),
+                "曲目总数",
+                Modifier.weight(1f),
+            )
+            BigStat(
+                formatCount(totalNotes),
+                "音符总数",
+                Modifier.weight(1f),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigStat(
+                if (totalDuration >= 3600) {
+                    String.format(
+                        Locale.US, "%.1f 小时", totalDuration / 3600.0,
+                    )
+                } else {
+                    coreFormatTime(totalDuration)
+                },
+                "总时长",
+                Modifier.weight(1f),
+            )
+            BigStat(
+                formatCount(favorites.size.toLong()),
+                "收藏 · 回收站 ${trash.size} 首",
+                Modifier.weight(1f),
+            )
+        }
+
+        // 正在播放 / 未播放引导
+        Ui2Card(Modifier.fillMaxWidth()) {
+            if (current != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TrackCover(current, Modifier.size(52.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            displayTitles[current.id]
+                                ?: CoreLibrary.stripHashPrefix(current.title)
+                                ?: "未命名曲目",
+                            color = Win.TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            (if (playerState.isPlaying) "正在播放" else "已暂停") +
+                                " · " + when (playerState.soundMode) {
+                                    SoundMode.NOTEBLOCK -> "音符盒"
+                                    SoundMode.REAL -> playerState.soundFontName
+                                },
+                            color = Win.TextDim, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Ui2PrimaryButton(
+                        if (playerState.isPlaying) "暂停" else "播放",
+                    ) { CorePlayer.togglePlay() }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Ui2GhostButton("打开走带") {
+                        onOpenWindow(Win2Kind.TRANSPORT)
+                    }
+                    Ui2GhostButton("打开曲库") {
+                        onOpenWindow(Win2Kind.LIBRARY)
+                    }
+                }
+            } else {
+                Text(
+                    "还没有在播的曲目",
+                    color = Win.TextMain, fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (tracks.isEmpty()) {
+                        "先去曲库导入一首 MIDI，这里会汇总曲数、音符数和近期曲目。"
+                    } else {
+                        "从下方近期曲目点一首，或去曲库挑一首开始播放。"
+                    },
+                    color = Win.TextDim, fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                Ui2PrimaryButton("打开曲库") { onOpenWindow(Win2Kind.LIBRARY) }
+            }
+        }
+
+        // 近期曲目横滑封面条
+        if (strip.isNotEmpty()) {
+            Ui2SectionHeader(
+                "02",
+                if (recent.isNotEmpty()) "近期曲目" else "曲库精选",
+                "点封面播放并打开走带",
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(strip, key = { _, track -> track.id }) { _, track ->
+                    val title = displayTitles[track.id] ?: track.title
+                    Column(
+                        Modifier.width(116.dp).clickable {
+                            playOrToggle(library, track, tracks)
+                            onOpenWindow(Win2Kind.TRANSPORT)
+                        },
+                    ) {
+                        Box(
+                            Modifier.size(116.dp).clip(Ui2.CardRadius),
+                        ) {
+                            TrackCover(track, Modifier.fillMaxSize())
+                            if (current?.id == track.id) {
+                                Box(
+                                    Modifier.align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .background(Ui2.Scrim)
+                                        .padding(
+                                            horizontal = 10.dp, vertical = 5.dp,
+                                        ),
+                                ) {
+                                    Text(
+                                        if (playerState.isPlaying) {
+                                            "播放中"
+                                        } else {
+                                            "已暂停"
+                                        },
+                                        color = Color.White, fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            title,
+                            color = Win.TextMain, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            track.subtitle,
+                            color = Win.TextDim, fontSize = 11.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 通栏进工坊
+        Ui2Card(
+            Modifier.fillMaxWidth().clip(Ui2.CardRadius).clickable {
+                onOpenWindow(Win2Kind.WORKSHOP)
+            },
+            fill = if (Win.isDark) {
+                Color(0xFF123B33).copy(alpha = 0.96f)
+            } else {
+                Color(0xFFD9F0E7).copy(alpha = 0.96f)
+            },
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "MC 工坊",
+                        color = Win.TextMain, fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "把当前曲目转成命令方块塔：模拟试听、3D 漫游，" +
+                            "导出 .mcworld / 结构文件 / 存档副本。",
+                        color = Win.TextDim, fontSize = 13.sp,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Ui2PrimaryButton("进入工坊") {
+                    onOpenWindow(Win2Kind.WORKSHOP)
+                }
+            }
+        }
+
+        // 2×2 Bento：全部真跳转
+        Ui2SectionHeader("03", "快捷入口", "编辑 / 存储 / 设置 / 诊断")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BentoTile(
+                "MIDI 编辑器",
+                "改音高、时值与位置，导出新 MIDI 入库",
+                Modifier.weight(1f),
+            ) { onOpenWindow(Win2Kind.EDITOR) }
+            BentoTile(
+                "回收站与同步",
+                "恢复删除的曲目，导入导出曲库同步包（在设置中）",
+                Modifier.weight(1f),
+            ) { onOpenWindow(Win2Kind.SETTINGS) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BentoTile(
+                "设置",
+                "外观、播放、音色、窗口与文件存储",
+                Modifier.weight(1f),
+            ) { onOpenWindow(Win2Kind.SETTINGS) }
+            BentoTile(
+                "诊断与关于",
+                "版本信息、功能说明与第三方许可证入口",
+                Modifier.weight(1f),
+            ) { onOpenWindow(Win2Kind.ABOUT) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Ui2GhostButton("搜索与音色") { onOpenWindow(Win2Kind.SEARCH) }
+            Ui2GhostButton("音色") { onOpenWindow(Win2Kind.SOUND) }
+            Ui2GhostButton("使用说明") { onOpenWindow(Win2Kind.HELP) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// 走带
+// ---------------------------------------------------------------------
+
+@Composable
+internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
+    val playerState by CorePlayer.state.collectAsState()
+    val flowPosition by CorePlayer.positionFlow.collectAsState()
+    val track = playerState.currentTrack
+    if (track == null) {
+        Ui2EmptyPanel("未打开曲目", onGoLibrary)
+        return
+    }
+
+    var dragPosition by remember(track.id) {
+        mutableStateOf<Float?>(null)
+    }
+    var status by remember(track.id) { mutableStateOf("") }
+    val duration = playerState.duration.coerceAtLeast(0.0)
+    val position = (dragPosition?.toDouble() ?: flowPosition)
+        .coerceIn(0.0, maxOf(duration, 0.0))
+    val parsed = playerState.parsed
+    val title = CoreLibrary.stripHashPrefix(track.title)
+        ?: parsed?.title?.let { CoreLibrary.stripHashPrefix(it) }
+        ?: "未命名曲目"
+    val coverSignature = remember(track.id, parsed) {
+        if (parsed != null) {
+            CoreCoverEngine.signature(track.id, parsed)
+        } else {
+            syntheticSignature(track)
+        }
+    }
+    val lyrics = parsed?.lyrics ?: emptyList()
+    val currentLyricIndex = remember(lyrics, position) {
+        lyrics.indexOfLast { it.time <= position }
+    }
+    val currentLyric = lyrics.getOrNull(currentLyricIndex)
+    val nextLyric = lyrics.getOrNull(currentLyricIndex + 1)
+
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // 大封面 + 压字（黑罩保白字对比）
+        Box(
+            Modifier.fillMaxWidth().height(190.dp).clip(Ui2.CardRadius),
+        ) {
+            CoreCoverArt(coverSignature, Modifier.fillMaxSize())
+            Column(
+                Modifier.align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Ui2.Scrim),
+                        ),
+                    )
+                    .padding(16.dp),
+            ) {
+                Text(
+                    title,
+                    color = Color.White, fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    buildString {
+                        append(track.subtitle)
+                        append(" · ")
+                        append(
+                            when (playerState.soundMode) {
+                                SoundMode.NOTEBLOCK -> "音符盒"
+                                SoundMode.REAL -> playerState.soundFontName
+                            },
+                        )
+                        if (playerState.queue.isNotEmpty() &&
+                            playerState.queueIndex >= 0
+                        ) {
+                            append(
+                                " · 队列 ${playerState.queueIndex + 1}" +
+                                    "/${playerState.queue.size}",
+                            )
+                        }
+                    },
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (playerState.isPreparing) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clip(Ui2.Capsule)
+                        .background(Ui2.Scrim)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        "准备中…",
+                        color = Color.White, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        // 歌词行（当前行 + 下一行）
+        AnimatedVisibility(
+            visible = currentLyric != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Ui2Card(Modifier.fillMaxWidth()) {
+                Text(
+                    currentLyric?.text ?: "",
+                    color = Win.TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (nextLyric != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        nextLyric.text,
+                        color = Win.TextDim, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // 进度拖拽 seek
+        Ui2Card(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    coreFormatTime(position),
+                    color = Win.TextMain, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    coreFormatTime(duration),
+                    color = Win.TextDim, fontSize = 13.sp,
+                )
+            }
+            Slider(
+                value = position.toFloat(),
+                onValueChange = { dragPosition = it },
+                onValueChangeFinished = {
+                    dragPosition?.let { CorePlayer.seekTo(it.toDouble()) }
+                    dragPosition = null
+                },
+                valueRange = 0f..duration.toFloat().coerceAtLeast(0.01f),
+                enabled = duration > 0,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color(0xFF22A8C7),
+                    inactiveTrackColor = Win.ButtonBg,
+                ),
+            )
+            // AB 循环区间标示
+            val abStart = playerState.abStart
+            val abEnd = playerState.abEnd
+            if (abStart != null || abEnd != null) {
+                Text(
+                    buildString {
+                        append("AB 循环：")
+                        append(abStart?.let { "A ${coreFormatTime(it)}" } ?: "A 未设")
+                        append(" → ")
+                        append(abEnd?.let { "B ${coreFormatTime(it)}" } ?: "B 未设")
+                    },
+                    color = Win.AccentBright, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Ui2Chip("设 A 点", selected = abStart != null) {
+                    CorePlayer.setAbStart()
+                    status = "A 点已设在 ${coreFormatTime(CorePlayer.positionNow())}，" +
+                        "播放到结束位置再设 B 点"
+                }
+                Ui2Chip("设 B 点", selected = abEnd != null) {
+                    CorePlayer.setAbEnd()
+                    status = if (CorePlayer.state.value.abEnd != null) {
+                        "AB 循环已生效，播到 B 点自动跳回 A 点"
+                    } else {
+                        "B 点没设上：先设 A 点，并让进度越过 A 点 0.2 秒再设 B"
+                    }
+                }
+                Ui2GhostButton(
+                    "清除 AB",
+                    enabled = abStart != null || abEnd != null,
+                ) {
+                    CorePlayer.clearAb()
+                    status = "AB 循环已清除"
+                }
+            }
+        }
+        Ui2StatusLine(status)
+
+        // 播放控制
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Ui2GhostButton(
+                "上一首",
+                enabled = playerState.queue.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) { CorePlayer.previous() }
+            Ui2PrimaryButton(
+                if (playerState.isPlaying) "暂停" else "播放",
+                modifier = Modifier.weight(1.4f),
+            ) { CorePlayer.togglePlay() }
+            Ui2GhostButton(
+                "下一首",
+                enabled = playerState.queue.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) { CorePlayer.next() }
+        }
+        if (playerState.queue.isEmpty()) {
+            Text(
+                "当前不在播放队列里，上一首/下一首不可用；从曲库点播会带上整列队列。",
+                color = Win.TextDim, fontSize = 12.sp,
+            )
+        }
+
+        // 变速 / 移调 / 循环
+        Ui2Card(Modifier.fillMaxWidth()) {
+            Text(
+                "变速",
+                color = Win.TextMain, fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (speed in CorePlayer.speeds) {
+                    Ui2Chip(
+                        formatRate(speed),
+                        selected = abs(playerState.rate - speed) < 0.001f,
+                    ) { CorePlayer.setRate(speed) }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "移调",
+                        color = Win.TextMain, fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (playerState.transpose == 0) {
+                            "原调（鼓通道不移调）"
+                        } else {
+                            "${if (playerState.transpose > 0) "+" else ""}" +
+                                "${playerState.transpose} 半音（鼓通道不移调）"
+                        },
+                        color = Win.TextDim, fontSize = 12.sp,
+                    )
+                }
+                Ui2GhostButton(
+                    "−",
+                    enabled = playerState.transpose > -12,
+                ) { CorePlayer.setTranspose(playerState.transpose - 1) }
+                Spacer(Modifier.width(6.dp))
+                Ui2Chip(
+                    "${playerState.transpose}",
+                    selected = playerState.transpose != 0,
+                ) { CorePlayer.setTranspose(0) }
+                Spacer(Modifier.width(6.dp))
+                Ui2GhostButton(
+                    "+",
+                    enabled = playerState.transpose < 12,
+                ) { CorePlayer.setTranspose(playerState.transpose + 1) }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "循环模式",
+                        color = Win.TextMain, fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when (playerState.repeatMode) {
+                            RepeatMode.LIST -> "列表循环：播完队列自动回到第一首"
+                            RepeatMode.ONE -> "单曲循环：当前曲反复播放"
+                            RepeatMode.SHUFFLE -> "随机播放：下一首随机挑选"
+                        },
+                        color = Win.TextDim, fontSize = 12.sp,
+                    )
+                }
+                Ui2Chip(
+                    when (playerState.repeatMode) {
+                        RepeatMode.LIST -> "列表循环"
+                        RepeatMode.ONE -> "单曲循环"
+                        RepeatMode.SHUFFLE -> "随机播放"
+                    },
+                    selected = true,
+                ) { CorePlayer.cycleRepeatMode() }
+            }
+        }
+
+        playerState.errorMessage?.let { error ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Ui2StatusLine(error, isError = true)
+                }
+                Spacer(Modifier.width(8.dp))
+                Ui2GhostButton("知道了") { CorePlayer.clearError() }
+            }
+        }
+        Ui2GhostButton("去曲库选一首") { onGoLibrary() }
+    }
+}
+
+// ---------------------------------------------------------------------
+// 关于 / 许可证 / 使用说明
+// ---------------------------------------------------------------------
+
+@Composable
+private fun DocSection(
+    number: String,
+    title: String,
+    body: String,
+) {
+    Ui2Card(Modifier.fillMaxWidth()) {
+        Ui2SectionHeader(number, title)
+        Spacer(Modifier.height(8.dp))
+        Text(body, color = Win.TextDim, fontSize = 13.sp, lineHeight = 20.sp)
+    }
+}
+
+@Composable
+internal fun Ui2AboutPanel() {
+    val context = LocalContext.current
+    // app/build.gradle.kts 未开启 buildConfig，版本走 PackageManager
+    val versionText = remember(context) {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(
+                context.packageName, 0,
+            )
+            val code = PackageInfoCompat.getLongVersionCode(info)
+            "版本 ${info.versionName ?: "未知"}（构建 $code）"
+        }.getOrElse { "版本信息读取失败" }
+    }
+
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2SectionHeader("01", "关于 MC音乐工坊", versionText)
+        Ui2Card(Modifier.fillMaxWidth()) {
+            Text(
+                "MC音乐工坊",
+                color = Win.TextMain, fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "$versionText · 包名 ${context.packageName}",
+                color = Win.TextDim, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "把 MIDI 歌曲变成《我的世界》基岩版命令方块音乐的工具，" +
+                    "自带专业级 MIDI 播放器：导入 .mid 进共享曲库，音符盒与" +
+                    "真实乐器双音色播放，钢琴卷帘 / 五线谱 / 混音台跟随播放，" +
+                    "工坊里模拟命令方块塔并导出到游戏。",
+                color = Win.TextDim, fontSize = 13.sp, lineHeight = 20.sp,
+            )
+        }
+        DocSection(
+            "02", "主要功能",
+            "· 播放：移调、变速、AB 循环、每轨静音/独奏/音量、歌词、后台播放\n" +
+                "· 音色：音符盒自研合成；真实乐器随包 TimGM6mb，" +
+                "GeneralUser GS / FluidR3 Mono 大库按需下载，可导入自定义 .sf2\n" +
+                "· 编辑：钢琴卷帘改音高/时值/位置，导出新 MIDI 入库\n" +
+                "· 工坊：命令方块塔模拟、3D 漫游，导出 .mcworld、" +
+                "平坦地图、.mcstructure 与存档副本\n" +
+                "· 同步：曲库同步包 JSON 双端互导，收藏/播放记忆按时间合并",
+        )
+        DocSection(
+            "03", "数据与隐私",
+            "曲库、收藏、播放记忆与下载的音色库都保存在本机应用目录，" +
+                "删除的曲目先进回收站可恢复。大音色库从 GitHub Release " +
+                "附件按需下载并校验 SHA-256，下载后离线可用。" +
+                "你导入的 MIDI 版权归原作者。",
+        )
+        DocSection(
+            "04", "声明",
+            "本项目为非官方同人工具，未使用 Mojang / Microsoft / 网易的" +
+                "原版采样、贴图或代码，与 Mojang、Microsoft、网易无隶属" +
+                "或背书关系。Minecraft 为 Mojang / Microsoft 的商标。" +
+                "导出的存档与结构文件供你在自己拥有的游戏副本中使用。" +
+                "第三方组件与许可证见「许可证」窗口。",
+        )
+    }
+}
+
+@Composable
+internal fun Ui2LicensePanel() {
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2SectionHeader("01", "许可证", "第三方组件与音色库")
+        DocSection(
+            "02", "GeneralUser GS 音色库",
+            "作者：S. Christian Collins，版本 v2.0.3" +
+                "（GeneralUser-GS.sf2，32,319,396 字节）。不随包附带，" +
+                "App 内按需下载并校验 SHA-256。\n" +
+                "许可证：GeneralUser GS License v2.0，允许在软件项目中" +
+                "使用，完整文本随仓库 GeneralUser-GS-LICENSE.txt 提供。",
+        )
+        DocSection(
+            "03", "FluidR3 Mono GM 音色库",
+            "作者：Frank Wen（Fluid R3），单声道转换 Michael Cowgill。" +
+                "源自 MuseScore 2.1 的 FluidR3Mono_GM.sf3，解码为未压缩 " +
+                "SF2 后按需下载（79,518,842 字节）。\n许可证：MIT。",
+        )
+        DocSection(
+            "04", "TimGM6mb 音色库",
+            "作者：Tim Brechbill（2004）、David Bolton（2010），" +
+                "版本 1.3（TimGM6mb.sf2，5,969,788 字节），随包附带，" +
+                "是真实乐器模式的默认与回退音色库。\n" +
+                "许可证：GPL-2（未修改的数据文件，源码即 Debian 源码包 " +
+                "timgm6mb-soundfont_1.3.orig.tar.gz）。",
+        )
+        DocSection(
+            "05", "TinySoundFont 合成引擎",
+            "作者：Bernhard Schelling（基于 Steve Folta 的 SFZero），" +
+                "版本 v0.9，单头文件 tsf.h，负责 SF2 音色库的合成发声。\n\n" +
+                "LICENSE (MIT)\n" +
+                "Copyright (C) 2017-2025 Bernhard Schelling\n" +
+                "Based on SFZero, Copyright (C) 2012 Steve Folta\n\n" +
+                "Permission is hereby granted, free of charge, to any person " +
+                "obtaining a copy of this software and associated documentation " +
+                "files (the \"Software\"), to deal in the Software without " +
+                "restriction, including without limitation the rights to use, " +
+                "copy, modify, merge, publish, distribute, sublicense, and/or " +
+                "sell copies of the Software, and to permit persons to whom the " +
+                "Software is furnished to do so, subject to the following " +
+                "conditions: The above copyright notice and this permission " +
+                "notice shall be included in all copies or substantial portions " +
+                "of the Software.\n\n" +
+                "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY " +
+                "KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE " +
+                "WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR " +
+                "PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR " +
+                "COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER " +
+                "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR " +
+                "OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE " +
+                "SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+        )
+        DocSection(
+            "06", "内置试听采样",
+            "内置试听采样来自 CC0 1.0 采样库 VCSL 与 VSCO-2-CE" +
+                "（作者 sgossner）：作者已放弃版权，可自由使用、修改、" +
+                "再分发，包括商业用途，无需署名；本项目仍在此致谢并" +
+                "保留出处。",
+        )
+        DocSection(
+            "07", "商标与你的文件",
+            "Minecraft 为 Mojang / Microsoft 的商标；本项目为非官方" +
+                "同人工具，与 Mojang、Microsoft、网易无隶属或背书关系，" +
+                "未使用其原版采样、贴图或代码。你导入的 MIDI 与音色库" +
+                "文件版权归各自原作者，请只导入你有权使用的文件。",
+        )
+    }
+}
+
+@Composable
+internal fun Ui2HelpPanel() {
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2SectionHeader("01", "使用说明", "从导入到导出")
+        DocSection(
+            "02", "导入与播放",
+            "在曲库或搜索窗点「导入 MIDI」选择 .mid / .midi 文件，" +
+                "导入后点任意曲目即可播放，再点当前曲暂停/继续。" +
+                "曲名按显示名呈现，哈希式文件名不会直接显示；" +
+                "右侧 ☆ 收藏，删除先进回收站，可在设置中恢复。" +
+                "播放进度会自动记断点，下次点播从断点续上。",
+        )
+        DocSection(
+            "03", "走带：进度与练习",
+            "拖动进度条跳转；「设 A 点 / 设 B 点」圈定一段 AB 循环" +
+                "反复练（B 至少比 A 晚 0.2 秒），「清除 AB」取消。" +
+                "变速 0.5×–1.5× 播放中立即生效；移调 ±12 半音" +
+                "（鼓通道不移），点中间数字回原调；循环模式在" +
+                "列表循环 / 单曲循环 / 随机播放之间切换。" +
+                "曲目带歌词时，当前歌词行会实时显示。",
+        )
+        DocSection(
+            "04", "音色：音符盒与真实乐器",
+            "音色窗切换发声模式：音符盒是 MC 风格自研合成；" +
+                "真实乐器用 SF2 音色库，随包 TimGM6mb 开箱可用，" +
+                "GeneralUser GS（约 32 MB）与 FluidR3 Mono（约 80 MB）" +
+                "在列表里按需下载，支持断点续传与校验，下载后离线可用，" +
+                "也可删除下载释放空间。点「导入 .sf2」可加入自己的音色库；" +
+                "只支持 .sf2，SF3 / DLS 不支持。选用音色库会自动切到" +
+                "真实乐器模式。",
+        )
+        DocSection(
+            "05", "搜索、中控台与窗口",
+            "搜索窗按曲名过滤曲库，音色段可直接选用/下载音色库。" +
+                "中控台汇总曲数、音符总数与近期曲目，点封面播放并" +
+                "打开走带，通栏与 2×2 入口直达工坊、编辑器、" +
+                "回收站与同步、设置与诊断。每个功能都是独立窗口，" +
+                "可拖动、缩放、最小化，从 Dock 再次打开。",
+        )
+        DocSection(
+            "06", "MC 工坊导出",
+            "先在曲库打开要转换的曲目，再进 MC 工坊：选择语法" +
+                "（网易版旧语法 / 国际版新语法）与导出形式" +
+                "（.mcworld、平坦地图、.mcstructure、存档副本），" +
+                "导出前可用命令方块塔模拟与 3D 漫游先验有没有声，" +
+                "确认无误再导出到游戏。",
+        )
+        DocSection(
+            "07", "常见问题",
+            "· 没声音：先确认走带在播放，再看音色窗模式；真实乐器" +
+                "选中的大库若未下载会回退随包 TimGM6mb 并给出提示。\n" +
+                "· 大库下载失败：进度已保留，联网后点「重试下载」断点续传；" +
+                "空间不足时先删不用的下载库。\n" +
+                "· 上一首/下一首灰色：当前曲不在队列里，从曲库或搜索" +
+                "列表点播即可带上队列。\n" +
+                "· 误删曲目：删除只是移入回收站，在设置的回收站里恢复。",
+        )
+    }
+}

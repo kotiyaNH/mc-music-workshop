@@ -1,0 +1,158 @@
+package ci.kz.kotiya.midiplayer.ui2.shell
+
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
+
+/**
+ * 环境光底布：OLED 黑底 + 当前封面主色低明度大半径柔光，
+ * 切歌/切卡 0.45s 平滑过渡（与 iOS 同口径）。同时把底布录进
+ * GraphicsLayer，供每窗口裁剪模糊采样（真 backdrop，非半透明糊弄）。
+ */
+class AmbientLayer {
+    var layer: GraphicsLayer? = null
+    var rootLeftPx: Float = 0f
+    var rootTopPx: Float = 0f
+}
+
+@Composable
+fun AmbientBackdrop(
+    glowColor: Color,
+    ambient: AmbientLayer,
+    modifier: Modifier = Modifier,
+) {
+    val glow by animateColorAsState(
+        targetValue = glowColor,
+        animationSpec = tween(450),
+        label = "ambientGlow",
+    )
+    val layer = rememberGraphicsLayer()
+    ambient.layer = layer
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(ShellTokens.OledBase)
+            .onGloballyPositioned {
+                val p = it.positionInRoot()
+                ambient.rootLeftPx = p.x
+                ambient.rootTopPx = p.y
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            // 录制底布：窗口模糊采样源。录制内容与屏幕所见一致。
+            layer.record(size = IntSize(size.width.roundToInt(), size.height.roundToInt())) {
+                drawRect(ShellTokens.OledBase)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glow.copy(alpha = 0.55f), Color.Transparent),
+                        center = Offset(size.width * 0.28f, size.height * 0.16f),
+                        radius = size.maxDimension * 0.62f,
+                    ),
+                    radius = size.maxDimension * 0.62f,
+                    center = Offset(size.width * 0.28f, size.height * 0.16f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glow.copy(alpha = 0.30f), Color.Transparent),
+                        center = Offset(size.width * 0.86f, size.height * 0.78f),
+                        radius = size.maxDimension * 0.55f,
+                    ),
+                    radius = size.maxDimension * 0.55f,
+                    center = Offset(size.width * 0.86f, size.height * 0.78f),
+                )
+                // 底部压暗 60%：Dock/窗口文字对比度兜底。
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.60f)),
+                        startY = size.height * 0.55f,
+                        endY = size.height,
+                    ),
+                )
+            }
+            drawLayer(layer)
+        }
+    }
+}
+
+/**
+ * 窗口玻璃背景模糊 25：采样环境光底布、裁剪到窗口圆角、
+ * BlurEffect 半径 30dp。API <31 无 RenderEffect 时降级为
+ * 深色半透明底（调用方 tint 自动加深），不假装有模糊。
+ * 拖动中降采样录制，静止全采样；只录环境光层（一屏一层玻璃，
+ * 不叠下层窗口文字，避免文字压文字）。
+ */
+@Composable
+fun Modifier.windowGlassBlur(
+    ambient: AmbientLayer,
+    cornerDp: Float,
+    dragging: () -> Boolean,
+): Modifier {
+    val blurLayer = rememberGraphicsLayer()
+    val density = LocalDensity.current.density
+    if (Build.VERSION.SDK_INT < 31) return this
+    var posPx = remember { Offset.Zero }
+    val clip = remember { Path() }
+    return this
+        .onGloballyPositioned { posPx = it.positionInRoot() }
+        .drawBehind {
+            val source = ambient.layer ?: return@drawBehind
+            val radiusPx = ShellTokens.WindowBlurRadiusDp.value * density
+            val recordScale = if (dragging()) 0.25f else 0.5f
+            val ox = posPx.x - ambient.rootLeftPx
+            val oy = posPx.y - ambient.rootTopPx
+            val cornerPx = cornerDp * density
+            clip.reset()
+            clip.addRoundRect(
+                RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx, cornerPx)),
+            )
+            clipPath(clip) {
+                val scaledRadius = radiusPx * recordScale
+                blurLayer.renderEffect = BlurEffect(scaledRadius, scaledRadius, TileMode.Clamp)
+                blurLayer.record(
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    size = IntSize(
+                        (size.width * recordScale).roundToInt().coerceAtLeast(1),
+                        (size.height * recordScale).roundToInt().coerceAtLeast(1),
+                    ),
+                ) {
+                    withTransform({
+                        scale(recordScale, recordScale, Offset.Zero)
+                        translate(-ox, -oy)
+                    }) {
+                        drawLayer(source)
+                    }
+                }
+                withTransform({ scale(1f / recordScale, 1f / recordScale, Offset.Zero) }) {
+                    drawLayer(blurLayer)
+                }
+            }
+        }
+}
