@@ -43,3 +43,7 @@
 1. 自检：git status；preflight.sh full须绿。
 2. 动手前查：midi/App/UI2/、midi/android shell/ui2、SharedControls、preflight已知翻车grep，确认无现成原生再扩展。
 3. 下一步：提交清理+头图接入README发正式Release v27.2.7带双包；完成iOS分屏条批构建交包；真机验发热/直导MC网易存档根。
+
+## 原生优先补充（2026-12-24 kotiya定）
+- 堵住一报错就弃用原生：撞墙先查原生能力清单+隐藏怪癖，原生能用只是避开写法，严禁偷装第三方或写Hack。
+- 增量更新：更新本文档保留历史坑位红线，只追加新坑，严禁覆盖清空。
