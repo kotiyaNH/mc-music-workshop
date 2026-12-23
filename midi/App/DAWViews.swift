@@ -113,7 +113,6 @@ struct TransportView: View {
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var soundFonts: SoundFontStore
-    @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
@@ -180,7 +179,18 @@ struct TransportView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: narrow ? .center : .top)
-            .background(pal.chrome)
+            // 走带玻璃面：极光透出，不再纯黑条
+            .background {
+                RoundedRectangle(cornerRadius: 28,
+                                 style: .continuous)
+                    .fill(Color.white.opacity(
+                        pal.isDark ? 0.10 : 0.34))
+            }
+            .overlay(RoundedRectangle(cornerRadius: 28,
+                                      style: .continuous)
+                .stroke(Color.white.opacity(
+                    pal.isDark ? 0.20 : 0.52), lineWidth: 1))
+            .padding(.horizontal, 12)
         }
     }
 
@@ -436,8 +446,8 @@ struct TransportView: View {
                     Label("导入 SF2 音色库…",
                           systemImage: "square.and.arrow.down")
                 }
-                Button { windows.openWindow(.soundFont) } label: {
-                    Label("打开音色窗口", systemImage: "waveform")
+                Button { ui.phoneTab = .soundFont } label: {
+                    Label("打开音色页", systemImage: "waveform")
                 }
             } label: {
                 HStack(spacing: 2) {

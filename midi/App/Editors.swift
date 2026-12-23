@@ -5,7 +5,6 @@ import UIKit
 
 struct EmptySongView: View {
     @EnvironmentObject private var ui: UIState
-    @EnvironmentObject private var windows: WindowManager
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
@@ -27,7 +26,7 @@ struct EmptySongView: View {
                 .multilineTextAlignment(.center)
             ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                Button { windows.openWindow(.library) } label: {
+                Button { ui.phoneTab = .library } label: {
                     Label("打开曲库", systemImage: "folder")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(pal.onAccent)
@@ -48,7 +47,7 @@ struct EmptySongView: View {
                 .buttonStyle(PressScaleButtonStyle())
             }
             VStack(spacing: 8) {
-                Button { windows.openWindow(.library) } label: {
+                Button { ui.phoneTab = .library } label: {
                     Label("打开曲库", systemImage: "folder")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(pal.onAccent)
@@ -148,7 +147,6 @@ struct PlayheadOverlay: View {
 struct ProjectView: View {
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var soundFonts: SoundFontStore
-    @EnvironmentObject private var windows: WindowManager
     @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -665,7 +663,7 @@ struct TrackContextSheet: View {
     let info: MIDIChannelInfo
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var soundFonts: SoundFontStore
-    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
 
@@ -826,7 +824,7 @@ struct TrackContextSheet: View {
                 .accessibilityLabel("本轨音色")
                 Button {
                     dismiss()
-                    windows.openWindow(.soundFont)
+                    ui.phoneTab = .soundFont
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 14)).foregroundStyle(pal.accent)
@@ -834,7 +832,7 @@ struct TrackContextSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("打开音色窗口")
+                .accessibilityLabel("打开音色页")
                 .help("打开音色窗口（一键预设 / 每轨音色 / 选 SF2 音色库）")
             }
             .padding(.horizontal, 12).frame(minHeight: 44)

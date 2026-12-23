@@ -148,7 +148,7 @@ struct LibraryView: View {
         }
         .keyboardDoneBar()
         .onAppear {
-            // 开始菜单「收藏」磁贴点开时直接落到收藏筛选
+            // 外部入口要求只看收藏时直接落到收藏筛选
             if ui.libraryFavoritesOnly { filter = .favorites }
         }
         .onChange(of: ui.libraryFavoritesOnly) { _, favoritesOnly in
@@ -198,9 +198,24 @@ struct LibraryView: View {
         VStack(spacing: 10) {
             if search.isEmpty, let song = continueSong {
                 continueCard(song)
+                heroDots
             }
             filterRow
         }
+    }
+
+    /// 大卡下圆点指示（2ONE 式，封顶 8 点）
+    private var heroDots: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<min(8, max(1, filtered.count)),
+                    id: \.self) { index in
+                Circle()
+                    .fill(index == 0 ? pal.text
+                          : pal.faint.opacity(0.5))
+                    .frame(width: 6, height: 6)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private func continueCard(_ song: Song) -> some View {
@@ -238,23 +253,22 @@ struct LibraryView: View {
     }
 
     private var filterRow: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(LibraryFilter.allCases) { item in
-                        LibraryFilterCapsule(
-                            title: item.label,
-                            selected: filter == item, pal: pal) {
-                            filter = item
-                            ui.libraryFavoritesOnly =
-                                item == .favorites
-                        }
-                    }
-                }
+        VStack(spacing: 8) {
+            // 弧形分类词（2ONE 调谐旋钮）：全部/收藏/最近
+            ArcCategoryPicker(
+                items: LibraryFilter.allCases.map(\.label),
+                selectedIndex: LibraryFilter.allCases
+                    .firstIndex(of: filter) ?? 0,
+                pal: pal) { index in
+                let item = LibraryFilter.allCases[index]
+                filter = item
+                ui.libraryFavoritesOnly = item == .favorites
             }
-            Spacer(minLength: 0)
-            sortMenu
-            viewModeButton
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                sortMenu
+                viewModeButton
+            }
         }
     }
 
@@ -719,10 +733,9 @@ struct HelpView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("走带/音轨/钢琴卷帘/五线谱/混音台/曲库/MC 工坊等面板都是窗口：拖标题栏自由移动，拖四边/四角自由缩放，贴左右边缘半屏、贴顶最大化。默认按专业 DAW 平铺，视图菜单可重置布局。")
-                    Text("标题栏三键：最小化到任务栏、最大化/还原、关闭窗口（不退出应用，任务栏或开始菜单可重新打开）。手机竖屏混音台默认收起，点任务栏「混音台」展开。")
-                    Text("最小化全部窗口在视图菜单；点任务栏或开始菜单恢复窗口。")
-                    Text("布局按桌面占比保存，旋转/分屏自动适配；视图菜单或设置可重置布局。手机竖屏为单窗口全屏+底部导航（音轨/卷帘/混音台/曲库/工坊/设置），走带常驻导航上方；横屏恢复多窗口桌面。")
+                    Text("底部悬浮胶囊切换音轨/钢琴卷帘/混音台/曲库/MC 工坊/设置，五线谱与音色在右上角菜单，走带常驻底部导航上方。")
+                    Text("左下圆钮打开本说明，右下头像钮直达设置；模块可在设置-模块里隐藏/恢复。")
+                    Text("竖屏/横屏/iPad 都是同一单页布局，背景为动态极光，可在设置-外观调模糊与动画。")
                 } header: { ModuleHeader(number: "01", title: "窗口操作", pal: Palette(isDark: scheme == .dark)) }
                 Section {
                     Text("音轨区：点按任意位置跳转进度；左右滑动滚动时间轴快速预览；双指捏合缩放轨道显示长度；长按后拖动移动音轨顺序；长按松手（未拖动）打开音轨菜单（音量/静音/独奏/移调/音色/恢复默认音量）。卷帘点按跳转，五线谱点音符跳转；卷帘左侧琴键点按试听，音符颜色为力度蓝→红。")
@@ -733,7 +746,7 @@ struct HelpView: View {
                     Text("音符块：自研合成，按 GM 分组映射。真实乐器：SF2 音色库（TimGM6mb 随包，GeneralUser GS / FluidR3 Mono 按需下载，可导入自定义 .sf2，SF3/DLS 不支持）。音色窗口可一键预设整曲换全局，也可给每轨单独指定音色，同时最多加载 3 套音色库。")
                 } header: { ModuleHeader(number: "03", title: "音色", pal: Palette(isDark: scheme == .dark)) }
                 Section {
-                Text("把曲库 MIDI 导出为国际版 .mcworld / 网易版平坦地图 zip / .mcstructure；选中曲即当前播放曲时，混音台静音/独奏/音量/移调带入导出。导出记录在工坊窗口底部，开始菜单「导出记录」直达。")
+                Text("把曲库 MIDI 导出为国际版 .mcworld / 网易版平坦地图 zip / .mcstructure；选中曲即当前播放曲时，混音台静音/独奏/音量/移调带入导出。导出记录在工坊页底部。")
             } header: { ModuleHeader(number: "04", title: "MC 工坊", pal: Palette(isDark: scheme == .dark)) }
             Section {
                     Text("空格 播放/暂停 · ←/→ 快退/快进 5 秒 · ↑/↓ 上一首/下一首")

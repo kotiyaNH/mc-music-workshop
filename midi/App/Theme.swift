@@ -45,7 +45,7 @@ enum Layout {
     static let card: CGFloat = 12
     static let gap: CGFloat = 8
     static let toolbar: CGFloat = 40
-    static let cardRadius: CGFloat = 14
+    static let cardRadius: CGFloat = 28
     static let chipHeight: CGFloat = 32
 }
 
@@ -171,8 +171,8 @@ struct Palette {
     }
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
-    var glassFill: Color { isDark ? Color.white.opacity(0.07)
-                                  : Color.black.opacity(0.045) }
+    var glassFill: Color { isDark ? Color.white.opacity(0.12)
+                                  : Color.white.opacity(0.35) }
     var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
                                        : Color.black.opacity(0.10) }
     /// 窗口毛玻璃 tint（叠在 material 之上的一层）：静态值
@@ -223,8 +223,8 @@ struct Palette {
     /// 模块卡填充：55% 不透明，叠在 ≈87% 等效窗底上卡区
     /// 等效 ≈94%，卡内文字对比足；桌面图标底同此值，浮在
     /// 莫奈壁纸上靠此 + 描边与窗内卡片同层级语言。
-    var cardFill: Color { isDark ? hex(0x17171B).opacity(0.55)
-                                 : Color.white.opacity(0.55) }
+    var cardFill: Color { isDark ? Color.white.opacity(0.10)
+                                 : Color.white.opacity(0.38) }
     /// 悬浮条玻璃（任务栏/胶囊浮层）：76% 不透明，叠在
     /// liquidGlass 的 material 之上等效 ≈83%，浮在壁纸/
     /// 窗口之上文字不被下层色块抢读；旧 glassFill 0.07
@@ -238,10 +238,10 @@ struct Palette {
     // 窗内面半透明（26.4.6）：旧版全不透明铺满内容区，把窗口
     // material 玻璃盖死。panel/header/lane 降到 0.5–0.65，
     // 模糊与壁纸透得出来，文字对比仍由窗底+面双层保证。
-    var panel: Color { isDark ? hex(0x161616).opacity(0.55)
-                              : hex(0xF7F7F7).opacity(0.55) }
-    var panelAlt: Color { isDark ? hex(0x1E1E1E).opacity(0.65)
-                                 : hex(0xECECEC).opacity(0.65) }
+    var panel: Color { isDark ? Color.white.opacity(0.08)
+                              : Color.white.opacity(0.32) }
+    var panelAlt: Color { isDark ? Color.white.opacity(0.13)
+                                 : Color.white.opacity(0.45) }
     var titleFocused: Color { isDark ? hex(0x1E1E1E).opacity(0.65)
                                      : hex(0xECECEC).opacity(0.65) }
     var titleUnfocused: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
@@ -584,15 +584,18 @@ struct ModuleCard<Content: View, Trailing: View>: View {
             }
             content()
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(pal.cardFill,
-                    in: RoundedRectangle(cornerRadius: 26,
-                                         style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-            .stroke(LinearGradient(
-                colors: [pal.glassHighlight, .clear],
-                startPoint: .top, endPoint: .bottom), lineWidth: 1))
+        .background {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color.white.opacity(pal.isDark ? 0.14 : 0.42),
+                             Color.white.opacity(pal.isDark ? 0.05 : 0.22)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .stroke(Color.white.opacity(pal.isDark ? 0.22 : 0.55),
+                    lineWidth: 1))
         .moduleEntrance(entranceIndex)
     }
 }
@@ -734,146 +737,223 @@ extension View {
     }
 }
 
-/// 壁纸（26.4.5 莫奈细节）：睡莲/鸢尾式色块——靛蓝塘面、
-/// 紫鸢尾、鼠尾草绿、桃粉、雾蓝以大半径径向渐变叠染，
-/// 缓慢漂移（18s 正弦，振幅 12pt）+ 细碎笔触光点；
-/// 36pt 网格退到 3.5% 只作结构（同安卓）。色块是窗口玻璃模糊的
-/// 「内容」：桌面渐变半透（见 desktopTop）后色块进入
-/// 窗口 backdrop，被 material 糊成色晕透过 tint 显形。
-/// TimelineView 单层 Canvas（30fps，约 7 个渐变+36 点，
-/// 性能克制）；优雅动画关或减弱动态效果时静止。
-struct GridBackgroundView: View {
+/// 动态极光背景（2ONE 式环境色）：蓝→青→绿→紫→粉
+/// 缓慢流动循环的大色晕 + 底部压暗，全屏贯通顶/底栏，
+/// 不再黑灰拼色。TimelineView 24fps 单层 Canvas，
+/// 每帧只算 5 个径向渐变色（色标插值），不建大对象。
+/// 模糊设置 0% 或减弱动态/关优雅动画时静态深底。
+struct AuroraBackgroundView: View {
     @EnvironmentObject private var desktop: DesktopStore
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// 色标循环：蓝 青 绿 紫 粉（RGB 0~1）
+    private static let stops: [(Double, Double, Double)] = [
+        (0.10, 0.32, 0.85), (0.05, 0.72, 0.85),
+        (0.10, 0.75, 0.45), (0.48, 0.30, 0.85),
+        (0.90, 0.38, 0.62),
+    ]
+
+    private func cycleColor(phase: Double, offset: Double,
+                            alpha: Double) -> Color {
+        let stops = Self.stops
+        let total = Double(stops.count)
+        var pos = (phase + offset).truncatingRemainder(dividingBy: 1)
+        if pos < 0 { pos += 1 }
+        let scaled = pos * total
+        let index = Int(scaled) % stops.count
+        let next = (index + 1) % stops.count
+        let frac = scaled - Double(Int(scaled))
+        let a = stops[index]
+        let b = stops[next]
+        return Color(red: a.0 + (b.0 - a.0) * frac,
+                     green: a.1 + (b.1 - a.1) * frac,
+                     blue: a.2 + (b.2 - a.2) * frac)
+            .opacity(alpha)
+    }
+
     var body: some View {
-        let animated = desktop.config.elegantMotion && !reduceMotion
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0,
+        let blurOff = desktop.config.blurPercent < 0.5
+        let animated = desktop.config.elegantMotion
+            && !reduceMotion && !blurOff
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0,
                                 paused: !animated)) { ctx in
             Canvas { g, size in
                 let dark = scheme == .dark
-                let t = animated
-                    ? ctx.date.timeIntervalSinceReferenceDate : 0
-                let cell: CGFloat = 36
-                let off = CGFloat(t.truncatingRemainder(dividingBy: 14)
-                                  / 14) * cell
-                // 莫奈色块：(x占比, y占比, 半径占比, 深色RGB,
-                // 浅色RGB, 不透明度, 漂移相位)
-                let blobs: [(CGFloat, CGFloat, CGFloat,
-                             (Double, Double, Double),
-                             (Double, Double, Double),
-                             Double, Double)] = [
-                    (0.12, 0.08, 0.55, (0.30, 0.38, 0.72),
-                     (0.62, 0.70, 0.95), 0.50, 0),
-                    (0.88, 0.18, 0.48, (0.48, 0.34, 0.72),
-                     (0.78, 0.66, 0.94), 0.42, 1.7),
-                    (0.70, 0.82, 0.60, (0.16, 0.42, 0.44),
-                     (0.58, 0.82, 0.72), 0.44, 3.1),
-                    (0.08, 0.88, 0.52, (0.24, 0.30, 0.58),
-                     (0.96, 0.78, 0.66), 0.40, 4.4),
-                    (0.45, 0.45, 0.42, (0.62, 0.42, 0.52),
-                     (0.98, 0.72, 0.78), 0.30, 2.3),
-                    (0.96, 0.62, 0.36, (0.72, 0.52, 0.34),
-                     (0.99, 0.84, 0.60), 0.28, 5.2),
-                    (0.30, 0.68, 0.34, (0.30, 0.58, 0.50),
-                     (0.66, 0.88, 0.66), 0.32, 0.9),
-                ]
-                let base = max(size.width, size.height)
-                for blob in blobs {
-                    let drift = animated
-                        ? CGFloat(sin(t / 18 * 2 * .pi + blob.6)) * 12
-                        : 0
-                    let c = CGPoint(x: size.width * blob.0 + drift,
-                                    y: size.height * blob.1
-                                        - drift * 0.4)
-                    let r = base * blob.2
-                    let rgb = dark ? blob.3 : blob.4
-                    g.fill(Path(ellipseIn: CGRect(
-                            x: c.x - r, y: c.y - r,
-                            width: r * 2, height: r * 2)),
-                           with: .radialGradient(
-                            Gradient(colors: [
-                                Color(red: rgb.0, green: rgb.1,
-                                      blue: rgb.2)
-                                    .opacity(blob.5),
-                                .clear]),
-                            center: c, startRadius: 0,
-                            endRadius: r))
-                }
-                // 细碎笔触光点（确定性伪随机，静止时也在，
-                // 给玻璃模糊留高频细节；36 颗小圆点开销可忽略）
-                for i in 0..<36 {
-                    let fx = abs(sin(Double(i) * 12.9898) * 43758.5453)
-                        .truncatingRemainder(dividingBy: 1)
-                    let fy = abs(sin(Double(i) * 78.233) * 12543.123)
-                        .truncatingRemainder(dividingBy: 1)
-                    let r: CGFloat = i % 5 == 0 ? 2.2 : 1.2
-                    g.fill(Path(ellipseIn: CGRect(
-                            x: size.width * CGFloat(fx) - r,
-                            y: size.height * CGFloat(fy) - r,
-                            width: r * 2, height: r * 2)),
-                           with: .color(
-                            (dark ? Color.white : Color.black)
-                                .opacity(dark ? 0.10 : 0.07)))
-                }
-                // 网格/光晕/光点强度与安卓 GridBackground
-                // 逐项一致（26.4.2 定版压暗档）：线 3.5%/3%、
-                // 光晕 3%+1.5%·b、光点峰值 22%。旧 iOS 值
-                // 全面偏亮一档，窗口模糊采样里抢内容。
-                let line = (dark ? Color.white : Color.black)
-                    .opacity(dark ? 0.035 : 0.03)
-                var path = Path()
-                var x = -cell + off
-                while x < size.width {
-                    path.move(to: CGPoint(x: x, y: 0))
-                    path.addLine(to: CGPoint(x: x, y: size.height))
-                    x += cell
-                }
-                var y = -cell + off
-                while y < size.height {
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: size.width, y: y))
-                    y += cell
-                }
-                g.stroke(path, with: .color(line), lineWidth: 1)
-                // 右上光晕呼吸（7s 正弦）
-                let b = animated
-                    ? 0.5 + 0.5 * sin(t / 7 * 2 * .pi) : 0.5
-                let glowR = size.width * (0.55 + 0.10 * b)
-                let center = CGPoint(x: size.width * 0.92,
-                                     y: -size.height * 0.05)
-                g.fill(Path(ellipseIn: CGRect(
-                        x: center.x - glowR, y: center.y - glowR,
-                        width: glowR * 2, height: glowR * 2)),
-                       with: .radialGradient(
-                        Gradient(colors: [
-                            (dark ? Color.white : Color.black)
-                                .opacity(0.03 + 0.015 * b),
-                            .clear]),
-                        center: center, startRadius: 0,
-                        endRadius: glowR))
-                // 光点上浮（三颗错峰 9s）
-                if animated {
-                    let spots: [(CGFloat, Double)] =
-                        [(0.18, 0), (0.72, 0.33), (0.48, 0.66)]
-                    for (fx, delay) in spots {
-                        let p = (t / 9 + delay)
-                            .truncatingRemainder(dividingBy: 1)
-                        let alpha = p < 0.25
-                            ? p / 0.25 * 0.22 : (1 - p) / 0.75 * 0.22
-                        let r: CGFloat = 2
+                // 静态深底（0% 档）/ 浅色奶油底
+                let baseRect = Path(CGRect(origin: .zero, size: size))
+                if blurOff {
+                    g.fill(baseRect, with: .color(
+                        dark ? Color(red: 0.04, green: 0.05,
+                                     blue: 0.09)
+                             : Color(red: 0.93, green: 0.94,
+                                     blue: 0.97)))
+                } else {
+                    g.fill(baseRect, with: .linearGradient(
+                        Gradient(colors: dark
+                            ? [Color(red: 0.03, green: 0.10,
+                                     blue: 0.22),
+                               Color(red: 0.02, green: 0.03,
+                                     blue: 0.08)]
+                            : [Color(red: 0.82, green: 0.90,
+                                     blue: 0.98),
+                               Color(red: 0.94, green: 0.90,
+                                     blue: 0.96)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: size.width,
+                                          y: size.height)))
+                    let t = animated
+                        ? ctx.date.timeIntervalSinceReferenceDate : 0
+                    // 一整圈变色约 36 秒，缓慢流动
+                    let phase = (t / 36).truncatingRemainder(
+                        dividingBy: 1)
+                    let base = max(size.width, size.height)
+                    let blobs: [(CGFloat, CGFloat, CGFloat,
+                                 Double, Double)] = [
+                        (0.10, 0.05, 0.75, 0.00, 0.85),
+                        (0.92, 0.22, 0.65, 0.20, 0.75),
+                        (0.75, 0.78, 0.80, 0.40, 0.70),
+                        (0.08, 0.90, 0.70, 0.60, 0.65),
+                        (0.48, 0.45, 0.55, 0.80, 0.55),
+                    ]
+                    for blob in blobs {
+                        let drift = animated
+                            ? CGFloat(sin(t / 14 * 2 * .pi
+                                          + blob.3 * 6.28)) * 26
+                            : 0
+                        let center = CGPoint(
+                            x: size.width * blob.0 + drift,
+                            y: size.height * blob.1 - drift * 0.5)
+                        let radius = base * blob.2
+                        let alpha = blob.4 * (dark ? 0.62 : 0.42)
                         g.fill(Path(ellipseIn: CGRect(
-                                x: size.width * fx - r,
-                                y: size.height * (1.02 - p * 0.85) - r,
-                                width: r * 2, height: r * 2)),
-                               with: .color(
-                                (dark ? Color.white : Color.black)
-                                    .opacity(alpha)))
+                                x: center.x - radius,
+                                y: center.y - radius,
+                                width: radius * 2,
+                                height: radius * 2)),
+                               with: .radialGradient(
+                                Gradient(colors: [
+                                    cycleColor(phase: phase,
+                                               offset: blob.3,
+                                               alpha: alpha),
+                                    .clear]),
+                                center: center, startRadius: 0,
+                                endRadius: radius))
                     }
                 }
+                // 底部压暗，底栏/走带文字可读
+                g.fill(baseRect, with: .linearGradient(
+                    Gradient(colors: [
+                        .clear,
+                        Color.black.opacity(dark ? 0.55 : 0.12)]),
+                    startPoint: CGPoint(x: 0,
+                                        y: size.height * 0.55),
+                    endPoint: CGPoint(x: 0, y: size.height)))
             }
         }
         .allowsHitTesting(false)
     }
 }
+
+/// Bento 玻璃卡（参考图样式）：大圆角 28、半透明玻璃面、
+/// 细亮边、图标左上、粗体大字左下。功能入口/模块磁贴用。
+struct BentoTile: View {
+    let icon: String
+    let title: String
+    let pal: Palette
+    var subtitle: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 0) {
+                Image(systemName: icon)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(pal.text)
+                Spacer(minLength: 18)
+                Text(title)
+                    .font(.system(size: 19, weight: .heavy))
+                    .foregroundStyle(pal.text)
+                    .keyText(minScale: 0.8)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.secondary)
+                        .keyText()
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 28,
+                                 style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [
+                            Color.white.opacity(
+                                pal.isDark ? 0.16 : 0.45),
+                            Color.white.opacity(
+                                pal.isDark ? 0.05 : 0.22)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing))
+            }
+            .overlay(RoundedRectangle(cornerRadius: 28,
+                                      style: .continuous)
+                .stroke(Color.white.opacity(
+                    pal.isDark ? 0.24 : 0.60), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 28,
+                                           style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(title)
+    }
+}
+
+/// 弧形分类词（2ONE 调谐旋钮）：中心词白色放大，
+/// 两侧灰色倾斜渐远，底下一排刻度线。
+struct ArcCategoryPicker: View {
+    let items: [String]
+    let selectedIndex: Int
+    let pal: Palette
+    let onSelect: (Int) -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 14) {
+                ForEach(Array(items.enumerated()),
+                        id: \.offset) { index, item in
+                    arcLabel(item: item, index: index)
+                }
+            }
+            HStack(spacing: 5) {
+                ForEach(0..<21, id: \.self) { tick in
+                    Rectangle()
+                        .fill(tick == 10 ? pal.text
+                              : pal.faint.opacity(0.55))
+                        .frame(width: 1.5,
+                               height: tick == 10 ? 11 : 7)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func arcLabel(item: String, index: Int) -> some View {
+        let distance = index - selectedIndex
+        let selected = distance == 0
+        return Button { onSelect(index) } label: {
+            Text(item)
+                .font(.system(size: selected ? 15 : 12,
+                              weight: selected ? .bold : .medium))
+                .foregroundStyle(selected ? pal.text
+                                 : pal.faint)
+                .keyText(minScale: 0.8)
+                .rotationEffect(.degrees(Double(distance) * 7))
+                .offset(y: CGFloat(abs(distance)) * 5)
+                .opacity(selected ? 1 : 0.75)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+

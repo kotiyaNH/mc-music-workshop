@@ -32,7 +32,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .appearance: return "外观"
         case .playback: return "播放"
         case .sound: return "音色"
-        case .modules: return "窗口与模块"
+        case .modules: return "模块"
         case .files: return "文件与存储"
         case .workshop: return "工坊"
         case .about: return "关于"
@@ -57,20 +57,12 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
 struct Win11SettingsView: View {
     @Environment(\.colorScheme) private var scheme
-    @State private var selected: SettingsCategory? = .appearance
+    @State private var selected: SettingsCategory? = nil
 
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         GeometryReader { geo in
-            if geo.size.width >= 560 {
-                HStack(spacing: 0) {
-                    categoryList(pal: pal)
-                        .frame(width: 176)
-                    Divider()
-                    detail(pal: pal)
-                        .frame(maxWidth: .infinity)
-                }
-            } else if let selected {
+            if let selected {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
                         Button {
@@ -100,42 +92,25 @@ struct Win11SettingsView: View {
 
     private func categoryList(pal: Palette) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("设置")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 28, weight: .heavy))
                     .foregroundStyle(pal.text)
-                    .padding(.horizontal, 10).padding(.top, 14)
-                    .padding(.bottom, 8)
-                ForEach(SettingsCategory.allCases) { cat in
-                    Button {
-                        selected = cat
-                    } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: cat.icon)
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(width: 22)
-                            Text(cat.title)
-                                .font(.system(size: 13.5,
-                                              weight: selected == cat
-                                                  ? .semibold : .regular))
-                            Spacer()
-                            if selected == cat {
-                                Circle().fill(pal.green)
-                                    .frame(width: 6, height: 6)
-                            }
+                    .padding(.horizontal, 4).padding(.top, 14)
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 12),
+                    GridItem(.flexible(), spacing: 12),
+                ], spacing: 12) {
+                    ForEach(SettingsCategory.allCases) { cat in
+                        BentoTile(icon: cat.icon, title: cat.title,
+                                  pal: pal) {
+                            selected = cat
                         }
-                        .foregroundStyle(pal.text)
-                        .padding(.horizontal, 10)
-                        .frame(height: 40)
-                        .background(selected == cat
-                                    ? pal.glassFill : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 12))
-                        .contentShape(Rectangle())
+                        .frame(height: 118)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8).padding(.bottom, 14)
+            .padding(.horizontal, 14).padding(.bottom, 14)
         }
     }
 
@@ -170,15 +145,24 @@ struct SettingsCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             ModuleHeader(number: number, title: title, pal: pal)
             VStack(alignment: .leading, spacing: 12) { content() }
-                .padding(14)
+                .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(pal.cardFill,
-                            in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(
-                    LinearGradient(
-                        colors: [pal.glassHighlight, .clear],
-                        startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1))
+                .background {
+                    RoundedRectangle(cornerRadius: 28,
+                                     style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [
+                                Color.white.opacity(
+                                    pal.isDark ? 0.14 : 0.42),
+                                Color.white.opacity(
+                                    pal.isDark ? 0.05 : 0.22)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                }
+                .overlay(RoundedRectangle(cornerRadius: 28,
+                                          style: .continuous)
+                    .stroke(Color.white.opacity(
+                        pal.isDark ? 0.22 : 0.55), lineWidth: 1))
         }
     }
 }
@@ -209,10 +193,9 @@ struct SettingsToggleRow: View {
 private struct AppearanceSettings: View {
     let pal: Palette
     @EnvironmentObject private var desktop: DesktopStore
-    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
     @AppStorage("themeModeV3") private var themeModeRaw =
         ThemeMode.system.rawValue
-    @State private var resetConfirm: String?
 
     var body: some View {
         SettingsCard(number: "01", title: "主题", pal: pal) {
@@ -220,19 +203,7 @@ private struct AppearanceSettings: View {
                 options: ThemeMode.allCases.map { ($0.rawValue, $0.label) },
                 selection: $themeModeRaw, pal: pal)
         }
-        SettingsCard(number: "02", title: "桌面", pal: pal) {
-            SettingsToggleRow(
-                title: "桌面图标快捷方式",
-                subtitle: "双击打开窗口，长按删除，拖动记忆位置",
-                isOn: Binding(get: { desktop.config.showIcons },
-                              set: { desktop.setShowIcons($0) }),
-                pal: pal)
-            SettingsToggleRow(
-                title: "正在播放小部件",
-                subtitle: "桌面右上显示曲名、进度与播放控制",
-                isOn: Binding(get: { desktop.config.showWidget },
-                              set: { desktop.setShowWidget($0) }),
-                pal: pal)
+        SettingsCard(number: "02", title: "背景与动画", pal: pal) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("背景模糊").font(.system(size: 13.5, weight: .medium))
@@ -247,51 +218,15 @@ private struct AppearanceSettings: View {
                     set: { desktop.setBlurPercent($0) }),
                        in: 0...30, step: 1)
                     .tint(pal.controlTint)
-                Text("桌面与开始菜单玻璃背景模糊强度，默认 12%")
+                Text("动态极光背景与玻璃卡片模糊强度，0% 为静态深底，默认 12%")
                     .font(.system(size: 11)).foregroundStyle(pal.faint)
             }
             SettingsToggleRow(
                 title: "优雅动画",
-                subtitle: "窗口开/关/最小化/最大化平滑过渡",
+                subtitle: "极光背景流动与页面过渡动画",
                 isOn: Binding(get: { desktop.config.elegantMotion },
                               set: { desktop.setElegantMotion($0) }),
                 pal: pal)
-        }
-        SettingsCard(number: "03", title: "布局", pal: pal) {
-            Button {
-                resetConfirm = "layout"
-            } label: {
-                Label("重置窗口布局", systemImage: "rectangle.3.group")
-                    .font(.system(size: 13.5, weight: .medium))
-            }
-            .buttonStyle(.plain).foregroundStyle(pal.text)
-            Button {
-                resetConfirm = "desktop"
-            } label: {
-                Label("恢复默认桌面（图标/小部件/模块）",
-                      systemImage: "arrow.counterclockwise")
-                    .font(.system(size: 13.5, weight: .medium))
-            }
-            .buttonStyle(.plain).foregroundStyle(pal.text)
-        }
-        .confirmationDialog("确认重置？", isPresented: Binding(
-            get: { resetConfirm != nil },
-            set: { if !$0 { resetConfirm = nil } }),
-                            titleVisibility: .visible) {
-            Button("重置", role: .destructive) {
-                if resetConfirm == "layout" {
-                    windows.resetLayout(for: windows.lastDesktopSize)
-                    windows.openWindow(.settings)
-                } else {
-                    desktop.resetDesktop()
-                }
-                resetConfirm = nil
-            }
-            Button("取消", role: .cancel) { resetConfirm = nil }
-        } message: {
-            Text(resetConfirm == "layout"
-                 ? "窗口位置/大小恢复默认平铺，曲库与播放设置不受影响。"
-                 : "桌面图标、小部件与模块隐藏状态恢复默认，用户模块快捷方式会被清掉。")
         }
     }
 }
@@ -373,7 +308,7 @@ private struct SoundSettings: View {
     let pal: Palette
     @EnvironmentObject private var soundFonts: SoundFontStore
     @EnvironmentObject private var engine: PlayerEngine
-    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
     @State private var deleteFontTarget: SoundFontItem?
 
     var body: some View {
@@ -416,9 +351,9 @@ private struct SoundSettings: View {
                 }
             }
             Button {
-                windows.openWindow(.soundFont)
+                ui.phoneTab = .soundFont
             } label: {
-                Label("打开音色窗口（下载/导入/每轨音色）",
+                Label("打开音色页（下载/导入/每轨音色）",
                       systemImage: "waveform")
                     .font(.system(size: 13.5, weight: .medium))
             }
@@ -453,20 +388,16 @@ private struct SoundSettings: View {
     }
 }
 
-// MARK: - 窗口与模块
+// MARK: - 模块
 
 private struct ModuleSettings: View {
     let pal: Palette
     @EnvironmentObject private var desktop: DesktopStore
-    @EnvironmentObject private var windows: WindowManager
-    @State private var newTitle = ""
-    @State private var newNote = ""
-    @State private var newKind: WindowKind = .library
-    @State private var editing: DesktopShortcut?
+    @EnvironmentObject private var ui: UIState
 
     var body: some View {
         SettingsCard(number: "01", title: "内置模块", pal: pal) {
-            Text("删除 = 从桌面、开始菜单与视图菜单隐藏，可随时恢复；设置不可删除，防锁死。")
+            Text("隐藏 = 从底部导航移除，可随时恢复；设置不可隐藏，防锁死。")
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
             ForEach(WindowKind.allCases) { kind in
                 HStack(spacing: 9) {
@@ -476,16 +407,18 @@ private struct ModuleSettings: View {
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(pal.text)
                     if desktop.isHidden(kind) {
-                        Text("已删除")
+                        Text("已隐藏")
                             .font(.system(size: 11))
                             .foregroundStyle(pal.faint)
                     }
                     Spacer()
                     if kind != .settings {
-                        Button(desktop.isHidden(kind) ? "恢复" : "删除") {
+                        Button(desktop.isHidden(kind) ? "恢复" : "隐藏") {
                             let hide = !desktop.isHidden(kind)
                             desktop.setHidden(kind, hidden: hide)
-                            if hide { windows.close(kind) }
+                            if hide, ui.phoneTab == kind {
+                                ui.phoneTab = .settings
+                            }
                         }
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(desktop.isHidden(kind)
@@ -495,108 +428,6 @@ private struct ModuleSettings: View {
                 }
             }
         }
-        SettingsCard(number: "02", title: "桌面快捷方式与用户模块",
-                     pal: pal) {
-            if desktop.config.shortcuts.isEmpty {
-                Text("桌面没有快捷方式，在下方添加。")
-                    .font(.system(size: 12)).foregroundStyle(pal.faint)
-            }
-            ForEach(desktop.config.shortcuts) { shortcut in
-                HStack(spacing: 9) {
-                    Image(systemName: shortcut.kind?.icon
-                          ?? "square.grid.2x2")
-                        .foregroundStyle(pal.secondary).frame(width: 22)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(shortcut.title)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(pal.text).lineLimit(1)
-                        Text((shortcut.isUserModule ? "用户模块 · " : "")
-                             + (shortcut.kind?.title ?? "")
-                             + (shortcut.note.isEmpty
-                                ? "" : " · \(shortcut.note)"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(pal.faint).lineLimit(1)
-                    }
-                    Spacer()
-                    Button("编辑") { editing = shortcut }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(pal.text).buttonStyle(.plain)
-                    Button(role: .destructive) {
-                        desktop.removeShortcut(id: shortcut.id)
-                    } label: {
-                        Image(systemName: "trash")
-                            .foregroundStyle(pal.danger)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("删除 \(shortcut.title)")
-                }
-            }
-            Divider()
-            TextField("新模块名称（留空用窗口名）", text: $newTitle)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-            TextField("备注（可选）", text: $newNote)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-            HStack(spacing: 10) {
-                Picker("打开窗口", selection: $newKind) {
-                    ForEach(WindowKind.allCases.filter {
-                        !desktop.isHidden($0)
-                    }) { kind in
-                        Text(kind.title).tag(kind)
-                    }
-                }
-                .pickerStyle(.menu).tint(pal.text)
-                Spacer()
-                Button("添加模块") {
-                    desktop.addShortcut(kind: newKind, title: newTitle,
-                                        userModule: true, note: newNote)
-                    newTitle = ""; newNote = ""
-                }
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(pal.onAccent)
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(pal.accent, in: Capsule())
-                .buttonStyle(PressScaleButtonStyle())
-            }
-        }
-        .sheet(item: $editing) { shortcut in
-            ShortcutEditor(shortcut: shortcut, pal: pal)
-        }
-    }
-}
-
-private struct ShortcutEditor: View {
-    @State var shortcut: DesktopShortcut
-    let pal: Palette
-    @EnvironmentObject private var desktop: DesktopStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                TextField("名称", text: $shortcut.title)
-                TextField("备注", text: $shortcut.note)
-                Picker("打开窗口", selection: $shortcut.kindRaw) {
-                    ForEach(WindowKind.allCases) { kind in
-                        Text(kind.title).tag(kind.rawValue)
-                    }
-                }
-            }
-            .navigationTitle("编辑模块")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        desktop.updateShortcut(shortcut)
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .presentationDetents([.medium])
     }
 }
 
@@ -1023,7 +854,7 @@ private struct WorkshopSettings: View {
     // （防网易导入国际语法无声；不显示假的「跟随」）。
     @AppStorage("commandStyle") private var commandStyleRaw =
         CommandStyle.netease.rawValue
-    @EnvironmentObject private var windows: WindowManager
+    @EnvironmentObject private var ui: UIState
     // 外部（工坊内）改 UserDefaults 时刷新本页显示
     @State private var defaultsTick = 0
 
@@ -1060,13 +891,13 @@ private struct WorkshopSettings: View {
                     ?? .netease).detail)
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
             Button {
-                windows.openWindow(.workshop)
+                ui.phoneTab = .workshop
             } label: {
                 Label("打开 MC 工坊", systemImage: "cube.box")
                     .font(.system(size: 13.5, weight: .medium))
             }
             .buttonStyle(.plain).foregroundStyle(pal.text)
-            Text("导出格式、塔布局与叠加音色在工坊窗口内逐曲调整；这里定的是默认语法。")
+            Text("导出格式、塔布局与叠加音色在工坊页内逐曲调整；这里定的是默认语法。")
                 .font(.system(size: 11)).foregroundStyle(pal.faint)
         }
         .onReceive(NotificationCenter.default.publisher(

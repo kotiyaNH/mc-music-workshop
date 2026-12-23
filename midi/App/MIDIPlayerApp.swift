@@ -5,7 +5,6 @@ struct MIDIPlayerApp: App {
     @StateObject private var library: LibraryStore
     @StateObject private var engine: PlayerEngine
     @StateObject private var soundFonts: SoundFontStore
-    @StateObject private var windows = WindowManager()
     @StateObject private var ui = UIState()
     @StateObject private var memory = PlaybackMemory.shared
     @StateObject private var desktop = DesktopStore.shared
@@ -54,7 +53,6 @@ struct MIDIPlayerApp: App {
                 .environmentObject(library)
                 .environmentObject(engine)
                 .environmentObject(soundFonts)
-                .environmentObject(windows)
                 .environmentObject(ui)
                 .environmentObject(memory)
                 .environmentObject(desktop)
@@ -80,11 +78,11 @@ struct MIDIPlayerApp: App {
                                 soundFonts.selectedID, store: soundFonts) {
                                 soundFonts.select(previous)
                             }
-                            windows.openWindow(.soundFont)
+                            ui.phoneTab = .soundFont
                         }
                     } else if let song = library.importFile(at: url) {
                         engine.load(song: song, autoplay: true)
-                        windows.openWindow(.project)
+                        ui.phoneTab = .project
                     }
                 }
         }

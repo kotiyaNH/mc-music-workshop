@@ -314,97 +314,69 @@ struct ContinuePlayingCard: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            ZStack(alignment: .bottomLeading) {
                 SongCoverView(songID: song.id, pal: pal,
-                              cornerRadius: 12)
-                    .frame(width: 58, height: 58) // 同安卓 58
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        // 绿只作状态点：播放中才亮
-                        if isPlaying {
-                            Circle().fill(pal.green)
-                                .frame(width: 6, height: 6)
-                        }
-                        Text(isPlaying ? "继续播放 · 播放中" : "继续播放")
-                            .font(.system(size: 10, weight: .semibold))
-                            .tracking(1.5)
-                            .foregroundStyle(pal.faint)
-                    }
+                              cornerRadius: 28)
+                    .frame(height: 300)
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.55)],
+                    startPoint: .center, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: 28, style: .continuous))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(isPlaying ? "继续播放 · 播放中" : "继续播放")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
                     Text(displayTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(pal.text)
-                        .keyText(minScale: 0.85)
+                        .font(.system(size: 30, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                    HStack(spacing: 6) {
+                        Text("MIDI")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.white.opacity(0.25),
+                                        in: RoundedRectangle(
+                                            cornerRadius: 6))
+                        Text(timeText)
+                            .font(.system(size: 12,
+                                          design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .keyText()
+                    }
                     SongWaveformView(songID: song.id,
                                      progress: progress, pal: pal)
-                        .frame(height: 28) // 同安卓波形高 28
-                    Text(timeText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(pal.secondary)
-                        .keyText()
+                        .frame(height: 26)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: isPlaying
-                      ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(pal.onAccent)
-                    .frame(width: 46, height: 46) // 同安卓播放键 46
-                    .background(pal.accent, in: Circle())
-                    .contentTransition(.symbolEffect(.replace))
+                .padding(18)
+                .padding(.trailing, 76)
+                VStack {
+                    Spacer()
+                    Image(systemName: isPlaying
+                          ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 56, height: 56)
+                        .background(.white, in: Circle())
+                        .shadow(color: .black.opacity(0.35),
+                                radius: 10, y: 4)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(18)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // 整卡液态玻璃（interactive 按压反馈），
-            // cardFill 可读底不变
-            .liquidGlass(
-                in: RoundedRectangle(cornerRadius: 18,
-                                     style: .continuous),
-                base: pal.cardFill, interactive: true)
-            .overlay(RoundedRectangle(cornerRadius: 18,
+            .overlay(RoundedRectangle(cornerRadius: 28,
                                       style: .continuous)
-                .stroke(LinearGradient(
-                    colors: [pal.glassHighlight, .clear],
-                    startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 18,
+                .stroke(Color.white.opacity(0.24), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 28,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(
             "\(isPlaying ? "暂停" : "继续播放") \(displayTitle)，\(timeText)")
-    }
-}
-
-// MARK: - 筛选胶囊（选中白底黑字，浅色反转为黑底白字）
-
-struct LibraryFilterCapsule: View {
-    let title: String
-    let selected: Bool
-    let pal: Palette
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12,
-                              weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? pal.onAccent : pal.text)
-                .lineLimit(1)
-                .padding(.horizontal, 14)
-                .frame(height: 32)
-                // 液态玻璃胶囊按钮：选中 accent 实底、未选
-                // cardFill 可读底（旧 glassFill 0.07 太透），
-                // interactive 按压反馈
-                .liquidGlass(
-                    in: Capsule(),
-                    base: selected ? pal.accent : pal.cardFill,
-                    interactive: true)
-                .overlay(Capsule().stroke(
-                    selected ? pal.borderStrong : pal.border,
-                    lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
