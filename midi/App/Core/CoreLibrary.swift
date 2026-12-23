@@ -49,7 +49,9 @@ struct CoreTrack: Identifiable, Hashable {
                     ?? values?.contentModificationDate
             }
         }
-        var parts = [id]
+        // 长哈希文件名缩成头…尾，大小与日期不再被
+        // 截断挤掉（真机小字只剩半截哈希）。
+        var parts = [Self.shortFileName(id)]
         if size > 0 {
             parts.append(Self.fileSizeText(size))
         }
@@ -64,6 +66,16 @@ struct CoreTrack: Identifiable, Hashable {
     func subtitle(displayTitle: String) -> String {
         unnamedDetailSubtitle(displayTitle: displayTitle)
             ?? subtitle
+    }
+
+    private static func shortFileName(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension
+        let stem = (name as NSString).deletingPathExtension
+        guard stem.count > 16 else { return name }
+        let head = stem.prefix(8)
+        let tail = stem.suffix(4)
+        return ext.isEmpty ? "\(head)…\(tail)"
+            : "\(head)…\(tail).\(ext)"
     }
 
     private static func fileSizeText(_ bytes: Int64) -> String {

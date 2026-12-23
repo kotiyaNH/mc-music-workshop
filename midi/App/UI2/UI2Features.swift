@@ -86,6 +86,22 @@ final class UI2PlaylistStore: ObservableObject {
         return true
     }
 
+    /// 曲目重命名 id 迁移：全部歌单保序替换，
+    /// 已含新 id 时去重防同一首出现两次。
+    func migrateTrackID(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        var changed = false
+        for index in playlists.indices
+        where playlists[index].trackIDs.contains(oldID) {
+            var seen = Set<String>()
+            playlists[index].trackIDs = playlists[index]
+                .trackIDs.map { $0 == oldID ? newID : $0 }
+                .filter { seen.insert($0).inserted }
+            changed = true
+        }
+        if changed { save() }
+    }
+
     func removeTrack(playlistID: String, trackID: String) {
         guard let index = playlists
             .firstIndex(where: { $0.id == playlistID })
@@ -202,6 +218,8 @@ struct UI2FeaturesView: View {
     @EnvironmentObject private var library: CoreLibrary
     @EnvironmentObject private var player: CorePlayer
     @StateObject private var store = UI2PlaylistStore.shared
+    @StateObject private var trackActions =
+        UI2TrackActionController()
     @State private var tab: UI2FeatureTab = .playlists
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -269,6 +287,7 @@ struct UI2FeaturesView: View {
             .easeInOut(duration: 0.32)), value: tab)
         .padding(.horizontal, 20)
         .background(DesignTokens.canvas)
+        .ui2TrackActions(trackActions)
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(player)
         }
@@ -400,6 +419,15 @@ struct UI2FeaturesView: View {
                     }
                 }
             }
+            .contentShape(Rectangle())
+            .contextMenu {
+                UI2PlaylistMenuItems(playlist: playlist) {
+                    deleted in
+                    if expandedID == deleted.id {
+                        expandedID = nil
+                    }
+                }
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -445,7 +473,9 @@ struct UI2FeaturesView: View {
                     ForEach(library.tracks) { track in
                         let inside = playlist.trackIDs.contains(track.id)
                         trackRow(track, trailing: inside
-                                 ? "已在单内" : "＋ 加入") {
+                                 ? "已在单内" : "＋ 加入",
+                                 queue: library.tracks,
+                                 playlistID: playlist.id) {
                             if store.addTrack(
                                 playlistID: playlist.id,
                                 trackID: track.id) {
@@ -469,7 +499,9 @@ struct UI2FeaturesView: View {
                 ForEach(Array(resolved.enumerated()),
                         id: \.element.id) { index, track in
                     HStack(spacing: 6) {
-                        trackRow(track, trailing: "▶") {
+                        trackRow(track, trailing: "▶",
+                                 queue: resolved,
+                                 playlistID: playlist.id) {
                             playQueue(resolved, start: track)
                         }
                         featureChip("↑", false) {
@@ -557,7 +589,8 @@ struct UI2FeaturesView: View {
                 LazyVStack(spacing: 8) {
                     ForEach(list) { track in
                         HStack(spacing: 6) {
-                            trackRow(track, trailing: "▶") {
+                            trackRow(track, trailing: "▶",
+                                     queue: list) {
                                 playQueue(list, start: track)
                             }
                             featureChip(
@@ -590,6 +623,8 @@ struct UI2FeaturesView: View {
     // MARK: 共用件
 
     private func trackRow(_ track: CoreTrack, trailing: String,
+                          queue: [CoreTrack] = [],
+                          playlistID: String? = nil,
                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
@@ -618,6 +653,10 @@ struct UI2FeaturesView: View {
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
+        .contextMenu {
+            UI2TrackMenuItems(track: track, queue: queue,
+                              playlistID: playlistID)
+        }
     }
 
     private func featureField(_ text: Binding<String>,

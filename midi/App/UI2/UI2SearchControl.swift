@@ -11,6 +11,8 @@ struct UI2SearchSoundView: View {
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
 
+    @StateObject private var trackActions =
+        UI2TrackActionController()
     @State private var segment = Segment.search
     @State private var query = ""
     /// 标题行缓存：position 发布重算 body 时只做
@@ -64,6 +66,7 @@ struct UI2SearchSoundView: View {
             reduceMotion: searchReduceMotion,
             .easeInOut(duration: 0.32)), value: segment)
         .foregroundStyle(DesignTokens.ink)
+        .ui2TrackActions(trackActions)
         .onAppear {
             recomputeTitled()
             PlaybackSettingsPersistence.shared.attach(engine)
@@ -213,6 +216,11 @@ struct UI2SearchSoundView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .contextMenu {
+            UI2TrackMenuItems(track: track,
+                              queue: library.tracks,
+                              title: title)
+        }
         .accessibilityLabel("播放 \(title)")
     }
 
@@ -262,6 +270,8 @@ struct UI2ControlView: View {
     private var reduceMotion
 
     @State private var appeared = false
+    @StateObject private var trackActions =
+        UI2TrackActionController()
 
     var body: some View {
         ScrollView {
@@ -282,6 +292,7 @@ struct UI2ControlView: View {
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
         .foregroundStyle(DesignTokens.ink)
+        .ui2TrackActions(trackActions)
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(engine)
             guard !appeared else { return }
@@ -388,6 +399,11 @@ struct UI2ControlView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .contextMenu {
+            UI2TrackMenuItems(track: track,
+                              queue: library.tracks,
+                              title: title)
+        }
         .accessibilityLabel("播放 \(title)")
     }
 
