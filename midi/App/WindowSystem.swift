@@ -601,8 +601,8 @@ struct WindowChrome: View {
         }
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
         .background {
-            // 40% 不透明 + 模糊（26.3.8）：material 先模糊下层，
-            // 再叠 40% 深/浅底，叠窗不糊字
+            // 真背景模糊 + 加实底（默认 regularMaterial + 68%）：
+            // material 先模糊下层，再叠深/浅底，叠窗下层不透字
             ZStack {
                 if let material = pal.blurMaterial(
                     blurPercent: desktop.config.blurPercent) {
@@ -795,6 +795,9 @@ struct WindowChrome: View {
                     .font(.system(size: 13,
                                   weight: focused ? .semibold : .regular))
                     .foregroundStyle(focused ? pal.text : pal.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.8)
                     .keyText()
                 WindowSubtitleView(kind: kind, pal: pal)
             }
@@ -1056,6 +1059,8 @@ struct WindowSubtitleView: View {
             Text(text)
                 .font(.system(size: 10))
                 .foregroundStyle(pal.faint)
+                .lineLimit(1)
+                .truncationMode(.middle)
                 .keyText(minScale: 0.85)
         }
     }

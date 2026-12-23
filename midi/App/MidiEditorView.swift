@@ -101,6 +101,10 @@ final class MidiEditorState: ObservableObject {
     @Published private(set) var canRedo = false
 
     private let initialNotes: [EditableNote]
+    /// 最近一次导出时的音符快照；导出后 isDirty 以它为基准，
+    /// 不再同时显示「未保存」与「已生成新 MIDI」。再编辑变脏，
+    /// 撤销回导出点自动变干净。
+    private var exportedNotes: [EditableNote]?
     private var nextID: Int
     private var undoStack: [[EditableNote]] = []
     private var redoStack: [[EditableNote]] = []
@@ -124,8 +128,11 @@ final class MidiEditorState: ObservableObject {
 
     var undoDepth: Int { undoStack.count }
 
-    /// 与打开时相比是否有未导出改动（撤销回原点自动变干净）。
-    var isDirty: Bool { notes != initialNotes }
+    /// 与打开/最近导出时相比是否有未导出改动。
+    var isDirty: Bool { notes != (exportedNotes ?? initialNotes) }
+
+    /// 导出成功后调用（UI 在 onExport 后调），dirty 基准前移。
+    func markExported() { exportedNotes = notes }
 
     /// 出现过的通道（含只有 program 无音符的通道），升序。
     var channels: [Int] {
@@ -189,7 +196,8 @@ final class MidiEditorState: ObservableObject {
     /// 时值缩放（如 1/2、2/1），结果钳到最短时值。
     @discardableResult
     func scaleSelectedDuration(numerator: Int, denominator: Int) -> Bool {
-        guard let note = selectedNote, denominator > 0 else { return false }
+        guard let note = selectedNote, numerator > 0,
+              denominator > 0 else { return false }
         let scaled = Int((Double(note.durationTicks)
             * Double(numerator) / Double(denominator)).rounded())
         return setSelectedDuration(scaled)
@@ -660,6 +668,7 @@ struct MidiEditorView: View {
                     }
                     chip(pal, "导出保存", filled: true) {
                         onExport(state.exportData(), "\(title)-编辑.mid")
+                        state.markExported()
                         exportedOnce = true
                     }
                     if let onClose {
@@ -682,7 +691,7 @@ struct MidiEditorView: View {
                                     ? nil : channel
                             }
                         }
-                        if exportedOnce {
+                        if exportedOnce && !state.isDirty {
                             Text("已生成新 MIDI")
                                 .font(.system(size: 11))
                                 .foregroundStyle(pal.secondary)
@@ -706,7 +715,14 @@ struct MidiEditorView: View {
                             0, viewStartTick - document.ticksPerBar)
                     }
                     chip(pal, "小节 ▶") {
-                        viewStartTick += document.ticksPerBar
+                        // 不许无限往后翻到空白：最多到末音后一小节
+                        let maxStart = max(
+                            0, (state.notes.map(\.endTick).max() ?? 0)
+                                / document.ticksPerBar
+                                * document.ticksPerBar)
+                        viewStartTick = min(
+                            maxStart,
+                            viewStartTick + document.ticksPerBar)
                     }
                     chip(pal, "−") { visibleBars = min(16, visibleBars * 2) }
                     Text("\(visibleBars) 小节")

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 工坊 3D 强化（第一人称漫游，独立文件，只新建不改
-/// McSimulatorView）：11 编号模块——站在塔外第一人称走动看
+/// McSimulatorView）：10 编号模块——站在塔外第一人称走动看
 /// 命令方块塔：左下虚拟摇杆平移、拖动画布转视角、右下按住
 /// 前进/后退/升/降、点选命令方块（或红按钮）在下方显示其
 /// 真实命令文本（可选中复制），可飞到此块。
@@ -30,17 +30,45 @@ struct McSimulator3DModule: View {
     let pal: Palette
     var entranceIndex = 8
 
+    @State private var showFull = false
+
     var body: some View {
-        ModuleCard(number: "11", title: "工坊 3D 漫游", pal: pal,
+        ModuleCard(number: "10", title: "工坊 3D 漫游", pal: pal,
                    entranceIndex: entranceIndex) {
             if let sim = simulation {
                 McSimulator3DContent(sim: sim, resetKey: resetKey,
-                                     pal: pal)
+                                     pal: pal,
+                                     onToggleFull: { showFull = true })
             } else {
                 Text("选曲解析后，这里第一人称走进命令方块塔，"
                      + "点选任意方块看它的命令。")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.secondary)
+            }
+        }
+        .fullScreenCover(isPresented: $showFull) {
+            if let sim = simulation {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("工坊 3D 漫游 · 全屏")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(pal.text)
+                        Spacer()
+                        Button("退出全屏") { showFull = false }
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(pal.text)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(pal.barGlass, in: Capsule())
+                    }
+                    McSimulator3DContent(sim: sim, resetKey: resetKey,
+                                         pal: pal, full: true)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .topLeading)
+                .background(pal.isDark ? Color(white: 0.05)
+                            : Color(white: 0.96))
             }
         }
     }
@@ -113,6 +141,8 @@ private struct McSimulator3DContent: View {
     let sim: Simulation
     let resetKey: String
     let pal: Palette
+    var full = false
+    var onToggleFull: (() -> Void)? = nil
 
     @State private var eyeX: Double
     @State private var eyeY: Double
@@ -131,6 +161,10 @@ private struct McSimulator3DContent: View {
     @State private var lookLast: CGSize = .zero
     @State private var lookMoved = false
     @State private var lookStart: Date? = nil
+    // 逐 tick 点亮（同 09 模拟器口径，无声只点亮）
+    @State private var tickPlaying = false
+    @State private var tickFloat: Double = 0
+    @State private var activeIndex = -1
     @State private var lastTick: Date? = nil
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main,
                                       in: .common).autoconnect()
@@ -188,8 +222,31 @@ private struct McSimulator3DContent: View {
                     .lineLimit(1)
                 Spacer()
                 pill("复位视角") { reset() }
+                if !full {
+                    pill("全屏") { onToggleFull?() }
+                }
             }
             viewport
+            // 逐 tick 点亮控制：按按钮从头点亮整条链
+            HStack(spacing: 8) {
+                pill("按按钮点亮") {
+                    tickFloat = 0
+                    activeIndex = -1
+                    tickPlaying = true
+                }
+                pill(tickPlaying ? "暂停" : "播放") {
+                    if !tickPlaying,
+                       tickFloat >= Double(sim.totalTicks) {
+                        tickFloat = 0
+                        activeIndex = -1
+                    }
+                    tickPlaying.toggle()
+                }
+                Text("tick \(Int(tickFloat)) / \(sim.totalTicks)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+                Spacer(minLength: 0)
+            }
             Text("左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降"
                  + " · 点选方块看命令 · 红块=按钮")
                 .font(.system(size: 11))
@@ -201,7 +258,10 @@ private struct McSimulator3DContent: View {
             index = FpSpatialIndex(sim: sim)
             reset()
         }
-        .onDisappear { clearInput() }
+        .onDisappear {
+            clearInput()
+            tickPlaying = false
+        }
     }
 
     private func reset() {
@@ -209,6 +269,9 @@ private struct McSimulator3DContent: View {
         eyeX = s.x; eyeY = s.y; eyeZ = s.z
         yaw = s.yaw; pitch = s.pitch
         selected = nil
+        tickPlaying = false
+        tickFloat = 0
+        activeIndex = -1
         clearInput()
     }
 
@@ -222,6 +285,20 @@ private struct McSimulator3DContent: View {
     // MARK: 移动
 
     private func advance() {
+        // 逐 tick 点亮推进（20 tick/秒，同 09 模拟器）
+        if tickPlaying {
+            tickFloat = min(Double(sim.totalTicks),
+                            tickFloat + 20.0 / 30.0)
+            var next = activeIndex + 1
+            while next < sim.blocks.count
+                && Double(sim.blocks[next].tick) <= tickFloat {
+                activeIndex = sim.blocks[next].index
+                next += 1
+            }
+            if tickFloat >= Double(sim.totalTicks) {
+                tickPlaying = false
+            }
+        }
         guard anyInput else {
             lastTick = nil
             return
@@ -392,7 +469,8 @@ private struct McSimulator3DContent: View {
                 canvasSize = newSize
             }
         }
-        .frame(height: 280)
+        .frame(maxHeight: full ? .infinity : 280)
+        .frame(height: full ? nil : 280)
         .background(pal.isDark ? Color(white: 0.06)
                         : Color(white: 0.95),
                     in: RoundedRectangle(cornerRadius: 14))
@@ -519,7 +597,7 @@ private struct McSimulator3DContent: View {
                 .lineLimit(1)
             Text(block?.command
                  ?? (selected == -1
-                     ? "按此按钮触发整条命令链（回 10 模拟器"
+                     ? "按此按钮触发整条命令链（回 09 模拟器"
                          + "按「按按钮」试听）。"
                      : "点选画面中任意命令方块，这里显示它的命令。"))
                 .font(.system(size: 12, design: .monospaced))
@@ -595,8 +673,22 @@ private struct McSimulator3DContent: View {
         let focal = Double(size.height) * fpFocalK
         let halfW = Double(size.width) / 2
         let halfH = Double(size.height) / 2
+        // 雾化目标 = 天空地平线色（同安卓）
         let bg: (Double, Double, Double) = pal.isDark
-            ? (0.06, 0.06, 0.08) : (0.95, 0.95, 0.96)
+            ? (0.16, 0.25, 0.38) : (0.88, 0.93, 0.97)
+        // 天空渐变
+        context.fill(Path(CGRect(origin: .zero, size: size)),
+                     with: .linearGradient(
+                        Gradient(colors: [
+                            pal.isDark
+                                ? Color(red: 0.04, green: 0.06,
+                                        blue: 0.14)
+                                : Color(red: 0.55, green: 0.72,
+                                        blue: 0.90),
+                            Color(red: bg.0, green: bg.1, blue: bg.2),
+                        ]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: 0, y: size.height)))
 
         // 世界点 -> 相机空间 (x右, y上, z前)
         func cam(_ x: Double, _ y: Double, _ z: Double)
@@ -634,16 +726,37 @@ private struct McSimulator3DContent: View {
             path.addLine(to: screen(b))
             context.stroke(path, with: .color(grid), lineWidth: 1)
         }
+        // 地面填充（占地外扩 6 格）+ 扩展网格
+        let gm = 6.0
+        let groundCorners = [
+            cam(-gm, 0, -gm),
+            cam(Double(sim.sizeX) + gm, 0, -gm),
+            cam(Double(sim.sizeX) + gm, 0, Double(sim.sizeZ) + gm),
+            cam(-gm, 0, Double(sim.sizeZ) + gm),
+        ]
+        if groundCorners.allSatisfy({ $0.2 >= fpNear }) {
+            var ground = Path()
+            ground.move(to: screen(groundCorners[0]))
+            for c in groundCorners.dropFirst() {
+                ground.addLine(to: screen(c))
+            }
+            ground.closeSubpath()
+            context.fill(ground, with: .color(pal.isDark
+                ? Color(red: 0.10, green: 0.16, blue: 0.11)
+                : Color(red: 0.45, green: 0.62, blue: 0.38)))
+        }
         let stepX = max(1, sim.sizeX / 48)
-        var gx = 0
-        while gx <= sim.sizeX {
-            gridLine(Double(gx), 0, Double(gx), Double(sim.sizeZ))
+        var gx = -6
+        while gx <= sim.sizeX + 6 {
+            gridLine(Double(gx), -gm, Double(gx),
+                     Double(sim.sizeZ) + gm)
             gx += stepX
         }
         let stepZ = max(1, sim.sizeZ / 48)
-        var gz = 0
-        while gz <= sim.sizeZ {
-            gridLine(0, Double(gz), Double(sim.sizeX), Double(gz))
+        var gz = -6
+        while gz <= sim.sizeZ + 6 {
+            gridLine(-gm, Double(gz), Double(sim.sizeX) + gm,
+                     Double(gz))
             gz += stepZ
         }
 
@@ -663,7 +776,7 @@ private struct McSimulator3DContent: View {
             [3, 2, 6, 7], [0, 1, 5, 4], [0, 1, 2, 3],
             [4, 5, 6, 7], [0, 4, 7, 3], [1, 5, 6, 2],
         ]
-        let shades = [1.0, 0.45, 0.72, 0.85, 0.6, 0.78]
+        let shades = [1.12, 0.42, 0.68, 0.95, 0.58, 0.86]
         let buttonRGB = (0.78, 0.36, 0.36)
 
         func addCube(_ bx: Int, _ by: Int, _ bz: Int,
@@ -719,9 +832,9 @@ private struct McSimulator3DContent: View {
                 let fog = min(1, max(0.30,
                                      1 / (1 + depth * 0.018)))
                 let color = Color(
-                    red: bg.0 + (base.0 * sh - bg.0) * fog,
-                    green: bg.1 + (base.1 * sh - bg.1) * fog,
-                    blue: bg.2 + (base.2 * sh - bg.2) * fog)
+                    red: min(1, bg.0 + (base.0 * sh - bg.0) * fog),
+                    green: min(1, bg.1 + (base.1 * sh - bg.1) * fog),
+                    blue: min(1, bg.2 + (base.2 * sh - bg.2) * fog))
                 faces.append(Face(depth: depth, points: pts,
                                   color: color, stroke: stroke))
             }
@@ -738,15 +851,30 @@ private struct McSimulator3DContent: View {
             let block = sim.blocks[bi]
             let isSel = selected == block.index
             if isSel { selectedDrawn = true }
+            // MC 材质（命令橙/连锁青绿）+ 逐 tick 点亮余辉
+            let material: (Double, Double, Double) =
+                index.isChain[bi] ? (0.16, 0.55, 0.47)
+                : (0.85, 0.51, 0.17)
+            let age = tickFloat - Double(block.tick)
             let base: (Double, Double, Double)
             if isSel {
                 base = (1, 1, 1)
-            } else if index.isChain[bi] {
-                base = pal.isDark ? (0.48, 0.48, 0.51)
-                    : (0.56, 0.56, 0.59)
+            } else if block.index == activeIndex {
+                base = (1, 0.95, 0.75)
+            } else if activeIndex >= 0, age >= 0, age < 12 {
+                let glow = (1 - age / 12) * 0.75
+                base = (material.0 + (1 - material.0) * glow,
+                        material.1 + (0.95 - material.1) * glow,
+                        material.2 + (0.75 - material.2) * glow)
+            } else if activeIndex >= 0,
+                      Double(block.tick) <= tickFloat {
+                let grey = (material.0 + material.1
+                            + material.2) / 3
+                base = ((material.0 * 0.45 + grey * 0.55) * 0.62,
+                        (material.1 * 0.45 + grey * 0.55) * 0.62,
+                        (material.2 * 0.45 + grey * 0.55) * 0.62)
             } else {
-                base = pal.isDark ? (0.85, 0.85, 0.86)
-                    : (0.35, 0.35, 0.38)
+                base = material
             }
             addCube(block.x, block.y, block.z, base, isSel)
         }
@@ -768,6 +896,28 @@ private struct McSimulator3DContent: View {
             }
             path.closeSubpath()
             context.fill(path, with: .color(face.color))
+            context.stroke(path,
+                           with: .color(Color.black.opacity(0.30)),
+                           lineWidth: 1)
+            let fcx = face.points.map(\.x).reduce(0, +)
+                / Double(face.points.count)
+            let fcy = face.points.map(\.y).reduce(0, +)
+                / Double(face.points.count)
+            if (face.points.map { hypot($0.x - fcx, $0.y - fcy) }
+                .max() ?? 0) > 14 {
+                var inner = Path()
+                for (i, pt) in face.points.enumerated() {
+                    let ip = CGPoint(x: fcx + (pt.x - fcx) * 0.58,
+                                     y: fcy + (pt.y - fcy) * 0.58)
+                    if i == 0 { inner.move(to: ip) }
+                    else { inner.addLine(to: ip) }
+                }
+                inner.closeSubpath()
+                context.stroke(
+                    inner,
+                    with: .color(Color.black.opacity(0.35)),
+                    lineWidth: 1)
+            }
             if face.stroke {
                 context.stroke(
                     path,

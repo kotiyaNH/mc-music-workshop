@@ -1,0 +1,158 @@
+import Foundation
+// 模块化拆分：自 MusicExporter.swift 纯搬移，入口与逻辑不变。
+
+enum LayoutKind {
+    case dense   // 紧凑满铺
+    case spiral  // 螺旋
+}
+
+/// 导出进度回调：fraction 0..1，stage 为阶段文字（界面直接显示）。
+typealias ExportProgress = (Float, String) -> Void
+
+/// 命令语法：网易版旧语法（真机实测）/ 国际版基岩当前语法。
+enum CommandSyntax {
+    case netease
+    case international
+
+    var label: String {
+        switch self {
+        case .netease: return "网易旧语法"
+        case .international: return "国际新语法"
+        }
+    }
+}
+
+/// 命令样式三档：跟随导出格式 / 网易旧语法 / 国际版新语法。
+/// 工坊无持久化时默认明确选网易旧语法（不被设置页旧值带偏）；
+/// 两种世界格式各固定语法（网易世界 zip 固定网易旧语法、
+/// .mcworld 固定国际新语法，与安卓一致），此选择只决定
+/// .mcstructure / 注入存档与命令样例。
+enum CommandStyle: String, CaseIterable, Identifiable {
+    case follow
+    case netease
+    case international
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .follow: return "跟随导出格式"
+        case .netease: return "网易旧语法"
+        case .international: return "国际版新语法"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .follow:
+            return "跟随格式：.mcstructure / 注入存档用网易旧语法；"
+                + "网易世界 zip 固定网易旧语法、.mcworld 固定国际"
+                + "新语法（网易版导入 .mcworld 会无声）。"
+        case .netease:
+            return "网易版及同内核版本选这个（execute @a ~~~ playsound），"
+                + "真机已验证能响。.mcstructure / 注入存档按此语法；"
+                + "网易世界 zip 本就固定此语法，.mcworld 固定国际"
+                + "新语法、网易版导入会无声。"
+        case .international:
+            return "仅真正的新版国际版选这个。.mcstructure / 注入存档"
+                + "按此语法，网易版会语法错误没声音；网易世界 zip "
+                + "仍固定网易旧语法，.mcworld 固定国际新语法。"
+        }
+    }
+
+    func resolve(isMcWorld: Bool) -> CommandSyntax {
+        switch self {
+        case .follow: return isMcWorld ? .international : .netease
+        case .netease: return .netease
+        case .international: return .international
+        }
+    }
+}
+
+/// 背包预置方块：导出世界/注入存档时把隐藏方块放进玩家背包指定格。
+/// 默认关闭；关闭时导出字节与加此功能前完全一致。
+struct InventoryPreset {
+    var enabled = false
+    var blockId = "minecraft:structure_block"
+    /// 背包格 0..35（0..8 快捷栏，9..35 背包）。
+    var slot = 0
+    var count = 1
+    /// 结构方块预填的结构名，空则用 ExportOptions.structureName。
+    var structureName = ""
+
+    struct HiddenBlock: Identifiable {
+        var id: String
+        var label: String
+    }
+
+    /// 隐藏方块清单（id + 中文名），与安卓端对齐。
+    static let hiddenBlocks: [HiddenBlock] = [
+        HiddenBlock(id: "minecraft:structure_block", label: "结构方块"),
+        HiddenBlock(id: "minecraft:command_block", label: "命令方块"),
+        HiddenBlock(id: "minecraft:chain_command_block", label: "连锁命令方块"),
+        HiddenBlock(id: "minecraft:repeating_command_block", label: "循环命令方块"),
+        HiddenBlock(id: "minecraft:barrier", label: "屏障"),
+        HiddenBlock(id: "minecraft:light_block", label: "光源方块"),
+        HiddenBlock(id: "minecraft:structure_void", label: "结构空位"),
+        HiddenBlock(id: "minecraft:deny", label: "拒绝方块"),
+        HiddenBlock(id: "minecraft:allow", label: "允许方块"),
+        HiddenBlock(id: "minecraft:border_block", label: "边界方块"),
+    ]
+
+    static func label(for blockId: String) -> String {
+        hiddenBlocks.first { $0.id == blockId }?.label ?? blockId
+    }
+}
+
+struct ExportOptions {
+    var title: String
+    var structureName: String
+    var layout: LayoutKind
+    var side: Int
+    var mutedChannels: Set<Int>
+    var soundOverrides: [Int: Sound]
+    /// 移调半音数（鼓轨不移调），0 = 原调。
+    var transpose: Int = 0
+    /// 变速倍率，1.0 = 原速；游戏刻按 (tick-5)/speed 重算。
+    var speed: Double = 1.0
+    /// 每通道音量倍率 0..1，缺省 1.0。
+    var channelVolumes: [Int: Double] = [:]
+    var syntax: CommandSyntax = .netease
+    var inventoryPreset: InventoryPreset = InventoryPreset()
+    /// 多音色叠加：非鼓音符额外叠一条 layerSound（同音色不重复，
+    /// 鼓不叠加），两条音量各除以 sqrt(2) 分摊，默认关。
+    var layerEnabled: Bool = false
+    var layerSound: Sound = .bell
+}
+
+struct Estimate {
+    var blocks: Int
+    var sizeX: Int
+    var sizeY: Int
+    var sizeZ: Int
+    var events: Int
+    /// 未叠加时的命令数（layerEnabled 关时与 events 相同），
+    /// 界面据此显示叠加涨幅。
+    var baseEvents: Int = 0
+}
+
+
+/// 模拟器方块（26.4.0）：与导出同一 buildBlocks+layoutPositions 口径。
+struct SimBlock {
+    var index: Int
+    var x: Int; var y: Int; var z: Int
+    var blockName: String
+    var command: String
+    var tick: Int
+    var notes: [NoteEvent]
+}
+
+/// 模拟器整塔：方块链 + 按钮 + 尺寸 + 总刻数。
+struct Simulation {
+    var blocks: [SimBlock]
+    var buttonX: Int; var buttonY: Int; var buttonZ: Int
+    var sizeX: Int; var sizeY: Int; var sizeZ: Int
+    var totalTicks: Int
+    var syntax: CommandSyntax
+    var layout: LayoutKind
+}

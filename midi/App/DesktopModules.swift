@@ -238,11 +238,17 @@ struct DesktopLayerView: View {
                     }
                 }
             }
-            if desktop.config.showWidget {
+            // 有最大化窗口时不画小部件：旧版透过窗口毛玻璃
+            // 压在窗口内容上像浮层；窄桌面收窄不压窗口标题栏
+            if desktop.config.showWidget,
+               !WindowKind.allCases.contains(where: {
+                   let s = windows.state($0)
+                   return s.open && !s.minimized && s.maximized
+               }) {
+                let widgetW = min(320, max(200, size.width * 0.34))
                 NowPlayingWidgetView(pal: pal)
-                    .frame(width: min(320, max(230, size.width * 0.34)))
-                    .position(x: size.width - min(320, max(230,
-                        size.width * 0.34)) / 2 - 14,
+                    .frame(width: widgetW)
+                    .position(x: size.width - widgetW / 2 - 14,
                               y: 64)
                     .transition(.opacity.combined(
                         with: .scale(scale: 0.96)))
@@ -378,8 +384,8 @@ struct NowPlayingWidgetView: View {
         }
         .padding(13)
         .background {
-            // 小部件同窗口毛玻璃（26.3.8）：40% 不透明 + 模糊，
-            // 空状态也不发白
+            // 小部件同窗口毛玻璃：material 真模糊 + 加实底色，
+            // 空状态也不发白、下层不透字
             ZStack {
                 if let material = pal.blurMaterial(
                     blurPercent: desktop.config.blurPercent) {

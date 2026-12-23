@@ -329,14 +329,16 @@ internal fun DesktopLayer(
                 )
             }
         }
-        if (config.showWidget) {
-            CompositionLocalProvider(LocalWinVisible provides !covered) {
+        // 最大化窗口盖住桌面时不画小部件（旧版透过毛玻璃
+        // 压在窗口上）；窄桌面收窄不压窗口标题栏
+        if (config.showWidget && !covered) {
+            CompositionLocalProvider(LocalWinVisible provides true) {
                 NowPlayingWidget(
                     onOpenTransport = { onOpenWindow(WinId.TRANSPORT) },
                     modifier = Modifier.align(Alignment.TopEnd)
                         .padding(top = 14.dp, end = 14.dp)
                         .width(
-                            minOf(320.dp, maxOf(230.dp, deskW * 0.34f)),
+                            minOf(320.dp, maxOf(200.dp, deskW * 0.34f)),
                         ),
                 )
             }

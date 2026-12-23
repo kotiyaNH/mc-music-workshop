@@ -24,11 +24,12 @@ struct McSimulatorModule: View {
     @State private var lastZoom: Double = 1
     // @State 持有：struct 重建不换合成器，旧声部不 orphan
     @State private var synth = NoteBlockSynth()
+    @State private var showFull = false
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main,
                                       in: .common).autoconnect()
 
     var body: some View {
-        ModuleCard(number: "10", title: "MC 模拟器", pal: pal,
+        ModuleCard(number: "09", title: "MC 模拟器", pal: pal,
                    entranceIndex: entranceIndex) {
             if let sim = simulation {
                 VStack(alignment: .leading, spacing: 10) {
@@ -38,9 +39,13 @@ struct McSimulatorModule: View {
                         .font(.system(size: 11)).tracking(1)
                         .foregroundStyle(pal.secondary)
                     tower3D(sim)
-                    Text("拖动旋转 · 双指缩放 · 红块=按钮 · 白块=当前触发")
-                        .font(.system(size: 11))
-                        .foregroundStyle(pal.faint)
+                    HStack(spacing: 8) {
+                        Text("拖动旋转 · 双指缩放 · 红块=按钮 · 亮块=当前触发")
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.faint)
+                        Spacer(minLength: 0)
+                        pill("全屏") { showFull = true }
+                    }
                     HStack(spacing: 8) {
                         pill("按按钮", primary: true) {
                             tickFloat = 0
@@ -63,11 +68,18 @@ struct McSimulatorModule: View {
                             activeIndex = -1
                             synth.stopAll()
                         }
+                        Spacer(minLength: 0)
+                    }
+                    // 倍速单独一行：旧版 7 胶囊一行窄屏溢出裁切
+                    HStack(spacing: 8) {
+                        Text("倍速").font(.system(size: 11))
+                            .foregroundStyle(pal.faint)
                         ForEach([0.5, 1.0, 1.5, 2.0], id: \.self) { s in
                             pill("\(s)×", selected: speed == s) {
                                 speed = s
                             }
                         }
+                        Spacer(minLength: 0)
                     }
                     HStack(spacing: 8) {
                         Text("tick \(Int(tickFloat)) / \(sim.totalTicks)")
@@ -111,6 +123,50 @@ struct McSimulatorModule: View {
         .onDisappear {
             playing = false
             synth.stopAll()
+        }
+        .fullScreenCover(isPresented: $showFull) {
+            if let sim = simulation {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("MC 模拟器 · 全屏")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(pal.text)
+                        Spacer()
+                        pill("退出全屏") { showFull = false }
+                    }
+                    tower3D(sim, full: true)
+                    HStack(spacing: 8) {
+                        pill("按按钮", primary: true) {
+                            tickFloat = 0
+                            activeIndex = -1
+                            synth.stopAll()
+                            playing = true
+                        }
+                        pill(playing ? "暂停" : "播放") {
+                            if !playing,
+                               tickFloat >= Double(sim.totalTicks) {
+                                tickFloat = 0
+                                activeIndex = -1
+                            }
+                            playing.toggle()
+                            if !playing { synth.stopAll() }
+                        }
+                        pill("停止") {
+                            playing = false
+                            tickFloat = 0
+                            activeIndex = -1
+                            synth.stopAll()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    commandBox(sim)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .topLeading)
+                .background(pal.isDark ? Color(white: 0.05)
+                            : Color(white: 0.96))
+            }
         }
     }
 
@@ -194,7 +250,8 @@ struct McSimulatorModule: View {
                     in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func tower3D(_ sim: Simulation) -> some View {
+    private func tower3D(_ sim: Simulation,
+                         full: Bool = false) -> some View {
         Canvas { context, size in
             let cx = Double(sim.sizeX) / 2
             let cz = Double(sim.sizeZ) / 2
@@ -216,20 +273,45 @@ struct McSimulatorModule: View {
                                 y: size.height / 2 - ry * scale * persp),
                         depth)
             }
-            let grid = pal.isDark
-                ? Color.white.opacity(0.10) : Color.black.opacity(0.10)
-            for i in 0...sim.sizeX {
+            // 天空渐变（MC 实体感）：深色夜空 / 浅色莫奈蓝天
+            let skyTop = pal.isDark
+                ? Color(red: 0.04, green: 0.06, blue: 0.14)
+                : Color(red: 0.55, green: 0.72, blue: 0.90)
+            let skyBot = pal.isDark
+                ? Color(red: 0.16, green: 0.24, blue: 0.38)
+                : Color(red: 0.88, green: 0.93, blue: 0.97)
+            context.fill(Path(CGRect(origin: .zero, size: size)),
+                         with: .linearGradient(
+                            Gradient(colors: [skyTop, skyBot]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: 0, y: size.height)))
+            // 地面：占地外扩 3 格填充 + 网格（草地灰绿/夜地面）
+            let margin = 3.0
+            var ground = Path()
+            ground.move(to: project(-margin, 0, -margin).0)
+            ground.addLine(to: project(Double(sim.sizeX) + margin,
+                                       0, -margin).0)
+            ground.addLine(to: project(Double(sim.sizeX) + margin,
+                                       0, Double(sim.sizeZ) + margin).0)
+            ground.addLine(to: project(-margin, 0,
+                                       Double(sim.sizeZ) + margin).0)
+            ground.closeSubpath()
+            context.fill(ground, with: .color(pal.isDark
+                ? Color(red: 0.10, green: 0.16, blue: 0.11)
+                : Color(red: 0.45, green: 0.62, blue: 0.38)))
+            let grid = Color.white.opacity(pal.isDark ? 0.14 : 0.28)
+            for i in -3...(sim.sizeX + 3) {
                 var path = Path()
-                path.move(to: project(Double(i), 0, 0).0)
+                path.move(to: project(Double(i), 0, -margin).0)
                 path.addLine(to: project(Double(i), 0,
-                                         Double(sim.sizeZ)).0)
+                                         Double(sim.sizeZ) + margin).0)
                 context.stroke(path, with: .color(grid), lineWidth: 1)
             }
-            for i in 0...sim.sizeZ {
+            for i in -3...(sim.sizeZ + 3) {
                 var path = Path()
-                path.move(to: project(0, 0, Double(i)).0)
-                path.addLine(to: project(Double(sim.sizeX), 0,
-                                         Double(i)).0)
+                path.move(to: project(-margin, 0, Double(i)).0)
+                path.addLine(to: project(Double(sim.sizeX) + margin,
+                                         0, Double(i)).0)
                 context.stroke(path, with: .color(grid), lineWidth: 1)
             }
             struct Face {
@@ -250,7 +332,8 @@ struct McSimulatorModule: View {
                     [3, 2, 6, 7], [0, 1, 5, 4], [0, 1, 2, 3],
                     [4, 5, 6, 7], [0, 4, 7, 3], [1, 5, 6, 2],
                 ]
-                let shades = [1.0, 0.45, 0.72, 0.85, 0.6, 0.78]
+                // 方向光照：顶最亮、南/东次之、北/西暗、底最暗
+                let shades = [1.12, 0.42, 0.68, 0.95, 0.58, 0.86]
                 let projected = corners.map {
                     project(Double(x) + $0.0, Double(y) + $0.1,
                             Double(z) + $0.2)
@@ -272,19 +355,33 @@ struct McSimulatorModule: View {
             for block in sim.blocks {
                 if block.index % stride != 0
                     && block.index != activeIndex { continue }
+                // MC 实体材质：命令块橙、连锁块青绿；
+                // 逐 tick 点亮：当前块亮黄白、刚触发 12 tick
+                // 内余辉渐衰、已触发去饱和变暗、未触发原色
+                let material: (Double, Double, Double) =
+                    block.blockName.contains("chain")
+                    ? (0.16, 0.55, 0.47) : (0.85, 0.51, 0.17)
+                let age = tickFloat - Double(block.tick)
                 let base: Color
                 if block.index == activeIndex {
-                    base = .white
+                    base = Color(red: 1, green: 0.95, blue: 0.75)
+                } else if activeIndex >= 0, age >= 0, age < 12 {
+                    let glow = (1 - age / 12) * 0.75
+                    base = Color(
+                        red: material.0 + (1 - material.0) * glow,
+                        green: material.1 + (0.95 - material.1) * glow,
+                        blue: material.2 + (0.75 - material.2) * glow)
                 } else if Double(block.tick) <= tickFloat
                             && activeIndex >= 0 {
-                    base = pal.isDark ? Color(white: 0.23)
-                        : Color(white: 0.79)
-                } else if block.blockName.contains("chain") {
-                    base = pal.isDark ? Color(white: 0.48)
-                        : Color(white: 0.56)
+                    let grey = (material.0 + material.1
+                                + material.2) / 3
+                    base = Color(
+                        red: (material.0 * 0.45 + grey * 0.55) * 0.62,
+                        green: (material.1 * 0.45 + grey * 0.55) * 0.62,
+                        blue: (material.2 * 0.45 + grey * 0.55) * 0.62)
                 } else {
-                    base = pal.isDark ? Color(white: 0.85)
-                        : Color(white: 0.35)
+                    base = Color(red: material.0, green: material.1,
+                                 blue: material.2)
                 }
                 addCube(block.x, block.y, block.z, base,
                         block.index == activeIndex)
@@ -300,6 +397,33 @@ struct McSimulatorModule: View {
                 }
                 path.closeSubpath()
                 context.fill(path, with: .color(face.color))
+                // 实体描边 + 内嵌面板线（命令方块纹理感）；
+                // 面太小跳过内嵌保帧率
+                context.stroke(path,
+                               with: .color(Color.black.opacity(0.30)),
+                               lineWidth: 1)
+                let cxp = face.points.map(\.x).reduce(0, +)
+                    / Double(face.points.count)
+                let cyp = face.points.map(\.y).reduce(0, +)
+                    / Double(face.points.count)
+                let spread = face.points.map {
+                    hypot($0.x - cxp, $0.y - cyp)
+                }.max() ?? 0
+                if spread > 9 {
+                    var inner = Path()
+                    for (i, pt) in face.points.enumerated() {
+                        let ip = CGPoint(
+                            x: cxp + (pt.x - cxp) * 0.58,
+                            y: cyp + (pt.y - cyp) * 0.58)
+                        if i == 0 { inner.move(to: ip) }
+                        else { inner.addLine(to: ip) }
+                    }
+                    inner.closeSubpath()
+                    context.stroke(
+                        inner,
+                        with: .color(Color.black.opacity(0.35)),
+                        lineWidth: 1)
+                }
                 if face.stroke {
                     context.stroke(
                         path,
@@ -309,7 +433,8 @@ struct McSimulatorModule: View {
                 }
             }
         }
-        .frame(height: 240)
+        .frame(maxHeight: full ? .infinity : 240)
+        .frame(height: full ? nil : 240)
         .background(pal.isDark ? Color(white: 0.06)
                         : Color(white: 0.95),
                     in: RoundedRectangle(cornerRadius: 14))

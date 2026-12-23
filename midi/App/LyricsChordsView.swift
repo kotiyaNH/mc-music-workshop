@@ -415,7 +415,10 @@ enum LyricsChordRecognizer {
     /// 无足够信息（全空/覆盖率太低）返回 nil；只有一个音级返回单音。
     static func recognize(weights: [Double], bassPc: Int?,
                           keyFifths: Int) -> LyricsChordInfo? {
-        guard weights.count == 12 else { return nil }
+        guard weights.count == 12,
+              weights.allSatisfy({ $0.isFinite && $0 >= 0 })
+        else { return nil }
+        let bassPc = bassPc.flatMap { (0...11).contains($0) ? $0 : nil }
         let total = weights.reduce(0, +)
         guard total > 1e-9 else { return nil }
         let presentThreshold = total * 0.04

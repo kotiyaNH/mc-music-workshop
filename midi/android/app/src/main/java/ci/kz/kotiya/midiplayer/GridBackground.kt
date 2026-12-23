@@ -17,8 +17,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * 网格动态背景（26.4.2，用户预览定版）：36dp 网格白 5.5%
+ * 网格动态背景（26.4.2，用户预览定版）：36dp 网格白 3.5%
  * 缓慢漂移循环 14s + 右上光晕呼吸 7s + 三颗光点上浮 9s。
+ * 线/光晕/光点整体压暗一档：桌面和窗口模糊采样里都不抢
+ * 内容（平板曲库窗透出网格+下层走带的问题一并收）。
  * 单 Canvas 一层绘制，性能克制；优雅动画关时静止（相位 0）。
  * 黑白灰：深色白线、浅色黑线，不抢内容。
  */
@@ -59,9 +61,9 @@ internal fun GridBackground(modifier: Modifier = Modifier) {
         val phase = if (animated) drift else 0f
         val off = phase * cell
         val line = if (dark) {
-            Color.White.copy(alpha = 0.055f)
+            Color.White.copy(alpha = 0.035f)
         } else {
-            Color.Black.copy(alpha = 0.05f)
+            Color.Black.copy(alpha = 0.03f)
         }
         var x = -cell + off
         while (x < size.width) {
@@ -80,7 +82,7 @@ internal fun GridBackground(modifier: Modifier = Modifier) {
             brush = Brush.radialGradient(
                 colors = listOf(
                     (if (dark) Color.White else Color.Black)
-                        .copy(alpha = 0.05f + 0.03f * b),
+                        .copy(alpha = 0.03f + 0.015f * b),
                     Color.Transparent,
                 ),
                 center = Offset(size.width * 0.92f, -size.height * 0.05f),
@@ -95,8 +97,8 @@ internal fun GridBackground(modifier: Modifier = Modifier) {
             for ((fx, delay) in spots) {
                 val p = (rise + delay) % 1f
                 val alpha = when {
-                    p < 0.25f -> p / 0.25f * 0.5f
-                    else -> (1f - p) / 0.75f * 0.5f
+                    p < 0.25f -> p / 0.25f * 0.22f
+                    else -> (1f - p) / 0.75f * 0.22f
                 }
                 drawCircle(
                     color = (if (dark) Color.White else Color.Black)

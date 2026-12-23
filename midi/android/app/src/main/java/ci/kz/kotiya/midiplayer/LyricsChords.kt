@@ -321,10 +321,17 @@ class LyricsChordsAnalysis(
                     pieces.add(Piece(event.time, part, breakAfter && idx == parts.lastIndex))
                 }
             }
-            // 去重：同一时刻同文本（iOS 侧 0x01+0x05 双收集时常见）
-            val deduped = pieces.filterIndexed { idx, piece ->
-                idx == 0 || piece.text != pieces[idx - 1].text ||
-                    piece.time - pieces[idx - 1].time > 0.01
+            // 去重：与保留下来的上一片段比（同 iOS）。与原始
+            // 上一片比会把 0/0.01/0.02s 的重复音节全删光。
+            val deduped = ArrayList<Piece>()
+            for (piece in pieces) {
+                val prev = deduped.lastOrNull()
+                if (prev != null && prev.text == piece.text &&
+                    piece.time - prev.time <= 0.01
+                ) {
+                    continue
+                }
+                deduped.add(piece)
             }
             if (deduped.isEmpty()) return emptyList()
 
@@ -457,6 +464,10 @@ object LyricsChordRecognizer {
      * 无足够信息（全空/覆盖率太低）返回 null；只有一个音级返回单音。
      */
     fun recognize(weights: DoubleArray, bassPc: Int?, keyFifths: Int): LyricsChordInfo? {
+        if (weights.size != 12 || weights.any { !it.isFinite() || it < 0 }) {
+            return null
+        }
+        val safeBassPc = bassPc?.takeIf { it in 0..11 }
         val total = weights.sum()
         if (total <= 1e-9) return null
         val presentThreshold = total * 0.04
@@ -466,7 +477,7 @@ object LyricsChordRecognizer {
             val name = pitchClassName(pc, keyFifths)
             return LyricsChordInfo(
                 rootPc = pc, rootName = name, suffix = "", qualityLabel = "单音",
-                bassPc = bassPc, bassName = bassPc?.let { pitchClassName(it, keyFifths) },
+                bassPc = safeBassPc, bassName = safeBassPc?.let { pitchClassName(it, keyFifths) },
                 symbol = name, pitchClasses = listOf(pc),
                 confidence = 0.4, isSingleNote = true,
             )
@@ -498,10 +509,10 @@ object LyricsChordRecognizer {
                 score -= max(0, pcs.size - 3) * 0.015
                 score -= template.prior
                 score += (weights[root] / total) * 0.05
-                if (bassPc != null) {
+                if (safeBassPc != null) {
                     score += when {
-                        bassPc == root -> 0.05
-                        bassPc in pcs -> 0.015
+                        safeBassPc == root -> 0.05
+                        safeBassPc in pcs -> 0.015
                         else -> -0.04
                     }
                 }
@@ -516,15 +527,15 @@ object LyricsChordRecognizer {
         val template = bestTemplate ?: return null
         if (bestRatio < 0.42) return null
         val rootName = pitchClassName(bestRoot, keyFifths)
-        val bassName = bassPc?.let { pitchClassName(it, keyFifths) }
-        val slash = bassPc != null && bassPc != bestRoot &&
-            weights[bassPc] > total * 0.08
+        val bassName = safeBassPc?.let { pitchClassName(it, keyFifths) }
+        val slash = safeBassPc != null && safeBassPc != bestRoot &&
+            weights[safeBassPc] > total * 0.08
         return LyricsChordInfo(
             rootPc = bestRoot,
             rootName = rootName,
             suffix = template.suffix,
             qualityLabel = template.label,
-            bassPc = bassPc,
+            bassPc = safeBassPc,
             bassName = bassName,
             symbol = rootName + template.suffix + if (slash) "/$bassName" else "",
             pitchClasses = template.intervals.map { (bestRoot + it) % 12 },

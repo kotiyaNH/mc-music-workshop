@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -157,6 +158,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -342,23 +344,26 @@ internal object Win {
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
                 else Color.Black.copy(alpha = 0.10f)
-    /** 窗口毛玻璃（26.3.9 真模糊）：40% 不透明深/浅底 +
-     *  RenderEffect 背景模糊（API 31+，见 WinBackdrop）；
-     *  API <31 无 RenderEffect，底色加深到 72% 保可读。 */
+    /** 窗口毛玻璃（26.3.9 真模糊）：88% 不透明深/浅底 +
+     *  RenderEffect 背景模糊（API 31+，见 WinBackdrop）。
+     *  旧版 40% 底太透：下层窗口（走带等）不在桌面采样层
+     *  里、靠模糊层遮挡，一旦模糊没画出来就锐利透出；
+     *  88% 深色玻璃保可读，模糊只留一层柔光质感。
+     *  API <31 无 RenderEffect，底色加深到 92% 保可读。 */
     val WindowGlass: Color
         get() {
             // 模糊 0% 真关（26.4.0）：不画模糊层且底色升到
             // 94% 不透明，不再是"关了还糊、底还透"
             val a = when {
                 DesktopStore.config.blurPercent <= 0f -> 0.94f
-                android.os.Build.VERSION.SDK_INT >= 31 -> 0.40f
-                else -> 0.72f
+                android.os.Build.VERSION.SDK_INT >= 31 -> 0.88f
+                else -> 0.92f
             }
             return if (isDark) Color(0xFF0B0B0D).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
-    /** 模块卡填充（26.3.8）：60% 不透明，与窗口底叠加约 76%
-     *  覆盖，卡内文字对比保持可读。 */
+    /** 模块卡填充（26.3.8）：60% 不透明，与 88% 窗口底叠加
+     *  约 95% 覆盖，卡内文字对比保持可读。 */
     val CardFill: Color
         get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.60f)
                 else Color.White.copy(alpha = 0.60f)
@@ -403,10 +408,10 @@ internal const val WIN_PRESS_SCALE = 0.96f
 /**
  * 真背景模糊（26.3.9）：桌面层（环境光背景 + 图标 + 小部件）
  * 每帧录入 GraphicsLayer；窗口背景把该层按窗口位置偏移后
- * 以 BlurEffect（RenderEffect，API 31+）绘制，再叠 40% 底色。
- * 下层窗口文字由 40% 底 + 模块卡 60% 填充压住保可读。
+ * 以 BlurEffect（RenderEffect，API 31+）绘制，再叠 88% 底色。
+ * 下层窗口不在桌面采样层内，靠模糊层 + 88% 底色遮挡保可读。
  * API <31（minSdk 26）无 RenderEffect：不画模糊层，底色自动
- * 加深到 72%（见 Win.WindowGlass）。
+ * 加深到 92%（见 Win.WindowGlass）。
  */
 /** 窗口可见性（G 性能）：最小化/被上层窗口完全遮挡时为 false，
  *  内容里的帧时钟与进度订阅据此停跑，不再为看不见的窗口逐帧
@@ -538,7 +543,23 @@ internal fun Modifier.winBackdropBlur(
                 blurLayer.renderEffect = BlurEffect(
                     scaledRadius, scaledRadius, TileMode.Clamp,
                 )
-                blurLayer.record {
+                // 必须显式传 size（修模糊不生效）：record() 默认
+                // size = layer.size = IntSize.Zero，带 RenderEffect
+                // 的图层要离屏光栅化、按 size 开缓冲，0 尺寸 =
+                // 整层模糊画不出来，只剩底色透出下层窗口。
+                // size 按降采样后的窗口像素，绘制时再放大回去；
+                // density/layoutDirection 同理传当前 DrawScope，
+                // 默认 density=1 会让采样内容 dp 换算错位。
+                blurLayer.record(
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    size = IntSize(
+                        (size.width * recordScale).roundToInt()
+                            .coerceAtLeast(1),
+                        (size.height * recordScale).roundToInt()
+                            .coerceAtLeast(1),
+                    ),
+                ) {
                     withTransform({
                         scale(recordScale, recordScale, Offset.Zero)
                         translate(-ox, -oy)
@@ -2697,7 +2718,23 @@ private fun MidiPlayerApp(
                                         WinBackdrop.recordedW != size.width.toInt() ||
                                         WinBackdrop.recordedH != size.height.toInt()
                                     if (needRecord) {
-                                        backdropLayer.record {
+                                        // 显式传 size/density（同
+                                        // winBackdropBlur）：默认
+                                        // IntSize.Zero + density=1
+                                        // 会让采样层无缓冲、网格/
+                                        // 图标 dp 换算错位，窗口
+                                        // 模糊采到的是空层。
+                                        backdropLayer.record(
+                                            density = this,
+                                            layoutDirection =
+                                                layoutDirection,
+                                            size = IntSize(
+                                                size.width.roundToInt()
+                                                    .coerceAtLeast(1),
+                                                size.height.roundToInt()
+                                                    .coerceAtLeast(1),
+                                            ),
+                                        ) {
                                             this@drawWithContent.drawContent()
                                         }
                                         WinBackdrop.recordedW =
@@ -3024,6 +3061,16 @@ private fun MidiPlayerApp(
         )
     }
 
+    BackHandler(enabled = !exitConfirm) {
+        val st = windows?.get(focusedWin)
+        if (st?.open == true && !st.minimized &&
+            focusedWin != WinId.PROJECT
+        ) {
+            requestCloseWindow(focusedWin)
+        } else {
+            exitConfirm = true
+        }
+    }
     if (exitConfirm) {
         AlertDialog(
             onDismissRequest = { exitConfirm = false },
@@ -5203,7 +5250,12 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBeatGrid(
                 }
             }
         }
-        if (x in 0f..size.width) {
+        val beatPxNext = if (next != null) {
+            ((next - beats[i]) * pxPerSecond).toFloat()
+        } else {
+            Float.MAX_VALUE
+        }
+        if (x in 0f..size.width && (isBar || beatPxNext >= 7f)) {
             drawLine(
                 color = if (isBar) {
                     Win.ButtonBorder.copy(alpha = 0.9f)
@@ -6047,6 +6099,17 @@ private fun PianoKeysCanvas(
             textAlign = Paint.Align.RIGHT
         }
     }
+    // 激活键 accent 底（深色近白/浅色近黑）键标必须
+    // OnAccent 字，旧版灰字压近白/近黑都看不清（同 iOS）
+    val onAccent = Win.OnAccent
+    val activeLabelPaint = remember(onAccent) {
+        Paint().apply {
+            color = onAccent.toArgb()
+            textSize = 24f
+            isAntiAlias = true
+            textAlign = Paint.Align.RIGHT
+        }
+    }
     Canvas(
         modifier.pointerInput(loPitch, hiPitch, channelInfo.channel, channelInfo.program) {
             detectTapGestures { offset ->
@@ -6105,7 +6168,7 @@ private fun PianoKeysCanvas(
                     pitchName(pitch),
                     size.width - 6f,
                     y + rowHeight * 0.72f,
-                    labelPaint,
+                    if (active) activeLabelPaint else labelPaint,
                 )
             }
         }
@@ -6206,7 +6269,7 @@ private fun PianoRollCanvas(
                 )
                 if (active && audible) {
                     drawRoundRect(
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = Win.Accent.copy(alpha = 0.85f),
                         topLeft = Offset(x, y + 1f),
                         size = Size(w, max(2f, rowHeight - 2f)),
                         cornerRadius = corner,
@@ -6630,7 +6693,7 @@ private fun LaneCanvas(
                 val active = pos >= note.start && pos < note.end
                 val color = when {
                     !audible -> baseColor.copy(alpha = 0.22f)
-                    active -> Color.White
+                    active -> Win.Accent
                     // 轨色 + 力度透明度（弱音淡、强音实）
                     else -> baseColor.copy(
                         alpha = 0.45f + 0.55f * (note.velocity / 127f),
@@ -7767,8 +7830,12 @@ private fun FloatingWindow(
                         )
                     }
                 }
-                // 与左侧三圆点等宽占位，标题真居中
-                Spacer(Modifier.width(19.dp * 3 + 8.dp * 2))
+                // 与左侧三圆点等宽占位标题居中；窄窗占位可收缩
+                // 让标题优先（旧版固定占位把长标题挤成省略号）
+                Spacer(
+                    Modifier.widthIn(max = 19.dp * 3 + 8.dp * 2)
+                        .weight(0.35f, fill = false),
+                )
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // 最小化保组合但停订阅；遮挡同理（G 性能）
@@ -8142,14 +8209,8 @@ private fun WinStartMenu(
                     StartRailButton(WinIconKind.START, "开始", selected = true) {
                         onDismiss()
                     }
-                    if (!DesktopStore.isHidden(WinId.LIBRARY)) {
-                        StartRailButton(WinIconKind.LIBRARY, "曲库") {
-                            act { onOpenWindow(WinId.LIBRARY) }
-                        }
-                    }
-                    StartRailButton(WinIconKind.SETTINGS, "设置") {
-                        act { onOpenWindow(WinId.SETTINGS) }
-                    }
+                    // 左栏只留开始/关于：曲库/设置在中间窗口
+                    // 列表已有，旧版两处重复入口（同 iOS）
                     Spacer(Modifier.weight(1f))
                     if (!DesktopStore.isHidden(WinId.ABOUT)) {
                         StartRailButton(WinIconKind.INFO, "关于") {
@@ -8374,6 +8435,7 @@ private fun WinTaskBar(
     onExportHistory: () -> Unit,
 ) {
     var startOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = startOpen) { startOpen = false }
     // 任务栏悬浮玻璃胶囊（26.4.0）：四边留白浮在桌面上，
     // 与菜单栏/工具栏同 BarGlass 语言
     Box(

@@ -38,7 +38,12 @@ object PlaybackMemory {
         return try {
             val obj = JSONObject(raw)
             val result = mutableMapOf<String, Double>()
-            for (k in obj.keys()) result[k] = obj.optDouble(k, 0.0)
+            for (k in obj.keys()) {
+                // NaN/Inf/负值不入内存：JSONObject 写 NaN 会抛，
+                // 一条坏值拖垮之后每次 save（同 iOS 容错口径）
+                val value = obj.optDouble(k, 0.0)
+                if (value.isFinite() && value >= 0) result[k] = value
+            }
             result
         } catch (_: Exception) {
             // 损坏先备份 .bak（不覆盖旧备份）再写默认空对象，
@@ -111,7 +116,9 @@ object PlaybackMemory {
     /** 进度太靠前（<3s）或接近结尾视为没听/听完，清掉断点。 */
     @Synchronized
     fun saveResume(id: String, position: Double, duration: Double) {
-        val next = if (position < 3 ||
+        // NaN 比较全为 false 会被当正常断点存入，随后
+        // JSONObject(map) 写 NaN 抛异常污染每次落盘
+        val next = if (!position.isFinite() || position < 3 ||
             (duration > 0 && position > duration - 3)
         ) {
             _resume.value - id
@@ -139,11 +146,23 @@ object PlaybackMemory {
         if (fromId in _favorites.value) {
             _favorites.value = _favorites.value - fromId + toId
         }
+        // 目标已有记忆（回收站原路径保留等）不覆盖，与
+        // ChannelTimbreStore.migrate 合并口径一致
         _lastPlayed.value[fromId]?.let {
-            _lastPlayed.value = _lastPlayed.value - fromId + (toId to it)
+            _lastPlayed.value = _lastPlayed.value - fromId +
+                if (toId in _lastPlayed.value) {
+                    emptyMap()
+                } else {
+                    mapOf(toId to it)
+                }
         }
         _resume.value[fromId]?.let {
-            _resume.value = _resume.value - fromId + (toId to it)
+            _resume.value = _resume.value - fromId +
+                if (toId in _resume.value) {
+                    emptyMap()
+                } else {
+                    mapOf(toId to it)
+                }
         }
         save()
     }
@@ -175,5 +194,5 @@ object PlaybackMemory {
 
     fun recentIds(limit: Int = 5): List<String> =
         _lastPlayed.value.entries.sortedByDescending { it.value }
-            .take(limit).map { it.key }
+            .take(maxOf(0, limit)).map { it.key }
 }

@@ -165,7 +165,10 @@ object LibrarySyncKeys {
         when {
             portableId == NOTEBLOCK_TIMBRE_ID -> portableId
             portableId == "builtin-generaluser-gs" -> "builtin"
-            portableId.startsWith("builtin-") -> portableId
+            // 未知 builtin-* 本机没有此库：走未匹配保留，绝不
+            // 写进每轨音色再被引擎清洗、导出误判清空写墓碑。
+            portableId.startsWith("builtin-") ->
+                portableId.takeIf { it in localFontIds }
             portableId.startsWith("file:") -> {
                 val candidate = "custom:" + portableId.removePrefix("file:")
                 candidate.takeIf { it in localFontIds }
@@ -320,6 +323,7 @@ object LibrarySyncCodec {
                 playlists += SyncPlaylist(
                     id = id,
                     name = obj.optString("name", "未命名列表")
+                        .ifBlank { "未命名列表" }
                         .take(LibrarySyncProtocol.MAX_NAME_CHARS),
                     songKeys = keys,
                     createdAtMs = clampTs(obj.optLong("createdAtMs")),
@@ -374,8 +378,9 @@ object LibrarySyncCodec {
                 playback += SyncPlayback(
                     songKey = key,
                     lastPlayedAtMs = clampTs(obj.optLong("lastPlayedAtMs")),
+                    // 上限 30 天：防手改包 1e308 断点污染本地记忆
                     resumeSec = if (resume.isFinite() && resume >= 3.0) {
-                        resume
+                        minOf(resume, 30.0 * 24 * 3600)
                     } else {
                         0.0
                     },
@@ -507,6 +512,54 @@ object LibrarySyncStore {
     private const val STATE_KEY = "library_sync_state_v1"
     private const val DEVICE_KEY = "library_sync_device_id"
 
+    /**
+     * 已应用标记（只存本机、不进同步包）：区分「孤儿条目从未
+     * 应用到本机」与「已应用后用户本地取消/清空」。前者导出
+     * 对账绝不能误判删除写墓碑（同名曲后导入时条目要能生效），
+     * 后者才靠墓碑传播删除。标记 = 类型|songKey|updatedAtMs。
+     */
+    private const val APPLIED_KEY = "library_sync_applied_v1"
+
+    private fun appliedMarker(
+        kind: String,
+        songKey: String,
+        updatedAtMs: Long,
+    ): String = "$kind|$songKey|$updatedAtMs"
+
+    private fun loadApplied(context: Context): MutableSet<String> {
+        val raw = prefs(context).getString(APPLIED_KEY, null)
+        if (raw.isNullOrBlank()) return mutableSetOf()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length())
+                .mapNotNull { array.optString(it).takeIf { v -> v.isNotEmpty() } }
+                .toMutableSet()
+        } catch (_: Exception) {
+            mutableSetOf()
+        }
+    }
+
+    /** 落盘并按当前包条目修剪，标记不无限增长。 */
+    private fun saveApplied(
+        context: Context,
+        markers: Set<String>,
+        pkg: LibrarySyncPackage,
+    ) {
+        val valid = mutableSetOf<String>()
+        pkg.favorites.forEach {
+            valid += appliedMarker("fav", it.songKey, it.updatedAtMs)
+        }
+        pkg.channelTimbres.forEach {
+            valid += appliedMarker("tim", it.songKey, it.updatedAtMs)
+        }
+        prefs(context).edit()
+            .putString(
+                APPLIED_KEY,
+                JSONArray(markers.intersect(valid).sorted()).toString(),
+            )
+            .apply()
+    }
+
     private fun prefs(context: Context) =
         context.applicationContext
             .getSharedPreferences("midi_player", Context.MODE_PRIVATE)
@@ -619,13 +672,14 @@ object LibrarySyncStore {
             deleted = !favorite,
             originDeviceId = deviceId(context),
         )
-        saveState(
-            context,
-            state.copy(
-                favorites = state.favorites
-                    .filter { it.songKey != songKey } + entry,
-            ),
+        val next = state.copy(
+            favorites = state.favorites
+                .filter { it.songKey != songKey } + entry,
         )
+        saveState(context, next)
+        val applied = loadApplied(context)
+        applied += appliedMarker("fav", songKey, entry.updatedAtMs)
+        saveApplied(context, applied, next)
     }
 
     /**
@@ -649,6 +703,7 @@ object LibrarySyncStore {
             it.id to LibrarySyncKeys.songKeyOf(it.id)
         }
 
+        val applied = loadApplied(context)
         // 收藏对账
         val localFavKeys = PlaybackMemory.favorites.value
             .mapNotNull { keyByLocalId[it] }.toSet()
@@ -659,9 +714,17 @@ object LibrarySyncStore {
             if (existing == null || existing.deleted) {
                 favorites[key] = SyncFavorite(key, now, false, device)
             }
+            favorites[key]?.let {
+                applied += appliedMarker("fav", key, it.updatedAtMs)
+            }
         }
+        // 只有已应用过的收藏在本地缺席才算取消收藏写墓碑；
+        // 从未应用的孤儿条目原样保留，绝不靠导出删远端收藏。
         for ((key, entry) in favorites.toMap()) {
-            if (!entry.deleted && key in knownKeys && key !in localFavKeys) {
+            if (!entry.deleted && key in knownKeys &&
+                key !in localFavKeys &&
+                appliedMarker("fav", key, entry.updatedAtMs) in applied
+            ) {
                 favorites[key] = entry.copy(
                     updatedAtMs = now,
                     deleted = true,
@@ -676,6 +739,14 @@ object LibrarySyncStore {
             .toMutableMap()
         for ((key, channels) in localTimbres) {
             val existing = timbres[key]
+            // 未完全应用的条目（部分通道音色缺失，只应用了
+            // 子集）：本地子集与条目一致时保留完整条目，
+            // 缺失通道不被子集覆盖丢失。
+            val isUnappliedSubset = existing != null &&
+                !existing.deleted &&
+                appliedMarker("tim", key, existing.updatedAtMs) !in applied &&
+                channels.all { (ch, id) -> existing.channels[ch] == id }
+            if (isUnappliedSubset) continue
             if (existing == null || existing.deleted ||
                 existing.channels != channels
             ) {
@@ -683,10 +754,14 @@ object LibrarySyncStore {
                     key, channels, now, false, device,
                 )
             }
+            timbres[key]?.let {
+                applied += appliedMarker("tim", key, it.updatedAtMs)
+            }
         }
         for ((key, entry) in timbres.toMap()) {
             if (!entry.deleted && key in knownKeys &&
-                key !in localTimbres
+                key !in localTimbres &&
+                appliedMarker("tim", key, entry.updatedAtMs) in applied
             ) {
                 timbres[key] = entry.copy(
                     channels = emptyMap(),
@@ -708,6 +783,14 @@ object LibrarySyncStore {
             val resumeSec = resume[song.id] ?: 0.0
             if (lastMs <= 0L && resumeSec < 3.0) continue
             val existing = playback[key]
+            // 墓碑已应用但内存 lastPlayed 未刷新（直写落盘、
+            // 重启才生效）：旧时刻不许把已删播放记忆复活。
+            // 墓碑后真重播或新断点才算新活动。
+            if (existing?.deleted == true && resumeSec < 3.0 &&
+                lastMs <= existing.updatedAtMs
+            ) {
+                continue
+            }
             val cleanResume = if (resumeSec >= 3.0) resumeSec else 0.0
             val resumeChanged = existing == null ||
                 existing.resumeSec != cleanResume
@@ -741,6 +824,7 @@ object LibrarySyncStore {
             playback = playback.values.sortedBy { it.songKey },
         )
         saveState(context, pkg)
+        saveApplied(context, applied, pkg)
         return pkg
     }
 
@@ -814,6 +898,7 @@ object LibrarySyncStore {
         val localIdByKey = songs.associate {
             LibrarySyncKeys.songKeyOf(it.id) to it.id
         }
+        val applied = loadApplied(context)
         val unmatchedSongs = sortedSetOf<String>()
         val unmatchedTimbres = sortedSetOf<String>()
         val warnings = mutableListOf<String>()
@@ -833,6 +918,9 @@ object LibrarySyncStore {
                 PlaybackMemory.toggleFavorite(localId)
                 favoritesApplied++
             }
+            applied += appliedMarker(
+                "fav", entry.songKey, entry.updatedAtMs,
+            )
         }
 
         // 每轨音色：经 ChannelTimbreStore.save；墓碑 = 清空该曲指定。
@@ -849,6 +937,9 @@ object LibrarySyncStore {
                     ChannelTimbreStore.save(context, localId, emptyMap())
                     timbresApplied++
                 }
+                applied += appliedMarker(
+                    "tim", entry.songKey, entry.updatedAtMs,
+                )
                 continue
             }
             val resolved = mutableMapOf<Int, String>()
@@ -867,6 +958,12 @@ object LibrarySyncStore {
             if (ChannelTimbreStore.load(context, localId) != resolved) {
                 ChannelTimbreStore.save(context, localId, resolved)
                 timbresApplied++
+            }
+            // 部分通道音色缺失时不记已应用，导出保留完整条目
+            if (missing == 0) {
+                applied += appliedMarker(
+                    "tim", entry.songKey, entry.updatedAtMs,
+                )
             }
         }
 
@@ -888,12 +985,26 @@ object LibrarySyncStore {
                 continue
             }
             if (entry.deleted) {
+                val hadResume = PlaybackMemory.resume.value
+                    .containsKey(localId)
                 PlaybackMemory.saveResume(localId, 0.0, 0.0)
                 if (lastPlayedJson.has(localId)) {
                     lastPlayedJson.remove(localId)
                     lastPlayedDirty = true
+                    playbackApplied++
+                } else if (hadResume) {
+                    playbackApplied++
                 }
                 continue
+            }
+            // 只数真变化：重复导入同一包不虚报应用条数
+            var changed = false
+            val cleanResume =
+                if (entry.resumeSec >= 3.0) entry.resumeSec else 0.0
+            if ((PlaybackMemory.resume.value[localId] ?: 0.0) !=
+                cleanResume
+            ) {
+                changed = true
             }
             PlaybackMemory.saveResume(localId, entry.resumeSec, 0.0)
             if (entry.lastPlayedAtMs > 0) {
@@ -901,9 +1012,10 @@ object LibrarySyncStore {
                 if (lastPlayedJson.optDouble(localId, 0.0) != seconds) {
                     lastPlayedJson.put(localId, seconds)
                     lastPlayedDirty = true
+                    changed = true
                 }
             }
-            playbackApplied++
+            if (changed) playbackApplied++
         }
         if (lastPlayedDirty) {
             memoryPrefs.edit()
@@ -913,6 +1025,7 @@ object LibrarySyncStore {
                 "（现有 PlaybackMemory 无批量写入接口）。"
         }
 
+        saveApplied(context, applied, pkg)
         return LibrarySyncReport(
             favoritesApplied = favoritesApplied,
             playlistsAlive = pkg.playlists.count { !it.deleted },

@@ -418,7 +418,11 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    func seekBy(_ delta: Double) { seek(to: position + delta) }
+    func seekBy(_ delta: Double) {
+        // 用锚点实时位置：position 只 20fps 发布，连按快进/
+        // 快退会从旧快照起算、步进被吞（同安卓 positionNow）。
+        seek(to: currentPositionNow() + delta)
+    }
 
     private func startPlayback(from start: Double) {
         guard parsed != nil else { return }
@@ -1378,6 +1382,7 @@ final class PlayerEngine: ObservableObject {
 
     /// 恢复某通道默认音量（100%）
     func resetChannelVolume(_ channel: Int) {
+        guard (0...15).contains(channel) else { return }
         channelVolumes.removeValue(forKey: channel)
         synth.setChannelVolumeScale(channel, 1)
         if effectiveTimbre(for: channel) != Self.noteBlockTimbreID {
@@ -1395,6 +1400,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func toggleMute(_ channel: Int) {
+        guard (0...15).contains(channel) else { return }
         if mutedChannels.contains(channel) {
             mutedChannels.remove(channel)
         } else {
@@ -1405,6 +1411,7 @@ final class PlayerEngine: ObservableObject {
     }
 
     func toggleSolo(_ channel: Int) {
+        guard (0...15).contains(channel) else { return }
         if soloChannels.contains(channel) {
             soloChannels.remove(channel)
         } else {
@@ -1453,18 +1460,22 @@ final class PlayerEngine: ObservableObject {
     // MARK: - AB
 
     func setABPointA() {
-        guard position.isFinite else { return }
-        abA = position
-        if let b = abB, b <= position { abB = nil }
+        // 锚点实时位置（position 是 20fps 快照，AB 点会偏）
+        let now = currentPositionNow()
+        guard now.isFinite else { return }
+        abA = now
+        if let b = abB, b <= now + 0.2 { abB = nil }
     }
 
     func setABPointB() {
-        guard position.isFinite, position > (abA ?? 0) else {
-            errorMessage = "B 点必须在 A 点之后"
+        let now = currentPositionNow()
+        // 同安卓：B 须大于 A+0.2s，太窄的区间会高频重建卡死
+        guard now.isFinite, now > (abA ?? 0) + 0.2 else {
+            errorMessage = "B 点必须在 A 点之后（至少间隔 0.2 秒）"
             return
         }
         if abA == nil { abA = 0 }
-        abB = position
+        abB = now
     }
 
     func clearAB() {

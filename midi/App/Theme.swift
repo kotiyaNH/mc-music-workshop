@@ -128,7 +128,9 @@ struct TimbreTag: View {
     var body: some View {
         Text(text)
             .font(.system(size: 9, weight: assigned ? .semibold : .regular))
-            .foregroundStyle(assigned ? pal.green : pal.secondary)
+            // 已指定浅灰底配主文字（同安卓 TimbreTag），
+            // 绿字在浅灰底对比度不足
+            .foregroundStyle(assigned ? pal.text : pal.secondary)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
             .padding(.horizontal, 6)
@@ -160,30 +162,35 @@ struct Palette {
                                   : Color.black.opacity(0.045) }
     var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
                                        : Color.black.opacity(0.10) }
-    /// 窗口毛玻璃（26.3.8，用户定）：40% 不透明底 + material 模糊，
-    /// 叠窗下层被模糊压暗，内容可读。浅色为白玻璃。
-    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.40)
-                                    : Color.white.opacity(0.40) }
-    /// 模糊设置（0~30%）生效：0% 去 material 且底色升不透明；
-    /// 12% 默认保持旧观感（40% 底 + ultraThin）；越高 material
-    /// 越厚、底色越透。返回值 nil = 不叠 material。
+    /// 窗口毛玻璃：68% 不透明底 + material 真背景模糊。
+    /// 旧值 40% 底 + ultraThin 太透，下层文字/网格形状透出抢读；
+    /// 现底色加实、material 升档（见 blurMaterial），下层只剩
+    /// 模糊光影。浅色为白玻璃。此静态值 = 默认 12% 档，供
+    /// 无设置上下文处（标题栏等叠在窗底之上的层）使用。
+    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.68)
+                                    : Color.white.opacity(0.68) }
+    /// 模糊设置（0~30%）生效：0% 去 material 且底色全不透明；
+    /// 默认 12% = regularMaterial 真模糊 + 68% 底；越高
+    /// material 越厚、底色只略透（下限 58%，不再透到 28%），
+    /// 保证任何档位下层都不透字。返回值 nil = 不叠 material。
     func blurMaterial(blurPercent: Double) -> Material? {
         switch blurPercent {
         case ..<0.5: return nil
-        case ..<16: return .ultraThinMaterial
-        case ..<24: return .thinMaterial
-        default: return .regularMaterial
+        case ..<8: return .thinMaterial
+        case ..<20: return .regularMaterial
+        default: return .thickMaterial
         }
     }
     func windowGlass(blurPercent: Double) -> Color {
+        // 12% → 0.68；30% → 下限 0.58（thickMaterial 兜底模糊）
         let opacity = blurPercent < 0.5
             ? 1.0
-            : max(0.28, 1.0 - blurPercent / 12.0 * 0.6)
+            : max(0.58, 0.86 - blurPercent * 0.015)
         return isDark ? hex(0x0B0B0D).opacity(opacity)
                       : Color.white.opacity(opacity)
     }
-    /// 模块卡填充（26.3.8）：60% 不透明，与窗口底叠加约 76%
-    /// 覆盖，卡内文字对比保持可读。
+    /// 模块卡填充（26.3.8）：60% 不透明，与窗口底（默认 68%）
+    /// 叠加约 87% 覆盖，卡内文字对比保持可读。
     var cardFill: Color { isDark ? hex(0x17171B).opacity(0.60)
                                  : Color.white.opacity(0.60) }
     /// 悬浮条玻璃（任务栏，26.4.0 同安卓 BarGlass）：比窗口玻璃
@@ -361,7 +368,28 @@ final class UIState: ObservableObject {
     /// 开始菜单「导出记录」磁贴：打开工坊并滚到导出记录区
     @Published var workshopFocusRecords = false
     /// 手机竖屏当前页（单窗口全屏 + 底部导航）
-    @Published var phoneTab: WindowKind = .project
+    @Published var phoneTab: WindowKind = .project {
+        didSet {
+            guard !isPhoneBacking, oldValue != phoneTab else { return }
+            phoneHistory.append(oldValue)
+            if phoneHistory.count > 20 {
+                phoneHistory.removeFirst(phoneHistory.count - 20)
+            }
+            phoneHistoryCount = phoneHistory.count
+        }
+    }
+    private var phoneHistory: [WindowKind] = []
+    private var isPhoneBacking = false
+    @Published private(set) var phoneHistoryCount = 0
+
+    /// 手机返回上一页（顶栏返回键，同安卓系统返回关窗逻辑）
+    func phoneBack() {
+        guard let prev = phoneHistory.popLast() else { return }
+        isPhoneBacking = true
+        phoneTab = prev
+        isPhoneBacking = false
+        phoneHistoryCount = phoneHistory.count
+    }
 }
 
 

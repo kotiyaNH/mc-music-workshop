@@ -46,6 +46,8 @@ enum LibraryNaming {
     /// 正常曲名含空格/中文/其它字母不会误判。
     static func isHashName(_ title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespaces)
+        // 空标题（如 ".mid" 文件）同安卓显示「未命名曲目 N」
+        if trimmed.isEmpty { return true }
         guard trimmed.allSatisfy({
             $0.isHexDigit || $0 == "-" || $0 == "_"
         }) else { return false }

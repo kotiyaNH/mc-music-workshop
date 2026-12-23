@@ -68,14 +68,14 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 // MC 工坊面板：配色对齐播放器壳黑白灰调色板（深浅跟随主题）。
-private val WsBg: Color get() = Win.Panel
-private val WsPanelHigh: Color get() = Win.ButtonBg
-private val WsBorder: Color get() = Win.Border
-private val WsText: Color get() = Win.TextMain
-private val WsDim: Color get() = Win.TextDim
-private val WsGreen: Color get() = Win.Green
-private val WsGreenSoft: Color get() = Win.GreenSoft
-private val WsDanger: Color get() = Win.Danger
+internal val WsBg: Color get() = Win.Panel
+internal val WsPanelHigh: Color get() = Win.ButtonBg
+internal val WsBorder: Color get() = Win.Border
+internal val WsText: Color get() = Win.TextMain
+internal val WsDim: Color get() = Win.TextDim
+internal val WsGreen: Color get() = Win.Green
+internal val WsGreenSoft: Color get() = Win.GreenSoft
+internal val WsDanger: Color get() = Win.Danger
 
 /** 与旧 MC 工坊一致的结构名默认值。 */
 private const val WS_STRUCTURE_NAME = "mystructure:音乐"
@@ -133,6 +133,16 @@ internal fun WorkshopPanel(
     }
     val picked = songs.firstOrNull { it.id == pickedId }
     val song = picked ?: currentSong
+    // 工坊显示名与曲库同口径：别名 > 哈希名「未命名曲目 N」
+    // > 原名；当前播放曲不在曲库列表时哈希名也兜底未命名，
+    // 工坊里永不直出哈希长名（导出默认歌名同走此名）。
+    val displayNames = remember(songs) {
+        libraryDisplayNames(songs, loadLibraryAliases(context))
+    }
+    fun displayTitle(s: Song?): String = s?.let {
+        displayNames[it.id]
+            ?: if (isHashLikeTitle(it.title)) "未命名曲目" else it.title
+    } ?: "音乐"
 
     // 语法切换：独立模块二选一，与设置页共用同一数据源
     val wsPrefs = remember {
@@ -271,7 +281,7 @@ internal fun WorkshopPanel(
     }
 
     fun optionsFor(sideValue: Int): ExportOptions = ExportOptions(
-        title = song?.title?.ifBlank { "音乐" } ?: "音乐",
+        title = displayTitle(song).ifBlank { "音乐" },
         structureName = WS_STRUCTURE_NAME,
         layout = layout,
         side = sideValue,
@@ -311,6 +321,9 @@ internal fun WorkshopPanel(
     // 与旧 MC 工坊 autoSide 口径一致），再按该边长估尺寸。
     LaunchedEffect(
         parsed, layout, syntax, soundOverrides, presetEnabled,
+        // 预置方块/格/数量变化也要失效 lastExport（同 iOS
+        // estimateKey），否则分享到旧预置的导出文件
+        presetBlockId, presetSlot, presetCount,
         layerEnabled, layerSound,
         applyMixer, mutedChannels, soloChannels, channelUserVolumes,
         transpose, song?.id, currentSong?.id,
@@ -410,7 +423,7 @@ internal fun WorkshopPanel(
         }
         // 曲名/存档名净化：非法字符、控制字符、".." 穿越、超长
         val title = MusicExporter.sanitizeFileBase(
-            song?.title?.ifBlank { "音乐" } ?: "音乐", "音乐",
+            displayTitle(song).ifBlank { "音乐" }, "音乐",
         )
         val syntaxTag = if (syntax == CommandSyntax.INTERNATIONAL) {
             "国际新语法"
@@ -597,7 +610,7 @@ internal fun WorkshopPanel(
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            song.title, color = WsText, fontSize = 15.sp,
+                            displayTitle(song), color = WsText, fontSize = 15.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -641,7 +654,7 @@ internal fun WorkshopPanel(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                item.title,
+                                displayTitle(item),
                                 color = WsText,
                                 fontWeight = if (isSel) {
                                     FontWeight.Bold
@@ -1057,7 +1070,7 @@ internal fun WorkshopPanel(
                 layerSoundName, applyMixer, mutedChannels, soloChannels,
                 channelUserVolumes, transpose, soundOverrides,
             ).joinToString("|"),
-            enterIndex = 8,
+            enterIndex = 7,
         )
     }
     val section3D: @Composable () -> Unit = {
@@ -1069,11 +1082,11 @@ internal fun WorkshopPanel(
                 layerSoundName, applyMixer, mutedChannels, soloChannels,
                 channelUserVolumes, transpose, soundOverrides,
             ).joinToString("|"),
-            enterIndex = 9,
+            enterIndex = 8,
         )
     }
     val section06: @Composable () -> Unit = {
-        WsSection("08", "导出", 7) {
+        WsSection("10", "导出", 9) {
             val primaryKind = if (syntax == CommandSyntax.NETEASE) {
                 WsExportKind.FLAT_ZIP
             } else {
@@ -1294,397 +1307,5 @@ internal fun WorkshopPanel(
                 section04()
             }
         }
-    }
-}
-
-@Composable
-private fun WsSection(
-    number: String,
-    title: String,
-    enterIndex: Int,
-    content: @Composable () -> Unit,
-) {
-    ModuleCard(number, title, enterIndex = enterIndex) {
-        content()
-    }
-}
-
-@Composable
-private fun WsSyntaxCard(
-    title: String,
-    desc: String,
-    selected: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        if (pressed && enabled) 0.97f else 1f,
-        spring(dampingRatio = 0.6f, stiffness = 600f),
-        label = "syntaxScale",
-    )
-    Column(
-        modifier.graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-        }
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) WsText else WsPanelHigh)
-            .border(1.dp, WsBorder, RoundedCornerShape(16.dp))
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-            ) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(
-            (if (selected) "● " else "○ ") + title,
-            color = if (selected) WsBg else WsText,
-            fontSize = 14.sp, fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            desc,
-            color = if (selected) WsBg.copy(alpha = 0.75f) else WsDim,
-            fontSize = 11.sp,
-        )
-    }
-}
-
-@Composable
-private fun WsChip(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        if (pressed && enabled) 0.95f else 1f,
-        spring(dampingRatio = 0.6f, stiffness = 600f),
-        label = "chipScale",
-    )
-    Box(
-        Modifier.graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-        }
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) WsGreenSoft else WsPanelHigh)
-            .border(
-                1.dp,
-                WsBorder,
-                RoundedCornerShape(50),
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-            ) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-        Text(
-            label,
-            color = if (!enabled) WsDim else WsText,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            fontSize = 13.sp,
-        )
-    }
-}
-
-@Composable
-private fun WsExportButton(
-    label: String,
-    desc: String = "",
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        if (pressed && enabled) 0.98f else 1f,
-        spring(dampingRatio = 0.6f, stiffness = 600f),
-        label = "exportScale",
-    )
-    Box(
-        modifier.graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
-        }
-            .clip(RoundedCornerShape(14.dp))
-            .background(WsPanelHigh)
-            .border(1.dp, WsBorder, RoundedCornerShape(14.dp))
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-            ) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Box(
-                Modifier.size(6.dp).background(
-                    if (enabled) WsText else WsDim.copy(alpha = 0.4f),
-                    CircleShape,
-                ),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    label,
-                    color = if (enabled) WsText else WsDim,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-                if (desc.isNotEmpty()) {
-                    Text(
-                        desc, color = WsDim, fontSize = 11.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * 结构实时预览（26.3.8）：等距命令方块塔，随估算参数
- * （塔高/占地/命令数/叠加/布局）实时刷新，数值变化平滑过渡。
- * 量身尺寸：画布固定 168dp 高，统计行一排四格。
- */
-@Composable
-private fun WsTowerPreview(
-    estimate: Estimate?,
-    side: Int,
-    layout: LayoutKind,
-    layerEnabled: Boolean,
-    density: List<Float> = emptyList(),
-) {
-    val layers = estimate?.sizeY ?: 0
-    val fill = if (estimate == null || estimate.sizeY <= 0) {
-        0f
-    } else {
-        (estimate.blocks.toFloat() /
-            (estimate.sizeX * estimate.sizeY * estimate.sizeZ)
-                .coerceAtLeast(1))
-            .coerceIn(0f, 1f)
-    }
-    val animLayers by animateFloatAsState(
-        layers.toFloat(), spring(stiffness = 220f), label = "towerH",
-    )
-    val animFill by animateFloatAsState(
-        fill, spring(stiffness = 220f), label = "towerFill",
-    )
-    val accent = Win.Accent
-    val dim = Win.TextDim
-    val grid = Win.Border
-    Box(
-        Modifier.fillMaxWidth()
-            .height(if (estimate == null) 96.dp else 168.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Win.GlassFill)
-            .border(1.dp, Win.Border, RoundedCornerShape(18.dp)),
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val baseY = size.height - 30f
-            val foot = minOf(size.width * 0.58f, 280f)
-            // 等距投影：格坐标 (x,z,y) -> 屏幕
-            val cell = foot / maxOf(4, side)
-            fun iso(x: Float, z: Float, y: Float): Offset {
-                val gx = x - side / 2f
-                val gz = z - side / 2f
-                return Offset(
-                    cx + (gx - gz) * cell * 0.86f,
-                    baseY + (gx + gz) * cell * 0.5f -
-                        y * cell * 0.92f,
-                )
-            }
-            // 地面占地菱形（真实 sizeX×sizeZ 比例）
-            val sx = (estimate?.sizeX ?: side).toFloat()
-            val sz = (estimate?.sizeZ ?: side).toFloat()
-            val ground = Path().apply {
-                val a = iso(0f, 0f, 0f); moveTo(a.x, a.y)
-                val b = iso(sx, 0f, 0f); lineTo(b.x, b.y)
-                val c = iso(sx, sz, 0f); lineTo(c.x, c.y)
-                val d = iso(0f, sz, 0f); lineTo(d.x, d.y)
-                close()
-            }
-            drawPath(ground, grid.copy(alpha = 0.35f))
-            drawPath(ground, dim.copy(alpha = 0.6f), style = Stroke(1f))
-            if (animLayers > 0.05f && estimate != null) {
-                val layersInt = estimate.sizeY
-                if (layout == LayoutKind.SPIRAL) {
-                    // 螺旋真形：沿 8×8 周边盘旋的命令块路径，
-                    // 每边升 1 格，与导出 layoutPositions 一致
-                    val pts = mutableListOf<Offset>()
-                    var px = 0; var pz = side - 1; var py = 0
-                    pts += iso(px + 0.5f, pz + 0.5f, py.toFloat())
-                    val dirs = listOf(1 to 0, 0 to -1, -1 to 0, 0 to 1)
-                    var run = 0
-                    val total = estimate.blocks
-                    var placed = 1
-                    while (placed < total && py <= layersInt + 1) {
-                        val (dx, dz) = dirs[run % 4]
-                        var step = 0
-                        while (step < side - 1 && placed < total) {
-                            px += dx; pz += dz; placed++; step++
-                            pts += iso(
-                                px + 0.5f, pz + 0.5f, py.toFloat(),
-                            )
-                        }
-                        if (placed >= total) break
-                        py++; placed++
-                        pts += iso(px + 0.5f, pz + 0.5f, py.toFloat())
-                        run++
-                    }
-                    // 抽稀绘制防糊：最多画约 220 个块点
-                    val stride = maxOf(1, pts.size / 220)
-                    var i = 0
-                    while (i < pts.size) {
-                        val pt = pts[i]
-                        val t = i.toFloat() / maxOf(1, pts.size)
-                        drawCircle(
-                            color = accent.copy(
-                                alpha = 0.35f + 0.6f * t,
-                            ),
-                            radius = maxOf(2.2f, cell * 0.34f),
-                            center = pt,
-                        )
-                        i += stride
-                    }
-                    // 按钮：首块上方一格，红点标记
-                    val btn = iso(0.5f, side - 0.5f, 1f)
-                    drawCircle(
-                        Win.Danger, maxOf(3.5f, cell * 0.42f), btn,
-                    )
-                } else {
-                    // 紧凑真形：整层实心板逐层堆叠（顶层按填充率收窄）
-                    val layerPx = cell * 0.92f
-                    val whole = animLayers.toInt()
-                    for (layer in 0..whole) {
-                        val frac = if (layer == whole) {
-                            animLayers - whole
-                        } else {
-                            1f
-                        }
-                        if (frac <= 0.01f) continue
-                        val top = layer == whole
-                        val shrink = if (top) {
-                            0.35f + 0.65f * animFill
-                        } else {
-                            1f
-                        }
-                        val y = (layer + frac)
-                        val path = Path().apply {
-                            val a = iso(0f, 1f, y); moveTo(a.x, a.y)
-                            val b = iso(sx * shrink, 1f, y)
-                            lineTo(b.x, b.y)
-                            val c = iso(sx * shrink, sz, y)
-                            lineTo(c.x, c.y)
-                            val d = iso(0f, sz, y); lineTo(d.x, d.y)
-                            close()
-                        }
-                        drawPath(
-                            path,
-                            accent.copy(
-                                alpha = if (top && layerEnabled) {
-                                    0.55f
-                                } else {
-                                    0.16f + 0.26f * animFill
-                                },
-                            ),
-                        )
-                        drawPath(
-                            path, dim.copy(alpha = 0.5f),
-                            style = Stroke(1f),
-                        )
-                        if (layerPx < 3f) break
-                    }
-                    // 按钮：北面侧挂（0,0,0）
-                    val btn = iso(0.5f, 0.5f, 0f)
-                    drawCircle(
-                        Win.Danger, maxOf(3.5f, cell * 0.42f), btn,
-                    )
-                }
-            }
-        }
-        if (estimate != null) {
-            Text(
-                "占地 ${estimate.sizeX}×${estimate.sizeZ}",
-                color = WsDim, fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.BottomStart)
-                    .padding(8.dp),
-            )
-            Text(
-                "高 ${estimate.sizeY} 层 · 红点=按钮",
-                color = WsDim, fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.TopEnd)
-                    .padding(8.dp),
-            )
-        }
-        if (estimate == null) {
-            Text(
-                "选曲解析后显示塔形预览",
-                color = WsDim, fontSize = 12.sp,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-    }
-    if (density.isNotEmpty()) {
-        Spacer(Modifier.height(8.dp))
-        Text("音符分布（全曲）", color = WsDim, fontSize = 11.sp)
-        Spacer(Modifier.height(4.dp))
-        Canvas(
-            Modifier.fillMaxWidth().height(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(WsPanelHigh),
-        ) {
-            val barW = size.width / density.size
-            density.forEachIndexed { i, v ->
-                val h = maxOf(2f, size.height * v)
-                drawRect(
-                    color = Win.Accent.copy(alpha = 0.35f + 0.65f * v),
-                    topLeft = Offset(i * barW + 1f, size.height - h),
-                    size = androidx.compose.ui.geometry.Size(
-                        maxOf(1f, barW - 2f), h,
-                    ),
-                )
-            }
-        }
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            "塔高 ${estimate?.sizeY ?: 0} 层",
-            color = WsText, fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            "占地 ${estimate?.sizeX ?: side}×${estimate?.sizeZ ?: side}",
-            color = WsDim, fontSize = 12.sp,
-        )
-        Text(
-            "命令 ${estimate?.events ?: 0}",
-            color = WsDim, fontSize = 12.sp,
-        )
-        Text(
-            (if (layout == LayoutKind.SPIRAL) "螺旋" else "紧凑") +
-                if (layerEnabled) " · 叠加开" else " · 叠加关",
-            color = if (layerEnabled) WsText else WsDim,
-            fontSize = 12.sp,
-        )
     }
 }

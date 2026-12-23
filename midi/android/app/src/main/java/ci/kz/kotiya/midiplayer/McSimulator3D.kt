@@ -68,7 +68,7 @@ import kotlin.math.sin
 
 /**
  * 工坊 3D 强化（第一人称漫游，独立文件，只新建不改 McSimulator）：
- * 10 编号模块——站在塔外第一人称走动看命令方块塔：左下虚拟摇杆
+ * 09 编号模块——站在塔外第一人称走动看命令方块塔：左下虚拟摇杆
  * 平移、拖动画布转视角、右下按住 前进/后退/升/降、点选命令方块
  * （或红按钮）在下方显示其真实命令文本（可选中复制），可飞到此块。
  * 坐标口径与 McSimulator/MusicExporter.buildSimulation 完全一致：
@@ -131,7 +131,11 @@ private val FP_FACE_IDX = arrayOf(
     intArrayOf(1, 5, 6, 2),
 )
 
-private val FP_SHADES = floatArrayOf(1f, 0.45f, 0.72f, 0.85f, 0.6f, 0.78f)
+private val FP_SHADES = floatArrayOf(1.12f, 0.42f, 0.68f, 0.95f, 0.58f, 0.86f)
+// MC 材质（同 iOS）：命令橙/连锁青绿/当前亮黄白
+private val FP_CMD_COLOR = Color(0xFFD9822B)
+private val FP_CHAIN_COLOR = Color(0xFF298C78)
+private val FP_GLOW_COLOR = Color(0xFFFFF2BF)
 private val FP_BUTTON_COLOR = Color(0xFFC65B5B)
 private val FP_STROKE = Stroke(width = 2.5f)
 private val FP_GRID_DARK = Color.White.copy(alpha = 0.10f)
@@ -230,6 +234,10 @@ private class McFp3DState(sim: Simulation) {
     val holdUp = mutableStateOf(false)
     val holdDown = mutableStateOf(false)
     val selectedIndex = mutableIntStateOf(-2)
+    // 逐 tick 点亮（同 08 模拟器口径，无声只点亮）
+    val tickPlaying = mutableStateOf(false)
+    val tickFloat = mutableFloatStateOf(0f)
+    val activeIndex = mutableIntStateOf(-1)
 
     /** 任一移动输入激活（帧循环开关，变化才重组）。 */
     val anyInput: State<Boolean> = derivedStateOf {
@@ -252,6 +260,9 @@ private class McFp3DState(sim: Simulation) {
             sim.sizeX / 2f, sim.sizeY / 2f, sim.sizeZ / 2f,
         )
         selectedIndex.value = -2
+        tickPlaying.value = false
+        tickFloat.value = 0f
+        activeIndex.value = -1
         clearInput()
     }
 
@@ -519,7 +530,8 @@ private fun McSimulator3DCard(
     placeholderIsError: Boolean,
     enterIndex: Int,
 ) {
-    ModuleCard("10", "工坊 3D 漫游", enterIndex = enterIndex) {
+    var showFull by remember { mutableStateOf(false) }
+    ModuleCard("09", "工坊 3D 漫游", enterIndex = enterIndex) {
         if (sim == null) {
             Text(
                 placeholder,
@@ -531,13 +543,42 @@ private fun McSimulator3DCard(
                 fontSize = 12.sp,
             )
         } else {
-            McSimulator3DContent(sim)
+            McSimulator3DContent(sim, onToggleFull = { showFull = true })
+        }
+    }
+    if (showFull && sim != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showFull = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+            Column(
+                Modifier.fillMaxSize()
+                    .background(Win.TitleBar)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "工坊 3D 漫游 · 全屏", color = Win.TextMain,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FpPill("退出全屏") { showFull = false }
+                }
+                McSimulator3DContent(sim, full = true)
+            }
         }
     }
 }
 
 @Composable
-private fun McSimulator3DContent(sim: Simulation) {
+private fun McSimulator3DContent(
+    sim: Simulation,
+    full: Boolean = false,
+    onToggleFull: (() -> Unit)? = null,
+) {
     // sim 换代即新状态/新索引：视角复位、选中清空，不串旧塔
     val state = remember(sim) { McFp3DState(sim) }
     val index = remember(sim) { FpSpatialIndex(sim) }
@@ -546,22 +587,49 @@ private fun McSimulator3DContent(sim: Simulation) {
 
     // 移动帧循环：仅有输入且窗口可见时跑，静止零帧开销；
     // dt 钳 50ms，卡顿回来不瞬移
-    LaunchedEffect(anyInput, winVisible, state) {
-        if (!anyInput || !winVisible) return@LaunchedEffect
+    val tickPlaying by state.tickPlaying
+    LaunchedEffect(anyInput, tickPlaying, winVisible, state) {
+        if ((!anyInput && !tickPlaying) || !winVisible) {
+            return@LaunchedEffect
+        }
         var lastMs = -1L
         while (true) {
             withFrameMillis { frameMs ->
                 if (lastMs >= 0) {
                     val dt = ((frameMs - lastMs) / 1000f)
                         .coerceIn(0f, 0.05f)
-                    state.step(dt, sim)
+                    if (anyInput) state.step(dt, sim)
+                    // 逐 tick 点亮推进 20 tick/秒
+                    if (state.tickPlaying.value) {
+                        state.tickFloat.value = min(
+                            sim.totalTicks.toFloat(),
+                            state.tickFloat.value + dt * 20f,
+                        )
+                        var next = state.activeIndex.value + 1
+                        while (next < sim.blocks.size &&
+                            sim.blocks[next].tick <=
+                            state.tickFloat.value
+                        ) {
+                            state.activeIndex.value =
+                                sim.blocks[next].index
+                            next++
+                        }
+                        if (state.tickFloat.value >=
+                            sim.totalTicks.toFloat()
+                        ) {
+                            state.tickPlaying.value = false
+                        }
+                    }
                 }
                 lastMs = frameMs
             }
         }
     }
     DisposableEffect(state) {
-        onDispose { state.clearInput() }
+        onDispose {
+            state.clearInput()
+            state.tickPlaying.value = false
+        }
     }
 
     Row(
@@ -584,10 +652,14 @@ private fun McSimulator3DContent(sim: Simulation) {
             modifier = Modifier.weight(1f),
         )
         FpPill("复位视角") { state.reset(sim) }
+        if (!full) {
+            FpPill("全屏") { onToggleFull?.invoke() }
+        }
     }
     Spacer(Modifier.height(8.dp))
     Box(
-        Modifier.fillMaxWidth().height(280.dp)
+        Modifier.fillMaxWidth()
+            .height(if (full) 640.dp else 280.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (Win.isDark) FP_BG_DARK else FP_BG_LIGHT),
     ) {
@@ -637,6 +709,31 @@ private fun McSimulator3DContent(sim: Simulation) {
             "点选方块看命令 · 红块=按钮",
         color = Win.TextDim, fontSize = 11.sp,
     )
+    Spacer(Modifier.height(8.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FpPill("按按钮点亮") {
+            state.tickFloat.value = 0f
+            state.activeIndex.value = -1
+            state.tickPlaying.value = true
+        }
+        FpPill(if (tickPlaying) "暂停" else "播放") {
+            if (!state.tickPlaying.value &&
+                state.tickFloat.value >= sim.totalTicks.toFloat()
+            ) {
+                state.tickFloat.value = 0f
+                state.activeIndex.value = -1
+            }
+            state.tickPlaying.value = !state.tickPlaying.value
+        }
+        Text(
+            "tick ${state.tickFloat.value.toInt()} / ${sim.totalTicks}",
+            color = Win.TextDim, fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
     Spacer(Modifier.height(8.dp))
     FpSelectedInfo(sim = sim, state = state)
 }
@@ -820,7 +917,7 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
             Text(
                 when {
                     block != null -> block.command
-                    sel == -1 -> "按此按钮触发整条命令链（回 09 " +
+                    sel == -1 -> "按此按钮触发整条命令链（回 08 " +
                         "模拟器按「按按钮」试听）。"
                     else -> "点选画面中任意命令方块，这里显示它的命令。"
                 },
@@ -940,7 +1037,19 @@ private fun FpCanvas(
         val focal = size.height * FP_FOCAL_K
         val halfW = size.width / 2f
         val halfH = size.height / 2f
-        val bg = if (dark) FP_BG_DARK else FP_BG_LIGHT
+        // 雾化目标 = 天空地平线色（同 iOS）
+        val bg = if (dark) Color(0xFF294061) else Color(0xFFE0EDF7)
+        // 天空渐变
+        drawRect(
+            brush = androidx.compose.ui.graphics.Brush
+                .verticalGradient(
+                    listOf(
+                        if (dark) Color(0xFF0A0F24)
+                        else Color(0xFF8CB8E6),
+                        bg,
+                    ),
+                ),
+        )
 
         // 世界点 -> 相机空间 (x右, y上, z前) 写进预分配缓冲
         fun camInto(
@@ -983,12 +1092,44 @@ private fun FpCanvas(
             segPts[3] = halfH - by / bz * focal
             return true
         }
+        // 地面填充（占地外扩 6 格；四角任一在近平面后跳过）
+        run {
+            val gm = 6f
+            val corners = arrayOf(
+                floatArrayOf(-gm, -gm),
+                floatArrayOf(sim.sizeX + gm, -gm),
+                floatArrayOf(sim.sizeX + gm, sim.sizeZ + gm),
+                floatArrayOf(-gm, sim.sizeZ + gm),
+            )
+            val pts = FloatArray(8)
+            var ok = true
+            for ((ci, c) in corners.withIndex()) {
+                camInto(segPts, 0, c[0], 0f, c[1])
+                if (segPts[2] < FP_NEAR) { ok = false; break }
+                pts[ci * 2] = halfW + segPts[0] / segPts[2] * focal
+                pts[ci * 2 + 1] =
+                    halfH - segPts[1] / segPts[2] * focal
+            }
+            if (ok) {
+                val gp = Path()
+                gp.moveTo(pts[0], pts[1])
+                gp.lineTo(pts[2], pts[3])
+                gp.lineTo(pts[4], pts[5])
+                gp.lineTo(pts[6], pts[7])
+                gp.close()
+                drawPath(
+                    gp,
+                    if (dark) Color(0xFF1A291C)
+                    else Color(0xFF739E61),
+                )
+            }
+        }
         val stepX = max(1, sim.sizeX / 48)
-        var gx = 0
-        while (gx <= sim.sizeX) {
+        var gx = -6
+        while (gx <= sim.sizeX + 6) {
             if (clipGrid(
-                    gx.toFloat(), 0f,
-                    gx.toFloat(), sim.sizeZ.toFloat(),
+                    gx.toFloat(), -6f,
+                    gx.toFloat(), sim.sizeZ + 6f,
                 )
             ) {
                 drawLine(
@@ -1001,11 +1142,11 @@ private fun FpCanvas(
             gx += stepX
         }
         val stepZ = max(1, sim.sizeZ / 48)
-        var gz = 0
-        while (gz <= sim.sizeZ) {
+        var gz = -6
+        while (gz <= sim.sizeZ + 6) {
             if (clipGrid(
-                    0f, gz.toFloat(),
-                    sim.sizeX.toFloat(), gz.toFloat(),
+                    -6f, gz.toFloat(),
+                    sim.sizeX + 6f, gz.toFloat(),
                 )
             ) {
                 drawLine(
@@ -1105,9 +1246,12 @@ private fun FpCanvas(
                 val fog = (1f / (1f + face.depth * 0.018f))
                     .coerceIn(0.30f, 1f)
                 face.color = Color(
-                    bg.red + (base.red * sh - bg.red) * fog,
-                    bg.green + (base.green * sh - bg.green) * fog,
-                    bg.blue + (base.blue * sh - bg.blue) * fog,
+                    (bg.red + (base.red * sh - bg.red) * fog)
+                        .coerceAtMost(1f),
+                    (bg.green + (base.green * sh - bg.green) * fog)
+                        .coerceAtMost(1f),
+                    (bg.blue + (base.blue * sh - bg.blue) * fog)
+                        .coerceAtMost(1f),
                     base.alpha,
                 )
                 face.stroke = stroke
@@ -1125,11 +1269,39 @@ private fun FpCanvas(
             val block = sim.blocks[bi]
             val isSel = block.index == selected
             if (isSel) selectedDrawn = true
+            // MC 材质 + 逐 tick 点亮余辉（同 iOS）
+            val material = if (index.isChain[bi]) {
+                FP_CHAIN_COLOR
+            } else {
+                FP_CMD_COLOR
+            }
+            val tickNow = state.tickFloat.value
+            val activeNow = state.activeIndex.value
+            val age = tickNow - block.tick
             val base = when {
                 isSel -> Color.White
-                index.isChain[bi] ->
-                    if (dark) FP_CHAIN_DARK else FP_CHAIN_LIGHT
-                else -> if (dark) FP_BLOCK_DARK else FP_BLOCK_LIGHT
+                block.index == activeNow -> FP_GLOW_COLOR
+                activeNow >= 0 && age >= 0f && age < 12f -> {
+                    val glow = (1f - age / 12f) * 0.75f
+                    Color(
+                        material.red + (FP_GLOW_COLOR.red -
+                            material.red) * glow,
+                        material.green + (FP_GLOW_COLOR.green -
+                            material.green) * glow,
+                        material.blue + (FP_GLOW_COLOR.blue -
+                            material.blue) * glow,
+                    )
+                }
+                activeNow >= 0 && block.tick <= tickNow -> {
+                    val grey = (material.red + material.green +
+                        material.blue) / 3f
+                    Color(
+                        (material.red * 0.45f + grey * 0.55f) * 0.62f,
+                        (material.green * 0.45f + grey * 0.55f) * 0.62f,
+                        (material.blue * 0.45f + grey * 0.55f) * 0.62f,
+                    )
+                }
+                else -> material
             }
             addCube(block.x, block.y, block.z, base, isSel)
         }
@@ -1158,7 +1330,43 @@ private fun FpCanvas(
             }
             facePath.close()
             drawPath(facePath, face.color)
+            drawPath(
+                facePath, Color.Black.copy(alpha = 0.30f),
+                style = Stroke(width = 1f),
+            )
+            var fcx = 0f
+            var fcy = 0f
+            for (k in 0 until face.count) {
+                fcx += face.pts[k * 2]
+                fcy += face.pts[k * 2 + 1]
+            }
+            fcx /= face.count
+            fcy /= face.count
+            val spread = max(
+                kotlin.math.abs(face.pts[0] - fcx),
+                kotlin.math.abs(face.pts[1] - fcy),
+            )
+            if (spread > 14f) {
+                facePath.reset()
+                for (k in 0 until face.count) {
+                    val ix = fcx + (face.pts[k * 2] - fcx) * 0.58f
+                    val iy = fcy + (face.pts[k * 2 + 1] - fcy) * 0.58f
+                    if (k == 0) facePath.moveTo(ix, iy)
+                    else facePath.lineTo(ix, iy)
+                }
+                facePath.close()
+                drawPath(
+                    facePath, Color.Black.copy(alpha = 0.35f),
+                    style = Stroke(width = 1f),
+                )
+            }
             if (face.stroke) {
+                facePath.reset()
+                facePath.moveTo(face.pts[0], face.pts[1])
+                for (k in 1 until face.count) {
+                    facePath.lineTo(face.pts[k * 2], face.pts[k * 2 + 1])
+                }
+                facePath.close()
                 drawPath(facePath, FP_BUTTON_COLOR, style = FP_STROKE)
             }
         }

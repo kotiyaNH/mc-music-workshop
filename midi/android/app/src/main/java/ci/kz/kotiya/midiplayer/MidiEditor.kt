@@ -163,6 +163,12 @@ class MidiEditorState(initial: MidiEditorDocument) {
         private set
 
     private val initialNotes: List<EditableNote> = notes
+
+    /**
+     * 最近一次导出时的音符快照；导出后 isDirty 以它为基准，
+     * 不再同时显示「未保存」与「已生成新 MIDI」。
+     */
+    private var exportedNotes: List<EditableNote>? = null
     private var nextId: Int = (notes.maxOfOrNull { it.id } ?: -1) + 1
     private val undoStack = ArrayDeque<List<EditableNote>>()
     private val redoStack = ArrayDeque<List<EditableNote>>()
@@ -174,8 +180,13 @@ class MidiEditorState(initial: MidiEditorDocument) {
     val canRedo: Boolean get() = redoStack.isNotEmpty()
     val undoDepth: Int get() = undoStack.size
 
-    /** 与打开时相比是否有未导出改动（撤销回原点自动变干净）。 */
-    val isDirty: Boolean get() = notes != initialNotes
+    /** 与打开/最近导出时相比是否有未导出改动。 */
+    val isDirty: Boolean get() = notes != (exportedNotes ?: initialNotes)
+
+    /** 导出成功后调用（UI 在 onExport 后调），dirty 基准前移。 */
+    fun markExported() {
+        exportedNotes = notes
+    }
 
     /** 出现过的通道（含只有 program 无音符的通道），升序。 */
     val channels: List<Int>
@@ -227,7 +238,7 @@ class MidiEditorState(initial: MidiEditorDocument) {
     /** 时值缩放（如 1/2、2/1），结果钳到最短时值。 */
     fun scaleSelectedDuration(numerator: Int, denominator: Int): Boolean {
         val note = selectedNote ?: return false
-        if (denominator <= 0) return false
+        if (numerator <= 0 || denominator <= 0) return false
         val scaled = (note.durationTicks.toDouble() * numerator / denominator)
             .roundToInt()
         return setSelectedDuration(scaled)
@@ -701,6 +712,7 @@ fun MidiEditorScreen(
                 }
                 EditorChip("导出保存", filled = true) {
                     onExport(state.exportBytes(), "$title-编辑.mid")
+                    act { state.markExported() }
                     exportedOnce = true
                 }
                 if (onClose != null) {
@@ -737,7 +749,7 @@ fun MidiEditorScreen(
                             if (channelFilter == channel) null else channel
                     }
                 }
-                if (exportedOnce) {
+                if (exportedOnce && !state.isDirty) {
                     Text(
                         "已生成新 MIDI",
                         color = Win.TextDim,
@@ -767,7 +779,16 @@ fun MidiEditorScreen(
                         max(0, viewStartTick - document.ticksPerBar)
                 }
                 EditorChip("小节 ▶") {
-                    viewStartTick += document.ticksPerBar
+                    // 不许无限往后翻到空白：最多到末音所在小节
+                    val maxStart = max(
+                        0,
+                        (state.notes.maxOfOrNull { it.endTick } ?: 0) /
+                            document.ticksPerBar * document.ticksPerBar,
+                    )
+                    viewStartTick = min(
+                        maxStart,
+                        viewStartTick + document.ticksPerBar,
+                    )
                 }
                 EditorChip("−") {
                     visibleBars = min(16, visibleBars * 2)

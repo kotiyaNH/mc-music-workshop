@@ -117,10 +117,16 @@ struct ContentView: View {
                 .id(ui.phoneTab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background {
+                    // 同桌面窗口毛玻璃：material 真模糊桌面网格层
+                    // + 加实底色。网格只在桌面层画、被玻璃模糊压住，
+                    // 不再在窗内叠一层清晰网格抢内容。
                     ZStack {
-                        Rectangle().fill(.ultraThinMaterial)
-                        pal.windowGlass
-                        GridBackgroundView()
+                        if let material = pal.blurMaterial(
+                            blurPercent: desktop.config.blurPercent) {
+                            Rectangle().fill(material)
+                        }
+                        pal.windowGlass(
+                            blurPercent: desktop.config.blurPercent)
                     }
                 }
                 .transition(.opacity.combined(
@@ -182,20 +188,9 @@ struct ContentView: View {
             VStack(spacing: 6) {
                 railButton("square.grid.2x2.fill", label: "关闭开始菜单",
                            active: true) { closeStartMenu() }
-                railButton("folder", label: "曲库") {
-                    ui.libraryFavoritesOnly = false
-                    windows.openWindow(.library)
-                    closeStartMenu()
-                }
-                railButton("waveform", label: "音色") {
-                    windows.openWindow(.soundFont)
-                    closeStartMenu()
-                }
+                // 左栏只留关闭/帮助：曲库/音色/设置在中间
+                // 窗口列表已有，旧版两处重复入口
                 Spacer()
-                railButton("gearshape", label: "设置") {
-                    windows.openWindow(.settings)
-                    closeStartMenu()
-                }
                 railButton("questionmark.circle", label: "使用说明") {
                     ui.showHelp = true
                     closeStartMenu()
@@ -285,11 +280,16 @@ struct ContentView: View {
         }
         .frame(width: width, height: height)
         .background {
-            // 开始菜单玻璃背景（26.3.7）：12% 模糊默认，
-            // 强度跟随设置-外观-背景模糊
+            // 开始菜单玻璃背景：同窗口毛玻璃，material 档位与
+            // 底色不透明度都跟随设置-外观-背景模糊（旧版写死
+            // ultraThin + 40% 底，太透且 0% 档关不掉）
             ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                pal.windowGlass
+                if let material = pal.blurMaterial(
+                    blurPercent: desktop.config.blurPercent) {
+                    Rectangle().fill(material)
+                }
+                pal.windowGlass(
+                    blurPercent: desktop.config.blurPercent)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -1070,6 +1070,17 @@ struct PhoneTopBarView: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if ui.phoneHistoryCount > 0 {
+                Button { ui.phoneBack() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                        .frame(width: 32, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回上一页")
+            }
             Circle().fill(pal.green).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
                 Text("MC 音乐工坊")
@@ -1097,10 +1108,14 @@ struct PhoneTopBarView: View {
             // 旧版手机上根本打不开；主题/帮助也归这里，不再散落。
             Menu {
                 Button { ui.phoneTab = .score } label: {
-                    Label("五线谱", systemImage: "music.note.list")
+                    Label("五线谱",
+                          systemImage: ui.phoneTab == .score
+                              ? "checkmark" : "music.note.list")
                 }
                 Button { ui.phoneTab = .soundFont } label: {
-                    Label("音色", systemImage: "waveform")
+                    Label("音色",
+                          systemImage: ui.phoneTab == .soundFont
+                              ? "checkmark" : "waveform")
                 }
                 Divider()
                 Menu("深浅模式") {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -66,7 +67,7 @@ import kotlin.math.sin
 
 /**
  * MC 模拟器（26.4.0，独立文件不堆 MainActivity）：
- * 09 编号模块——命令方块塔模拟播放（逐 tick 点亮 + 音符盒发声 +
+ * 08 编号模块——命令方块塔模拟播放（逐 tick 点亮 + 音符盒发声 +
  * 按钮触发 + 播放/暂停/进度/倍速 + 当前命令高亮，语法跟随工坊选择）
  * 与 3D 结构漫游（拖动旋转、双指缩放，方块类型区分、占地层高标注，
  * 坐标与导出 layoutPositions 完全一致，见 MusicExporter.buildSimulation）。
@@ -236,6 +237,7 @@ internal fun McSimulatorModule(
     val activeState = remember { mutableIntStateOf(-1) }
     var activeIndex by activeState
     val audio = remember { SimAudio() }
+    var showFull by remember { mutableStateOf(false) }
 
     // 曲目/语法/布局/叠加变化即重建模拟（后台算，不卡 UI）；
     // 重建时停播归零，避免旧塔状态串到新塔
@@ -297,7 +299,7 @@ internal fun McSimulatorModule(
         }
     }
 
-    ModuleCard("09", "MC 模拟器", enterIndex = enterIndex) {
+    ModuleCard("08", "MC 模拟器", enterIndex = enterIndex) {
         when {
             parsed == null -> Text(
                 "选曲解析后，这里模拟命令方块塔逐 tick 播放与 3D 结构，" +
@@ -340,10 +342,17 @@ internal fun McSimulatorModule(
                     tickState = tickState,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    "拖动旋转 · 双指缩放 · 红块=按钮 · 白块=当前触发",
-                    color = Win.TextDim, fontSize = 11.sp,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "拖动旋转 · 双指缩放 · 红块=按钮 · 亮块=当前触发",
+                        color = Win.TextDim, fontSize = 11.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SimPill(label = "全屏") { showFull = true }
+                }
                 Spacer(Modifier.height(10.dp))
                 // 按钮触发 + 播放控制（胶囊主操作）
                 Row(
@@ -376,7 +385,14 @@ internal fun McSimulatorModule(
                         activeIndex = -1
                         audio.allOff()
                     }
-                    Spacer(Modifier.width(2.dp))
+                }
+                // 倍速单独一行：旧版 7 胶囊一行窄屏溢出裁切
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("倍速", color = Win.TextDim, fontSize = 11.sp)
                     for (s in listOf(0.5f, 1f, 1.5f, 2f)) {
                         SimPill(
                             label = "${s}×",
@@ -399,6 +415,66 @@ internal fun McSimulatorModule(
                 )
                 // 当前命令高亮（叶子读 activeState，逐块切换
                 // 只重组这一小块）
+                SimActiveCommand(sim = sim, activeState = activeState)
+            }
+        }
+    }
+    if (showFull && sim != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showFull = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+            Column(
+                Modifier.fillMaxSize()
+                    .background(Win.TitleBar)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "MC 模拟器 · 全屏", color = Win.TextMain,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SimPill(label = "退出全屏") { showFull = false }
+                }
+                Box(Modifier.weight(1f)) {
+                    SimTower3D(
+                        sim = sim,
+                        activeState = activeState,
+                        tickState = tickState,
+                        heightDp = 720,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SimPill(label = "按按钮", primary = true) {
+                        tickFloat = 0f
+                        activeIndex = -1
+                        audio.allOff()
+                        audio.start()
+                        playing = true
+                    }
+                    SimPill(label = if (playing) "暂停" else "播放") {
+                        if (!playing &&
+                            tickFloat >= sim.totalTicks.toFloat()
+                        ) {
+                            tickFloat = 0f
+                            activeIndex = -1
+                        }
+                        playing = !playing
+                        if (!playing) audio.allOff()
+                    }
+                    SimPill(label = "停止") {
+                        playing = false
+                        tickFloat = 0f
+                        activeIndex = -1
+                        audio.allOff()
+                    }
+                }
                 SimActiveCommand(sim = sim, activeState = activeState)
             }
         }
@@ -514,236 +590,5 @@ private fun SimActiveCommand(
             fontFamily = FontFamily.Monospace,
             maxLines = 3, overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-// MARK: - 3D 预分配（G 性能）：常量表/面池/Path 全部复用，
-// Canvas 每帧零集合分配（旧版每方块建 corners/faceIdx/shades
-// 数组、每面建 Face+List<Offset>+Path、投影建 Pair）
-
-/** 单位立方体 8 角（只读常量）。 */
-private val SIM_CORNERS = arrayOf(
-    floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 0f, 0f),
-    floatArrayOf(1f, 1f, 0f), floatArrayOf(0f, 1f, 0f),
-    floatArrayOf(0f, 0f, 1f), floatArrayOf(1f, 0f, 1f),
-    floatArrayOf(1f, 1f, 1f), floatArrayOf(0f, 1f, 1f),
-)
-
-/** 6 面顶点索引：顶/底/北/南/西/东（只读常量）。 */
-private val SIM_FACE_IDX = arrayOf(
-    intArrayOf(3, 2, 6, 7),
-    intArrayOf(0, 1, 5, 4),
-    intArrayOf(0, 1, 2, 3),
-    intArrayOf(4, 5, 6, 7),
-    intArrayOf(0, 4, 7, 3),
-    intArrayOf(1, 5, 6, 2),
-)
-
-private val SIM_SHADES = floatArrayOf(1f, 0.45f, 0.72f, 0.85f, 0.6f, 0.78f)
-private val SIM_BUTTON_COLOR = Color(0xFFC65B5B)
-private val SIM_STROKE = Stroke(width = 2f)
-private val SIM_GRID_DARK = Color.White.copy(alpha = 0.10f)
-private val SIM_GRID_LIGHT = Color.Black.copy(alpha = 0.10f)
-private val SIM_DONE_DARK = Color(0xFF3A3A40)
-private val SIM_DONE_LIGHT = Color(0xFFC9C9CE)
-private val SIM_CHAIN_DARK = Color(0xFF7A7A82)
-private val SIM_CHAIN_LIGHT = Color(0xFF8E8E96)
-private val SIM_BLOCK_DARK = Color(0xFFD8D8DC)
-private val SIM_BLOCK_LIGHT = Color(0xFF5A5A60)
-private val SIM_BG_DARK = Color(0xFF101014)
-private val SIM_BG_LIGHT = Color(0xFFF2F2F4)
-
-/** 可复用面片：字段原地改写，池化跨帧复用不新建。 */
-private class SimFace {
-    var depth = 0f
-    /** 4 顶点 x/y 交错。 */
-    val pts = FloatArray(8)
-    var color: Color = Color.Black
-    var stroke = false
-}
-
-private val SIM_FACE_COMPARATOR = Comparator<SimFace> { a, b ->
-    b.depth.compareTo(a.depth)
-}
-
-/** 3D 漫游：透视投影 + 画家算法，方块数超上限抽稀绘制保帧率，
- *  当前触发块永远绘制。颜色黑白灰：命令块浅、连锁深、按钮红、
- *  已触发变暗、当前白亮。tick/active 在 draw 阶段读 State，
- *  逐帧只重绘 Canvas；faces/Path/投影缓冲全部预分配复用。 */
-@Composable
-private fun SimTower3D(
-    sim: Simulation,
-    activeState: State<Int>,
-    tickState: State<Float>,
-) {
-    var yaw by remember { mutableFloatStateOf(0.7f) }
-    var pitch by remember { mutableFloatStateOf(0.55f) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    val dark = Win.isDark
-    // 预分配复用：面池（按需扩容后跨帧复用）、单条 Path、
-    // 8 角投影缓冲（x/y/depth×8）、网格端点缓冲
-    val facePool = remember { ArrayList<SimFace>(256) }
-    val facePath = remember { Path() }
-    val proj = remember { FloatArray(24) }
-    val gridPts = remember { FloatArray(6) }
-    // chain 判定预计算：不在每帧对每块做字符串 contains
-    val winVisible = LocalWinVisible.current
-    val isChain = remember(sim) {
-        BooleanArray(sim.blocks.size) {
-            sim.blocks[it].blockName.contains("chain")
-        }
-    }
-    Canvas(
-        Modifier.fillMaxWidth().height(240.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (dark) SIM_BG_DARK else SIM_BG_LIGHT)
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, gestureZoom, _ ->
-                    yaw += pan.x * 0.008f
-                    pitch = (pitch + pan.y * 0.008f).coerceIn(0.08f, 1.35f)
-                    zoom = (zoom * gestureZoom).coerceIn(0.35f, 4f)
-                }
-            },
-    ) {
-        // draw 阶段读：tick 推进只失效绘制，不重组；
-        // 窗口最小化/遮挡时不读，播放时钟照常走但不重绘
-        val tickFloat = if (winVisible) tickState.value else 0f
-        val activeIndex = if (winVisible) activeState.value else -1
-        val cx = sim.sizeX / 2f
-        val cz = sim.sizeZ / 2f
-        val cy = sim.sizeY / 2f
-        val extent = max(sim.sizeX, max(sim.sizeY, sim.sizeZ)).toFloat()
-            .coerceAtLeast(4f)
-        val scale = min(size.width, size.height) / extent * 0.92f * zoom
-        val cosY = cos(yaw); val sinY = sin(yaw)
-        val cosP = cos(pitch); val sinP = sin(pitch)
-        val halfW = size.width / 2f
-        val halfH = size.height / 2f
-
-        // 投影结果写进预分配缓冲，不建 Pair/Offset 列表
-        fun projectInto(
-            out: FloatArray, o: Int,
-            x: Float, y: Float, z: Float,
-        ) {
-            val dx = x - cx; val dy = y - cy; val dz = z - cz
-            val rx = dx * cosY - dz * sinY
-            val rz = dx * sinY + dz * cosY
-            val ry = dy * cosP - rz * sinP
-            val depth = dy * sinP + rz * cosP
-            // 轻透视：越远越小
-            val persp = 1f / (1f + depth * 0.012f)
-            out[o] = halfW + rx * scale * persp
-            out[o + 1] = halfH - ry * scale * persp
-            out[o + 2] = depth
-        }
-
-        // 地面网格
-        val gridColor = if (dark) SIM_GRID_DARK else SIM_GRID_LIGHT
-        for (i in 0..sim.sizeX) {
-            projectInto(gridPts, 0, i.toFloat(), 0f, 0f)
-            projectInto(gridPts, 3, i.toFloat(), 0f, sim.sizeZ.toFloat())
-            drawLine(
-                gridColor,
-                Offset(gridPts[0], gridPts[1]),
-                Offset(gridPts[3], gridPts[4]),
-                strokeWidth = 1f,
-            )
-        }
-        for (i in 0..sim.sizeZ) {
-            projectInto(gridPts, 0, 0f, 0f, i.toFloat())
-            projectInto(gridPts, 3, sim.sizeX.toFloat(), 0f, i.toFloat())
-            drawLine(
-                gridColor,
-                Offset(gridPts[0], gridPts[1]),
-                Offset(gridPts[3], gridPts[4]),
-                strokeWidth = 1f,
-            )
-        }
-
-        var faceCount = 0
-        fun addCube(
-            x: Int, y: Int, z: Int, base: Color, stroke: Boolean,
-        ) {
-            for (c in 0 until 8) {
-                val corner = SIM_CORNERS[c]
-                projectInto(
-                    proj, c * 3,
-                    x + corner[0], y + corner[1], z + corner[2],
-                )
-            }
-            for (fi in 0 until 6) {
-                val idx = SIM_FACE_IDX[fi]
-                val p0 = idx[0] * 3
-                val p1 = idx[1] * 3
-                val p2 = idx[2] * 3
-                val p3 = idx[3] * 3
-                // 背面剔除：屏幕空间叉积符号（顶面恒画保可读）
-                val cross = (proj[p1] - proj[p0]) *
-                    (proj[p2 + 1] - proj[p0 + 1]) -
-                    (proj[p1 + 1] - proj[p0 + 1]) *
-                    (proj[p2] - proj[p0])
-                if (fi != 0 && cross <= 0f) continue
-                val face = if (faceCount < facePool.size) {
-                    facePool[faceCount]
-                } else {
-                    SimFace().also { facePool.add(it) }
-                }
-                faceCount++
-                face.depth = (proj[p0 + 2] + proj[p1 + 2] +
-                    proj[p2 + 2] + proj[p3 + 2]) * 0.25f
-                face.pts[0] = proj[p0]; face.pts[1] = proj[p0 + 1]
-                face.pts[2] = proj[p1]; face.pts[3] = proj[p1 + 1]
-                face.pts[4] = proj[p2]; face.pts[5] = proj[p2 + 1]
-                face.pts[6] = proj[p3]; face.pts[7] = proj[p3 + 1]
-                val sh = SIM_SHADES[fi]
-                face.color = Color(
-                    base.red * sh, base.green * sh,
-                    base.blue * sh, base.alpha,
-                )
-                face.stroke = stroke
-            }
-        }
-        val stride = max(1, sim.blocks.size / 2200)
-        for ((bi, block) in sim.blocks.withIndex()) {
-            if (block.index % stride != 0 &&
-                block.index != activeIndex
-            ) {
-                continue
-            }
-            val base = when {
-                block.index == activeIndex -> Color.White
-                block.tick <= tickFloat && activeIndex >= 0 ->
-                    if (dark) SIM_DONE_DARK else SIM_DONE_LIGHT
-                isChain[bi] ->
-                    if (dark) SIM_CHAIN_DARK else SIM_CHAIN_LIGHT
-                else -> if (dark) SIM_BLOCK_DARK else SIM_BLOCK_LIGHT
-            }
-            addCube(
-                block.x, block.y, block.z, base,
-                block.index == activeIndex,
-            )
-        }
-        // 按钮（红，克制）
-        addCube(
-            sim.buttonX, sim.buttonY, sim.buttonZ,
-            SIM_BUTTON_COLOR, false,
-        )
-        // 画家算法：只排本帧用到的池内面片，原地排序不分配
-        java.util.Collections.sort(
-            facePool.subList(0, faceCount), SIM_FACE_COMPARATOR,
-        )
-        for (i in 0 until faceCount) {
-            val face = facePool[i]
-            facePath.reset()
-            facePath.moveTo(face.pts[0], face.pts[1])
-            facePath.lineTo(face.pts[2], face.pts[3])
-            facePath.lineTo(face.pts[4], face.pts[5])
-            facePath.lineTo(face.pts[6], face.pts[7])
-            facePath.close()
-            drawPath(facePath, face.color)
-            if (face.stroke) {
-                drawPath(facePath, SIM_BUTTON_COLOR, style = SIM_STROKE)
-            }
-        }
     }
 }

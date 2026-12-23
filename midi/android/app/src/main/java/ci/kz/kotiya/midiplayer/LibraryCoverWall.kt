@@ -427,9 +427,12 @@ internal fun LibraryCoverWallPanel(
     // 继续播放：当前曲优先，否则最近播放第一首（须仍在曲库）
     val continueSong = remember(songs, state.currentSong, lastPlayed) {
         val byId = songs.associateBy { it.id }
+        // 最近一首已删/进回收站（记忆按原路径保留）时回落到
+        // 下一首仍在曲库的最近播放，不整卡消失（同 iOS）。
         state.currentSong?.id?.let { byId[it] }
-            ?: lastPlayed.entries.maxByOrNull { it.value }
-                ?.let { byId[it.key] }
+            ?: lastPlayed.entries
+                .sortedByDescending { it.value }
+                .firstNotNullOfOrNull { byId[it.key] }
     }
 
     // 过滤/搜索/排序只在输入变化时重算（断点落盘会触发重组）
@@ -633,19 +636,58 @@ internal fun LibraryCoverWallPanel(
                 Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    when {
-                        songs.isEmpty() -> "曲库是空的，点右上角 + 导入 MIDI"
-                        query.isNotBlank() -> "没有匹配「$query」的曲目"
-                        filter == LibraryFilter.FAVORITES ->
-                            "还没有收藏，左滑封面或长按曲目收藏"
-                        filter == LibraryFilter.RECENT ->
-                            "还没有播放记录，点一首封面开始听"
-                        else -> "没有曲目"
-                    },
-                    color = Win.TextDim,
-                    fontSize = 13.sp,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        when {
+                            songs.isEmpty() ->
+                                "曲库是空的，点右上角 + 导入 MIDI"
+                            query.isNotBlank() ->
+                                "没有匹配「${query.trim()}」的曲目"
+                            filter == LibraryFilter.FAVORITES ->
+                                "还没有收藏，左滑封面或长按曲目收藏"
+                            filter == LibraryFilter.RECENT ->
+                                "还没有播放记录，点一首封面开始听"
+                            else -> "没有曲目"
+                        },
+                        color = Win.TextDim,
+                        fontSize = 13.sp,
+                    )
+                    // 空状态出口（同 iOS）：清除搜索 / 看全部
+                    if (query.isNotBlank()) {
+                        Box(
+                            Modifier.clip(WinRadius.Capsule)
+                                .background(Win.PanelHigh)
+                                .border(1.dp, Win.Border, WinRadius.Capsule)
+                                .clickable { onQueryChange("") }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                "清除搜索", color = Win.TextMain,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    } else if (filter != LibraryFilter.ALL &&
+                        songs.isNotEmpty()
+                    ) {
+                        Box(
+                            Modifier.clip(WinRadius.Capsule)
+                                .background(Win.PanelHigh)
+                                .border(1.dp, Win.Border, WinRadius.Capsule)
+                                .clickable {
+                                    selectFilter(LibraryFilter.ALL)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                "看全部曲目", color = Win.TextMain,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(

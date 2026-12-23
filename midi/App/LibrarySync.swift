@@ -220,7 +220,12 @@ enum LibrarySyncKeys {
                               localFontIDs: Set<String>) -> String? {
         if portableID == PlayerEngine.noteBlockTimbreID { return portableID }
         if portableID == "builtin" { return SoundFontStore.builtinID }
-        if portableID.hasPrefix("builtin-") { return portableID }
+        if portableID.hasPrefix("builtin-") {
+            // 未知 builtin-*（未来版本/手改包）本机没有此库：
+            // 返回 nil 走未匹配保留，绝不写进每轨音色再被引擎
+            // 清洗、随后导出误判清空写墓碑把条目删掉。
+            return localFontIDs.contains(portableID) ? portableID : nil
+        }
         if portableID.hasPrefix("file:") {
             let fileName = String(portableID.dropFirst("file:".count))
             return localFontIDs.first { songKey(of: $0) == fileName }
@@ -344,8 +349,9 @@ enum LibrarySyncCodec {
                 SyncPlayback(
                     songKey: $0.songKey,
                     lastPlayedAtMs: clampTs($0.lastPlayedAtMs),
+                    // 上限 30 天：防手改包 1e308 断点污染本地记忆
                     resumeSec: ($0.resumeSec.isFinite && $0.resumeSec >= 3)
-                        ? $0.resumeSec : 0,
+                        ? min($0.resumeSec, 30 * 24 * 3600) : 0,
                     updatedAtMs: clampTs($0.updatedAtMs),
                     deleted: $0.deleted,
                     originDeviceId: clip($0.originDeviceId))
@@ -463,6 +469,37 @@ enum LibrarySyncMerge {
 enum LibrarySyncStore {
     private static let stateKey = "librarySyncStateV1"
     private static let deviceKey = "librarySyncDeviceId"
+    /// 已应用标记（只存本机、不进同步包）：区分「孤儿条目从未
+    /// 应用到本机」与「已应用后用户本地取消/清空」。前者导出
+    /// 对账绝不能误判删除写墓碑（同名曲后导入时条目要能生效），
+    /// 后者才靠墓碑传播删除。标记 = 类型|songKey|updatedAtMs。
+    private static let appliedKey = "librarySyncAppliedV1"
+
+    private static func appliedMarker(_ kind: String, _ songKey: String,
+                                      _ updatedAtMs: Int64) -> String {
+        "\(kind)|\(songKey)|\(updatedAtMs)"
+    }
+
+    private static func loadApplied() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: appliedKey) ?? [])
+    }
+
+    /// 落盘并按当前包条目修剪，标记不无限增长。
+    private static func saveApplied(_ markers: Set<String>,
+                                    pkg: LibrarySyncPackage) {
+        var valid = Set<String>()
+        for entry in pkg.favorites {
+            valid.insert(appliedMarker("fav", entry.songKey,
+                                       entry.updatedAtMs))
+        }
+        for entry in pkg.channelTimbres {
+            valid.insert(appliedMarker("tim", entry.songKey,
+                                       entry.updatedAtMs))
+        }
+        UserDefaults.standard.set(
+            Array(markers.intersection(valid)).sorted(),
+            forKey: appliedKey)
+    }
 
     static func deviceId() -> String {
         if let existing = UserDefaults.standard.string(forKey: deviceKey) {
@@ -548,13 +585,17 @@ enum LibrarySyncStore {
     static func markFavorite(songKey: String, favorite: Bool) {
         guard LibrarySyncKeys.isValidSongKey(songKey) else { return }
         var state = loadState()
+        let now = LibrarySyncClock.nowMs()
         state.favorites.removeAll { $0.songKey == songKey }
         state.favorites.append(SyncFavorite(
             songKey: songKey,
-            updatedAtMs: LibrarySyncClock.nowMs(),
+            updatedAtMs: now,
             deleted: !favorite,
             originDeviceId: deviceId()))
         saveState(state)
+        var applied = loadApplied()
+        applied.insert(appliedMarker("fav", songKey, now))
+        saveApplied(applied, pkg: state)
     }
 
     /// 导出：先与现有 Store 对账再编码。
@@ -570,6 +611,7 @@ enum LibrarySyncStore {
             songs.map { ($0.id, LibrarySyncKeys.songKey(of: $0.id)) },
             uniquingKeysWith: { first, _ in first })
 
+        var applied = loadApplied()
         // 收藏对账
         let localFavKeys = Set(PlaybackMemory.shared.favorites
             .compactMap { keyByLocalID[$0] })
@@ -582,10 +624,19 @@ enum LibrarySyncStore {
                     songKey: key, updatedAtMs: now,
                     deleted: false, originDeviceId: device)
             }
+            if let entry = favorites[key] {
+                applied.insert(appliedMarker(
+                    "fav", key, entry.updatedAtMs))
+            }
         }
+        // 只有已应用过的收藏在本地缺席才算取消收藏写墓碑；
+        // 从未应用的孤儿条目（同名曲刚导入、还没再导入同步包）
+        // 原样保留，绝不靠导出把远端收藏删掉。
         for (key, entry) in favorites
         where !entry.deleted && knownKeys.contains(key)
-            && !localFavKeys.contains(key) {
+            && !localFavKeys.contains(key)
+            && applied.contains(appliedMarker(
+                "fav", key, entry.updatedAtMs)) {
             var tombstone = entry
             tombstone.updatedAtMs = now
             tombstone.deleted = true
@@ -600,6 +651,19 @@ enum LibrarySyncStore {
             uniquingKeysWith: { first, _ in first })
         for (key, channels) in localTimbres {
             let existing = timbres[key]
+            // 未完全应用的条目（部分通道音色本机缺失，只应用了
+            // 子集）：本地子集与条目一致时保留完整条目，缺失
+            // 通道等音色补齐后再导入生效，不被子集覆盖丢失。
+            let isUnappliedSubset = existing != nil
+                && existing?.deleted == false
+                && !applied.contains(appliedMarker(
+                    "tim", key, existing?.updatedAtMs ?? -1))
+                && channels.allSatisfy {
+                    existing?.channels[$0.key] == $0.value
+                }
+            if isUnappliedSubset {
+                continue
+            }
             if existing == nil || existing?.deleted == true
                 || existing?.channels != channels {
                 timbres[key] = SyncChannelTimbres(
@@ -607,10 +671,16 @@ enum LibrarySyncStore {
                     updatedAtMs: now, deleted: false,
                     originDeviceId: device)
             }
+            if let entry = timbres[key] {
+                applied.insert(appliedMarker(
+                    "tim", key, entry.updatedAtMs))
+            }
         }
         for (key, entry) in timbres
         where !entry.deleted && knownKeys.contains(key)
-            && localTimbres[key] == nil {
+            && localTimbres[key] == nil
+            && applied.contains(appliedMarker(
+                "tim", key, entry.updatedAtMs)) {
             var tombstone = entry
             tombstone.channels = [:]
             tombstone.updatedAtMs = now
@@ -630,6 +700,14 @@ enum LibrarySyncStore {
             let resumeSec = PlaybackMemory.shared.resume[song.id] ?? 0
             if lastMs <= 0 && resumeSec < 3 { continue }
             let existing = playback[key]
+            // 墓碑已应用但 PlaybackMemory 内存 lastPlayed 未刷新
+            // （直写落盘、重启才生效）：旧时刻不许把已删播放
+            // 记忆以 now 复活。墓碑后真重播（lastMs 更新）或
+            // 新断点（resume>=3，导入时已被清）才算新活动。
+            if existing?.deleted == true, resumeSec < 3,
+               lastMs <= (existing?.updatedAtMs ?? 0) {
+                continue
+            }
             let resumeChanged = existing == nil
                 || existing?.resumeSec != (resumeSec >= 3 ? resumeSec : 0)
             let changed = existing == nil || existing?.deleted == true
@@ -657,6 +735,7 @@ enum LibrarySyncStore {
             channelTimbres: timbres.values.sorted { $0.songKey < $1.songKey },
             playback: playback.values.sorted { $0.songKey < $1.songKey })
         saveState(pkg)
+        saveApplied(applied, pkg: pkg)
         return pkg
     }
 
@@ -719,6 +798,7 @@ enum LibrarySyncStore {
             songs.map { (LibrarySyncKeys.songKey(of: $0.id), $0.id) },
             uniquingKeysWith: { first, _ in first })
         var report = LibrarySyncReport()
+        var applied = loadApplied()
         var unmatchedSongs = Set<String>()
         var unmatchedTimbres = Set<String>()
 
@@ -733,6 +813,8 @@ enum LibrarySyncStore {
                 PlaybackMemory.shared.toggleFavorite(localID)
                 report.favoritesApplied += 1
             }
+            applied.insert(appliedMarker(
+                "fav", entry.songKey, entry.updatedAtMs))
         }
 
         // 每轨音色：经 ChannelTimbreStore.save；墓碑 = 清空该曲指定。
@@ -748,6 +830,8 @@ enum LibrarySyncStore {
                     ChannelTimbreStore.save(songID: localID, timbres: [:])
                     report.timbresApplied += 1
                 }
+                applied.insert(appliedMarker(
+                    "tim", entry.songKey, entry.updatedAtMs))
                 continue
             }
             var resolved: [Int: String] = [:]
@@ -767,6 +851,12 @@ enum LibrarySyncStore {
                 ChannelTimbreStore.save(songID: localID, timbres: resolved)
                 report.timbresApplied += 1
             }
+            // 部分通道音色缺失时不记已应用：导出对账保留完整
+            // 条目（见 exportPackage 子集保护），不丢缺失通道。
+            if missing == 0 {
+                applied.insert(appliedMarker(
+                    "tim", entry.songKey, entry.updatedAtMs))
+            }
         }
 
         // 播放记忆：断点经 saveResume（<3s 自动清，墓碑同理）；
@@ -781,12 +871,24 @@ enum LibrarySyncStore {
                 continue
             }
             if entry.deleted {
+                let hadResume = PlaybackMemory.shared
+                    .resume[localID] != nil
                 PlaybackMemory.shared.saveResume(
                     id: localID, position: 0, duration: 0)
                 if lastPlayed.removeValue(forKey: localID) != nil {
                     lastPlayedDirty = true
+                    report.playbackApplied += 1
+                } else if hadResume {
+                    report.playbackApplied += 1
                 }
                 continue
+            }
+            // 只数真变化：重复导入同一包不虚报应用条数
+            var changed = false
+            let cleanResume = entry.resumeSec >= 3 ? entry.resumeSec : 0
+            if (PlaybackMemory.shared.resume[localID] ?? 0)
+                != cleanResume {
+                changed = true
             }
             PlaybackMemory.shared.saveResume(
                 id: localID, position: entry.resumeSec, duration: 0)
@@ -795,9 +897,10 @@ enum LibrarySyncStore {
                 if lastPlayed[localID] != seconds {
                     lastPlayed[localID] = seconds
                     lastPlayedDirty = true
+                    changed = true
                 }
             }
-            report.playbackApplied += 1
+            if changed { report.playbackApplied += 1 }
         }
         if lastPlayedDirty {
             UserDefaults.standard.set(lastPlayed, forKey: "lastPlayedSongs")
@@ -806,6 +909,7 @@ enum LibrarySyncStore {
                     + "（现有 PlaybackMemory 无批量写入接口）。")
         }
 
+        saveApplied(applied, pkg: pkg)
         report.playlistsAlive = pkg.playlists.filter { !$0.deleted }.count
         report.unmatchedSongKeys = unmatchedSongs.sorted()
         report.unmatchedTimbreIds = unmatchedTimbres.sorted()
