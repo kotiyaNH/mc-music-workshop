@@ -169,10 +169,14 @@ private struct McSimulator3DContent: View {
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main,
                                       in: .common).autoconnect()
 
-    init(sim: Simulation, resetKey: String, pal: Palette) {
+    init(sim: Simulation, resetKey: String, pal: Palette,
+         full: Bool = false,
+         onToggleFull: (() -> Void)? = nil) {
         self.sim = sim
         self.resetKey = resetKey
         self.pal = pal
+        self.full = full
+        self.onToggleFull = onToggleFull
         let spawn = Self.spawn(sim)
         _eyeX = State(initialValue: spawn.x)
         _eyeY = State(initialValue: spawn.y)
