@@ -210,9 +210,10 @@ private final class FpSpatialIndex {
                                   sim.buttonZ))
         let offsets = [(0, 1, 0), (0, -1, 0), (0, 0, -1),
                        (0, 0, 1), (-1, 0, 0), (1, 0, 0)]
+        let occupiedSet = occupied
         surface = sim.blocks.map { b in
             offsets.contains { n in
-                !occupied.contains(Self.pack(
+                !occupiedSet.contains(Self.pack(
                     b.x + n.0, b.y + n.1, b.z + n.2))
             }
         }
