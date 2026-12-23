@@ -807,6 +807,27 @@ struct WorkshopView: View {
         return parts.joined(separator: " · ")
     }
 
+    private func towerWarnText(_ estimate: Estimate) -> String {
+        var parts: [String] = []
+        parts.append("⚠ 塔高 \(estimate.sizeY)/\(MusicExporter.maxTowerHeight) 格接近上限：")
+        parts.append("长曲已自动放大边长到 \(estimate.sizeX)，")
+        parts.append("导出不会超高失败；进游戏放置时塔顶别超过世界高度。")
+        return parts.joined()
+    }
+
+    private var commandSampleText: String {
+        var parts: [String] = []
+        parts.append("样例语法：")
+        parts.append(store.commandStyle.resolve(isMcWorld: false).label)
+        parts.append("，与结构文件/注入副本导出同款；网易 zip 固定")
+        parts.append("网易旧语法、.mcworld 固定国际新语法，不随样例。")
+        if store.commandStyle == .international {
+            parts.append("⚠ 此语法导到网易版会无声。")
+        }
+        parts.append("切换语法/音色/叠加后实时刷新。")
+        return parts.joined()
+    }
+
     private var previewSection: some View {
         ModuleCard(number: "08", title: "结构预览", pal: pal,
                    entranceIndex: 7) {
@@ -828,18 +849,13 @@ struct WorkshopView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
                 if estimate.sizeY >= MusicExporter.towerHeightWarn {
-                    Text("⚠ 塔高 \(estimate.sizeY)/"
-                         + "\(MusicExporter.maxTowerHeight) 格接近上限："
-                         + "长曲已自动放大边长到 \(estimate.sizeX)，"
-                         + "导出不会超高失败；进游戏放置时塔顶别"
-                         + "超过世界高度。")
+                    Text(towerWarnText(estimate))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(pal.danger)
                 }
             } else if let estimateError = store.estimateError {
                 // 估算失败与无命令严格区分（同安卓）
-                Text("估算失败：\(estimateError)（不是无命令，"
-                     + "换布局/边长重试）")
+                Text("估算失败：\(estimateError)（不是无命令，换布局/边长重试）")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.danger)
             } else {
@@ -890,13 +906,7 @@ struct WorkshopView: View {
                                     in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-                Text("样例语法："
-                     + store.commandStyle.resolve(isMcWorld: false).label
-                     + "，与结构文件/注入副本导出同款；网易 zip 固定"
-                     + "网易旧语法、.mcworld 固定国际新语法，不随样例。"
-                     + (store.commandStyle == .international
-                        ? "⚠ 此语法导到网易版会无声。" : "")
-                     + "切换语法/音色/叠加后实时刷新。")
+                Text(commandSampleText)
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
             }
