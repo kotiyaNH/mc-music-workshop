@@ -69,7 +69,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 // MC 工坊面板：配色对齐播放器壳黑白灰调色板（深浅跟随主题）。
-internal val WsBg: Color get() = Win.Panel
+// 工坊底用 CardFill（60%）：Win.Panel 深色仅白 6%，
+// 叠在窗口玻璃上几乎全透、下层文字透进工坊叠字
+internal val WsBg: Color get() = Win.CardFill
 internal val WsPanelHigh: Color get() = Win.ButtonBg
 internal val WsBorder: Color get() = Win.Border
 internal val WsText: Color get() = Win.TextMain

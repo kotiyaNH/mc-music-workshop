@@ -95,6 +95,7 @@ struct Win11SettingsView: View {
                 categoryList(pal: pal)
             }
         }
+        .onAppear { AppLog.install() }
     }
 
     private func categoryList(pal: Palette) -> some View {
@@ -1081,6 +1082,25 @@ private struct AboutSettings: View {
     let pal: Palette
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var ui: UIState
+    @State private var logTick = 0
+    @State private var showLogs = false
+    @State private var clearLogsConfirm = false
+    @State private var logShareURL: URL?
+    @State private var logStatus: String?
+
+    private var logSummary: String {
+        _ = logTick
+        let size = ByteCountFormatter.string(
+            fromByteCount: AppLog.fileSizeBytes, countStyle: .file)
+        return "内存最近 \(AppLog.entryCount) 条 · 落盘 \(size)"
+    }
+
+    private var logText: String {
+        _ = logTick
+        let entries = AppLog.entries()
+        return entries.isEmpty
+            ? "（暂无日志）" : entries.joined(separator: "\n")
+    }
 
     var body: some View {
         SettingsCard(number: "01", title: "MC音乐工坊", pal: pal) {
@@ -1100,6 +1120,99 @@ private struct AboutSettings: View {
         SettingsCard(number: "02", title: "许可证", pal: pal) {
             Text("音色库 TimGM6mb 随包附带；GeneralUser GS（S. Christian Collins）、FluidR3 Mono 按需下载并校验 SHA-256，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。")
                 .font(.system(size: 11.5)).foregroundStyle(pal.secondary)
+        }
+        SettingsCard(number: "03", title: "诊断日志", pal: pal) {
+            Text(logSummary)
+                .font(.system(size: 12)).foregroundStyle(pal.secondary)
+            Text("记录崩溃、错误与关键操作，排查问题时导出发给开发者。只存在本机，不自动上传。")
+                .font(.system(size: 11)).foregroundStyle(pal.faint)
+            HStack(spacing: 16) {
+                Button {
+                    showLogs.toggle()
+                    if showLogs {
+                        AppLog.action("查看诊断日志")
+                        logTick += 1
+                    }
+                } label: {
+                    Label(showLogs ? "收起日志" : "查看日志",
+                          systemImage: "doc.text.magnifyingglass")
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .buttonStyle(.plain).foregroundStyle(pal.text)
+                Button {
+                    exportLogs()
+                } label: {
+                    Label("导出日志",
+                          systemImage: "square.and.arrow.up")
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .buttonStyle(.plain).foregroundStyle(pal.text)
+                Button(role: .destructive) {
+                    clearLogsConfirm = true
+                } label: {
+                    Label("清空", systemImage: "trash")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(pal.danger)
+                }
+                .buttonStyle(.plain)
+            }
+            if showLogs {
+                HStack {
+                    Spacer()
+                    Button("刷新") { logTick += 1 }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                        .buttonStyle(.plain)
+                }
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(logText)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(pal.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                }
+                .frame(height: 240)
+                .padding(10)
+                .background(pal.glassFill,
+                            in: RoundedRectangle(cornerRadius: 12))
+            }
+            if let logStatus {
+                Text(logStatus)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.green)
+            }
+        }
+        .confirmationDialog("清空诊断日志？", isPresented:
+                            $clearLogsConfirm,
+                            titleVisibility: .visible) {
+            Button("清空", role: .destructive) {
+                AppLog.clear()
+                AppLog.action("日志已清空")
+                logTick += 1
+                logStatus = "日志已清空"
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("内存与落盘日志（含轮转备份）都会删除，不可恢复。")
+        }
+        .sheet(item: Binding(
+            get: { logShareURL.map { WorkshopShareFile(url: $0) } },
+            set: { if $0 == nil { logShareURL = nil } })) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    private func exportLogs() {
+        AppLog.action("导出诊断日志")
+        do {
+            logShareURL = try AppLog.exportURL()
+            logTick += 1
+            logStatus = nil
+        } catch {
+            AppLog.error("Settings", "导出日志失败", error: error)
+            logTick += 1
+            logStatus = "导出失败：" + error.localizedDescription
         }
     }
 }

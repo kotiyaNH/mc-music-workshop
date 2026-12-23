@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -106,6 +107,8 @@ internal fun Win11SettingsPanel(
     }
     val selected = SettingsCategory.entries
         .firstOrNull { it.name == selectedName }
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { AppLog.install(context) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 560.dp
         if (wide) {
@@ -1396,6 +1399,10 @@ private fun WorkshopSettings(onOpenWindow: (WinId) -> Unit) {
 @Composable
 private fun AboutSettings(songs: List<Song>) {
     val context = LocalContext.current
+    var logTick by remember { mutableStateOf(0) }
+    var showLogs by remember { mutableStateOf(false) }
+    var clearLogsConfirm by remember { mutableStateOf(false) }
+    var logStatus by remember { mutableStateOf<String?>(null) }
     val versionName = remember(context) {
         runCatching {
             context.packageManager
@@ -1420,6 +1427,121 @@ private fun AboutSettings(songs: List<Song>) {
     SettingsCard("02", "许可证") {
         Text("音色库 TimGM6mb 随包附带；GeneralUser GS（S. Christian Collins）、FluidR3 Mono 按需下载并校验 SHA-256，许可证随包附带。音符块音色为自研合成，不含任何游戏采样。",
             fontSize = 11.sp, color = Win.TextDim)
+    }
+    SettingsCard("03", "诊断日志") {
+        // logTick 变化时重读条数/大小/内容
+        val logBytes = remember(logTick) { AppLog.fileSizeBytes }
+        val logCount = remember(logTick) { AppLog.entryCount }
+        Text(
+            "内存最近 $logCount 条 · 落盘 " + when {
+                logBytes >= 1024 * 1024 ->
+                    "%.1f MB".format(logBytes / 1048576.0)
+                logBytes >= 1024 -> "%.1f KB".format(logBytes / 1024.0)
+                else -> "$logBytes B"
+            },
+            fontSize = 12.sp, color = Win.TextDim,
+        )
+        Text("记录崩溃、错误与关键操作，排查问题时导出发给开发者。只存在本机，不自动上传。",
+            fontSize = 11.sp, color = Win.TextDisabled)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = {
+                showLogs = !showLogs
+                if (showLogs) {
+                    AppLog.action("查看诊断日志")
+                    logTick++
+                }
+            }) { Text(if (showLogs) "收起日志" else "查看日志") }
+            TextButton(onClick = {
+                AppLog.action("导出诊断日志")
+                runCatching {
+                    val file = AppLog.exportFile(context)
+                    val uri = androidx.core.content.FileProvider
+                        .getUriForFile(
+                            context,
+                            "ci.kz.kotiya.midiplayer.fileprovider",
+                            file,
+                        )
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_SEND,
+                    ).apply {
+                        type = "text/plain"
+                        putExtra(
+                            android.content.Intent.EXTRA_STREAM, uri,
+                        )
+                        addFlags(
+                            android.content.Intent
+                                .FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    context.startActivity(
+                        android.content.Intent.createChooser(
+                            intent, "分享诊断日志",
+                        ),
+                    )
+                    logStatus = null
+                }.onFailure {
+                    AppLog.error("Settings", "导出日志失败", it)
+                    logStatus = "导出失败：${it.message ?: "未知错误"}"
+                }
+                logTick++
+            }) { Text("导出日志") }
+            TextButton(onClick = { clearLogsConfirm = true }) {
+                Text("清空", color = Win.Danger)
+            }
+        }
+        if (showLogs) {
+            Row {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { logTick++ }) { Text("刷新") }
+            }
+            val logText = remember(logTick) {
+                AppLog.entries().joinToString("\n")
+                    .ifEmpty { "（暂无日志）" }
+            }
+            Box(
+                Modifier.fillMaxWidth().height(240.dp)
+                    .clip(WinRadius.Inner)
+                    .background(Win.GlassFill)
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        logText,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Win.TextDim,
+                    )
+                }
+            }
+        }
+        logStatus?.let {
+            Text(it, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                color = Win.TextMain)
+        }
+    }
+    if (clearLogsConfirm) {
+        AlertDialog(
+            onDismissRequest = { clearLogsConfirm = false },
+            title = { Text("清空诊断日志？") },
+            text = {
+                Text("内存与落盘日志（含轮转备份）都会删除，不可恢复。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppLog.clear()
+                    AppLog.action("日志已清空")
+                    clearLogsConfirm = false
+                    logTick++
+                    logStatus = "日志已清空"
+                }) { Text("清空", color = Win.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearLogsConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
 

@@ -173,8 +173,8 @@ private class FpFace {
     var depth = 0f
     var count = 0
 
-    /** 屏幕坐标 x/y 交错，最多 6 点。 */
-    val pts = FloatArray(12)
+    /** 屏幕坐标 x/y 交错：五平面裁剪后最多 9 点。 */
+    val pts = FloatArray(18)
     var color: Color = Color.Black
     var stroke = false
 
@@ -194,7 +194,9 @@ private fun fpHash01(seed: Int, salt: Int): Float {
 }
 
 private val FP_FACE_COMPARATOR = Comparator<FpFace> { a, b ->
-    b.depth.compareTo(a.depth)
+    val byDepth = b.depth.compareTo(a.depth)
+    // 等深（共面相邻面）按种子定序，帧间不跳变
+    if (byDepth != 0) byDepth else a.seed.compareTo(b.seed)
 }
 
 /**
@@ -741,6 +743,7 @@ private fun McSimulator3DContent(
     }
 
     Row(
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -823,9 +826,11 @@ private fun McSimulator3DContent(
         "左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降 · " +
             "点选方块看命令 · 橙=命令 青=连锁 紫=循环 灰=石质按钮",
         color = Win.TextDim, fontSize = 11.sp,
+        modifier = Modifier.fillMaxWidth(),
     )
     Spacer(Modifier.height(8.dp))
     Row(
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1079,11 +1084,15 @@ private fun FpCanvas(
     val facePool = remember { ArrayList<FpFace>(512) }
     val facePath = remember { Path() }
     val proj = remember { FloatArray(24) } // 8 角相机空间 x/y/z
-    val clipIn = remember { FloatArray(18) } // 面多边形入（6 点）
-    val clipOut = remember { FloatArray(18) } // 裁剪出
+    val clipIn = remember { FloatArray(36) } // 裁剪乒乓缓冲（12 点）
+    val clipOut = remember { FloatArray(36) }
     val segPts = remember { FloatArray(6) } // 网格线两端相机空间
     val candidates = remember { FpIntBuffer() }
-    val candDistHolder = remember { arrayOf(FloatArray(4096)) }
+    val visible = remember { ArrayList<Int>(512) }
+    // 本帧实际绘制的块坐标集：隐藏面只对已绘邻块剔除，
+    // 预算/视锥外邻块不误杀（旧版按全占用集剔除，
+    // 邻块被抽稀后留下透空破碎面）
+    val drawnSet = remember { HashSet<Long>(2048) }
     val renderLayer = rememberGraphicsLayer()
     val quadPt = remember { FloatArray(2) } // 纹理格双线性点
     val skyBrush = remember(dark) {
@@ -1267,6 +1276,73 @@ private fun FpCanvas(
             out[o + 2] = dx * fx + dy * fy + dz * fz
         }
 
+        // 五平面裁剪（近平面 + 左右上下视锥，Sutherland–
+        // Hodghman 乒乓缓冲）：输入先写入 clipIn，返回裁后
+        // 点数，结果在 clipSrc。只裁近平面时贴脸面顶点投影
+        // 到画布外数千像素，填充拉丝/破碎；裁到视锥内后
+        // 屏幕坐标恒在画布（+8px 描边余量）内。
+        var clipSrc = clipIn
+        var clipDst = clipOut
+        val clipTanW = tanHalfW + 8f / focal
+        val clipTanH = tanHalfH + 8f / focal
+        fun clipFrustum(count0: Int): Int {
+            clipSrc = clipIn
+            clipDst = clipOut
+            var count = count0
+            for (plane in 0 until 5) {
+                if (count == 0) break
+                // 平面 a·x+b·y+c·z <= d 为内侧
+                val a: Float
+                val b: Float
+                val c: Float
+                val d: Float
+                when (plane) {
+                    0 -> { a = 0f; b = 0f; c = -1f; d = -FP_NEAR }
+                    1 -> { a = 1f; b = 0f; c = -clipTanW; d = 0f }
+                    2 -> { a = -1f; b = 0f; c = -clipTanW; d = 0f }
+                    3 -> { a = 0f; b = 1f; c = -clipTanH; d = 0f }
+                    else -> { a = 0f; b = -1f; c = -clipTanH; d = 0f }
+                }
+                var out = 0
+                for (k in 0 until count) {
+                    val cur = k * 3
+                    val prev = ((k + count - 1) % count) * 3
+                    val curS = d - (a * clipSrc[cur] +
+                        b * clipSrc[cur + 1] + c * clipSrc[cur + 2])
+                    val prevS = d - (a * clipSrc[prev] +
+                        b * clipSrc[prev + 1] +
+                        c * clipSrc[prev + 2])
+                    if ((curS >= 0f) != (prevS >= 0f)) {
+                        val t = prevS / (prevS - curS)
+                        val o = out * 3
+                        clipDst[o] = clipSrc[prev] +
+                            (clipSrc[cur] - clipSrc[prev]) * t
+                        clipDst[o + 1] = clipSrc[prev + 1] +
+                            (clipSrc[cur + 1] - clipSrc[prev + 1]) * t
+                        clipDst[o + 2] = clipSrc[prev + 2] +
+                            (clipSrc[cur + 2] - clipSrc[prev + 2]) * t
+                        out++
+                    }
+                    if (curS >= 0f) {
+                        val o = out * 3
+                        clipDst[o] = clipSrc[cur]
+                        clipDst[o + 1] = clipSrc[cur + 1]
+                        clipDst[o + 2] = clipSrc[cur + 2]
+                        out++
+                    }
+                }
+                count = out
+                val tmp = clipSrc
+                clipSrc = clipDst
+                clipDst = tmp
+            }
+            return count
+        }
+        fun packCoord(x: Int, y: Int, z: Int): Long =
+            ((x + 1_000_000).toLong() shl 42) or
+                ((y + 1_000_000).toLong() shl 21) or
+                (z + 1_000_000).toLong()
+
         // 地面网格：占地范围内的线，近平面裁剪后投影；
         // 占地大时抽稀到约 48 条/向，保帧率
         // 草地网格线：深绿半透明，贴原版草方块描边
@@ -1311,38 +1387,14 @@ private fun FpCanvas(
             camInto(clipIn, 3, gx1, 0f, gz0)
             camInto(clipIn, 6, gx1, 0f, gz1)
             camInto(clipIn, 9, gx0, 0f, gz1)
-            var outCount = 0
-            for (k in 0 until 4) {
-                val cur = k * 3
-                val prev = ((k + 3) % 4) * 3
-                val curIn = clipIn[cur + 2] >= FP_NEAR
-                val prevIn = clipIn[prev + 2] >= FP_NEAR
-                if (curIn != prevIn) {
-                    val t = (FP_NEAR - clipIn[prev + 2]) /
-                        (clipIn[cur + 2] - clipIn[prev + 2])
-                    val o = outCount * 3
-                    clipOut[o] = clipIn[prev] +
-                        (clipIn[cur] - clipIn[prev]) * t
-                    clipOut[o + 1] = clipIn[prev + 1] +
-                        (clipIn[cur + 1] - clipIn[prev + 1]) * t
-                    clipOut[o + 2] = FP_NEAR
-                    outCount++
-                }
-                if (curIn) {
-                    val o = outCount * 3
-                    clipOut[o] = clipIn[cur]
-                    clipOut[o + 1] = clipIn[cur + 1]
-                    clipOut[o + 2] = clipIn[cur + 2]
-                    outCount++
-                }
-            }
-            if (outCount >= 3) {
+            val groundCount = clipFrustum(4)
+            if (groundCount >= 3) {
                 facePath.reset()
-                for (k in 0 until outCount) {
+                for (k in 0 until groundCount) {
                     val pp = k * 3
-                    val sx = halfW + clipOut[pp] / clipOut[pp + 2] * focal
+                    val sx = halfW + clipSrc[pp] / clipSrc[pp + 2] * focal
                     val sy3 = halfH -
-                        clipOut[pp + 1] / clipOut[pp + 2] * focal
+                        clipSrc[pp + 1] / clipSrc[pp + 2] * focal
                     if (k == 0) facePath.moveTo(sx, sy3)
                     else facePath.lineTo(sx, sy3)
                 }
@@ -1367,32 +1419,27 @@ private fun FpCanvas(
             for (cellX in cellX0 until cellX1) {
                 for (cellZ in cellZ0 until cellZ1) {
                     if ((cellX + cellZ) % 2 == 0) continue
-                    var okCell = true
-                    var minSx = Float.MAX_VALUE
-                    var maxSx = -Float.MAX_VALUE
-                    var minSy = Float.MAX_VALUE
-                    var maxSy = -Float.MAX_VALUE
+                    // 逐格五平面裁剪（旧版任一角在近平面后
+                    // 整格消失，贴地飞时脚下地面破碎透空）
+                    camInto(clipIn, 0, cellX.toFloat(), 0f,
+                        cellZ.toFloat())
+                    camInto(clipIn, 3, cellX + 1f, 0f,
+                        cellZ.toFloat())
+                    camInto(clipIn, 6, cellX + 1f, 0f,
+                        cellZ + 1f)
+                    camInto(clipIn, 9, cellX.toFloat(), 0f,
+                        cellZ + 1f)
+                    val cellCount = clipFrustum(4)
+                    if (cellCount < 3) continue
                     facePath.reset()
-                    for (c in 0 until 4) {
-                        val wx = cellX + if (c == 1 || c == 2) 1f else 0f
-                        val wz = cellZ + if (c >= 2) 1f else 0f
-                        camInto(segPts, 0, wx, 0f, wz)
-                        if (segPts[2] < FP_NEAR) {
-                            okCell = false; break
-                        }
-                        val sx = halfW + segPts[0] / segPts[2] * focal
-                        val sy3 = halfH - segPts[1] / segPts[2] * focal
-                        if (sx < minSx) minSx = sx
-                        if (sx > maxSx) maxSx = sx
-                        if (sy3 < minSy) minSy = sy3
-                        if (sy3 > maxSy) maxSy = sy3
+                    for (c in 0 until cellCount) {
+                        val pp = c * 3
+                        val sx = halfW +
+                            clipSrc[pp] / clipSrc[pp + 2] * focal
+                        val sy3 = halfH -
+                            clipSrc[pp + 1] / clipSrc[pp + 2] * focal
                         if (c == 0) facePath.moveTo(sx, sy3)
                         else facePath.lineTo(sx, sy3)
-                    }
-                    if (!okCell || maxSx < 0f || minSx > viewW ||
-                        maxSy < 0f || minSy > viewH
-                    ) {
-                        continue
                     }
                     facePath.close()
                     drawPath(
@@ -1442,30 +1489,27 @@ private fun FpCanvas(
         }
 
         var faceCount = 0
-        // LOD 抽稀生效时关隐藏面剔除：被抽邻居仍算占用会
-        // 把保留块的面剔掉出透视空洞
-        var lodThinning = false
         fun addCube(
             bx: Int, by: Int, bz: Int, base: Color, stroke: Boolean,
-            kind: Int, seed: Int,
+            kind: Int, seed: Int, force: Boolean = false,
         ) {
+            val exempt = stroke || force
             // 整块在近平面后或视距外快速跳过（块心距离）
             val ccx = bx + 0.5f - ex
             val ccy = by + 0.5f - ey
             val ccz = bz + 0.5f - ez
             val distSq = ccx * ccx + ccy * ccy + ccz * ccz
             val maxDist = FP_VIEW_RADIUS + 1f
-            if (distSq > maxDist * maxDist && !stroke) return
+            if (distSq > maxDist * maxDist && !exempt) return
             // 视锥剔除（只绘可见层）：块心相机空间在身后或
             // 左右/上下视锥外整块跳过，不做 8 角投影
-            if (!stroke) {
+            if (!exempt) {
                 val camCx = ccx * rx + ccz * rz
                 val camCy = ccx * ux + ccy * uy + ccz * uz
                 val camCz = ccx * fx + ccy * fy + ccz * fz
                 if (camCz < -1.2f) return
-                if (camCz > 0f &&
-                    (abs(camCx) > camCz * tanHalfW + 1.4f ||
-                        abs(camCy) > camCz * tanHalfH + 1.4f)
+                if (abs(camCx) > max(camCz, 0f) * tanHalfW + 1.5f ||
+                    abs(camCy) > max(camCz, 0f) * tanHalfH + 1.5f
                 ) {
                     return
                 }
@@ -1490,77 +1534,62 @@ private fun FpCanvas(
                     else -> ex > bx + 1f // 东
                 }
                 if (!faceVisible) continue
-                // 隐藏面剔除：相邻格有块（或底面贴地）不画，
-                // 密塔内部面全省；选中块例外保描边恒可见
-                if (!stroke && !lodThinning) {
+                // 隐藏面剔除：只对本帧实际绘制的邻块剔除
+                // （或底面贴地）。邻块在预算/视锥外时此面
+                // 必须画，否则透过空位看到塔内背面全剔的
+                // 空洞，面片破碎悬空；选中块例外保描边。
+                if (!stroke) {
                     val hidden = when (fi) {
-                        0 -> index.isOccupied(bx, by + 1, bz)
-                        1 -> by <= 0 ||
-                            index.isOccupied(bx, by - 1, bz)
-                        2 -> index.isOccupied(bx, by, bz - 1)
-                        3 -> index.isOccupied(bx, by, bz + 1)
-                        4 -> index.isOccupied(bx - 1, by, bz)
-                        else -> index.isOccupied(bx + 1, by, bz)
+                        0 -> drawnSet.contains(
+                            packCoord(bx, by + 1, bz))
+                        1 -> by <= 0 || drawnSet.contains(
+                            packCoord(bx, by - 1, bz))
+                        2 -> drawnSet.contains(
+                            packCoord(bx, by, bz - 1))
+                        3 -> drawnSet.contains(
+                            packCoord(bx, by, bz + 1))
+                        4 -> drawnSet.contains(
+                            packCoord(bx - 1, by, bz))
+                        else -> drawnSet.contains(
+                            packCoord(bx + 1, by, bz))
                     }
                     if (hidden) continue
                 }
                 val idx = FP_FACE_IDX[fi]
-                // 面 4 点入 clipIn，Sutherland–Hodgman 裁 z>=NEAR
-                val inCount = 4
+                // 面 4 点入 clipIn，五平面裁剪（近+视锥）
                 for (k in 0 until 4) {
                     val pp = idx[k] * 3
                     clipIn[k * 3] = proj[pp]
                     clipIn[k * 3 + 1] = proj[pp + 1]
                     clipIn[k * 3 + 2] = proj[pp + 2]
                 }
-                var outCount = 0
-                for (k in 0 until inCount) {
-                    val cur = k * 3
-                    val prev = ((k + inCount - 1) % inCount) * 3
-                    val curIn = clipIn[cur + 2] >= FP_NEAR
-                    val prevIn = clipIn[prev + 2] >= FP_NEAR
-                    if (curIn != prevIn) {
-                        val t = (FP_NEAR - clipIn[prev + 2]) /
-                            (clipIn[cur + 2] - clipIn[prev + 2])
-                        val o = outCount * 3
-                        clipOut[o] = clipIn[prev] +
-                            (clipIn[cur] - clipIn[prev]) * t
-                        clipOut[o + 1] = clipIn[prev + 1] +
-                            (clipIn[cur + 1] - clipIn[prev + 1]) * t
-                        clipOut[o + 2] = FP_NEAR
-                        outCount++
-                    }
-                    if (curIn) {
-                        val o = outCount * 3
-                        clipOut[o] = clipIn[cur]
-                        clipOut[o + 1] = clipIn[cur + 1]
-                        clipOut[o + 2] = clipIn[cur + 2]
-                        outCount++
-                    }
-                }
+                // 深度键 = 未裁剪面心深度（4 角均值）：裁剪
+                // 顶点落在近平面上会把均值拉近，贴脸面排序
+                // 盖过更近的块；面心恒定不受裁剪影响
+                val centerDepth = (clipIn[2] + clipIn[5] +
+                    clipIn[8] + clipIn[11]) * 0.25f
+                val outCount = clipFrustum(4)
                 if (outCount < 3) continue
                 val face = if (faceCount < facePool.size) {
                     facePool[faceCount]
                 } else {
                     FpFace().also { facePool.add(it) }
                 }
-                var depthSum = 0f
                 var minSx = Float.MAX_VALUE
                 var maxSx = -Float.MAX_VALUE
                 var minSy = Float.MAX_VALUE
                 var maxSy = -Float.MAX_VALUE
                 for (k in 0 until outCount) {
                     val pp = k * 3
-                    val z = clipOut[pp + 2]
-                    val sx = halfW + clipOut[pp] / z * focal
-                    val sy3 = halfH - clipOut[pp + 1] / z * focal
+                    val z = clipSrc[pp + 2]
+                    val sx = halfW + clipSrc[pp] / z * focal
+                    val sy3 = halfH - clipSrc[pp + 1] / z * focal
                     face.pts[k * 2] = sx
                     face.pts[k * 2 + 1] = sy3
                     if (sx < minSx) minSx = sx
                     if (sx > maxSx) maxSx = sx
                     if (sy3 < minSy) minSy = sy3
                     if (sy3 > maxSy) maxSy = sy3
-                    depthSum += z
                 }
                 // 屏幕外剔除：整面在画布外不入池不排序不画
                 if (maxSx < -8f || minSx > viewW + 8f ||
@@ -1569,7 +1598,7 @@ private fun FpCanvas(
                     continue
                 }
                 face.count = outCount
-                face.depth = depthSum / outCount
+                face.depth = centerDepth
                 // 纹理细节分档：近大面全纹理，中面纹理格，
                 // 远小面纯色（雾里看不清，省绘制）
                 val facePx = focal / max(face.depth, 0.5f)
@@ -1604,59 +1633,90 @@ private fun FpCanvas(
         }
 
         index.query(ex, ey, ez, FP_VIEW_RADIUS, candidates)
-        // 距离 LOD：11 格内近档永不抽稀（旧版全局系数乘到
-        // 近档，密塔近处 95% 块被抽+隐藏面剔除=看穿塔身）；
-        // 预算只分配给远档，抽稀时关隐藏面剔除防空洞。
-        // 去留由块下标确定性哈希定，同块不闪烁。
+        // 可见集：距离+视锥过滤后按距离最近优先取预算内
+        // 方块（旧版哈希抽稀在塔面随机挖洞，邻面又被隐藏
+        // 剔除，整塔破碎悬空）。最近优先保证近景表面完整
+        // 闭合，超预算的远块整体不画、由雾收尾；选中/当前
+        // 点亮块钉住恒画。tick 状态只读一次。
         val tickNow = state.tickFloat.value
         val activeNow = state.activeIndex.value
-        if (candDistHolder[0].size < candidates.size) {
-            candDistHolder[0] = FloatArray(candidates.size * 2)
-        }
-        val candDistArr = candDistHolder[0]
-        var nearCount = 0
-        var farCount = 0
-        for (ci in 0 until candidates.size) {
-            val block = sim.blocks[candidates.arr[ci]]
-            val dx = block.x + 0.5f - ex
-            val dy = block.y + 0.5f - ey
-            val dz = block.z + 0.5f - ez
-            val distSq = dx * dx + dy * dy + dz * dz
-            candDistArr[ci] = distSq
-            if (distSq <= 121f) nearCount++ else farCount++
-        }
-        val farBudget = max(0, FP_MAX_CUBES - nearCount)
-        val farKeep = if (farCount <= farBudget) {
-            1f
-        } else if (farBudget == 0) {
-            0f
-        } else {
-            (kotlin.math.floor(
-                farBudget.toFloat() / farCount * 20f,
-            ) / 20f).coerceAtLeast(0.02f)
-        }
-        lodThinning = farKeep < 1f
-        var selectedDrawn = false
+        visible.clear()
+        drawnSet.clear()
+        val maxDistSq = (FP_VIEW_RADIUS + 1f) *
+            (FP_VIEW_RADIUS + 1f)
         for (ci in 0 until candidates.size) {
             val bi = candidates.arr[ci]
             val block = sim.blocks[bi]
-            val isSel = block.index == selected
-            if (isSel) selectedDrawn = true
-            if (!isSel && block.index != activeNow) {
-                val distSq = candDistArr[ci]
-                if (distSq > 121f) {
-                    val dist = kotlin.math.sqrt(distSq)
-                    val curve = if (dist >= 28f) {
-                        0.22f
-                    } else {
-                        1f - (dist - 11f) / 17f * 0.78f
-                    }
-                    val keepP = curve * farKeep
-                    if (keepP < 1f && fpHash01(bi, 7919) >= keepP) {
-                        continue
-                    }
-                }
+            val forced = block.index == selected ||
+                block.index == activeNow
+            val dx = block.x + 0.5f - ex
+            val dy = block.y + 0.5f - ey
+            val dz = block.z + 0.5f - ez
+            if (!forced &&
+                dx * dx + dy * dy + dz * dz > maxDistSq
+            ) {
+                continue
             }
+            val camCx = dx * rx + dz * rz
+            val camCy = dx * ux + dy * uy + dz * uz
+            val camCz = dx * fx + dy * fy + dz * fz
+            if (!forced && (camCz < -1.2f ||
+                    abs(camCx) > max(camCz, 0f) * tanHalfW + 1.5f ||
+                    abs(camCy) > max(camCz, 0f) * tanHalfH + 1.5f)
+            ) {
+                continue
+            }
+            visible.add(bi)
+        }
+        if (visible.size > FP_MAX_CUBES) {
+            // 距离平方位模式打包进 Long 高位（正浮点位序
+            // 与数值序一致），原语排序零装箱；强制块键 0
+            val packed = LongArray(visible.size) { i ->
+                val bi = visible[i]
+                val block = sim.blocks[bi]
+                val forced = block.index == selected ||
+                    block.index == activeNow
+                val dx = block.x + 0.5f - ex
+                val dy = block.y + 0.5f - ey
+                val dz = block.z + 0.5f - ez
+                val distSq = if (forced) {
+                    0f
+                } else {
+                    dx * dx + dy * dy + dz * dz
+                }
+                (java.lang.Float.floatToRawIntBits(distSq)
+                    .toLong() shl 32) or
+                    (bi.toLong() and 0xFFFF_FFFFL)
+            }
+            java.util.Arrays.sort(packed)
+            visible.clear()
+            for (i in 0 until FP_MAX_CUBES) {
+                visible.add((packed[i] and 0xFFFF_FFFFL).toInt())
+            }
+        }
+        var selectedDrawn = false
+        var activeDrawn = false
+        for (bi in visible) {
+            val block = sim.blocks[bi]
+            drawnSet.add(packCoord(block.x, block.y, block.z))
+            if (block.index == selected) selectedDrawn = true
+            if (block.index == activeNow) activeDrawn = true
+        }
+        drawnSet.add(packCoord(sim.buttonX, sim.buttonY,
+            sim.buttonZ))
+        if (selected >= 0 && !selectedDrawn) {
+            sim.blocks.getOrNull(selected)?.let {
+                drawnSet.add(packCoord(it.x, it.y, it.z))
+            }
+        }
+        if (activeNow >= 0 && !activeDrawn) {
+            sim.blocks.getOrNull(activeNow)?.let {
+                drawnSet.add(packCoord(it.x, it.y, it.z))
+            }
+        }
+        for (bi in visible) {
+            val block = sim.blocks[bi]
+            val isSel = block.index == selected
             // MC 原版材质 + 逐 tick 点亮余辉
             val kind = index.kind[bi].toInt()
             val material = when (kind) {
@@ -1692,7 +1752,7 @@ private fun FpCanvas(
             }
             addCube(block.x, block.y, block.z, base, isSel, kind, bi)
         }
-        // 选中块被抽稀跳过或在视距外时补画（描边恒可见）
+        // 选中/点亮块在视距/视锥外时补画（恒可见）
         if (selected >= 0 && !selectedDrawn) {
             sim.blocks.getOrNull(selected)?.let {
                 addCube(
@@ -1706,11 +1766,26 @@ private fun FpCanvas(
                 )
             }
         }
+        if (activeNow >= 0 && !activeDrawn &&
+            activeNow != selected
+        ) {
+            sim.blocks.getOrNull(activeNow)?.let {
+                addCube(
+                    it.x, it.y, it.z, FP_GLOW_COLOR, false,
+                    if (activeNow in index.kind.indices) {
+                        index.kind[activeNow].toInt()
+                    } else {
+                        0
+                    },
+                    activeNow, force = true,
+                )
+            }
+        }
         // 石质按钮（原版灰）；选中时白底红描边
         addCube(
             sim.buttonX, sim.buttonY, sim.buttonZ,
             if (selected == -1) Color.White else FP_BUTTON_COLOR,
-            selected == -1, FP_KIND_BUTTON, -1,
+            selected == -1, FP_KIND_BUTTON, -1, force = true,
         )
         // 画家算法：只排本帧用到的池内面片
         java.util.Collections.sort(
@@ -1854,20 +1929,6 @@ private fun FpCanvas(
                         }
                     }
                 }
-            } else if (spread > 14f && face.count != 4) {
-                // 近平面裁剪面无完整四角：保留旧内缩描边
-                facePath.reset()
-                for (k in 0 until face.count) {
-                    val ix = fcx + (face.pts[k * 2] - fcx) * 0.58f
-                    val iy = fcy + (face.pts[k * 2 + 1] - fcy) * 0.58f
-                    if (k == 0) facePath.moveTo(ix, iy)
-                    else facePath.lineTo(ix, iy)
-                }
-                facePath.close()
-                drawPath(
-                    facePath, Color.Black.copy(alpha = 0.35f),
-                    style = Stroke(width = 1f),
-                )
             }
             if (face.stroke) {
                 facePath.reset()

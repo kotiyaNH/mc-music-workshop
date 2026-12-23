@@ -698,8 +698,13 @@ struct WindowChrome: View {
         }
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
         .background {
-            // 真背景模糊 + 加实底（默认 regularMaterial + 68%）：
-            // material 先模糊下层，再叠深/浅底，叠窗下层不透字
+            // 真 backdrop：material 最底层模糊其下全部内容
+            // （壁纸 + 下层窗口），tint 叠其上补等效覆盖至
+            // ≥85%（档位与估算见 Palette.blurMaterial）。
+            // 顺序不可换：tint 在下会把下层先盖成平色，
+            // material 无内容可糊。窗口为桌面 ZStack 同级
+            // 兄弟 + zIndex 排序，上层窗 material 采样到的
+            // 正是下层窗，下层文字糊成不可读色块。
             ZStack {
                 if let material = pal.blurMaterial(
                     blurPercent: desktop.config.blurPercent) {
@@ -707,16 +712,29 @@ struct WindowChrome: View {
                 }
                 pal.windowGlass(
                     blurPercent: desktop.config.blurPercent)
+                // 原生液态玻璃层（iOS 26）：只加折射边缘与
+                // 高光，可读覆盖由上两层 ≥85% 保证；模糊
+                // 关（0%）时 tint 全不透明，玻璃层仍给边缘
+                // 光感但不透下层。非 interactive：整窗拖动
+                // 已有手势，按压反馈留给胶囊/按钮。
+                Color.clear.glassEffect(
+                    .regular,
+                    in: RoundedRectangle(cornerRadius: corner))
             }
         }
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: corner))
         .overlay {
-            if !isFocused {
-                RoundedRectangle(cornerRadius: corner)
-                    .fill(Color.black.opacity(scheme == .dark ? 0.16 : 0.05))
-                    .allowsHitTesting(false)
-            }
+            // 非焦点压暗：常驻层只动 opacity，焦点切换随
+            // 下方 isFocused 动画平滑过渡（旧版条件插入会
+            // 跳变，浅色 0.05 几乎看不出层级）。深 0.22 /
+            // 浅 0.10 叠加标题次级字、弱边框、弱投影，
+            // 叠窗时焦点窗一眼可辨，下层窗退后但仍可读。
+            RoundedRectangle(cornerRadius: corner)
+                .fill(Color.black.opacity(
+                    isFocused ? 0
+                              : (scheme == .dark ? 0.22 : 0.10)))
+                .allowsHitTesting(false)
         }
         .overlay(
             RoundedRectangle(cornerRadius: corner)
@@ -763,8 +781,8 @@ struct WindowChrome: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18),
                    value: isResizing)
-        .shadow(color: .black.opacity(isFocused ? 0.35 : 0.18),
-                radius: isFocused ? 14 : 6, y: 4)
+        .shadow(color: .black.opacity(isFocused ? 0.40 : 0.16),
+                radius: isFocused ? 16 : 6, y: isFocused ? 6 : 3)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
                    value: isFocused)
         // scale 必须在 position 之前：锚点才是窗口中心而非桌面中心
@@ -910,7 +928,11 @@ struct WindowChrome: View {
         // （双击无位移，拖动提交同框 + moved<4 不吸附）。
         .background {
             ZStack {
-                focused ? pal.cardFill : pal.windowGlass
+                // 聚焦标题带抬一层 cardFill，非聚焦透明与窗
+                // backdrop 同底（再被压暗层压低），层级靠
+                // 明暗台阶而非描边。旧版两态 alpha 近同
+                // （0.42/0.26→同档后更接近），台阶消失。
+                if focused { pal.cardFill }
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {

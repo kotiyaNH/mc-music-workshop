@@ -91,19 +91,16 @@ struct ContentView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
                 .frame(maxWidth: 520)
-                .background {
-                    // 导入胶囊真玻璃：material 跟随模糊设置
-                    // （0% 关 material + 实底），旧版只有半透明
-                    // 填充是假玻璃
-                    ZStack {
-                        if let material = pal.blurMaterial(
-                            blurPercent: desktop.config.blurPercent) {
-                            Capsule().fill(material)
-                        }
-                        Capsule().fill(desktop.config.blurPercent < 0.5
-                                       ? pal.chrome : pal.glassFill)
-                    }
-                }
+                // 液态玻璃胶囊（helper 三层）+ material 跟随
+                // 模糊设置：0% 无 material + chrome 实底真关，
+                // >0 barGlass 可读底（旧 glassFill 0.07 透底
+                // 字压窗口内容不可读）
+                .liquidGlass(
+                    in: Capsule(),
+                    base: desktop.config.blurPercent < 0.5
+                        ? pal.chrome : pal.barGlass,
+                    material: pal.blurMaterial(
+                        blurPercent: desktop.config.blurPercent))
                 .overlay(Capsule().stroke(
                     LinearGradient(colors: [pal.glassHighlight, .clear],
                                    startPoint: .top, endPoint: .bottom),
@@ -154,6 +151,9 @@ struct ContentView: View {
                         }
                         pal.windowGlass(
                             blurPercent: desktop.config.blurPercent)
+                        // 原生液态玻璃边缘层（同桌面窗口）
+                        Color.clear.glassEffect(
+                            .regular, in: Rectangle())
                     }
                 }
                 .transition(.opacity.combined(
@@ -313,6 +313,10 @@ struct ContentView: View {
                 }
                 pal.windowGlass(
                     blurPercent: desktop.config.blurPercent)
+                // 原生液态玻璃边缘层（同窗口）
+                Color.clear.glassEffect(
+                    .regular,
+                    in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -953,7 +957,9 @@ struct LyricBarView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(pal.accent.opacity(0.10))
+        // 审计：旧 accent 0.10 透底，歌词压在壁纸色块上
+        // 对比不足；改 chrome 不透明底（同菜单栏层级）
+        .background(pal.chrome)
     }
 }
 
@@ -1017,18 +1023,16 @@ struct StatusTaskBarView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 52)
-        .background {
-            // material 跟随模糊设置（旧版写死 ultraThin，
-            // 0% 档关不掉）；0% = 无 material + 实底
-            ZStack {
-                if let material = pal.blurMaterial(
-                    blurPercent: desktop.config.blurPercent) {
-                    Capsule().fill(material)
-                }
-                Capsule().fill(desktop.config.blurPercent < 0.5
-                               ? pal.chrome : pal.barGlass)
-            }
-        }
+        // 任务栏胶囊原生液态玻璃（glassEffect 折射边缘）+
+        // material 跟随模糊设置（旧版写死 ultraThin，0% 档
+        // 关不掉）：0% 无 material + chrome 实底，>0
+        // barGlass 可读底等效 ≈83%
+        .liquidGlass(
+            in: Capsule(),
+            base: desktop.config.blurPercent < 0.5
+                ? pal.chrome : pal.barGlass,
+            material: pal.blurMaterial(
+                blurPercent: desktop.config.blurPercent))
         .overlay(Capsule().stroke(
             LinearGradient(colors: [pal.glassHighlight, .clear],
                            startPoint: .top, endPoint: .bottom),
