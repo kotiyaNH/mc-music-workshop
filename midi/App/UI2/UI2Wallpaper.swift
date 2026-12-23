@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -77,19 +78,50 @@ final class UI2WallpaperStore: ObservableObject {
         UserDefaults.standard.set(dimPercent, forKey: Key.dim)
     }
 
-    /// 导入相册图：解码、降采样、落盘，成功才更新显示；
-    /// 失败返回 false 且旧壁纸原样保留。
+    /// 导入相册图：ImageIO 直接生成 ≤2048 缩略图（不整图解码，
+    /// HEIC/RAW/大图不易爆内存），成功才更新显示。返回 nil 表示
+    /// 成功，否则为可直接展示的失败原因；失败时旧壁纸保留。
     @discardableResult
-    func importImage(data: Data) -> Bool {
-        guard let decoded = UIImage(data: data) else { return false }
-        let scaled = Self.downscaled(decoded, maxDimension: 2048)
+    func importImage(data: Data) -> String? {
+        guard !data.isEmpty else { return "这张图是空文件，换一张试试" }
+        guard data.count <= 160 * 1024 * 1024 else {
+            return "这张图超过 160 MB，换一张试试"
+        }
+        guard let scaled = Self.thumbnail(data: data,
+                                          maxDimension: 2048)
+                ?? UIImage(data: data).map({
+                    Self.downscaled($0, maxDimension: 2048)
+                }) else {
+            return "这个文件不是可识别的图片，请换 JPG、PNG 或 HEIC 图片"
+        }
         guard let jpeg = scaled.jpegData(compressionQuality: 0.88),
-              (try? jpeg.write(to: Self.fileURL,
-                                options: .atomic)) != nil
-        else { return false }
+              !jpeg.isEmpty else {
+            return "图片能读，但转换壁纸失败，换一张试试"
+        }
+        do {
+            try jpeg.write(to: Self.fileURL, options: .atomic)
+        } catch {
+            return "图片能读，但保存壁纸失败，请检查剩余空间后重试"
+        }
         image = scaled
         UserDefaults.standard.set(true, forKey: Key.hasImage)
-        return true
+        return nil
+    }
+
+    private static func thumbnail(data: Data,
+                                  maxDimension: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 
     /// 恢复默认：删图 + 模糊/压暗回默认，画布回环境光底。
@@ -221,16 +253,22 @@ struct UI2WallpaperSettingsSection: View {
         }
         .photosPicker(isPresented: $showPicker,
                       selection: $photoItem,
-                      matching: .images)
+                      matching: .images,
+                      preferredItemEncoding: .compatible)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
-                let data = try? await item.loadTransferable(
-                    type: Data.self)
-                if let data, store.importImage(data: data) {
-                    status = "壁纸已应用到画布"
-                } else {
-                    status = "这张图读不出来，换一张试试"
+                do {
+                    guard let data = try await item.loadTransferable(
+                        type: Data.self) else {
+                        status = "没有读到这张图，请重新选择"
+                        photoItem = nil
+                        return
+                    }
+                    status = store.importImage(data: data)
+                        ?? "壁纸已应用到画布"
+                } catch {
+                    status = "这张图还没下载到本机，请在相册里打开它后再选"
                 }
                 photoItem = nil
             }

@@ -1018,9 +1018,28 @@ struct UI2SettingsSheet: View {
                     showHelp = true
                 }
             }
-            Text("音色库 TimGM6mb 随包附带；GeneralUser GS、"
-                 + "FluidR3 Mono 按需下载并校验 SHA-256，许可证"
-                 + "随包附带。音符块音色为自研合成，不含游戏采样。")
+            Text("版权与许可证：本项目原创代码、界面、文档、图标与"
+                 + "自研音符盒合成配方版权归作者及贡献者所有；仓库未"
+                 + "另行声明的内容不因公开可见而自动授予复制、修改、"
+                 + "再分发或商业使用许可。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            Text("音色库：TimGM6mb 1.3（Tim Brechbill、David Bolton）"
+                 + "随包附带，未修改独立数据文件，GPL-2；"
+                 + "GeneralUser GS v2.0.3（S. Christian Collins）"
+                 + "与 FluidR3 Mono（Frank Wen、Michael Cowgill）"
+                 + "按需下载并校验 SHA-256，分别为 GeneralUser GS "
+                 + "License v2.0 与 MIT，完整许可证文本随包附带。"
+                 + "FluidR3 由官方 SF3 解码转 SF2、采样率上限 "
+                 + "22050 Hz，除格式转换外不作其他修改。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            Text("商标与文件：Minecraft 为 Mojang / Microsoft 的商标；"
+                 + "本项目为非官方同人工具，与 Mojang、Microsoft、"
+                 + "网易无隶属、合作、赞助或背书关系，未使用其原版"
+                 + "采样、贴图、模型或代码。你导入的 MIDI、音色库、"
+                 + "图片与存档版权归各自原作者，转换或导出不转移版权，"
+                 + "请只处理你有权使用的文件。详细声明见仓库 NOTICE.md。")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
         }

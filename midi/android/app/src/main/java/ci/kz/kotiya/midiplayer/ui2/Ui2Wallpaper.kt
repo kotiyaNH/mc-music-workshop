@@ -3,6 +3,8 @@ package ci.kz.kotiya.midiplayer.ui2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.Win
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -82,6 +85,7 @@ internal object Ui2WallpaperStore {
     private const val KEY_DIM = "dim_percent"
     private const val FILE_NAME = "ui2_wallpaper.jpg"
     private const val MAX_DIM = 2048
+    private const val MAX_IMPORT_BYTES = 160L * 1024L * 1024L
 
     var state by mutableStateOf(Ui2WallpaperState())
         private set
@@ -178,50 +182,141 @@ internal object Ui2WallpaperStore {
     }
 
     /**
-     * 导入相册图（阻塞 IO，调用方放 IO 线程）：解码降采样、
-     * EXIF 转正、写临时文件再改名覆盖，成功才更新状态；
-     * 失败返回 false 且旧壁纸原样保留。
+     * 导入相册图（阻塞 IO，调用方放 IO 线程）。返回 null 表示成功，
+     * 否则返回可直接展示的失败原因；失败时旧壁纸原样保留。
+     *
+     * 先把 Photo Picker / 文件选择器的 URI 一次性复制到本机缓存，
+     * 再从普通文件解码。旧实现对同一 URI 连续 openInputStream 三次，
+     * 云相册、一次性授权或不可重开的 provider 会在第二次打开时失败，
+     * 最终只剩一句「读不出来」。复制后优先 ImageDecoder（HEIF/AVIF/
+     * WebP/动图首帧），再回退 BitmapFactory + EXIF。
      */
-    fun importImage(context: Context, uri: Uri): Boolean {
+    fun importImage(context: Context, uri: Uri): String? {
         ensureInit(context)
-        val ctx = appContext ?: return false
-        val bmp = decodeDownscaled(ctx, uri) ?: return false
-        val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
-        val ok = runCatching {
-            FileOutputStream(tmp).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        val ctx = appContext ?: return "壁纸存储尚未初始化，请重试"
+        val source = File(ctx.cacheDir, "ui2_wallpaper_import.tmp")
+        val mime = runCatching { ctx.contentResolver.getType(uri) }
+            .getOrNull()
+        try {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
             }
-            val dst = File(ctx.filesDir, FILE_NAME)
-            if (dst.exists()) dst.delete()
-            tmp.renameTo(dst)
-        }.getOrDefault(false)
-        if (!ok) {
-            runCatching { tmp.delete() }
-            return false
+            val copied = try {
+                copyUriToFile(ctx, uri, source)
+            } catch (_: SecurityException) {
+                return "没有读到这张图的权限，请重新选择"
+            } catch (_: IOException) {
+                return "这张图还没下载到本机，请在相册里打开它后再选"
+            }
+            if (!copied) {
+                return "这张图是空文件或超过 160 MB，换一张试试"
+            }
+            val decoded = try {
+                decodeDownscaled(source)
+            } catch (_: OutOfMemoryError) {
+                return "这张图太大了，换一张分辨率低一点的试试"
+            } ?: return if (mime.isNullOrBlank()) {
+                "这个文件不是可识别的图片，换一张试试"
+            } else {
+                "暂不支持 $mime 格式，请换 JPG、PNG、WebP 或 HEIC 图片"
+            }
+            val bmp = flattenAlpha(decoded)
+            val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
+            val saved = runCatching {
+                FileOutputStream(tmp).use { out ->
+                    check(bmp.compress(Bitmap.CompressFormat.JPEG, 88, out))
+                    out.flush()
+                    out.fd.sync()
+                }
+                check(tmp.length() > 0L)
+                val checkBounds = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeFile(tmp.absolutePath, checkBounds)
+                check(checkBounds.outWidth > 0 && checkBounds.outHeight > 0)
+                val dst = File(ctx.filesDir, FILE_NAME)
+                if (!tmp.renameTo(dst)) {
+                    tmp.inputStream().use { input ->
+                        FileOutputStream(dst).use { output ->
+                            input.copyTo(output)
+                            output.flush()
+                            output.fd.sync()
+                        }
+                    }
+                    tmp.delete()
+                }
+                dst.isFile && dst.length() > 0L
+            }.getOrDefault(false)
+            if (!saved) {
+                runCatching { tmp.delete() }
+                return "图片能读，但保存壁纸失败，请检查剩余空间后重试"
+            }
+            original = bmp
+            prefs()?.edit()?.putBoolean(KEY_HAS, true)?.apply()
+            state = state.copy(hasImage = true, version = state.version + 1)
+            refreshDisplay(state.blurPercent)
+            return null
+        } finally {
+            runCatching { source.delete() }
         }
-        original = bmp
-        prefs()?.edit()?.putBoolean(KEY_HAS, true)?.apply()
-        state = state.copy(hasImage = true, version = state.version + 1)
-        refreshDisplay(state.blurPercent)
-        return true
     }
 
-    private fun decodeDownscaled(ctx: Context, uri: Uri): Bitmap? {
-        val resolver = ctx.contentResolver
+    private fun copyUriToFile(ctx: Context, uri: Uri, dst: File): Boolean {
+        val input = ctx.contentResolver.openInputStream(uri)
+            ?: throw IOException("openInputStream returned null")
+        var total = 0L
+        input.use { stream ->
+            FileOutputStream(dst).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    total += read
+                    if (total > MAX_IMPORT_BYTES) return false
+                    out.write(buffer, 0, read)
+                }
+                out.flush()
+                out.fd.sync()
+            }
+        }
+        return total > 0L
+    }
+
+    private fun decodeDownscaled(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(file)
+                return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = info.size.width
+                    val height = info.size.height
+                    val longest = max(width, height)
+                    if (longest > MAX_DIM) {
+                        val scale = MAX_DIM.toFloat() / longest
+                        decoder.setTargetSize(
+                            (width * scale).roundToInt().coerceAtLeast(1),
+                            (height * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                }
+            }
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_DIM) {
             sample *= 2
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        var bmp = resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
-        // 采样后仍超长边（非 2 的幂比例）再精确缩放一次
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        var bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+            ?: return null
         val longest = max(bmp.width, bmp.height)
         if (longest > MAX_DIM) {
             val scale = MAX_DIM.toFloat() / longest
@@ -232,15 +327,12 @@ internal object Ui2WallpaperStore {
                 true,
             )
         }
-        // EXIF 转正（相册竖图常见 orientation=6，不转会躺倒）
         val orientation = runCatching {
-            resolver.openInputStream(uri)?.use { input ->
-                ExifInterface(input).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            }
-        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
@@ -250,11 +342,30 @@ internal object Ui2WallpaperStore {
                 matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL ->
                 matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f); matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f); matrix.postScale(-1f, 1f)
+            }
             else -> return bmp
         }
         return runCatching {
             Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
         }.getOrDefault(bmp)
+    }
+
+    /** JPEG 无透明通道：透明 PNG 先压到黑底，避免保存后发黑/花图。 */
+    private fun flattenAlpha(src: Bitmap): Bitmap {
+        if (!src.hasAlpha()) return src
+        val flat = Bitmap.createBitmap(
+            src.width, src.height, Bitmap.Config.ARGB_8888,
+        )
+        Canvas(flat).apply {
+            drawColor(android.graphics.Color.BLACK)
+            drawBitmap(src, 0f, 0f, null)
+        }
+        return flat
     }
 
     /** 按模糊值生成展示位图：0 = 原图；越大降采样越狠。 */
@@ -309,11 +420,11 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
         importing = true
         status = null
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
+            val error = withContext(Dispatchers.IO) {
                 Ui2WallpaperStore.importImage(context, uri)
             }
             importing = false
-            status = if (ok) "壁纸已应用到桌面" else "这张图读不出来，换一张试试"
+            status = error ?: "壁纸已应用到桌面"
         }
     }
 

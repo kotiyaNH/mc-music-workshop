@@ -494,7 +494,12 @@ private fun Ui2SettingsDetail(
                     Ui2SliderRow(
                         "模糊强度", "${blurLocal.toInt()}%",
                         blurLocal, 0f..100f,
-                        onValueChange = { blurLocal = it },
+                        onValueChange = {
+                            blurLocal = it
+                            DesktopStore.setBlurPercent(
+                                it, persist = false,
+                            )
+                        },
                         onValueChangeFinished = {
                             DesktopStore.setBlurPercent(blurLocal)
                         },

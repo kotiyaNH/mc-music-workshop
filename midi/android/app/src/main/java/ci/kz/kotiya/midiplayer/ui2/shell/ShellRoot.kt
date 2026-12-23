@@ -282,9 +282,9 @@ fun ShellRoot(
             )
         }
 
-        // Win11 开始菜单：底部居中，宽度随屏宽分档
-        // 手机留边 / 平板竖 540 / 横屏 580 / 大平板 620，
-        // 不再近乎铺满整屏。
+        // Win11 开始菜单：底部居中，桌面端固定 640 宽；
+        // 窄屏只留 24dp 总边距。widthIn 必须在 fillMaxWidth 前，
+        // 否则 fill 先锁死整屏宽，max 上限失效导致面板铺满。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -306,16 +306,14 @@ fun ShellRoot(
                 ambient = ambient,
                 onDismiss = { startMenuOpen = false },
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(
-                        max = when {
-                            desktopW >= ShellTokens.LargeTabletWidthDp ->
-                                ShellTokens.StartMenuMaxWidth
-                            desktopW >= ShellTokens.TabletLandscapeWidthDp -> 580.dp
-                            desktopW >= ShellTokens.TabletMinWidthDp -> 540.dp
-                            else -> (desktopW - 40f).coerceAtLeast(280f).dp
+                        max = if (desktopW >= 688f) {
+                            ShellTokens.StartMenuMaxWidth
+                        } else {
+                            (desktopW - 24f).coerceAtLeast(280f).dp
                         },
-                    ),
+                    )
+                    .fillMaxWidth(),
                 desktopWidthDp = desktopW,
                 desktopHeightDp = desktopH,
             )

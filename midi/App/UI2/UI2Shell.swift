@@ -189,12 +189,12 @@ struct UI2Backdrop: View {
                         start: 0.34,
                         strength: intensity)
                 }
-                // 性能封顶：旧版 100% = 全屏 blur(90)
-                // 离屏采样；柔光渐变本身已散，28 封顶
-                // 视觉等效、GPU 成本大降。滑杆仍单调。
-                .blur(radius: min(blurPercent * 0.25, 12))
+                // 全程单调：旧版半径 48% 后封顶、透明度
+                // 30% 后封顶，滑杆后半段像没效果。现在
+                // 0...100 全程映射，100% 半径 35 仍有性能上限。
+                .blur(radius: blurPercent * 0.35)
                 .drawingGroup()
-                .opacity(min(1, 0.35 + blurPercent / 30 * 0.65))
+                .opacity(0.25 + blurPercent / 100 * 0.75)
             }
             // 双态遮罩：深黑 60% 压亮保白字 / 浅白 55%
             // 提亮保黑字，均 ≥4.5:1，柔光色相仍可见。

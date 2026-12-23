@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -183,14 +185,18 @@ fun Modifier.windowGlassBlur(
 ): Modifier {
     val blurLayer = rememberGraphicsLayer()
     val density = LocalDensity.current.density
+    // remember 无条件建：模糊开关跨 0% 时槽位结构不变化。
+    var posPx by remember { mutableStateOf(Offset.Zero) }
+    val clip = remember { Path() }
     // 模糊强度真随设置滑杆（percent*1.2dp，25% = 定版 30dp）；
     // 0% 不模糊只留 tint，不假装有效果
     val blurPercent = DesktopStore.config.blurPercent
     if (Build.VERSION.SDK_INT < 31 || blurPercent <= 0f) return this
-    var posPx = remember { Offset.Zero }
-    val clip = remember { Path() }
     return this
-        .onGloballyPositioned { posPx = it.positionInRoot() }
+        .onGloballyPositioned {
+            val next = it.positionInRoot()
+            if (next != posPx) posPx = next
+        }
         .drawBehind {
             val source = ambient.layer ?: return@drawBehind
             val radiusPx = blurPercent * 1.2f * density

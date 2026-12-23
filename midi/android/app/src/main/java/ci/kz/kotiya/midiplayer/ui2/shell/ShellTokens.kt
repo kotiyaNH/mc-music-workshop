@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.ui.graphics.Color
+import android.os.Build
+import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
 import androidx.compose.ui.unit.dp
 
@@ -56,11 +58,36 @@ object ShellTokens {
     const val TabletMinWidthDp = 600f
     const val TabletLandscapeWidthDp = 840f
     const val LargeTabletWidthDp = 1200f
-    /** 开始菜单最大宽：原 760 几乎铺满大屏，收到 620。 */
-    val StartMenuMaxWidth = 620.dp
-    val StartMenuCorner = 28.dp
+    /** Win11 开始菜单比例：桌面端固定 640×720 上限，不随大屏铺满。 */
+    val StartMenuMaxWidth = 640.dp
+    val StartMenuMaxHeight = 720.dp
+    val StartMenuCorner = 12.dp
+    val StartMenuFooter: Color
+        get() = if (Win.isDark) Color.Black.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.05f)
 
-    /** 玻璃底色不透明度：白字压最亮环境光时保 4.5:1（黑底 >=54%）。 */
-    const val GlassTintAlphaFocused = 0.62f
-    const val GlassTintAlphaUnfocused = 0.78f
+    /**
+     * 玻璃底色不透明度随模糊强度变化：旧版固定 0.62/0.78，
+     * 底布又是平滑渐变，滑杆从 25 拉到 100 几乎看不出差别。
+     * 现在模糊越大底色越透、采样色块越明显；0% 或 API<31
+     * 无真模糊时保持高不透明保可读。25% 约 0.73/0.82。
+     */
+    val GlassTintAlphaFocused: Float
+        get() = glassAlpha(focused = true)
+    val GlassTintAlphaUnfocused: Float
+        get() = glassAlpha(focused = false)
+    val StartMenuTintAlpha: Float
+        get() = if (Build.VERSION.SDK_INT < 31) {
+            0.92f
+        } else {
+            0.88f - 0.34f * blurFraction()
+        }
+
+    private fun blurFraction(): Float =
+        (DesktopStore.config.blurPercent / 100f).coerceIn(0f, 1f)
+
+    private fun glassAlpha(focused: Boolean): Float {
+        if (Build.VERSION.SDK_INT < 31) return 0.92f
+        val t = blurFraction()
+        return if (focused) 0.82f - 0.38f * t else 0.90f - 0.34f * t
+    }
 }

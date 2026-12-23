@@ -1,13 +1,10 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -54,12 +53,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.DesktopStore
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
  * 玻璃窗口框：标题栏拖动、四边+四角自由缩放（可见细边 +
  * 大抓取区、最小尺寸、边缘吸附）、左上 Mac 红绿灯、双击最大化。
- * 开合/最小化走 scale+fade 动画；非聚焦压暗且底色加深保对比度。
+ * 最小化走 Mac Genie 式吸入 Dock 动画，还原反向飞出；
+ * 关闭只做短促缩放淡出。全屏关闭冻结最后一帧几何，避免
+ * close() 同步清 maximized 后窗口先跳回小尺寸再消失而抽搐。
+ * 非聚焦压暗且底色加深保对比度。
  * 内容由调用方注入，本框不含任何摆设按钮。
  */
 @Composable
@@ -111,24 +114,74 @@ fun Win2Frame(
     var resizeStartRect by remember(kind) { mutableStateOf(rect) }
     var resizeTotalX by remember(kind) { mutableStateOf(0f) }
     var resizeTotalY by remember(kind) { mutableStateOf(0f) }
-    // 非拖拽时几何走弹簧动画（吸附/最大化/重置更顺），拖拽时直跟手。
-    // 优雅动画开关关 = 几何直接到位（snap），真生效不摆设。
-    val geometrySpec = if (DesktopStore.config.elegantMotion) {
-        spring<Float>(dampingRatio = 0.9f, stiffness = 420f)
+    val visible = state.open && !state.minimized
+    var lastHideMode by remember(kind) {
+        mutableStateOf(WindowHideMode.CLOSE)
+    }
+    // 同步判定退场类型，首帧就用对曲线，不等副作用更新后再换 spec。
+    val hideMode = when {
+        state.minimized -> WindowHideMode.MINIMIZE
+        !state.open -> WindowHideMode.CLOSE
+        else -> lastHideMode
+    }
+    var lastVisibleRect by remember(kind) { mutableStateOf(rect) }
+    var lastVisibleMaximized by remember(kind) {
+        mutableStateOf(state.maximized)
+    }
+    LaunchedEffect(hideMode, visible) {
+        if (!visible) lastHideMode = hideMode
+    }
+    LaunchedEffect(visible, rect, state.maximized) {
+        if (visible) {
+            lastVisibleRect = rect
+            lastVisibleMaximized = state.maximized
+        }
+    }
+    // 关闭/最小化期间冻结最后一帧几何。尤其全屏关闭时 manager
+    // 会同步清 maximized，若直接用新 rect，窗口会先缩回普通尺寸
+    // 再淡出；冻结后只做 transform，整段动画连贯不抽搐。
+    val targetRect = if (visible) rect else lastVisibleRect
+    val effectiveMaximized =
+        if (visible) state.maximized else lastVisibleMaximized
+    // 非拖拽几何四边共用同一条无回弹曲线：最大化/还原/吸附
+    // 同步到位，不再各边弹簧相位不同导致内容抖动。拖拽直跟手，
+    // 优雅动画关则直接到位。
+    val geometrySpec = if (
+        DesktopStore.config.elegantMotion && !dragging && !resizing
+    ) {
+        tween<Float>(durationMillis = 320, easing = FastOutSlowInEasing)
     } else {
         snap<Float>()
     }
     val animX by animateFloatAsState(
-        rect.x, animationSpec = geometrySpec, label = "winX",
+        targetRect.x, animationSpec = geometrySpec, label = "winX",
     )
     val animY by animateFloatAsState(
-        rect.y, animationSpec = geometrySpec, label = "winY",
+        targetRect.y, animationSpec = geometrySpec, label = "winY",
     )
     val animW by animateFloatAsState(
-        rect.w, animationSpec = geometrySpec, label = "winW",
+        targetRect.w, animationSpec = geometrySpec, label = "winW",
     )
     val animH by animateFloatAsState(
-        rect.h, animationSpec = geometrySpec, label = "winH",
+        targetRect.h, animationSpec = geometrySpec, label = "winH",
+    )
+    val visibilityProgress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (DesktopStore.config.elegantMotion) {
+            tween(
+                durationMillis = if (
+                    hideMode == WindowHideMode.MINIMIZE
+                ) {
+                    430
+                } else {
+                    240
+                },
+                easing = FastOutSlowInEasing,
+            )
+        } else {
+            snap()
+        },
+        label = "winVisibility",
     )
     val displayRect = Win2Rect(animX, animY, animW, animH)
     val widthDp = (displayRect.w * desktopWidthDp).dp
@@ -138,22 +191,60 @@ fun Win2Frame(
         animationSpec = spring(),
         label = "winElevation",
     )
-    AnimatedVisibility(
-        visible = state.open && !state.minimized,
-        enter = fadeIn() + scaleIn(initialScale = 0.92f),
-        exit = fadeOut() + scaleOut(targetScale = 0.92f),
-        modifier = Modifier.offset {
-            IntOffset(
-                ((displayRect.x * desktopWidthDp - ringDp) * density.density)
-                    .roundToInt(),
-                ((displayRect.y * desktopHeightDp - ringDp) * density.density)
-                    .roundToInt(),
+    if (!visible && visibilityProgress <= 0.001f) return
+    val hideT = (1f - visibilityProgress).coerceIn(0f, 1f)
+    val genie = hideMode == WindowHideMode.MINIMIZE
+    val windowCenterXDp =
+        (displayRect.x + displayRect.w / 2f) * desktopWidthDp
+    val windowBottomDp =
+        (displayRect.y + displayRect.h) * desktopHeightDp
+    val dockCenterYDp = desktopHeightDp -
+        ShellTokens.DockBottomMargin.value -
+        ShellTokens.DockHeight.value / 2f
+    Box(
+        Modifier
+            .offset {
+                IntOffset(
+                    ((displayRect.x * desktopWidthDp - ringDp) *
+                        density.density).roundToInt(),
+                    ((displayRect.y * desktopHeightDp - ringDp) *
+                        density.density).roundToInt(),
+                )
+            }
+            .size(
+                widthDp + (ringDp * 2f).dp,
+                heightDp + (ringDp * 2f).dp,
             )
-        },
+            .graphicsLayer {
+                // Mac Genie：以底边中心为锚，横向收窄、纵向压扁、
+                // 轻微后仰，同时飞向 Dock 中心；还原时同一曲线反放。
+                // 关闭则只在原地轻缩淡出，全屏也不会跳尺寸。
+                transformOrigin = if (genie) {
+                    TransformOrigin(0.5f, 1f)
+                } else {
+                    TransformOrigin.Center
+                }
+                if (genie) {
+                    val bend = hideT.pow(1.25f)
+                    scaleX = lerp(1f, 0.16f, bend)
+                    scaleY = lerp(1f, 0.035f, bend)
+                    translationX = (desktopWidthDp / 2f -
+                        windowCenterXDp) * bend * density.density
+                    translationY = (dockCenterYDp - windowBottomDp) *
+                        bend * density.density
+                    rotationX = -14f * bend
+                    cameraDistance = 18f * density.density
+                    alpha = ((visibilityProgress - 0.06f) / 0.94f)
+                        .coerceIn(0f, 1f)
+                } else {
+                    val scale = lerp(1f, 0.96f, hideT)
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = 8f * hideT * density.density
+                    alpha = visibilityProgress
+                }
+            },
     ) {
-        Box(
-            Modifier.size(widthDp + (ringDp * 2f).dp, heightDp + (ringDp * 2f).dp),
-        ) {
         Box(
             Modifier
                 .padding(ringDp.dp)
@@ -188,8 +279,8 @@ fun Win2Frame(
                     Modifier
                         .fillMaxWidth()
                         .height(ShellTokens.TitleBarHeight)
-                        .pointerInput(kind, state.maximized) {
-                            if (state.maximized) return@pointerInput
+                        .pointerInput(kind, effectiveMaximized) {
+                            if (effectiveMaximized) return@pointerInput
                             detectDragGestures(
                                 onDragStart = {
                                     dragging = true
@@ -224,7 +315,7 @@ fun Win2Frame(
                 ) {
                     TrafficLights(
                         kind = kind,
-                        maximized = state.maximized,
+                        maximized = effectiveMaximized,
                         onClose = { manager.close(kind) },
                         onMinimize = { manager.minimize(kind) },
                         onMaximize = { manager.toggleMaximize(kind) },
@@ -250,7 +341,7 @@ fun Win2Frame(
             }
         }
             // 四边+四角缩放：细边指示 + 玻璃外抓取环，吸附与最小尺寸。
-            if (!state.maximized) {
+            if (visible && !effectiveMaximized) {
                 val onResize: (ResizeEdge, Float, Float, Boolean) -> Unit =
                     { edge, totalXPx, totalYPx, finished ->
                         if (finished) {
@@ -297,9 +388,26 @@ fun Win2Frame(
                     )
                 }
             }
+        if (!visible) {
+            // 退场动画期间吞掉点按，防关闭/最小化途中误触内容。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null,
+                    ) {},
+            )
         }
     }
 }
+
+private enum class WindowHideMode { CLOSE, MINIMIZE }
+
+private fun lerp(start: Float, end: Float, fraction: Float): Float =
+    start + (end - start) * fraction.coerceIn(0f, 1f)
 
 @Composable
 private fun TrafficLights(

@@ -2280,15 +2280,21 @@ internal fun Ui2LicensePanel() {
             "作者：S. Christian Collins，版本 v2.0.3" +
                 "（GeneralUser-GS.sf2，32,319,396 字节）。不随包附带，" +
                 "App 内按需下载并校验 SHA-256。\n" +
-                "许可证：GeneralUser GS License v2.0，允许在软件项目中" +
-                "使用，完整文本随仓库 GeneralUser-GS-LICENSE.txt 提供。",
+                "许可证：GeneralUser GS License v2.0，可不受限制地用于" +
+                "个人或商业音乐创作及软件项目，也可修改音色库或其打包" +
+                "方式。作者同时说明：部分采样来自互联网自由音色库，" +
+                "无法百分之百确认每个采样的最初来源，但据其所知不来自" +
+                "商业音色库或采样 CD。完整文本见 GeneralUser-GS-LICENSE.txt。",
             modifier = mod, metrics = m,
         ) },
             { mod -> DocSection(
             "03", "FluidR3 Mono GM 音色库",
             "作者：Frank Wen（Fluid R3），单声道转换 Michael Cowgill。" +
                 "源自 MuseScore 2.1 的 FluidR3Mono_GM.sf3，解码为未压缩 " +
-                "SF2 后按需下载（79,518,842 字节）。\n许可证：MIT。",
+                "SF2 后按需下载（79,518,842 字节），采样率上限 " +
+                "22050 Hz，除格式转换外不作其他修改。\n" +
+                "许可证：MIT；复制或再分发须保留版权与许可声明，" +
+                "完整文本见 FluidR3Mono-LICENSE.txt。",
             modifier = mod, metrics = m,
         ) },
             { mod -> DocSection(
@@ -2328,19 +2334,49 @@ internal fun Ui2LicensePanel() {
             modifier = mod, metrics = m,
         ) },
             { mod -> DocSection(
-            "06", "内置试听采样",
-            "内置试听采样来自 CC0 1.0 采样库 VCSL 与 VSCO-2-CE" +
-                "（作者 sgossner）：作者已放弃版权，可自由使用、修改、" +
-                "再分发，包括商业用途，无需署名；本项目仍在此致谢并" +
-                "保留出处。",
+            "06", "音符盒合成与原创内容",
+            "音符盒音色由本项目程序合成，不含 Mojang、Microsoft 或" +
+                "网易的原版采样、贴图、模型或代码。本项目原创代码、" +
+                "界面、文档、图标与合成配方版权归作者及贡献者所有；" +
+                "仓库未另行声明的内容，不因公开可见而自动授予复制、" +
+                "修改、再分发或商业使用许可，文件内单独声明优先。",
             modifier = mod, metrics = m,
         ) },
             { mod -> DocSection(
-            "07", "商标与你的文件",
-            "Minecraft 为 Mojang / Microsoft 的商标；本项目为非官方" +
-                "同人工具，与 Mojang、Microsoft、网易无隶属或背书关系，" +
-                "未使用其原版采样、贴图或代码。你导入的 MIDI 与音色库" +
-                "文件版权归各自原作者，请只导入你有权使用的文件。",
+            "07", "AndroidX / Compose / Material",
+            "AndroidX Core 1.13.0、Activity Compose 1.9.3、" +
+                "Jetpack Compose BOM 2024.12.01（含 UI、Material 3、" +
+                "Material Icons Extended），权利归 The Android Open " +
+                "Source Project 及相应贡献者。\n许可证：Apache " +
+                "License 2.0；再分发须保留版权、专利、商标与归属声明，" +
+                "并按要求标明修改。全文：apache.org/licenses/LICENSE-2.0",
+            modifier = mod, metrics = m,
+        ) },
+            { mod -> DocSection(
+            "08", "Kotlin 与协程库",
+            "Kotlin / Compose 编译插件 2.1.0、" +
+                "kotlinx-coroutines-android 1.9.0，权利归 JetBrains " +
+                "及相应贡献者。\n许可证：Apache License 2.0。" +
+                "全文：apache.org/licenses/LICENSE-2.0",
+            modifier = mod, metrics = m,
+        ) },
+            { mod -> DocSection(
+            "09", "商标与非官方声明",
+            "Minecraft 为 Mojang / Microsoft 的商标，网易名称与标识" +
+                "归网易及相应权利人所有。本项目为非官方同人工具，与 " +
+                "Mojang、Microsoft、网易无隶属、合作、赞助或背书关系；" +
+                "提及游戏名称仅说明兼容用途。导出的存档与结构供你在" +
+                "自己合法拥有的游戏副本中使用，并应遵守游戏协议与服务器规则。",
+            modifier = mod, metrics = m,
+        ) },
+            { mod -> DocSection(
+            "10", "你的文件与免责声明",
+            "你导入的 MIDI、SoundFont、图片与存档版权归各自原作者，" +
+                "导入、转换或导出不转移版权；请只处理你有权使用的文件。" +
+                "由受保护乐曲转换出的命令、结构或存档仍可能受原作品" +
+                "权利约束。本项目与第三方组件按各自许可证以「现状」" +
+                "提供，不作适销性、特定用途或不侵权保证；重要存档" +
+                "注入或覆盖前请另行备份。",
             modifier = mod, metrics = m,
         ) },
         ))

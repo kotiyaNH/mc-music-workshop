@@ -180,9 +180,9 @@ struct UI2StudioView: View {
                 center: UnitPoint(x: 0.88, y: 0.72),
                 startRadius: 20, endRadius: 460)
                 }
-                .blur(radius: min(desktop.config.blurPercent * 0.45, 28))
-                .opacity(min(1, 0.35
-                         + desktop.config.blurPercent / 30 * 0.65))
+                .blur(radius: desktop.config.blurPercent * 0.35)
+                .opacity(0.25
+                         + desktop.config.blurPercent / 100 * 0.75)
             }
             GradientBlurMelt(
                 melt: palette.cardBottomMeltColor,

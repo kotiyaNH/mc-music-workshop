@@ -231,12 +231,17 @@ internal object DesktopStore {
      *  AmbientBackdrop windowGlassBlur / Ui2Theme
      *  winBackdropBlur），与设置滑杆同一口径；
      *  NaN/Infinity 回退默认 25。 */
-    fun setBlurPercent(v: Float) = update(
-        config.copy(
-            blurPercent = v.takeIf { it.isFinite() }
-                ?.coerceIn(0f, 100f) ?: 25f,
-        ),
-    )
+    fun setBlurPercent(v: Float, persist: Boolean = true) {
+        val clamped = v.takeIf { it.isFinite() }
+            ?.coerceIn(0f, 100f) ?: 25f
+        if (persist) {
+            update(config.copy(blurPercent = clamped))
+        } else {
+            // 滑杆拖动中只更新内存状态让窗口实时跟随，
+            // 松手再落盘，避免每帧写 SharedPreferences。
+            config = config.copy(blurPercent = clamped)
+        }
+    }
     fun setElegantMotion(v: Boolean) =
         update(config.copy(elegantMotion = v))
 }

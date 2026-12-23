@@ -85,6 +85,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -343,9 +344,9 @@ private fun DockIcon(
 }
 
 /**
- * Windows 11 开始菜单：底部居中大圆角玻璃面板（模糊 25），
- * 顶部真搜索（窗口 + 曲目）、固定应用网格（全部已注册窗口）、
- * 推荐区（最近曲目 + 最近导出真数据）、底部用户/电源行。
+ * Windows 11 开始菜单：底部居中 640×720 上限的亚克力面板，
+ * 顶部搜索、6 列固定应用、双列推荐区，底部独立用户/电源栏。
+ * 窄屏按可用宽收缩并减列，标签始终预留两行高度完整显示。
  */
 @Composable
 fun StartMenu(
@@ -410,19 +411,27 @@ fun StartMenu(
     ) {
         BoxWithConstraints(
             Modifier
+                // 面板自身也封顶，任何调用方都不会把 Win11 菜单拉满屏。
+                .widthIn(
+                    max = if (desktopWidthDp >= 688f) {
+                        ShellTokens.StartMenuMaxWidth
+                    } else {
+                        (desktopWidthDp - 24f).coerceAtLeast(280f).dp
+                    },
+                )
                 .fillMaxWidth()
                 // 高度随屏高封顶：矮屏（横屏手机）搜索框不被顶出屏外
                 .heightIn(
                     max = minOf(
-                        640f,
-                        desktopHeightDp * 0.82f,
-                        desktopHeightDp - ShellTokens.BottomSafeInset.value - 32f,
+                        ShellTokens.StartMenuMaxHeight.value,
+                        desktopHeightDp * 0.88f,
+                        desktopHeightDp - ShellTokens.BottomSafeInset.value - 24f,
                     ).coerceAtLeast(280f).dp,
                 )
-                .shadow(28.dp, RoundedCornerShape(ShellTokens.StartMenuCorner))
+                .shadow(24.dp, RoundedCornerShape(ShellTokens.StartMenuCorner))
                 .clip(RoundedCornerShape(ShellTokens.StartMenuCorner))
                 .windowGlassBlur(ambient, ShellTokens.StartMenuCorner.value) { false }
-                .background(ShellTokens.GlassTint.copy(alpha = 0.68f))
+                .background(ShellTokens.GlassTint.copy(alpha = ShellTokens.StartMenuTintAlpha))
                 .border(
                     0.5.dp,
                     ShellTokens.GlassBorder,
@@ -430,22 +439,28 @@ fun StartMenu(
                 ),
         ) {
             val panelWidth = maxWidth
-            // 固定网格列数按屏宽分档，不随面板连续宽度漂移：
-            // 小手机 3 / 手机 4 / 平板竖与小横屏 5 / 大横屏 6
+            // Win11 固定区为 6 列；只有面板本身变窄时才减列，
+            // 避免大屏已封顶 640 却仍按桌面宽误判、或窄窗硬挤 6 列。
             val columns = when {
-                desktopWidthDp >= 1024f -> 6
-                desktopWidthDp >= ShellTokens.TabletMinWidthDp -> 5
-                desktopWidthDp >= 400f -> 4
+                panelWidth >= 500.dp -> 6
+                panelWidth >= 420.dp -> 5
+                panelWidth >= 340.dp -> 4
                 else -> 3
             }
-            val panelPaddingH = if (panelWidth < 480.dp) 16.dp else 22.dp
-            val twoColumnRecommend = panelWidth >= 600.dp
-            Column(
+            val panelPaddingH = if (panelWidth >= 560.dp) 32.dp else 20.dp
+            val twoColumnRecommend = panelWidth >= 560.dp
+            Column(Modifier.fillMaxWidth()) {
+              Column(
                 Modifier
-                    .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = panelPaddingH, vertical = 16.dp),
-            ) {
+                    .padding(
+                        start = panelPaddingH,
+                        end = panelPaddingH,
+                        top = if (panelWidth >= 560.dp) 28.dp else 16.dp,
+                        bottom = 18.dp,
+                    ),
+              ) {
                 StartSearchField(
                     query = query,
                     onQueryChange = { query = it },
@@ -641,13 +656,7 @@ fun StartMenu(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(0.5.dp)
-                        .background(ShellTokens.TextPrimary.copy(alpha = 0.12f)),
-                )
+              }
                 AnimatedVisibility(
                     visible = powerOpen,
                     enter = fadeIn() + expandVertically(),
@@ -656,7 +665,12 @@ fun StartMenu(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = 12.dp),
+                            .padding(
+                                start = panelPaddingH,
+                                end = panelPaddingH,
+                                top = 12.dp,
+                                bottom = 12.dp,
+                            ),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         ImportChip(Icons.Filled.Article, "重置布局", Modifier.weight(1f)) {
@@ -676,10 +690,12 @@ fun StartMenu(
                         }
                     }
                 }
+                // Win11 底部独立栏：不随上方内容滚动，底色与主区分离。
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 14.dp),
+                        .background(ShellTokens.StartMenuFooter)
+                        .padding(horizontal = panelPaddingH, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val userInteraction = remember { MutableInteractionSource() }
@@ -699,7 +715,7 @@ fun StartMenu(
                     ) {
                         Box(
                             Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF315C9E)),
                             contentAlignment = Alignment.Center,
@@ -712,27 +728,20 @@ fun StartMenu(
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                "kotiya",
-                                color = ShellTokens.TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                "MC音乐工坊",
-                                color = ShellTokens.TextSecondary,
-                                fontSize = 12.sp,
-                            )
-                        }
+                        Text(
+                            "kotiya",
+                            color = ShellTokens.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                     val powerInteraction = remember { MutableInteractionSource() }
                     Box(
                         Modifier
-                            .size(44.dp)
+                            .size(40.dp)
                             .pressScale(powerInteraction)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(
                                 if (powerOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f),
                             )
@@ -766,10 +775,10 @@ private fun StartSearchField(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(ShellTokens.TextPrimary.copy(alpha = 0.10f))
-            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(23.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(ShellTokens.TextPrimary.copy(alpha = 0.08f))
+            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -783,7 +792,7 @@ private fun StartSearchField(
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    "搜索窗口、曲目",
+                    "在此处键入以搜索窗口、曲目",
                     color = ShellTokens.TextSecondary,
                     fontSize = 15.sp,
                 )
@@ -826,8 +835,8 @@ private fun SectionHeader(title: String, trailing: String) {
         Text(
             title,
             color = ShellTokens.TextPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
         Text(trailing, color = ShellTokens.TextSecondary, fontSize = 12.sp)
@@ -842,11 +851,11 @@ private fun PinnedGrid(
     onOpen: (Win2Kind) -> Unit,
 ) {
     if (kinds.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for (rowKinds in kinds.chunked(columns)) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 for (kind in rowKinds) {
                     PinnedTile(
@@ -873,19 +882,21 @@ private fun PinnedTile(
     val interaction = remember(kind) { MutableInteractionSource() }
     Column(
         modifier
-            .height(72.dp)
+            // Win11 固定磁贴约 88 高：40 图标 + 4 间距 + 两行 30 标签
+            // + 上下各 6 内边距 = 86，标签不再被固定高度裁掉。
+            .heightIn(min = 88.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.Top,
     ) {
         Box(contentAlignment = Alignment.BottomCenter) {
             Box(
                 Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(kind.tileColor()),
                 contentAlignment = Alignment.Center,
             ) {
@@ -905,14 +916,24 @@ private fun PinnedTile(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            kind.title,
-            color = ShellTokens.TextPrimary,
-            fontSize = 12.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Spacer(Modifier.height(4.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 30.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Text(
+                kind.title,
+                color = ShellTokens.TextPrimary,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -948,10 +969,11 @@ private fun RecommendRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
