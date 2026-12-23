@@ -146,7 +146,7 @@ struct WorkshopView: View {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if geo.size.width >= 640 {
+                if NativeLayout.isWide(geo.size.width) {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 12) {
                             songSection
@@ -158,6 +158,9 @@ struct WorkshopView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         VStack(alignment: .leading, spacing: 12) {
+                            if effectiveSong == nil {
+                                emptyOverview
+                            }
                             if effectiveSong != nil {
                                 channelsSection
                                 mixerSection
@@ -173,6 +176,9 @@ struct WorkshopView: View {
                     }
                 } else {
                     songSection
+                    if effectiveSong == nil {
+                        emptyOverview
+                    }
                     if effectiveSong != nil {
                         syntaxSection
                         layoutSection
@@ -207,7 +213,8 @@ struct WorkshopView: View {
                     .transition(.opacity)
                 }
             }
-            .padding(Layout.page)
+            .padding(.horizontal, NativeLayout.margin)
+            .padding(.top, 12)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(.easeInOut(duration: 0.2), value: store.status)
@@ -249,6 +256,33 @@ struct WorkshopView: View {
             }
             .id(file.id)
         }
+    }
+
+    /// 无曲目模块总览：语法/布局/预览/导出等模块卡预览
+    /// 填满屏，点任意卡去曲库选曲（导入走顶栏主入口）。
+    private var emptyOverview: some View {
+        BentoGrid(items: [
+            BentoItem(icon: "textformat", title: "命令语法",
+                      subtitle: "网易 / 国际 / 自动") {
+                ui.phoneTab = .library
+            },
+            BentoItem(icon: "square.grid.3x3", title: "布局占地",
+                      subtitle: "塔形与边长") { ui.phoneTab = .library },
+            BentoItem(icon: "cube.box", title: "结构预览",
+                      subtitle: "与导出一一对应") {
+                ui.phoneTab = .library
+            },
+            BentoItem(icon: "play.rectangle", title: "模拟器",
+                      subtitle: "表面渲染预览") {
+                ui.phoneTab = .library
+            },
+            BentoItem(icon: "square.and.arrow.up", title: "导出",
+                      subtitle: "世界 / 结构 / 注入") {
+                ui.phoneTab = .library
+            },
+            BentoItem(icon: "folder", title: "打开曲库",
+                      subtitle: "选一首开始") { ui.phoneTab = .library },
+        ], pal: pal)
     }
 
     // MARK: - 曲目

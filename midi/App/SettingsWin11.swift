@@ -91,16 +91,17 @@ struct Win11SettingsView: View {
     }
 
     private func categoryList(pal: Palette) -> some View {
+        // 自适应 bento：竖屏 2 列、横屏/iPad 3-4 列
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: NativeLayout.gap) {
                 Text("设置")
                     .font(.system(size: 28, weight: .heavy))
                     .foregroundStyle(pal.text)
-                    .padding(.horizontal, 4).padding(.top, 14)
-                LazyVGrid(columns: [
-                    GridItem(.flexible(), spacing: 12),
-                    GridItem(.flexible(), spacing: 12),
-                ], spacing: 12) {
+                    .padding(.top, 14)
+                LazyVGrid(columns: [GridItem(
+                    .adaptive(minimum: 148),
+                    spacing: NativeLayout.gap)],
+                    spacing: NativeLayout.gap) {
                     ForEach(SettingsCategory.allCases) { cat in
                         BentoTile(icon: cat.icon, title: cat.title,
                                   pal: pal) {
@@ -110,7 +111,10 @@ struct Win11SettingsView: View {
                     }
                 }
             }
-            .padding(.horizontal, 14).padding(.bottom, 14)
+            .padding(.horizontal, NativeLayout.margin)
+            .padding(.bottom, 16)
+            .frame(maxWidth: 900)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -128,8 +132,10 @@ struct Win11SettingsView: View {
                 case .about: AboutSettings(pal: pal)
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, NativeLayout.margin)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 }

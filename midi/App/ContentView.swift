@@ -358,29 +358,31 @@ struct PhoneTopBarView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回上一页")
             }
-            Circle().fill(pal.green).frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("MC 音乐工坊")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(2.5)
-                    .foregroundStyle(pal.faint)
-                    .lineLimit(1)
-                Text(engine.currentSong?.title ?? "未打开曲目")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(pal.text)
-                    .keyText(minScale: 0.8)
-            }
+            // 顶栏瘦身：只留当前曲名（页名由底栏选中态表明）
+            Text(engine.currentSong?.title ?? "MC 音乐工坊")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(pal.text)
+                .keyText(minScale: 0.8)
             Spacer(minLength: 4)
             Button { ui.requestImport(.midi) } label: {
-                // 玻璃胶囊与极光环境色融合，不再白/绿实底跳色
-                Label("导入 MIDI", systemImage: "square.and.arrow.down")
-                    .font(.system(size: 13, weight: .semibold))
-                    .keyText()
-                    .foregroundStyle(pal.text)
-                    .padding(.horizontal, 14).frame(minHeight: 38)
-                    .nativeGlassCapsule(dark: pal.isDark)
-                    .contentShape(Capsule())
+                // 玻璃胶囊与极光融合；窄屏只留图标不挤标题
+                ViewThatFits(in: .horizontal) {
+                    Label("导入 MIDI",
+                          systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .keyText()
+                        .foregroundStyle(pal.text)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 38)
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(pal.text)
+                        .frame(width: 42, height: 38)
+                }
+                .nativeGlassCapsule(dark: pal.isDark)
+                .contentShape(Capsule())
             }
+            .accessibilityLabel("导入 MIDI")
             .buttonStyle(PressScaleButtonStyle())
             // 次级入口收敛到一处：五线谱/音色手机底栏放不下，
             // 旧版手机上根本打不开；主题/帮助也归这里，不再散落。
@@ -417,8 +419,8 @@ struct PhoneTopBarView: View {
             }
             .accessibilityLabel("更多：五线谱、音色、深浅模式、使用说明")
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 56)
+        .padding(.horizontal, NativeLayout.margin)
+        .frame(minHeight: 52)
         .background(Color.clear)
         .onChange(of: engine.currentSong?.id) { _, _ in
             // 在曲库点歌后自动切到音轨页看播放
@@ -445,26 +447,17 @@ struct PhoneBottomNavView: View {
     @Namespace private var navNS
 
     var body: some View {
-        HStack(spacing: 10) {
-            circleButton(icon: "ellipsis", label: "使用说明") {
-                ui.showHelp = true
-            }
-            HStack(spacing: 2) {
-                ForEach(tabs) { kind in
-                    navButton(kind)
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
-            .nativeGlassCapsule(dark: pal.isDark)
-            circleButton(icon: "person.crop.circle.fill",
-                         label: "设置") {
-                withAnimation(reduceMotion ? nil
-                              : .snappy(duration: 0.22)) {
-                    ui.phoneTab = .settings
-                }
+        // 瘦身：删左右圆钮（帮助在顶栏菜单、设置在胶囊内，
+        // 原为重复入口且窄屏挤压），只留居中悬浮胶囊。
+        HStack(spacing: 2) {
+            ForEach(tabs) { kind in
+                navButton(kind)
             }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .nativeGlassCapsule(dark: pal.isDark)
+        .frame(maxWidth: 560)
         .onChange(of: desktop.config.hiddenKinds) { _, _ in
             if desktop.isHidden(ui.phoneTab) {
                 ui.phoneTab = [.project, .roll, .library, .settings]
@@ -473,21 +466,6 @@ struct PhoneBottomNavView: View {
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22),
                    value: ui.phoneTab)
-    }
-
-    private func circleButton(icon: String, label: String,
-                              action: @escaping () -> Void)
-        -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(pal.text)
-                .frame(width: 48, height: 48)
-                .nativeGlassCapsule(dark: pal.isDark)
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(label)
     }
 
     private func navButton(_ kind: WindowKind) -> some View {
@@ -507,7 +485,7 @@ struct PhoneBottomNavView: View {
                     .keyText(minScale: 0.7)
             }
             .foregroundStyle(selected ? Color.white : pal.text)
-            .frame(width: 46, height: 44)
+            .frame(minWidth: 40, maxWidth: 54, minHeight: 44)
             .background {
                 if selected {
                     Capsule().fill(Color.black.opacity(0.45))

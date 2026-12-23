@@ -241,7 +241,7 @@ private val WinDarkPalette = WinPalette(
     textMain = Color(0xFFF2F2F2),
     textDim = Color(0xFFB8B8B8),
     textDisabled = Color(0xFF8A8A8A),
-    displayBg = Color(0xFF000000),
+    displayBg = Color(0xFF081826),
     displayText = Color(0xFFF2F2F2),
     accent = Color(0xFFF2F2F2),
     accentBright = Color(0xFFFFFFFF),
@@ -250,13 +250,13 @@ private val WinDarkPalette = WinPalette(
     lyricBg = Color(0xFF122A3D),
     lyricFg = Color(0xFFD8D8D8),
     closeHover = Color(0xFFA94F63),
-    laneEven = Color(0xFF101013),
-    laneOdd = Color(0xFF0B0B0E),
-    gridLine = Color(0xFF262626),
+    laneEven = Color(0xFF10283C),
+    laneOdd = Color(0xFF0C2033),
+    gridLine = Color(0xFF24425C),
     // 黑键行提亮（26.4.0）：纯黑与窗口底糊成一片，抬到
     // #17171B、白键行同步抬到 #1F1F24 保明暗差
-    rollWhiteRow = Color(0xFF1F1F24),
-    rollBlackRow = Color(0xFF17171B),
+    rollWhiteRow = Color(0xFF14324A),
+    rollBlackRow = Color(0xFF0E273C),
     keyWhite = Color(0xFFF2F2F2),
     keyBlack = Color(0xFF1E1E1E),
     keyLabel = Color(0xFF8A8A8A),
@@ -836,10 +836,10 @@ internal fun ModuleCard(
                     ),
                     WinRadius.Card,
                 )
-                .padding(16.dp),
+                .padding(18.dp),
         ) {
             ModuleHeader(number, title)
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
             content()
         }
     }
@@ -1118,39 +1118,88 @@ private val WinCloseSpec = tween<Float>(167, easing = WinOpenCloseEasing)
 private val WinMinimizeSpec = tween<Float>(250, easing = WinMinMaxEasing)
 private val WinMaximizeSpec = tween<Float>(250, easing = WinMinMaxEasing)
 
-private fun defaultLayout(wide: Boolean): Map<WinId, WinState> =
-    if (wide) {
-        // 平板横屏完整平铺（预览 v2）：走带 / 音轨 / 卷帘+力度 / 混音台
-        mapOf(
-            WinId.TRANSPORT to WinState(0f, 0f, 1f, 0.125f, z = 1),
-            WinId.PROJECT to WinState(0f, 0.13f, 1f, 0.25f, z = 2),
-            WinId.ROLL to WinState(0f, 0.385f, 1f, 0.295f, z = 3),
-            WinId.MIXER to WinState(0f, 0.685f, 1f, 0.315f, z = 4),
-            WinId.SCORE to WinState(0.08f, 0.10f, 0.84f, 0.78f, open = false, z = 5),
-            // 曲库窗贴合内容高度（原 0.38x0.58 大片空白）：0.36x0.46 居中偏上
-            WinId.LIBRARY to WinState(0.32f, 0.20f, 0.36f, 0.46f, open = false, z = 6),
-            WinId.SOUND to WinState(0.30f, 0.13f, 0.40f, 0.60f, open = false, z = 7),
-            WinId.SETTINGS to WinState(0.24f, 0.12f, 0.52f, 0.70f, open = false, z = 8),
-            WinId.ABOUT to WinState(0.32f, 0.18f, 0.36f, 0.50f, open = false, z = 9),
-            WinId.LICENSE to WinState(0.30f, 0.18f, 0.40f, 0.56f, open = false, z = 10),
-            WinId.WORKSHOP to WinState(0.14f, 0.08f, 0.72f, 0.84f, open = false, z = 11),
-        )
-    } else {
-        // 手机竖屏自适应收起：四区纵向平铺，混音台通道条横滑+紧凑模式
-        mapOf(
-            WinId.TRANSPORT to WinState(0f, 0f, 1f, 0.13f, z = 1),
-            WinId.PROJECT to WinState(0f, 0.135f, 1f, 0.24f, z = 2),
-            WinId.ROLL to WinState(0f, 0.38f, 1f, 0.29f, z = 3),
-            WinId.MIXER to WinState(0f, 0.675f, 1f, 0.325f, z = 4),
-            WinId.SCORE to WinState(0.01f, 0.06f, 0.98f, 0.86f, open = false, z = 5),
-            WinId.LIBRARY to WinState(0.02f, 0.06f, 0.96f, 0.84f, open = false, z = 6),
-            WinId.SOUND to WinState(0.02f, 0.06f, 0.96f, 0.84f, open = false, z = 7),
-            WinId.SETTINGS to WinState(0.02f, 0.06f, 0.96f, 0.84f, open = false, z = 8),
-            WinId.ABOUT to WinState(0.04f, 0.12f, 0.92f, 0.70f, open = false, z = 9),
-            WinId.LICENSE to WinState(0.04f, 0.12f, 0.92f, 0.70f, open = false, z = 10),
-            WinId.WORKSHOP to WinState(0.02f, 0.05f, 0.96f, 0.88f, open = false, z = 11),
-        )
-    }
+/**
+ * 自适应默认布局（UI 重构）：窗口尺寸先按 dp 目标算再换算桌面分数，
+ * 横屏大窗居中、竖屏/窄屏近全屏；平铺四窗按剩余高度比例分配。
+ * deskW/deskH 为 0（未知）时退回分数档，旋转后 resetLayout 用实测值。
+ */
+private fun defaultLayout(
+    wide: Boolean,
+    deskW: Float = 0f,
+    deskH: Float = 0f,
+): Map<WinId, WinState> {
+    fun fracW(targetDp: Float, fallback: Float): Float =
+        if (deskW > 0f) {
+            (targetDp / deskW).coerceIn(0.30f, 0.96f)
+        } else {
+            fallback
+        }
+    fun fracH(targetDp: Float, fallback: Float): Float =
+        if (deskH > 0f) {
+            (targetDp / deskH).coerceIn(0.18f, 0.92f)
+        } else {
+            fallback
+        }
+    fun centered(
+        w: Float,
+        h: Float,
+        z: Int,
+        open: Boolean = false,
+    ): WinState = WinState(
+        x = ((1f - w) / 2f).coerceAtLeast(0f),
+        y = ((1f - h) / 2f).coerceIn(0.02f, 0.20f),
+        w = w,
+        h = h,
+        open = open,
+        z = z,
+    )
+    // 走带高度按内容 dp 定（标题栏+一组模块），不随屏高拉伸裁切
+    val transportH = fracH(124f, if (wide) 0.16f else 0.18f)
+    val rest = (1f - transportH).coerceAtLeast(0.4f)
+    val projectH = rest * 0.36f
+    val rollH = rest * 0.32f
+    val mixerH = rest - projectH - rollH
+    return mapOf(
+        WinId.TRANSPORT to WinState(0f, 0f, 1f, transportH, z = 1),
+        WinId.PROJECT to WinState(
+            0f, transportH, 1f, projectH, z = 2,
+        ),
+        WinId.ROLL to WinState(
+            0f, transportH + projectH, 1f, rollH, z = 3,
+        ),
+        WinId.MIXER to WinState(
+            0f, transportH + projectH + rollH, 1f, mixerH, z = 4,
+        ),
+        WinId.SCORE to centered(
+            fracW(980f, if (wide) 0.88f else 0.98f),
+            fracH(640f, if (wide) 0.86f else 0.92f), z = 5,
+        ),
+        WinId.LIBRARY to centered(
+            fracW(660f, if (wide) 0.58f else 0.96f),
+            fracH(620f, if (wide) 0.84f else 0.92f), z = 6,
+        ),
+        WinId.SOUND to centered(
+            fracW(580f, if (wide) 0.50f else 0.96f),
+            fracH(600f, if (wide) 0.80f else 0.92f), z = 7,
+        ),
+        WinId.SETTINGS to centered(
+            fracW(780f, if (wide) 0.66f else 0.96f),
+            fracH(660f, if (wide) 0.88f else 0.92f), z = 8,
+        ),
+        WinId.ABOUT to centered(
+            fracW(500f, if (wide) 0.44f else 0.92f),
+            fracH(480f, if (wide) 0.66f else 0.80f), z = 9,
+        ),
+        WinId.LICENSE to centered(
+            fracW(580f, if (wide) 0.50f else 0.92f),
+            fracH(560f, if (wide) 0.76f else 0.86f), z = 10,
+        ),
+        WinId.WORKSHOP to centered(
+            fracW(940f, if (wide) 0.80f else 0.96f),
+            fracH(700f, if (wide) 0.90f else 0.94f), z = 11,
+        ),
+    )
+}
 
 private fun saveLayout(context: android.content.Context, windows: Map<WinId, WinState>) {
     try {
@@ -1164,7 +1213,7 @@ private fun saveLayout(context: android.content.Context, windows: Map<WinId, Win
             })
         }
         context.getSharedPreferences("midi_player", android.content.Context.MODE_PRIVATE)
-            .edit().putString("window_layout", root.toString()).apply()
+            .edit().putString("window_layout_v3", root.toString()).apply()
     } catch (_: Exception) {
     }
 }
@@ -1173,7 +1222,7 @@ private fun loadLayout(context: android.content.Context): Map<WinId, WinState>? 
     val prefs = context.getSharedPreferences(
         "midi_player", android.content.Context.MODE_PRIVATE,
     )
-    val raw = prefs.getString("window_layout", null) ?: return null
+    val raw = prefs.getString("window_layout_v3", null) ?: return null
     return try {
         val root = org.json.JSONObject(raw)
         val result = mutableMapOf<WinId, WinState>()
@@ -1213,7 +1262,7 @@ private fun loadLayout(context: android.content.Context): Map<WinId, WinState>? 
     } catch (_: Exception) {
         // 损坏布局先备份 .bak（不覆盖旧备份），再回默认布局；
         // 默认布局随后由 saveLayout 防抖写回，不冲掉备份
-        CorruptDataBackup.backup(prefs, "window_layout", raw)
+        CorruptDataBackup.backup(prefs, "window_layout_v3", raw)
         null
     }
 }
@@ -1602,6 +1651,8 @@ private fun MidiPlayerApp(
     val phoneWin = WinId.entries.firstOrNull { it.name == phoneWinName }
         ?: WinId.TRANSPORT
     var desktopWide by remember { mutableStateOf(true) }
+    var desktopWDp by remember { mutableFloatStateOf(0f) }
+    var desktopHDp by remember { mutableFloatStateOf(0f) }
     var scoreScale by remember {
         mutableFloatStateOf(
             context.getSharedPreferences("midi_player", android.content.Context.MODE_PRIVATE)
@@ -1738,7 +1789,7 @@ private fun MidiPlayerApp(
         minimizingWindows = emptySet()
         openingWindows = emptySet()
         restoringWindows = emptySet()
-        windows = defaultLayout(desktopWide)
+        windows = defaultLayout(desktopWide, desktopWDp, desktopHDp)
         focusedWin = WinId.PROJECT
     }
     var searchQuery by remember { mutableStateOf("") }
@@ -2278,7 +2329,7 @@ private fun MidiPlayerApp(
                     }
                     Row(
                         Modifier.fillMaxWidth()
-                            .background(Win.MenuBar)
+                            .background(Win.Panel)
                             .padding(
                                 horizontal = 8.dp,
                                 vertical = 2.dp,
@@ -2333,7 +2384,7 @@ private fun MidiPlayerApp(
                     Column(Modifier.fillMaxSize()) {
                         Row(
                             Modifier.fillMaxWidth()
-                                .background(Win.MenuBar)
+                                .background(Win.Panel)
                                 .padding(
                                     horizontal = 8.dp,
                                     vertical = 4.dp,
@@ -2882,23 +2933,43 @@ private fun MidiPlayerApp(
                             }
                             }
                         }
-                        ProgressRow(state = state)
-                        // 底部导航：纯文字 + 选中绿点，与页切换动画同步
-                        Row(
+                        // 底部导航胶囊：进度行并入（不再单独一层）+
+                        // 纯文字导航 + 选中绿点，与页切换动画同步
+                        Column(
                             Modifier.fillMaxWidth()
                                 .padding(
                                     start = 12.dp, end = 12.dp,
                                     top = 4.dp, bottom = 10.dp,
                                 )
-                                .height(54.dp)
-                                .shadow(16.dp, WinRadius.Capsule)
-                                .clip(WinRadius.Capsule)
+                                .shadow(16.dp, WinRadius.Window)
+                                .clip(WinRadius.Window)
                                 .background(Win.BarGlass)
                                 .border(
                                     1.dp, Win.GlassHighlight,
-                                    WinRadius.Capsule,
+                                    WinRadius.Window,
                                 )
-                                .padding(horizontal = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                        ) {
+                        Row(
+                            Modifier.fillMaxWidth().height(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProgressTimes(state = state)
+                            ProgressSlider(
+                                state = state,
+                                modifier = Modifier.weight(1f)
+                                    .height(24.dp)
+                                    .padding(horizontal = 10.dp),
+                            )
+                            Text(
+                                formatTime(state.duration),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Win.TextDim,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().height(50.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val navItems = listOf(
@@ -2973,13 +3044,15 @@ private fun MidiPlayerApp(
                                 }
                             }
                         }
+                        }
                     }
                 } else {
                 Column(Modifier.fillMaxSize()) {
-                    // 标题行已隐藏（v2.0.4）：菜单行顶到最上，
+                    // 顶栏单层（UI 重构）：快捷入口+菜单+状态合并
                     // 最小化/关闭挪到菜单行右端，空间让给工具栏与桌面
                     WinMenuBar(
                         state = state,
+                        songs = songs,
                         followPlayhead = followPlayhead,
                         fullscreen = fullscreen,
                         windows = windows ?: emptyMap(),
@@ -3006,12 +3079,6 @@ private fun MidiPlayerApp(
                         onMinimize = { activity?.moveTaskToBack(true) },
                         onClose = { exitConfirm = true },
                     )
-                    WinToolbar(
-                        state = state,
-                        songs = songs,
-                        onImportMidi = { importMidiPicker() },
-                        onOpenWindow = { openWindow(it) },
-                    )
                     // 走带已窗口化（WinId.TRANSPORT，默认顶部平铺，可拖可缩放/关闭后任务栏重开）
                     val parsed = state.parsed
                     if (parsed != null && parsed.lyrics.isNotEmpty()) {
@@ -3023,13 +3090,19 @@ private fun MidiPlayerApp(
                             val deskW = maxWidth
                             val deskH = maxHeight
                             val isWide = deskW >= 840.dp
-                            LaunchedEffect(isWide) {
+                            LaunchedEffect(isWide, deskW, deskH) {
                                 desktopWide = isWide
+                                desktopWDp = deskW.value
+                                desktopHDp = deskH.value
                                 if (windows == null) {
-                                    windows = defaultLayout(isWide)
+                                    windows = defaultLayout(
+                                        isWide, deskW.value, deskH.value,
+                                    )
                                 }
                             }
-                            val wins = windows ?: defaultLayout(isWide)
+                            val wins = windows ?: defaultLayout(
+                                isWide, deskW.value, deskH.value,
+                            )
                             // 桌面图标 + 小部件层（26.3.7，窗口之下）；
                             // 26.3.9 录入 GraphicsLayer 供窗口真模糊
                             val backdropLayer = rememberGraphicsLayer()
@@ -3345,7 +3418,6 @@ private fun MidiPlayerApp(
                             }
                         }
                     }
-                    ProgressRow(state = state)
                     WinTaskBar(
                         state = state,
                         windows = windows ?: emptyMap(),
@@ -3963,72 +4035,10 @@ private fun WinMenu(
 }
 
 
-/** 工具条：导入/曲库/音色库/收藏/最近 + 倍速，右侧状态信息。 */
-@Composable
-private fun WinToolbar(
-    state: PlayerState,
-    songs: List<Song>,
-    onImportMidi: () -> Unit,
-    onOpenWindow: (WinId) -> Unit,
-) {
-    // 宽屏（平板横屏）不滚动、右侧填状态信息；窄屏保留横向滚动防挤出
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val wideToolbar = maxWidth >= 640.dp
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .shadow(8.dp, WinRadius.Capsule)
-            .clip(WinRadius.Capsule)
-            .background(Win.BarGlass)
-            .border(1.dp, Win.GlassHighlight, WinRadius.Capsule)
-            .then(
-                if (wideToolbar) Modifier
-                else Modifier.horizontalScroll(rememberScrollState())
-            )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        WinToolButton(label = "导入 MIDI", icon = WinIconKind.IMPORT, primary = true, onClick = onImportMidi)
-        // 隐藏模块入口统一（26.4.0）：工具栏与桌面/开始菜单/
-        // 视图菜单同一口径，隐藏后入口全消失（设置永不隐藏）
-        if (!DesktopStore.isHidden(WinId.LIBRARY)) {
-            WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
-        }
-        if (!DesktopStore.isHidden(WinId.SOUND)) {
-            WinToolButton(label = "音色库", icon = WinIconKind.SOUND, onClick = { onOpenWindow(WinId.SOUND) })
-        }
-        if (!DesktopStore.isHidden(WinId.LIBRARY)) {
-            WinToolButton(label = "收藏", icon = WinIconKind.STAR, onClick = { libraryFavoritesOnlyState.value = true; onOpenWindow(WinId.LIBRARY) })
-            WinToolButton(label = "最近", icon = WinIconKind.CLOCK, onClick = { libraryFavoritesOnlyState.value = false; onOpenWindow(WinId.LIBRARY) })
-        }
-        if (!DesktopStore.isHidden(WinId.WORKSHOP)) {
-            WinToolButton(label = "MC 工坊", icon = WinIconKind.WORKSHOP, onClick = { onOpenWindow(WinId.WORKSHOP) })
-        }
-        WinToolButton(label = "设置", icon = WinIconKind.SETTINGS, onClick = { onOpenWindow(WinId.SETTINGS) })
-        // 右侧状态信息填空（此前工具条右半边全空）；窄屏不显示
-        if (wideToolbar) Text(
-            text = state.currentSong?.let {
-                (if (state.isPlaying) "播放中 · " else "已打开 · ") + it.title
-            } ?: "曲库 ${songs.size} 首 · 点「导入 MIDI」添加",
-            color = Win.TextDim,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-        )
-        WinToolButton(
-            label = String.format(Locale.US, "%.2g×", state.rate),
-            selected = state.rate != 1.0f,
-            onClick = { PlayerEngine.cycleSpeed() },
-        )
-    }
-    }
-}
-
 @Composable
 private fun WinMenuBar(
     state: PlayerState,
+    songs: List<Song>,
     followPlayhead: Boolean,
     fullscreen: Boolean,
     windows: Map<WinId, WinState>,
@@ -4062,7 +4072,10 @@ private fun WinMenuBar(
             }
         }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val showClock = maxWidth >= 780.dp
+    // 顶栏单层自适应档位：宽屏全显，中屏藏状态/时钟，窄屏快捷键只留图标
+    val showQuickLabels = maxWidth >= 900.dp
+    val showStatus = maxWidth >= 1180.dp
+    val showClock = maxWidth >= 1340.dp
     Row(
         // 菜单栏悬浮玻璃（26.4.0）：与任务栏同语言
         Modifier.fillMaxWidth()
@@ -4075,15 +4088,55 @@ private fun WinMenuBar(
             .padding(start = 8.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+      // 快捷入口（原工具栏层并入）：导入/曲库/工坊/设置只留这一处
+      WinToolButton(
+        label = if (showQuickLabels) "导入 MIDI" else "",
+        icon = WinIconKind.IMPORT,
+        primary = true,
+        onClick = onImportMidi,
+      )
+      if (!DesktopStore.isHidden(WinId.LIBRARY)) {
+        WinToolButton(
+            label = if (showQuickLabels) "曲库" else "",
+            icon = WinIconKind.LIBRARY,
+            onClick = { onOpenWindow(WinId.LIBRARY) },
+        )
+      }
+      if (!DesktopStore.isHidden(WinId.WORKSHOP)) {
+        WinToolButton(
+            label = if (showQuickLabels) "MC 工坊" else "",
+            icon = WinIconKind.WORKSHOP,
+            onClick = { onOpenWindow(WinId.WORKSHOP) },
+        )
+      }
+      WinToolButton(
+        label = if (showQuickLabels) "设置" else "",
+        icon = WinIconKind.SETTINGS,
+        onClick = { onOpenWindow(WinId.SETTINGS) },
+      )
+      Box(
+        Modifier.padding(horizontal = 6.dp).width(1.dp).height(24.dp)
+            .background(Win.Border),
+      )
       Row(
         Modifier.weight(1f).horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         WinMenu(
-            "文件(F)",
+            "文件",
             listOf(
                 MenuEntry("导入 MIDI…", icon = WinIconKind.IMPORT) { onImportMidi() },
                 MenuEntry("打开曲库…", icon = WinIconKind.LIBRARY) { onOpenWindow(WinId.LIBRARY) },
+                MenuEntry("收藏曲目", icon = WinIconKind.STAR) {
+                    libraryFavoritesOnlyState.value = true
+                    onOpenWindow(WinId.LIBRARY)
+                },
+                MenuEntry("最近播放", icon = WinIconKind.CLOCK) {
+                    libraryFavoritesOnlyState.value = false
+                    onOpenWindow(WinId.LIBRARY)
+                },
+                MenuEntry("导入 .sf2 音色库…", icon = WinIconKind.IMPORT) { onImportFont() },
                 MenuEntry("导出乐谱 PNG…", hasSong, icon = WinIconKind.SCORE) { onExportScore() },
                 MenuEntry(
                     "删除当前曲目",
@@ -4092,23 +4145,7 @@ private fun WinMenuBar(
             ),
         )
         WinMenu(
-            "编辑(E)",
-            listOf(
-                MenuEntry("曲库搜索…", icon = WinIconKind.SEARCH) { onOpenWindow(WinId.LIBRARY) },
-                MenuEntry("全部取消静音/独奏", hasSong, icon = WinIconKind.VOLUME) {
-                    PlayerEngine.clearMuteSolo()
-                },
-                MenuEntry(
-                    "清除 AB 循环",
-                    state.abStart != null || state.abEnd != null, icon = WinIconKind.RESET) { PlayerEngine.clearAb() },
-                MenuEntry("恢复原调", state.transpose != 0, icon = WinIconKind.RESET) {
-                    PlayerEngine.setTranspose(0)
-                },
-                MenuEntry("主音量…", icon = WinIconKind.VOLUME) { onOpenWindow(WinId.SOUND) },
-            ),
-        )
-        WinMenu(
-            "播放(P)",
+            "播放",
             listOf(
                 MenuEntry(
                     if (state.isPlaying) "暂停" else "播放",
@@ -4134,45 +4171,24 @@ private fun WinMenuBar(
                     "随机播放",
                     checked = state.repeatMode == RepeatMode.SHUFFLE,
                 ) { PlayerEngine.setRepeatMode(RepeatMode.SHUFFLE) },
-            ) + PlayerEngine.speeds.map { speed ->
-                MenuEntry(
-                    "倍速 " + String.format(Locale.US, "%.2g×", speed),
-                    checked = state.rate == speed, icon = WinIconKind.CLOCK) { PlayerEngine.setSpeed(speed) }
-            },
-        )
-        WinMenu(
-            "音轨(T)",
-            listOf(
                 MenuEntry("全部取消静音/独奏", hasSong, icon = WinIconKind.VOLUME) {
                     PlayerEngine.clearMuteSolo()
                 },
-                MenuEntry("跟随播放头", checked = followPlayhead, icon = WinIconKind.PLAY) {
-                    onToggleFollow()
-                },
-                MenuEntry("放大时间线", icon = WinIconKind.SEARCH) { onZoom(1.4f) },
-                MenuEntry("缩小时间线", icon = WinIconKind.SEARCH) { onZoom(1f / 1.4f) },
-                winEntry(WinId.ROLL, "钢琴卷帘窗口", WinIconKind.PIANO),
-                winEntry(WinId.MIXER, "混音台窗口", WinIconKind.MIXER),
-                winEntry(WinId.SCORE, "五线谱窗口", WinIconKind.SCORE),
-            ).filterNotNull(),
-        )
-        WinMenu(
-            "音色(S)",
-            listOf(
+                MenuEntry(
+                    "清除 AB 循环",
+                    state.abStart != null || state.abEnd != null,
+                    icon = WinIconKind.RESET,
+                ) { PlayerEngine.clearAb() },
                 MenuEntry(
                     "音符盒",
-                    checked = state.soundMode == SoundMode.NOTEBLOCK, icon = WinIconKind.SOUND) { PlayerEngine.setSoundMode(SoundMode.NOTEBLOCK) },
+                    checked = state.soundMode == SoundMode.NOTEBLOCK,
+                    icon = WinIconKind.SOUND,
+                ) { PlayerEngine.setSoundMode(SoundMode.NOTEBLOCK) },
                 MenuEntry(
                     "真实乐器",
-                    checked = state.soundMode == SoundMode.REAL, icon = WinIconKind.SOUND) { PlayerEngine.setSoundMode(SoundMode.REAL) },
-                if (DesktopStore.isHidden(WinId.SOUND)) {
-                    null
-                } else {
-                    MenuEntry("音色库管理…", icon = WinIconKind.SOUND) {
-                        onOpenWindow(WinId.SOUND)
-                    }
-                },
-                MenuEntry("导入 .sf2 音色库…", icon = WinIconKind.IMPORT) { onImportFont() },
+                    checked = state.soundMode == SoundMode.REAL,
+                    icon = WinIconKind.SOUND,
+                ) { PlayerEngine.setSoundMode(SoundMode.REAL) },
                 MenuEntry("移调 +1", state.transpose < 12) {
                     PlayerEngine.setTranspose(state.transpose + 1)
                 },
@@ -4182,10 +4198,14 @@ private fun WinMenuBar(
                 MenuEntry("恢复原调", state.transpose != 0, icon = WinIconKind.RESET) {
                     PlayerEngine.setTranspose(0)
                 },
-            ).filterNotNull(),
+            ) + PlayerEngine.speeds.map { speed ->
+                MenuEntry(
+                    "倍速 " + String.format(Locale.US, "%.2g×", speed),
+                    checked = state.rate == speed, icon = WinIconKind.CLOCK) { PlayerEngine.setSpeed(speed) }
+            },
         )
         WinMenu(
-            "视图(V)",
+            "窗口",
             listOfNotNull(
                 winEntry(WinId.TRANSPORT, "走带窗口", WinIconKind.PLAY),
                 winEntry(WinId.PROJECT, "音轨窗口", WinIconKind.TRACKS),
@@ -4219,14 +4239,32 @@ private fun WinMenuBar(
             ),
         )
         WinMenu(
-            "帮助(H)",
+            "帮助",
             listOf(
                 MenuEntry("关于 MC音乐工坊…", icon = WinIconKind.INFO) { onOpenWindow(WinId.ABOUT) },
                 MenuEntry("许可证…", icon = WinIconKind.LIBRARY) { onOpenWindow(WinId.LICENSE) },
             ),
         )
       }
-        // 窄屏隐藏日期：菜单行可横滚、窗口按钮不被挤压重叠
+        if (showStatus) {
+            Text(
+                text = state.currentSong?.let {
+                    (if (state.isPlaying) "播放中 · " else "已打开 · ") +
+                        it.title
+                } ?: "曲库 ${songs.size} 首",
+                color = Win.TextDim,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 260.dp)
+                    .padding(horizontal = 8.dp),
+            )
+        }
+        WinToolButton(
+            label = String.format(Locale.US, "%.2g×", state.rate),
+            selected = state.rate != 1.0f,
+            onClick = { PlayerEngine.cycleSpeed() },
+        )
         if (showClock) DateClock()
         TitleBarButton(label = "—", description = "最小化", onClick = onMinimize)
         TitleBarButton(
@@ -4282,10 +4320,20 @@ private fun TransportGroup(
 ) {
     ModuleEnter(enterIndex) {
         Row(
-            Modifier.clip(WinRadius.Inner)
-                .background(Win.Panel)
-                .border(1.dp, Win.Border, WinRadius.Inner)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.clip(WinRadius.Card)
+                .winGlassBackdrop(WinRadius.CardDp)
+                .background(Win.CardFill)
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.25f),
+                            Color.White.copy(alpha = 0.10f),
+                        ),
+                    ),
+                    WinRadius.Card,
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -4333,9 +4381,9 @@ private fun TransportPanel(
     // 截断右侧模块（真机截图 06 组被切）；高度不够时竖滚。
     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     androidx.compose.foundation.layout.FlowRow(
-        Modifier.fillMaxSize().background(Win.ToolBar)
+        Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -4462,25 +4510,6 @@ private fun TransportPanel(
             fontSize = 11.sp,
             maxLines = 1,
         )
-        }
-        TransportGroup("06", "打开", 5) {
-        WinToolButton(label = "导入 MIDI", icon = WinIconKind.IMPORT, onClick = onImportMidi)
-        if (!DesktopStore.isHidden(WinId.LIBRARY)) {
-            WinToolButton(label = "曲库", icon = WinIconKind.LIBRARY, onClick = { onOpenWindow(WinId.LIBRARY) })
-            WinToolButton(label = "搜索", icon = WinIconKind.SEARCH, onClick = { onOpenWindow(WinId.LIBRARY) })
-        }
-        if (!DesktopStore.isHidden(WinId.SCORE)) {
-            WinToolButton(label = "五线谱", icon = WinIconKind.SCORE, onClick = { onOpenWindow(WinId.SCORE) })
-        }
-        if (!DesktopStore.isHidden(WinId.MIXER)) {
-            WinToolButton(label = "混音台", icon = WinIconKind.MIXER, onClick = { onOpenWindow(WinId.MIXER) })
-        }
-        if (!DesktopStore.isHidden(WinId.PROJECT)) {
-            WinToolButton(label = "音轨", icon = WinIconKind.TRACKS, onClick = { onOpenWindow(WinId.PROJECT) })
-        }
-        if (!DesktopStore.isHidden(WinId.ROLL)) {
-            WinToolButton(label = "卷帘", icon = WinIconKind.PIANO, onClick = { onOpenWindow(WinId.ROLL) })
-        }
         }
     }
 }
@@ -4992,8 +5021,8 @@ private fun SoundPanel(
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         ModuleCard("01", "音色模式", enterIndex = 0) {
         WinCapsuleTabs(
@@ -5485,28 +5514,6 @@ private fun LyricLineView(parsed: ParsedMidi) {
 }
 
 /** 进度行：当前时间 + 进度条 + 总时长（叶子订阅）。 */
-@Composable
-private fun ProgressRow(state: PlayerState) {
-    Row(
-        Modifier.fillMaxWidth().background(Win.ToolBar)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ProgressTimes(state = state)
-        ProgressSlider(
-            state = state,
-            modifier = Modifier.weight(1f).height(28.dp)
-                .padding(horizontal = 10.dp),
-        )
-        Text(
-            formatTime(state.duration),
-            style = MaterialTheme.typography.bodySmall,
-            color = Win.TextDim,
-            fontFamily = FontFamily.Monospace,
-        )
-    }
-}
-
 @Composable
 private fun ProgressTimes(state: PlayerState) {
     val position by PlayerEngine.positionFlow.collectAsState()
@@ -7771,12 +7778,12 @@ private fun FloatingWindow(
     // per-kind 最小尺寸对齐 iOS WindowKind.minSize（关于/许可证
     // iOS 无对应窗，保留通用下限），再钳到桌面防 coerceIn 崩溃
     val (kindMinW, kindMinH) = when (kind) {
-        WinId.TRANSPORT -> 320f to 104f
+        WinId.TRANSPORT -> 340f to 118f
         WinId.PROJECT -> 300f to 160f
         WinId.ROLL -> 300f to 170f
         WinId.SCORE, WinId.MIXER -> 280f to 190f
-        WinId.LIBRARY, WinId.SOUND -> 270f to 220f
-        WinId.SETTINGS -> 340f to 300f
+        WinId.LIBRARY, WinId.SOUND -> 340f to 260f
+        WinId.SETTINGS -> 380f to 320f
         WinId.WORKSHOP -> 300f to 360f
         WinId.ABOUT, WinId.LICENSE -> 220f to 96f
     }
@@ -9043,13 +9050,34 @@ private fun WinTaskBar(
         Modifier.fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
-    Row(
-        Modifier.fillMaxWidth().height(52.dp)
-            .shadow(16.dp, WinRadius.Capsule)
-            .clip(WinRadius.Capsule)
+    Column(
+        Modifier.fillMaxWidth()
+            .shadow(16.dp, WinRadius.Window)
+            .clip(WinRadius.Window)
             .background(Win.BarGlass)
-            .border(1.dp, Win.GlassHighlight, WinRadius.Capsule)
-            .padding(horizontal = 8.dp),
+            .border(1.dp, Win.GlassHighlight, WinRadius.Window)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+    // 进度并入任务栏（不再单独一层）：时间 + 可拖进度 + 总时长
+    Row(
+        Modifier.fillMaxWidth().height(24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProgressTimes(state = state)
+        ProgressSlider(
+            state = state,
+            modifier = Modifier.weight(1f).height(24.dp)
+                .padding(horizontal = 10.dp),
+        )
+        Text(
+            formatTime(state.duration),
+            style = MaterialTheme.typography.bodySmall,
+            color = Win.TextDim,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+    Row(
+        Modifier.fillMaxWidth().height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -9156,8 +9184,9 @@ private fun WinTaskBar(
             color = Win.TextDim,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 280.dp),
+            modifier = Modifier.widthIn(max = 220.dp),
         )
+    }
     }
     }
 }

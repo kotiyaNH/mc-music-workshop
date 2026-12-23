@@ -745,6 +745,43 @@ enum NativeLayout {
     static let sectionGap: CGFloat = 26
     static let heroRadius: CGFloat = 28
     static let panelRadius: CGFloat = 24
+    /// 自适应档位：竖屏单列主模块，横屏/iPad 双列 bento。
+    static func isWide(_ width: CGFloat) -> Bool { width >= 640 }
+    /// bento 网格列数：窄屏 2 小卡，宽屏 3，大屏 4。
+    static func bentoColumns(_ width: CGFloat) -> Int {
+        if width >= 1024 { return 4 }
+        if width >= 640 { return 3 }
+        return 2
+    }
+}
+
+/// bento 总览项：空状态/模块总览共用，图标左上粗字左下。
+struct BentoItem: Identifiable {
+    let icon: String
+    let title: String
+    var subtitle: String? = nil
+    let action: () -> Void
+    var id: String { title }
+}
+
+/// 自适应 bento 网格：adaptive 列（最小 148pt），
+/// 竖屏 2 列、横屏/iPad 自动 3-4 列；高度随行数，
+/// 空状态用它填满屏，不再一张卡+大面积空白。
+struct BentoGrid: View {
+    let items: [BentoItem]
+    let pal: Palette
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148),
+                                     spacing: NativeLayout.gap)],
+                  spacing: NativeLayout.gap) {
+            ForEach(items) { item in
+                BentoTile(icon: item.icon, title: item.title,
+                          pal: pal, subtitle: item.subtitle,
+                          action: item.action)
+                    .frame(height: 118)
+            }
+        }
+    }
 }
 
 extension View {

@@ -111,11 +111,7 @@ struct LibraryView: View {
                 .padding(.bottom, 8)
                 .moduleEntrance(0)
             if library.songs.isEmpty {
-                emptyState(
-                    icon: "music.note.list",
-                    title: "曲库为空",
-                    message: "点右上角 + 导入 MIDI，曲目会出现在这里")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                libraryEmptyOverview
             } else if viewMode == .wall {
                 wallScroll
             } else {
@@ -163,22 +159,75 @@ struct LibraryView: View {
     // MARK: - 标题行（右上白色圆形 + 导入）
 
     private var titleRow: some View {
+        // 导入只留顶栏主入口（空状态另有），此处不再重复 +
         HStack(alignment: .top, spacing: 10) {
             WindowBigTitle(title: "曲库", subtitle: "LIBRARY", pal: pal)
             Spacer(minLength: 0)
-            Button {
-                ui.requestImport(.midi)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(pal.text)
-                    .frame(width: 44, height: 44)
-                    .nativeGlassCapsule(dark: pal.isDark)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel("导入 MIDI")
+            Text("\(library.songs.count) 首")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(pal.secondary)
+                .padding(.top, 10)
         }
+    }
+
+    /// 曲库空状态模块总览：导入主卡 + bento 网格填满屏。
+    private var libraryEmptyOverview: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: NativeLayout.gap) {
+                ModuleCard(number: "01", title: "开始", pal: pal,
+                           entranceIndex: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(pal.text)
+                        Text("曲库为空")
+                            .font(.system(size: 26, weight: .heavy))
+                            .foregroundStyle(pal.text)
+                        Text("导入 MIDI 后，曲目会出现在这里")
+                            .font(.system(size: 13))
+                            .foregroundStyle(pal.secondary)
+                        Button { ui.requestImport(.midi) } label: {
+                            Label("导入 MIDI",
+                                  systemImage: "square.and.arrow.down")
+                                .font(.system(size: 13,
+                                              weight: .semibold))
+                                .foregroundStyle(pal.onAccent)
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 38)
+                                .background(pal.playGreen,
+                                            in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                }
+                BentoGrid(items: [
+                    BentoItem(icon: "cube.box", title: "MC 工坊",
+                              subtitle: "导出命令方块音乐") {
+                        ui.phoneTab = .workshop
+                    },
+                    BentoItem(icon: "waveform", title: "音色",
+                              subtitle: "音色库与预设") {
+                        ui.phoneTab = .soundFont
+                    },
+                    BentoItem(icon: "gearshape", title: "设置",
+                              subtitle: "外观与播放") {
+                        ui.phoneTab = .settings
+                    },
+                    BentoItem(icon: "questionmark.circle",
+                              title: "说明", subtitle: "使用帮助") {
+                        ui.showHelp = true
+                    },
+                ], pal: pal)
+            }
+            .padding(.horizontal, NativeLayout.margin)
+            .padding(.bottom, 16)
+            .frame(maxWidth: 900)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - 头部（继续播放 + 筛选/排序/视图模式）
@@ -205,12 +254,13 @@ struct LibraryView: View {
     /// + scrollTargetBehavior 手法，参数自定。
     private var heroCarousel: some View {
         GeometryReader { geo in
-            let cardWidth = min(348, geo.size.width - 56)
+            let cardWidth = min(420, max(260, geo.size.width - 56))
+            let cardHeight: CGFloat = 356
             ScrollView(.horizontal) {
                 LazyHStack(spacing: NativeLayout.gap) {
                     ForEach(filtered) { song in
-                        heroCard(song)
-                            .frame(width: cardWidth)
+                        heroCard(song, height: cardHeight)
+                            .frame(width: cardWidth, height: cardHeight)
                             .scrollTransition(
                                 .interactive, axis: .horizontal
                             ) { content, phase in
@@ -278,7 +328,7 @@ struct LibraryView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func heroCard(_ song: Song) -> some View {
+    private func heroCard(_ song: Song, height: CGFloat) -> some View {
         let isCurrent = engine.currentSong?.id == song.id
         let resumeAt = memory.resumePosition(id: song.id,
                                              duration: song.duration)
@@ -305,7 +355,7 @@ struct LibraryView: View {
             song: song, displayTitle: displayTitle(song),
             progress: progress, timeText: timeText,
             isPlaying: isCurrent && engine.isPlaying, pal: pal,
-            eyebrow: eyebrow, height: 356) {
+            eyebrow: eyebrow, height: height) {
             // 当前曲点按播/暂停切换；非当前曲走原 load，
             // 断点续播与最近播放记录都在 load 内完成
             if isCurrent {
@@ -799,7 +849,7 @@ struct HelpView: View {
             List {
                 Section {
                     Text("底部悬浮胶囊切换音轨/钢琴卷帘/混音台/曲库/MC 工坊/设置，五线谱与音色在右上角菜单，走带常驻底部导航上方。")
-                    Text("左下圆钮打开本说明，右下头像钮直达设置；模块可在设置-模块里隐藏/恢复。")
+                    Text("使用说明在右上角菜单，模块可在设置-模块里隐藏/恢复。")
                     Text("竖屏/横屏/iPad 都是同一单页布局，背景为动态极光，可在设置-外观调模糊与动画。")
                 } header: { ModuleHeader(number: "01", title: "窗口操作", pal: Palette(isDark: scheme == .dark)) }
                 Section {

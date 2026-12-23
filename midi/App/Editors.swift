@@ -8,74 +8,92 @@ struct EmptySongView: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
-        // 主按钮走 Palette 绿胶囊，不用系统蓝 borderedProminent；
-        // 内容靠上收紧，不占满整屏居中。
+        // 空状态模块总览：主卡（选曲/导入）+ bento 模块网格
+        // 填满屏，不再一张小卡悬在顶部、中部大面积空白。
+        ScrollView {
+            VStack(alignment: .leading, spacing: NativeLayout.gap) {
+                hero(pal: pal)
+                BentoGrid(items: overviewItems, pal: pal)
+            }
+            .padding(.horizontal, NativeLayout.margin)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+            .frame(maxWidth: 900)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollContentBackground(.hidden)
+    }
+
+    private func hero(pal: Palette) -> some View {
         ModuleCard(number: "01", title: "曲目", pal: pal,
                    entranceIndex: 0) {
-        VStack(spacing: 8) {
-            Image(systemName: "music.note")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(pal.accent)
-                .frame(width: 44, height: 44)
-                .background(pal.accent.opacity(0.14), in: Circle())
-            Text("未打开曲目")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(pal.text)
-            Text("从曲库选一首，或导入 .mid / .midi 文件")
-                .font(.system(size: 11)).foregroundStyle(pal.secondary)
-                .multilineTextAlignment(.center)
-            ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                Button { ui.phoneTab = .library } label: {
-                    Label("打开曲库", systemImage: "folder")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(pal.onAccent)
-                        .padding(.horizontal, 14).frame(height: 32)
-                        .background(pal.playGreen, in: Capsule())
-                        .contentShape(Capsule())
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(pal.text)
+                Text("未打开曲目")
+                    .font(.system(size: 26, weight: .heavy))
+                    .foregroundStyle(pal.text)
+                Text("从曲库选一首，或导入 MIDI 开始")
+                    .font(.system(size: 13))
+                    .foregroundStyle(pal.secondary)
+                HStack(spacing: 8) {
+                    actionButton(title: "打开曲库", icon: "folder",
+                                 primary: true, pal: pal) {
+                        ui.phoneTab = .library
+                    }
+                    actionButton(title: "导入 MIDI",
+                                 icon: "square.and.arrow.down",
+                                 primary: false, pal: pal) {
+                        ui.requestImport(.midi)
+                    }
                 }
-                .buttonStyle(PressScaleButtonStyle())
-                Button { ui.requestImport(.midi) } label: {
-                    Label("导入 MIDI", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(pal.text)
-                        .padding(.horizontal, 14).frame(height: 32)
-                        .background(pal.panelAlt, in: Capsule())
-                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
+                .padding(.top, 4)
             }
-            VStack(spacing: 8) {
-                Button { ui.phoneTab = .library } label: {
-                    Label("打开曲库", systemImage: "folder")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(pal.onAccent)
-                        .padding(.horizontal, 14).frame(minHeight: 32)
-                        .background(pal.playGreen, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                Button { ui.requestImport(.midi) } label: {
-                    Label("导入 MIDI", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(pal.text)
-                        .padding(.horizontal, 14).frame(minHeight: 32)
-                        .background(pal.panelAlt, in: Capsule())
-                        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            }
-            .padding(.top, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    private func actionButton(title: String, icon: String,
+                              primary: Bool, pal: Palette,
+                              action: @escaping () -> Void)
+        -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(primary ? pal.onAccent : pal.text)
+                .padding(.horizontal, 16).frame(minHeight: 38)
+                .background(primary ? pal.playGreen : pal.panelAlt,
+                            in: Capsule())
+                .overlay(Capsule().stroke(
+                    primary ? Color.clear : pal.border, lineWidth: 1))
+                .contentShape(Capsule())
         }
-        .frame(maxWidth: 420)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 28)
-        .padding(.horizontal, 16)
+        .buttonStyle(PressScaleButtonStyle())
+    }
+
+    private var overviewItems: [BentoItem] {
+        [
+            BentoItem(icon: "folder", title: "曲库",
+                      subtitle: "选曲播放") { ui.phoneTab = .library },
+            BentoItem(icon: "cube.box", title: "MC 工坊",
+                      subtitle: "导出命令方块音乐") {
+                ui.phoneTab = .workshop
+            },
+            BentoItem(icon: "waveform", title: "音色",
+                      subtitle: "音色库与预设") {
+                ui.phoneTab = .soundFont
+            },
+            BentoItem(icon: "music.note.list", title: "五线谱",
+                      subtitle: "乐谱查看") { ui.phoneTab = .score },
+            BentoItem(icon: "gearshape", title: "设置",
+                      subtitle: "外观与播放") {
+                ui.phoneTab = .settings
+            },
+            BentoItem(icon: "questionmark.circle", title: "说明",
+                      subtitle: "使用帮助") { ui.showHelp = true },
+        ]
     }
 }
 
