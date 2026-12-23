@@ -1,40 +1,19 @@
 package ci.kz.kotiya.midiplayer
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -42,23 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
-import ci.kz.kotiya.midiplayer.workshop.ExportOptions
-import ci.kz.kotiya.midiplayer.workshop.MidiSong
-import ci.kz.kotiya.midiplayer.workshop.MusicExporter
-import ci.kz.kotiya.midiplayer.workshop.NoteEvent
 import ci.kz.kotiya.midiplayer.workshop.Simulation
-import ci.kz.kotiya.midiplayer.workshop.Sound
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -95,14 +59,6 @@ internal val SIM_CHAIN_COLOR = Color(0xFF298C78)
 internal val SIM_GLOW_COLOR = Color(0xFFFFF2BF)
 internal val SIM_BUTTON_COLOR = Color(0xFFC65B5B)
 internal val SIM_STROKE = Stroke(width = 2f)
-internal val SIM_GRID_DARK = Color.White.copy(alpha = 0.10f)
-internal val SIM_GRID_LIGHT = Color.Black.copy(alpha = 0.10f)
-internal val SIM_DONE_DARK = Color(0xFF3A3A40)
-internal val SIM_DONE_LIGHT = Color(0xFFC9C9CE)
-internal val SIM_CHAIN_DARK = Color(0xFF7A7A82)
-internal val SIM_CHAIN_LIGHT = Color(0xFF8E8E96)
-internal val SIM_BLOCK_DARK = Color(0xFFD8D8DC)
-internal val SIM_BLOCK_LIGHT = Color(0xFF5A5A60)
 internal val SIM_BG_DARK = Color(0xFF101014)
 internal val SIM_BG_LIGHT = Color(0xFFF2F2F4)
 

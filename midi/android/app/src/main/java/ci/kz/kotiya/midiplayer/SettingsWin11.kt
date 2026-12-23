@@ -325,7 +325,10 @@ private fun SettingsCard(
                 .border(
                     1.dp,
                     Brush.verticalGradient(
-                        listOf(Win.GlassHighlight, Color.Transparent),
+                        listOf(
+                            Color.White.copy(alpha = 0.25f),
+                            Color.White.copy(alpha = 0.10f),
+                        ),
                     ),
                     WinRadius.Card,
                 )

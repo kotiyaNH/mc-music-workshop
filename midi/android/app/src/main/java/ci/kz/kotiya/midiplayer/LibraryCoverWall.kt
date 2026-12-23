@@ -192,20 +192,6 @@ private fun loadLibraryAliasesLocked(
     }
 }
 
-/**
- * 整表保存（同步 commit，改完杀进程不丢）；返回是否落盘成功。
- * 注意：整表覆盖仍可能冲掉别处刚写的新别名，单曲改名请用
- * [updateLibraryAlias]（读最新表只改一键）。
- */
-internal fun saveLibraryAliases(
-    context: Context,
-    aliases: Map<String, String>,
-): Boolean = synchronized(aliasLock) {
-    context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
-        .edit()
-        .putString(ALIAS_KEY, JSONObject(aliases).toString())
-        .commit()
-}
 
 /**
  * 单曲别名更新：锁内重读最新整表、只改这一键、同步落盘，
@@ -926,69 +912,85 @@ private fun LibraryContinueCard(
     } else {
         0f
     }
-    Row(
-        Modifier.fillMaxWidth()
+    // 2ONE 大卡：整幅封面 + 底部压暗渐变 + 左下小标签/
+    // 超大粗标题/小胶囊 + 右下白色大圆播放键
+    Box(
+        Modifier.fillMaxWidth().height(230.dp)
             .clip(WinRadius.Card)
-            .background(Win.CardFill)
-            .border(
-                1.dp,
-                Brush.verticalGradient(
-                    listOf(Win.GlassHighlight, Color.Transparent),
-                ),
-                WinRadius.Card,
-            )
-            .clickable(onClick = onPlay)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .border(1.dp, Color.White.copy(alpha = 0.22f), WinRadius.Card)
+            .clickable(onClick = onPlay),
     ) {
+        LibraryCoverArt(song.id, Modifier.fillMaxSize())
         Box(
-            Modifier.size(58.dp).clip(WinRadius.Inner),
-        ) {
-            LibraryCoverArt(song.id, Modifier.fillMaxSize())
-        }
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.72f),
+                    ),
+                ),
+            ),
+        )
         Column(
-            Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            Modifier.align(Alignment.BottomStart)
+                .padding(start = 18.dp, end = 84.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 if (isPlaying) "继续播放 · 播放中" else "继续播放",
-                color = Win.TextDim,
-                fontSize = 11.sp,
-                letterSpacing = 1.5.sp,
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
             Text(
                 displayName,
-                color = Win.TextMain,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                color = Color.White,
+                fontSize = 26.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "MIDI",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(WinRadius.Small)
+                        .background(Color.White.copy(alpha = 0.22f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+                Text(
+                    formatTime(shownPosition) + " / " +
+                        formatTime(song.duration) +
+                        if (!isCurrent && resumeAt > 0) {
+                            " · 断点续播"
+                        } else {
+                            ""
+                        },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+            }
             LibraryWaveform(
                 songId = song.id,
                 fraction = fraction,
-                modifier = Modifier.fillMaxWidth().height(28.dp),
-            )
-            Text(
-                formatTime(shownPosition) + " / " +
-                    formatTime(song.duration) +
-                    if (!isCurrent && resumeAt > 0) {
-                        " · 断点续播"
-                    } else {
-                        ""
-                    },
-                color = Win.TextDim,
-                fontSize = 11.sp,
-                maxLines = 1,
+                modifier = Modifier.fillMaxWidth().height(22.dp),
             )
         }
         Box(
-            Modifier.size(46.dp)
+            Modifier.align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp)
+                .size(54.dp)
                 .clip(CircleShape)
                 .background(Color.White)
-                .border(1.dp, Win.Border, CircleShape)
                 .semantics {
                     contentDescription = if (isPlaying) "暂停" else "播放"
                 }
@@ -999,7 +1001,26 @@ private fun LibraryContinueCard(
                 if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = null,
                 tint = Color.Black,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(26.dp),
+            )
+        }
+    }
+    // 圆点指示（2ONE）：当前卡实心、其余空心弱化
+    Row(
+        Modifier.fillMaxWidth().padding(top = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        repeat(7) { i ->
+            Box(
+                Modifier.padding(horizontal = 3.dp).size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (i == 0) {
+                            Win.TextMain
+                        } else {
+                            Win.TextMain.copy(alpha = 0.30f)
+                        },
+                    ),
             )
         }
     }

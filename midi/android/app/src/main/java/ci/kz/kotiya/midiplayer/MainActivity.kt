@@ -82,7 +82,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -229,16 +228,16 @@ internal data class WinPalette(
 private val WinDarkPalette = WinPalette(
     // 深色：纯深黑中性灰阶，accent 近白 #F2F2F2（主操作/选中）
     isDark = true,
-    titleBar = Color(0xFF0A0A0A),
-    menuBar = Color(0xFF0A0A0A),
-    toolBar = Color(0xFF141414),
+    titleBar = Color(0xFF0E2233),
+    menuBar = Color(0xFF0E2233),
+    toolBar = Color(0xFF122A3D),
     // 玻璃胶囊（26.3.0）：半透明填充浮在环境光背景上，
     // 层级靠透明度与顶部高光，无硬边框
-    panel = Color.White.copy(alpha = 0.06f),
-    panelHigh = Color.White.copy(alpha = 0.08f),
+    panel = Color.White.copy(alpha = 0.10f),
+    panelHigh = Color.White.copy(alpha = 0.14f),
     buttonBg = Color.White.copy(alpha = 0.10f),
-    buttonBorder = Color.White.copy(alpha = 0.18f),
-    border = Color.White.copy(alpha = 0.14f),
+    buttonBorder = Color.White.copy(alpha = 0.22f),
+    border = Color.White.copy(alpha = 0.20f),
     textMain = Color(0xFFF2F2F2),
     textDim = Color(0xFFB8B8B8),
     textDisabled = Color(0xFF8A8A8A),
@@ -246,9 +245,9 @@ private val WinDarkPalette = WinPalette(
     displayText = Color(0xFFF2F2F2),
     accent = Color(0xFFF2F2F2),
     accentBright = Color(0xFFFFFFFF),
-    selectedBg = Color(0xFF2E2E2E),
+    selectedBg = Color(0xFF1E3A4D),
     selectedFg = Color(0xFFF2F2F2),
-    lyricBg = Color(0xFF141414),
+    lyricBg = Color(0xFF122A3D),
     lyricFg = Color(0xFFD8D8D8),
     closeHover = Color(0xFFA94F63),
     laneEven = Color(0xFF101013),
@@ -341,7 +340,7 @@ internal object Win {
     val GreenSoft: Color get() = palette.greenSoft
     /** 玻璃填充/顶部高光（26.3.0）：深色白玻璃、浅色白玻璃更实。 */
     val GlassFill: Color
-        get() = if (isDark) Color.White.copy(alpha = 0.07f)
+        get() = if (isDark) Color.White.copy(alpha = 0.12f)
                 else Color.Black.copy(alpha = 0.06f)
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.22f)
@@ -363,10 +362,10 @@ internal object Win {
             val a = when {
                 blur <= 0f -> 0.94f
                 android.os.Build.VERSION.SDK_INT >= 31 ->
-                    0.90f - (blur.coerceIn(0f, 30f) / 30f) * 0.05f
+                    0.88f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
                 else -> 0.92f
             }
-            return if (isDark) Color(0xFF0B0B0D).copy(alpha = a)
+            return if (isDark) Color(0xFF0C1E2E).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
     /** 模块卡填充：60% 不透明，与 ≥85% 窗口底叠加后
@@ -374,8 +373,8 @@ internal object Win {
      *  采样模糊色块。26.4.5 的 45% 叠 0.58~0.78 窗口
      *  底太透，下层文字透进卡内叠字。 */
     val CardFill: Color
-        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.60f)
-                else Color.White.copy(alpha = 0.60f)
+        get() = if (isDark) Color(0xFF16324A).copy(alpha = 0.42f)
+                else Color.White.copy(alpha = 0.55f)
     /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
      *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
     val SelectedSoft: Color get() = palette.greenSoft
@@ -383,8 +382,8 @@ internal object Win {
      *  88% 不透明，浮在桌面/窗口之上保文字对比（无真
      *  模糊层可用，旧 78% 下层文字透出叠字）。 */
     val BarGlass: Color
-        get() = if (isDark) Color(0xFF17171B).copy(alpha = 0.88f)
-                else Color.White.copy(alpha = 0.88f)
+        get() = if (isDark) Color(0xFF10283C).copy(alpha = 0.62f)
+                else Color.White.copy(alpha = 0.72f)
     /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
     val DialogGlass: Color
         get() {
@@ -400,7 +399,7 @@ internal object Win {
             } else {
                 0.92f
             }
-            return if (isDark) Color(0xFF16161A).copy(alpha = a)
+            return if (isDark) Color(0xFF10283C).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
@@ -414,13 +413,13 @@ internal object Win {
 /** 圆角五档标尺（26.4.0）：窗 20 / 卡 26 / 内 14 / 小 10 / 胶囊 50%。
  *  新代码一律引用这里，旧散值逐步归档（12/15/16/18 已并入内/窗）。 */
 internal object WinRadius {
-    const val WindowDp = 20f
-    const val CardDp = 26f
-    const val InnerDp = 14f
+    const val WindowDp = 24f
+    const val CardDp = 28f
+    const val InnerDp = 20f
     const val SmallDp = 10f
-    val Window = RoundedCornerShape(20.dp)
-    val Card = RoundedCornerShape(26.dp)
-    val Inner = RoundedCornerShape(14.dp)
+    val Window = RoundedCornerShape(24.dp)
+    val Card = RoundedCornerShape(28.dp)
+    val Inner = RoundedCornerShape(20.dp)
     val Small = RoundedCornerShape(10.dp)
     val Capsule = RoundedCornerShape(50)
 }
@@ -772,8 +771,8 @@ internal fun ModuleHeader(
         Text(
             title,
             color = Win.TextMain,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.ExtraBold,
             letterSpacing = 0.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -830,11 +829,14 @@ internal fun ModuleCard(
                 .border(
                     1.dp,
                     Brush.verticalGradient(
-                        listOf(Win.GlassHighlight, Color.Transparent),
+                        listOf(
+                            Color.White.copy(alpha = 0.25f),
+                            Color.White.copy(alpha = 0.10f),
+                        ),
                     ),
                     WinRadius.Card,
                 )
-                .padding(12.dp),
+                .padding(16.dp),
         ) {
             ModuleHeader(number, title)
             Spacer(Modifier.height(8.dp))
@@ -844,40 +846,8 @@ internal fun ModuleCard(
 }
 
 /** 统计格（26.3.1 模块拆细）：大数字 + 字距微标签，一格一指标。 */
-@Composable
-internal fun StatTiles(tiles: List<Pair<String, String>>, enterIndex: Int = 0) {
-    ModuleEnter(enterIndex, Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tiles.forEach { (value, label) ->
-                Column(
-                    Modifier.weight(1f).clip(WinRadius.Inner)
-                        .background(Win.CardFill)
-                        .border(1.dp, Brush.verticalGradient(
-                            listOf(Win.GlassHighlight, Color.Transparent)),
-                            WinRadius.Inner)
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(value, color = Win.TextMain, fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                    Text(label, color = Win.TextDim, fontSize = 11.sp,
-                        letterSpacing = 1.5.sp, maxLines = 1)
-                }
-            }
-        }
-    }
-}
 
 /** 窗口大标题（26.3.1，2ONE 式）：大字 + 字距微标签副题。 */
-@Composable
-internal fun WindowBigTitle(title: String, subtitle: String) {
-    Column {
-        Text(title, color = Win.TextMain, fontSize = 21.sp,
-            fontWeight = FontWeight.ExtraBold, maxLines = 1)
-        Text(subtitle, color = Win.TextDim, fontSize = 11.sp,
-            letterSpacing = 3.sp, maxLines = 1)
-    }
-}
 
 /** 简洁矢量图标种类（Canvas 线条自绘，不用 emoji/字符充当图标）。 */
 internal enum class WinIconKind {
@@ -2789,8 +2759,7 @@ private fun MidiPlayerApp(
                             else -> Unit
                         }
                         Box(
-                            Modifier.weight(1f).fillMaxWidth()
-                                .background(Win.LaneOdd),
+                            Modifier.weight(1f).fillMaxWidth(),
                         ) {
                             GridBackground()
                             // 页切换与底部导航选中态同步：同一 phoneWin
@@ -3157,17 +3126,10 @@ private fun MidiPlayerApp(
                                 Box(
                                     Modifier.fillMaxSize().background(
                                         Brush.radialGradient(
-                                            colors = if (Win.isDark) {
-                                                listOf(
-                                                    Color(0xFF2B2B30),
-                                                    Color(0xFF0A0A0B),
-                                                )
-                                            } else {
-                                                listOf(
-                                                    Color(0xFFFFFFFF),
-                                                    Color(0xFFE8E8EC),
-                                                )
-                                            },
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Transparent,
+                                            ),
                                             center = Offset(0f, 0f),
                                             radius = 1400f,
                                         ),
@@ -8750,21 +8712,6 @@ private fun TrafficDot(
     }
 }
 
-@Composable
-private fun CaptionButton(
-    label: String,
-    description: String,
-    onClick: () -> Unit,
-    closeStyle: Boolean = false,
-) {
-    // 与顶栏/文件选择器共用同一套窗口按钮（30x24 圆角矩形、热区 44x36）
-    TitleBarButton(
-        label = label,
-        description = description,
-        closeStyle = closeStyle,
-        onClick = onClick,
-    )
-}
 
 /**
  * Win10 样式开始菜单：底部弹出，左侧窄图标栏 + 中间窗口列表
@@ -8947,7 +8894,7 @@ private fun WinStartMenu(
                     ) {
                     Box(
                         Modifier.fillMaxWidth().height(92.dp)
-                            .clip(WinRadius.Inner)
+                            .clip(WinRadius.Card)
                             .background(Win.Accent)
                             .clickable { act { onImportMidi() } },
                         contentAlignment = Alignment.Center,
@@ -8998,27 +8945,33 @@ private fun WinStartMenu(
                                     ) {
                                     Box(
                                         Modifier.fillMaxSize()
-                                            .clip(WinRadius.Inner)
+                                            .clip(WinRadius.Card)
                                             .background(Win.CardFill)
-                                            .clickable { act(action) },
-                                        contentAlignment = Alignment.Center,
+                                            .border(
+                                                1.dp,
+                                                Color.White.copy(
+                                                    alpha = 0.22f,
+                                                ),
+                                                WinRadius.Card,
+                                            )
+                                            .clickable { act(action) }
+                                            .padding(14.dp),
                                     ) {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            WinVectorIcon(
-                                                icon,
-                                                tint = Win.TextDim,
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                            Text(
-                                                label,
-                                                color = Win.TextMain,
-                                                fontSize = 14.sp,
-                                                maxLines = 1,
-                                            )
-                                        }
+                                        WinVectorIcon(
+                                            icon,
+                                            tint = Win.TextMain,
+                                            modifier = Modifier.size(26.dp)
+                                                .align(Alignment.TopStart),
+                                        )
+                                        Text(
+                                            label,
+                                            color = Win.TextMain,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart),
+                                        )
                                     }
                                     }
                                 }

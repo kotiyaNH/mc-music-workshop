@@ -2,6 +2,7 @@ package ci.kz.kotiya.midiplayer
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.State
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -9,117 +10,123 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.lerp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * 网格动态背景（26.4.2，用户预览定版）：36dp 网格白 3.5%
- * 缓慢漂移循环 14s + 右上光晕呼吸 7s + 三颗光点上浮 9s。
- * 线/光晕/光点整体压暗一档：桌面和窗口模糊采样里都不抢
- * 内容（平板曲库窗透出网格+下层走带的问题一并收）。
- * 单 Canvas 一层绘制，性能克制；优雅动画关时静止（相位 0）。
- * 黑白灰：深色白线、浅色黑线，不抢内容。
+ * 动态极光环境背景（2ONE 式，用户定版）：全屏环境渐变
+ * 缓慢流动变色——蓝→青→绿→紫→粉循环，几团大半径径向
+ * 晕染沿椭圆轨迹漂移交叠，底部压暗托住任务栏/文字。
+ * 动画相位只在 Canvas 绘制阶段读取（State 下沉），每帧
+ * 只重绘这一层、不重组整棵树；单 Canvas 便宜绘制。
+ * 背景模糊 0% 或关优雅动画/被遮盖：静态深底（相位固定
+ * 在蓝青档），不建 InfiniteTransition，时钟真停。
  */
+private val AuroraStops = listOf(
+    Color(0xFF1D4ED8), // 蓝
+    Color(0xFF0891B2), // 青
+    Color(0xFF059669), // 绿
+    Color(0xFF7C3AED), // 紫
+    Color(0xFFDB2777), // 粉
+)
+
+private fun auroraColor(phase: Float, offset: Float): Color {
+    val n = AuroraStops.size
+    val t = ((phase + offset) % 1f + 1f) % 1f * n
+    val i = t.toInt() % n
+    val f = t - t.toInt()
+    // 平滑插值，避免色段交界折线感
+    val s = f * f * (3f - 2f * f)
+    return lerp(AuroraStops[i], AuroraStops[(i + 1) % n], s)
+}
+
 @Composable
 internal fun GridBackground(
     modifier: Modifier = Modifier,
     // 被最大化窗口完全盖住时 false：停动画时钟不白烧
     active: Boolean = true,
 ) {
-    val animated = active && DesktopStore.config.elegantMotion
-    // 关优雅动画/被遮盖时不建 InfiniteTransition，时钟真停
-    // （旧版无条件运行，只是绘制时不用相位值）
-    var drift = 0f
-    var breath = 0.5f
-    var rise = 0f
-    if (animated) {
-        val transition = rememberInfiniteTransition(label = "gridBg")
-        drift = transition.animateFloat(
+    val blurOn = DesktopStore.config.blurPercent > 0f
+    val animated = active && blurOn && DesktopStore.config.elegantMotion
+    val phaseState: State<Float> = if (animated) {
+        val transition = rememberInfiniteTransition(label = "auroraBg")
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(14_000, easing = LinearEasing),
+                // 一整圈变色 36s，慢到不抢内容
+                animation = tween(36_000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
-            label = "gridDrift",
-        ).value
-        breath = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(3_500, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "gridBreath",
-        ).value
-        rise = transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(9_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "gridRise",
-        ).value
+            label = "auroraPhase",
+        )
+    } else {
+        remember { mutableFloatStateOf(0.12f) }
     }
     val dark = Win.isDark
     Canvas(modifier.fillMaxSize()) {
-        val cell = 36.dp.toPx()
-        val phase = if (animated) drift else 0f
-        val off = phase * cell
-        val line = if (dark) {
-            Color.White.copy(alpha = 0.035f)
-        } else {
-            Color.Black.copy(alpha = 0.03f)
-        }
-        var x = -cell + off
-        while (x < size.width) {
-            drawLine(line, Offset(x, 0f), Offset(x, size.height), 1f)
-            x += cell
-        }
-        var y = -cell + off
-        while (y < size.height) {
-            drawLine(line, Offset(0f, y), Offset(size.width, y), 1f)
-            y += cell
-        }
-        // 右上光晕呼吸
-        val b = if (animated) breath else 0.5f
-        val glowR = size.width * (0.55f + 0.10f * b)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    (if (dark) Color.White else Color.Black)
-                        .copy(alpha = 0.03f + 0.015f * b),
-                    Color.Transparent,
-                ),
-                center = Offset(size.width * 0.92f, -size.height * 0.05f),
-                radius = glowR,
+        // 相位只在绘制阶段读：动画帧只失效本 Canvas
+        val phase = phaseState.value
+        val w = size.width
+        val h = size.height
+        // 底：深海军蓝（浅色模式抬亮一档保文字对比）
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = if (dark) {
+                    listOf(Color(0xFF0B1626), Color(0xFF05070D))
+                } else {
+                    listOf(Color(0xFFDCE9F5), Color(0xFFB9CBE4))
+                },
             ),
-            radius = glowR,
-            center = Offset(size.width * 0.92f, -size.height * 0.05f),
         )
-        // 光点上浮（三颗错峰）
-        if (animated) {
-            val spots = listOf(0.18f to 0f, 0.72f to 0.33f, 0.48f to 0.66f)
-            for ((fx, delay) in spots) {
-                val p = (rise + delay) % 1f
-                val alpha = when {
-                    p < 0.25f -> p / 0.25f * 0.22f
-                    else -> (1f - p) / 0.75f * 0.22f
-                }
-                drawCircle(
-                    color = (if (dark) Color.White else Color.Black)
-                        .copy(alpha = alpha),
-                    radius = 2.dp.toPx(),
-                    center = Offset(
-                        size.width * fx,
-                        size.height * (1.02f - p * 0.85f),
+        // 四团极光晕染：位置沿椭圆慢漂，颜色错峰循环
+        val blobs = listOf(
+            Triple(0.18f, 0.16f, 0.00f),
+            Triple(0.85f, 0.28f, 0.25f),
+            Triple(0.30f, 0.78f, 0.50f),
+            Triple(0.78f, 0.88f, 0.75f),
+        )
+        val baseAlpha = if (dark) 0.55f else 0.42f
+        for ((index, blob) in blobs.withIndex()) {
+            val (fx, fy, colorOff) = blob
+            val ang = (phase * 2f * PI.toFloat()) +
+                index * (PI.toFloat() / 2f)
+            val cx = w * (fx + 0.10f * cos(ang))
+            val cy = h * (fy + 0.08f * sin(ang))
+            val radius = maxOf(w, h) * (0.62f + 0.08f * sin(ang * 2f))
+            val color = auroraColor(phase, colorOff)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        color.copy(alpha = baseAlpha),
+                        color.copy(alpha = baseAlpha * 0.35f),
+                        Color.Transparent,
                     ),
-                )
-            }
+                    center = Offset(cx, cy),
+                    radius = radius,
+                ),
+                radius = radius,
+                center = Offset(cx, cy),
+            )
         }
+        // 底部压暗：托住悬浮任务栏与桌面文字
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.Black.copy(alpha = if (dark) 0.45f else 0.18f),
+                ),
+                startY = h * 0.55f,
+                endY = h,
+            ),
+        )
     }
 }

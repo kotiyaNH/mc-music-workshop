@@ -161,10 +161,6 @@ private val FP_SELECT_STROKE = Color(0xFFC65B5B)
 private const val FP_KIND_BUTTON = 3
 private val FP_STROKE = Stroke(width = 2.5f)
 private val FP_RIVET_UV = floatArrayOf(0.125f, 0.875f)
-private val FP_CHAIN_DARK = Color(0xFF7A7A82)
-private val FP_CHAIN_LIGHT = Color(0xFF8E8E96)
-private val FP_BLOCK_DARK = Color(0xFFD8D8DC)
-private val FP_BLOCK_LIGHT = Color(0xFF5A5A60)
 private val FP_BG_DARK = Color(0xFF101014)
 private val FP_BG_LIGHT = Color(0xFFF2F2F4)
 
