@@ -41,7 +41,7 @@ jobs:
       - run:
           name: Install CMake 3.22.1
           command: |
-            yes | sdkmanager "cmake;3.22.1" > /dev/null
+            set +o pipefail; yes | sdkmanager "cmake;3.22.1" > /dev/null; set -o pipefail
             ls "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
       - run:
           name: Build debug APK
