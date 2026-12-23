@@ -1,4 +1,4 @@
-name: Build MIDI Player unsigned IPA
+name: 【MC音乐工坊·iOS】Groundbox构建IPA
 on:
   workflow_dispatch:
   push:

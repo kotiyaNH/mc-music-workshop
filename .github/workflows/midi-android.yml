@@ -1,4 +1,4 @@
-name: Build MIDI Player Android APK
+name: 【MC音乐工坊·安卓】构建APK
 on:
   workflow_dispatch:
   push:
