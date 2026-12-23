@@ -9,6 +9,7 @@ jobs:
         working-directory: midi
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - name: Runner info
         run: |
           date -u +"start %Y-%m-%dT%H:%M:%SZ"
@@ -19,7 +20,6 @@ jobs:
           xcodebuild -version || true
           swift --version || true
           command -v brew || echo "no brew"
-      - uses: actions/checkout@v4
       - name: Select Xcode
         run: |
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -1)
