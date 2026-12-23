@@ -206,6 +206,7 @@ struct UI2StudioView: View {
             header
             if panel == .none {
                 coverBlock
+                    .transition(.gradientBlurPop)
             } else {
                 panelBlock
             }
@@ -230,7 +231,8 @@ struct UI2StudioView: View {
             }
             Spacer()
             if let track {
-                Text(track.subtitle)
+                Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                    .truncationMode(.middle)
                     .font(.system(size: 12, weight: .medium,
                                   design: .monospaced))
                     .foregroundStyle(DesignTokens.inkSecondary)
@@ -355,6 +357,11 @@ struct UI2StudioView: View {
 
     private var subtitleText: String {
         guard let track else { return "MC 音乐工坊" }
+        // 未命名曲目小字：原始文件名+大小+添加日期
+        if let detail = track.unnamedDetailSubtitle(
+            displayTitle: library.displayTitle(for: track)) {
+            return detail
+        }
         return "MIDI · \(track.channelCount) 通道 · "
             + "\(track.noteCount) 音符"
     }
@@ -599,7 +606,11 @@ extension UI2StudioView {
 
 extension UI2StudioView {
     private func togglePanel(_ target: Panel) {
-        panel = panel == target ? .none : target
+        withAnimation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.34))) {
+            panel = panel == target ? .none : target
+        }
     }
 
     /// 纯图标工具栏：歌词和弦 / LCD / 音色 | 音轨混音 /
@@ -710,8 +721,7 @@ extension UI2StudioView {
                 .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .transition(.opacity.combined(
-            with: .move(edge: .bottom)))
+        .transition(.gradientBlurPop)
     }
 
     @ViewBuilder
@@ -909,6 +919,7 @@ var body: some View {
         .padding(.horizontal, 20)
         .padding(.vertical, 6)
     }
+    .scrollEdgeGradientBlur(top: 36, bottom: 48)
 }
 
 private func lcdCell(_ caption: String, _ value: String)
@@ -1032,5 +1043,6 @@ private struct UI2LyricsLeaf: View {
                 onSeek: { engine.seek(to: $0) })
                 .padding(12)
         }
+        .scrollEdgeGradientBlur(top: 48, bottom: 64)
     }
 }

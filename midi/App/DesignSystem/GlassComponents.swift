@@ -115,6 +115,207 @@ struct GradientBlurMelt: View {
     }
 }
 
+/// 滚动边缘渐变模糊（全局）：滚动内容上下（或左右）
+/// 边缘先被 mask 渐变淡出、露出环境光底布，再叠一层
+/// 材质模糊色雾（ultraThinMaterial 被渐变 mask 羽化，
+/// 真模糊其下滚动内容）+ 画布色渐变。固定顶栏/头像行/
+/// 刻度带/Dock 下方内容渐隐过渡，不再直角硬切。
+/// 淡出长度按滚动区尺寸封顶（每边 ≤24%），小滚动区
+/// （日志/歌词）不会被吃掉大半。overlay 不拦触摸，
+/// mask 不影响命中，半淡卡片仍可点。
+struct ScrollEdgeGradientBlur: ViewModifier {
+    var axis: Axis = .vertical
+    var top: CGFloat = 54
+    var bottom: CGFloat = 72
+    var leading: CGFloat = 24
+    var trailing: CGFloat = 24
+
+    func body(content: Content) -> some View {
+        content
+            .mask { fadeMask }
+            .overlay { fogOverlay }
+    }
+
+    // MARK: mask 渐变淡出
+
+    private var fadeMask: some View {
+        GeometryReader { geo in
+            LinearGradient(
+                stops: stops(size: axis == .vertical
+                              ? geo.size.height : geo.size.width),
+                startPoint: axis == .vertical ? .top : .leading,
+                endPoint: axis == .vertical ? .bottom : .trailing)
+        }
+    }
+
+    private func stops(size: CGFloat) -> [Gradient.Stop] {
+        let total = max(size, 1)
+        let head = axis == .vertical ? top : leading
+        let tail = axis == .vertical ? bottom : trailing
+        let headFrac = min(head / total, 0.24)
+        let tailFrac = min(tail / total, 0.24)
+        // 多停靠点：0 → 35% → 100% 羽化，无直角线
+        return [
+            .init(color: .black.opacity(0), location: 0),
+            .init(color: .black.opacity(0.35),
+                  location: headFrac * 0.45),
+            .init(color: .black, location: headFrac),
+            .init(color: .black, location: 1 - tailFrac),
+            .init(color: .black.opacity(0.35),
+                  location: 1 - tailFrac * 0.45),
+            .init(color: .black.opacity(0), location: 1),
+        ]
+    }
+
+    // MARK: 模糊色雾 overlay
+
+    @ViewBuilder
+    private var fogOverlay: some View {
+        if axis == .vertical {
+            VStack(spacing: 0) {
+                fogStrip(length: top, fromStart: true)
+                Spacer(minLength: 0)
+                fogStrip(length: bottom, fromStart: false)
+            }
+            .allowsHitTesting(false)
+        } else {
+            HStack(spacing: 0) {
+                fogStrip(length: leading, fromStart: true)
+                Spacer(minLength: 0)
+                fogStrip(length: trailing, fromStart: false)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// 单边色雾：材质真模糊 + 画布色渐变，均被同向
+    /// 渐变 mask 羽化到透明，与 mask 淡出同相位。
+    private func fogStrip(length: CGFloat,
+                          fromStart: Bool) -> some View {
+        let start: UnitPoint = axis == .vertical
+            ? (fromStart ? .top : .bottom)
+            : (fromStart ? .leading : .trailing)
+        let end: UnitPoint = axis == .vertical
+            ? (fromStart ? .bottom : .top)
+            : (fromStart ? .trailing : .leading)
+        return ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.85),
+                              location: 0),
+                        .init(color: .black.opacity(0.38),
+                              location: 0.5),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: start, endPoint: end))
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.42), location: 0),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.16), location: 0.55),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: start, endPoint: end)
+        }
+        .frame(width: axis == .horizontal ? length : nil,
+               height: axis == .vertical ? length : nil)
+        .frame(maxWidth: axis == .vertical ? .infinity : nil,
+               maxHeight: axis == .horizontal ? .infinity : nil)
+    }
+}
+
+extension View {
+    /// 全局滚动边缘渐变模糊：竖向滚动区上下淡出，
+    /// 横向传 axis: .horizontal 左右淡出。
+    func scrollEdgeGradientBlur(axis: Axis = .vertical,
+                                top: CGFloat = 54,
+                                bottom: CGFloat = 72,
+                                leading: CGFloat = 24,
+                                trailing: CGFloat = 24)
+        -> some View {
+        modifier(ScrollEdgeGradientBlur(
+            axis: axis, top: top, bottom: bottom,
+            leading: leading, trailing: trailing))
+    }
+}
+
+/// 渐变模糊弹出过渡的形变：透明 + 大半径模糊 +
+/// 微缩放 + 下沉，identity 全清。页面切换/卡片展开/
+/// 面板弹出统一走此形变，不再硬切/纯淡入。
+struct GradientBlurShape: ViewModifier {
+    var opacity: Double
+    var blur: CGFloat
+    var scale: CGFloat
+    var yOffset: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(opacity)
+            .blur(radius: blur)
+            .scaleEffect(scale)
+            .offset(y: yOffset)
+    }
+}
+
+extension AnyTransition {
+    /// 渐变模糊弹出：进场由模糊色雾凝聚成形
+    /// （透明/模糊18/缩0.97/下沉14 → 清晰），
+    /// 退场反向化开。配合 withAnimation 或
+    /// .animation(value:) 使用；动画开关由调用方
+    /// 经 UI2Motion.resolve 闸门（关 = 瞬时）。
+    static var gradientBlurPop: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(
+                active: GradientBlurShape(
+                    opacity: 0, blur: 18, scale: 0.97,
+                    yOffset: 14),
+                identity: GradientBlurShape(
+                    opacity: 1, blur: 0, scale: 1, yOffset: 0)),
+            removal: .modifier(
+                active: GradientBlurShape(
+                    opacity: 0, blur: 14, scale: 0.98,
+                    yOffset: 8),
+                identity: GradientBlurShape(
+                    opacity: 1, blur: 0, scale: 1, yOffset: 0)))
+    }
+}
+
+/// sheet/fullScreenCover 内容渐变模糊入场：系统负责
+/// 升起动画，本修饰符让内容本体由模糊色雾凝聚
+/// （透明/模糊16/缩0.98/下沉16 → 清晰），与系统
+/// 升起叠加成渐变模糊弹出。优雅动画关/减弱动态
+/// 时瞬时呈现。
+struct GradientBlurAppear: ViewModifier {
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .blur(radius: shown ? 0 : 16)
+            .scaleEffect(shown ? 1 : 0.98)
+            .offset(y: shown ? 0 : 16)
+            .onAppear {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeOut(duration: 0.38))) {
+                    shown = true
+                }
+            }
+    }
+}
+
+extension View {
+    /// sheet/全屏内容渐变模糊入场（见 GradientBlurAppear）。
+    func gradientBlurAppear() -> some View {
+        modifier(GradientBlurAppear())
+    }
+}
+
 /// 主操作实心圆键（深白底黑图标/浅黑底白图标），强调操作统一此样式。
 struct WhiteCircleButton: View {
     let systemImage: String

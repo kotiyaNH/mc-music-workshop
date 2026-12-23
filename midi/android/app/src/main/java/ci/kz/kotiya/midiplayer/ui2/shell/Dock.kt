@@ -477,7 +477,8 @@ fun StartMenu(
                         RecommendRow(
                             icon = Icons.Filled.MusicNote,
                             title = displayTitles[track.id] ?: track.title,
-                            subtitle = track.subtitle,
+                            subtitle = track.subtitleFor(
+                                displayTitles[track.id] ?: track.title),
                             accent = Color(0xFF315C9E),
                         ) { play(track) }
                     }
@@ -519,7 +520,9 @@ fun StartMenu(
                                         RecommendRow(
                                             Icons.Filled.MusicNote,
                                             displayTitles[track.id] ?: track.title,
-                                            track.subtitle,
+                                            track.subtitleFor(
+                                                displayTitles[track.id]
+                                                    ?: track.title),
                                             Color(0xFF315C9E),
                                         ) { play(track) }
                                     }
@@ -571,7 +574,9 @@ fun StartMenu(
                                 RecommendRow(
                                     Icons.Filled.MusicNote,
                                     displayTitles[track.id] ?: track.title,
-                                    track.subtitle,
+                                    track.subtitleFor(
+                                        displayTitles[track.id]
+                                            ?: track.title),
                                     Color(0xFF315C9E),
                                 ) { play(track) }
                             }

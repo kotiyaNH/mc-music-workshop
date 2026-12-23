@@ -65,7 +65,7 @@ struct UI2RootContainer: View {
                 UI2OnboardingView(onStart: {
                     onboardingDone = true
                 })
-                .transition(.opacity)
+                .transition(.gradientBlurPop)
                 .zIndex(10)
             }
         }
@@ -84,10 +84,12 @@ struct UI2RootContainer: View {
                 onOpenWorkshop: { tab = .workshop },
                 onOpenSoundFont: { tab = .searchSound },
                 onOpenHelp: nil)
+                .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }
         .sheet(item: $editorTrack) { track in
             editorSheet(track)
+                .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }
         .alert("提示", isPresented: errorPresented) {

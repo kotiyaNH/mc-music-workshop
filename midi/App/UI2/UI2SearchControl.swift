@@ -30,14 +30,20 @@ struct UI2SearchSoundView: View {
                 .frame(maxWidth: .infinity)
             if segment == .search {
                 searchField
+                    .transition(.gradientBlurPop)
                 resultList
+                    .transition(.gradientBlurPop)
             } else {
                 SoundFontView()
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     .clipped()
+                    .transition(.gradientBlurPop)
             }
         }
+        .animation(UI2Motion.resolve(
+            reduceMotion: searchReduceMotion,
+            .easeInOut(duration: 0.32)), value: segment)
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 12)
         .foregroundStyle(DesignTokens.ink)
@@ -132,6 +138,7 @@ struct UI2SearchSoundView: View {
                     .snappy(duration: 0.3)),
                     value: rows.map(\.track.id))
             }
+            .scrollEdgeGradientBlur(top: 56, bottom: 88)
             .scrollIndicators(.hidden)
         }
     }
@@ -159,7 +166,8 @@ struct UI2SearchSoundView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
-                    Text(track.subtitle)
+                    Text(track.subtitle(displayTitle: title))
+                        .truncationMode(.middle)
                         .font(.system(size: 12, weight: .medium,
                                       design: .monospaced))
                         .foregroundStyle(DesignTokens.inkTertiary)
@@ -248,6 +256,7 @@ struct UI2ControlView: View {
             .padding(.top, 16)
             .padding(.bottom, DesignTokens.dockClearance)
         }
+        .scrollEdgeGradientBlur(top: 56, bottom: 88)
         .scrollIndicators(.hidden)
         .foregroundStyle(DesignTokens.ink)
         .onAppear {
@@ -310,6 +319,7 @@ struct UI2ControlView: View {
                     }
                 }
             }
+            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             .scrollIndicators(.hidden)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,

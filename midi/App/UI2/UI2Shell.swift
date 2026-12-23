@@ -564,6 +564,7 @@ struct UI2RootView: View {
         }
         .fullScreenCover(isPresented: $showStudio) {
             studio()
+                .gradientBlurAppear()
         }
         .onChange(of: tab) { _, newTab in
             // 离开曲库清强光，回落播放弱光 / 中性底
@@ -592,7 +593,7 @@ struct UI2RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, DesignTokens.dockClearance)
-        .transition(.opacity)
+        .transition(.gradientBlurPop)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.22)), value: tab)

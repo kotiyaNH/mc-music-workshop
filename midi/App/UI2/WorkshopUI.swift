@@ -304,10 +304,15 @@ struct UI2WorkshopView: View {
             topBar
             if tab == 0 {
                 pipeline
+                    .transition(.gradientBlurPop)
             } else {
                 recordsList
+                    .transition(.gradientBlurPop)
             }
         }
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.32)), value: tab)
         // 不铺不透明画布：根 Backdrop 环境光/壁纸透出
         .onAppear {
             loadEffective()
@@ -374,6 +379,7 @@ struct UI2WorkshopView: View {
         }
         .sheet(item: $helpStep) { step in
             helpSheet(step)
+                .gradientBlurAppear()
         }
     }
 
@@ -536,6 +542,7 @@ struct UI2WorkshopView: View {
             .padding(.top, 6)
             .padding(.bottom, DesignTokens.dockClearance + 28)
         }
+        .scrollEdgeGradientBlur(top: 48, bottom: 88)
     }
 
     private func stepCard(_ step: UI2WorkshopStep) -> some View {
@@ -611,7 +618,7 @@ struct UI2WorkshopView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 24)
-                .transition(.opacity)
+                .transition(.gradientBlurPop)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -786,7 +793,8 @@ struct UI2WorkshopView: View {
                                                   weight: .semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                Text(track.subtitle)
+                                Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                                    .truncationMode(.middle)
                                     .font(.system(size: 11))
                                     .foregroundStyle(
                                         .white.opacity(0.6))
@@ -2070,6 +2078,7 @@ struct UI2WorkshopView: View {
             .padding(.top, 6)
             .padding(.bottom, DesignTokens.dockClearance + 28)
         }
+        .scrollEdgeGradientBlur(top: 48, bottom: 88)
     }
 
     @ViewBuilder

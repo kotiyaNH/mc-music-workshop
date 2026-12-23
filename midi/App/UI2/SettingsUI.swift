@@ -130,6 +130,7 @@ struct UI2SettingsSheet: View {
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            .scrollEdgeGradientBlur(top: 64, bottom: 88)
             WhiteCircleButton(systemImage: "checkmark", size: 48) {
                 dismiss()
             }
@@ -247,7 +248,9 @@ struct UI2SettingsSheet: View {
         } message: {
             Text("内存与落盘日志都会删除，不可恢复。")
         }
-        .sheet(isPresented: $showHelp) { helpSheet }
+        .sheet(isPresented: $showHelp) {
+            helpSheet.gradientBlurAppear()
+        }
         .sheet(item: Binding(
             get: { syncShareURL.map { SettingsShareFile(url: $0) } },
             set: { if $0 == nil { syncShareURL = nil } })) { file in
@@ -369,6 +372,7 @@ struct UI2SettingsSheet: View {
                 }
             }
         }
+        .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
     }
 
     // MARK: 外观
@@ -775,7 +779,8 @@ struct UI2SettingsSheet: View {
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
-                        Text(track.subtitle)
+                        Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                            .truncationMode(.middle)
                             .font(.system(size: 12))
                             .foregroundStyle(DesignTokens.inkSecondary)
                     }
@@ -1010,6 +1015,7 @@ struct UI2SettingsSheet: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .scrollEdgeGradientBlur(top: 28, bottom: 36)
                 .frame(height: 240)
                 .padding(12)
                 .background(DesignTokens.card,
@@ -1071,6 +1077,7 @@ struct UI2SettingsSheet: View {
                              + "改动自动存草稿，导出生成新文件。")
                 }
             }
+            .scrollEdgeGradientBlur(top: 48, bottom: 64)
         }
         .padding(DesignTokens.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity,

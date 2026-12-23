@@ -238,6 +238,19 @@ struct UI2ExploreView: View {
             // 中部高度弹性：空态原地替换，绝不挤动转盘
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.gradientBlurPop)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeInOut(duration: 0.32)),
+                    value: collectionRaw)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeInOut(duration: 0.32)),
+                    value: viewModeRaw)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .easeInOut(duration: 0.32)),
+                    value: selectedPlaylistID)
             tickRow
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, 8)
@@ -252,6 +265,7 @@ struct UI2ExploreView: View {
         .tint(DesignTokens.accent)
         .sheet(isPresented: $showFeatures) {
             UI2FeaturesView(onClose: { showFeatures = false })
+                .gradientBlurAppear()
                 .presentationBackground(DesignTokens.canvas)
         }
         .alert("重命名", isPresented: renamePresented) {
@@ -572,6 +586,7 @@ extension UI2ExploreView {
                 value: filtered.map(\.id))
             .scrollPosition(id: $heroID, anchor: .center)
             .scrollIndicators(.hidden)
+            .scrollEdgeGradientBlur(axis: .horizontal, leading: 28, trailing: 28)
         }
     }
 
@@ -681,6 +696,14 @@ extension UI2ExploreView {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.78))
                 .lineLimit(1)
+                if let detail = track.unnamedDetailSubtitle(
+                    displayTitle: displayTitle(track)) {
+                    Text(detail)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
@@ -797,6 +820,7 @@ extension UI2ExploreView {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollEdgeGradientBlur(top: 64, bottom: 88)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.3)),
@@ -823,7 +847,8 @@ extension UI2ExploreView {
                                           ? .bold : .semibold))
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
-                    Text(track.subtitle)
+                    Text(track.subtitle(displayTitle: displayTitle(track)))
+                        .truncationMode(.middle)
                         .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
@@ -1189,6 +1214,7 @@ extension UI2ExploreView {
             }
             .padding(.horizontal, DesignTokens.margin)
         }
+        .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
         .scrollIndicators(.hidden)
         .sensoryFeedback(.selection, trigger: selectedPlaylistID)
     }
@@ -1290,6 +1316,7 @@ extension UI2ExploreView {
                     .padding(.horizontal, DesignTokens.margin)
                     .padding(.vertical, 8)
                 }
+                .scrollEdgeGradientBlur(top: 64, bottom: 88)
             }
             .scrollIndicators(.hidden)
         }
@@ -1322,10 +1349,13 @@ extension UI2ExploreView {
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
                 tagChip("SINGLE")
-                Text("\(track.channelCount) 通道 · \(formatTime(track.duration))")
-                    .font(.system(size: 12, weight: .semibold))
+                Text(track.unnamedDetailSubtitle(
+                        displayTitle: displayTitle(track))
+                     ?? "\(track.channelCount) 通道 · \(formatTime(track.duration))")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.78))
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 16)
@@ -1384,6 +1414,7 @@ extension UI2ExploreView {
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.vertical, 8)
             }
+            .scrollEdgeGradientBlur(top: 64, bottom: 88)
             .scrollIndicators(.hidden)
         }
     }
@@ -1574,6 +1605,7 @@ extension UI2ExploreView {
             .padding(.horizontal, DesignTokens.margin)
             .padding(.vertical, 6)
         }
+        .scrollEdgeGradientBlur(top: 64, bottom: 88)
         .scrollIndicators(.hidden)
     }
 
@@ -1696,15 +1728,26 @@ extension UI2ExploreView {
                                            library: library)
                 }
             } label: {
-                Text(displayTitle(track))
-                    .font(.system(size: 15,
-                                  weight: isCurrent
-                                      ? .bold : .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity,
-                           alignment: .leading)
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(displayTitle(track))
+                        .font(.system(size: 15,
+                                      weight: isCurrent
+                                          ? .bold : .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if let detail = track
+                        .unnamedDetailSubtitle(
+                            displayTitle: displayTitle(track)) {
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .frame(maxWidth: .infinity,
+                       alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
             if isExportedTrack(track) {
@@ -1725,7 +1768,9 @@ extension UI2ExploreView {
             .accessibilityLabel("曲目菜单")
         }
         .padding(.horizontal, 14)
-        .frame(height: 48)
+        // 未命名曲目多一行小字，行高随内容长（最少 48）
+        .frame(minHeight: 48)
+        .padding(.vertical, 4)
     }
 
     /// 随机玻璃圆（2ONE）：切 loopMode 随机⇄列表；

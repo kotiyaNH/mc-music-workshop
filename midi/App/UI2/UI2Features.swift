@@ -179,6 +179,7 @@ struct UI2FeaturesEntryButton: View {
         .buttonStyle(PressScaleButtonStyle())
         .sheet(isPresented: $open) {
             UI2FeaturesView(onClose: { open = false })
+                .gradientBlurAppear()
                 .presentationBackground(DesignTokens.canvas)
         }
     }
@@ -202,6 +203,8 @@ struct UI2FeaturesView: View {
     @EnvironmentObject private var player: CorePlayer
     @StateObject private var store = UI2PlaylistStore.shared
     @State private var tab: UI2FeatureTab = .playlists
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     let onClose: () -> Void
 
     var body: some View {
@@ -229,17 +232,25 @@ struct UI2FeaturesView: View {
                     }
                 }
             }
+            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             switch tab {
             case .playlists:
                 playlistsTab
+                    .transition(.gradientBlurPop)
             case .smart:
                 smartTab
+                    .transition(.gradientBlurPop)
             case .batch:
                 UI2BatchExportView()
+                    .transition(.gradientBlurPop)
             case .tools:
                 UI2ToolsView()
+                    .transition(.gradientBlurPop)
             }
         }
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.32)), value: tab)
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .top)
@@ -337,6 +348,7 @@ struct UI2FeaturesView: View {
                 }
             }
         }
+        .scrollEdgeGradientBlur(top: 44, bottom: 64)
     }
 
     @ViewBuilder
@@ -366,10 +378,15 @@ struct UI2FeaturesView: View {
                 .disabled(resolved.isEmpty)
                 .opacity(resolved.isEmpty ? 0.4 : 1)
                 featureChip(expanded ? "收起" : "展开", expanded) {
-                    expandedID = expanded ? nil : playlist.id
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.32))) {
+                        expandedID = expanded ? nil : playlist.id
+                    }
                 }
             }
             if expanded {
+                VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     featureChip("添加曲目", addingToID == playlist.id) {
                         addingToID = addingToID == playlist.id
@@ -461,6 +478,8 @@ struct UI2FeaturesView: View {
                         }
                     }
                 }
+                }
+                .transition(.gradientBlurPop)
             }
         }
         .padding(16)
@@ -513,6 +532,7 @@ struct UI2FeaturesView: View {
                     .opacity(list.isEmpty ? 0.4 : 1)
                 }
             }
+            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             if list.isEmpty {
                 Text(smartEmptyText)
                     .font(.system(size: 13))
@@ -535,6 +555,7 @@ struct UI2FeaturesView: View {
                     }
                 }
             }
+            .scrollEdgeGradientBlur(top: 44, bottom: 64)
         }
     }
 
@@ -561,7 +582,8 @@ struct UI2FeaturesView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
-                    Text(track.subtitle)
+                    Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                        .truncationMode(.middle)
                         .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
@@ -685,6 +707,7 @@ struct UI2BatchExportView: View {
                     }
                 }
             }
+            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             Text("语法跟随工坊设置：\(syntax.label) · 已选 "
                  + "\(chosenCount) 首 · 逐首真导出打包一个 zip，"
                  + "超限单首失败不拖累整批")
@@ -761,7 +784,8 @@ struct UI2BatchExportView: View {
                                             size: 14, weight: .semibold))
                                         .foregroundStyle(DesignTokens.ink)
                                         .lineLimit(1)
-                                    Text(track.subtitle)
+                                    Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                        .truncationMode(.middle)
                                         .font(.system(size: 11))
                                         .foregroundStyle(
                                             DesignTokens.inkSecondary)
@@ -787,6 +811,7 @@ struct UI2BatchExportView: View {
                     }
                 }
             }
+            .scrollEdgeGradientBlur(top: 44, bottom: 64)
         }
         .sheet(item: $shareItem) { item in
             UI2ShareSheet(url: item.url)
@@ -1209,6 +1234,7 @@ struct UI2ToolsView: View {
                 tunerCard
             }
         }
+        .scrollEdgeGradientBlur(top: 44, bottom: 64)
         .onDisappear {
             stopMetronome()
             tone.stopReference()
@@ -1252,6 +1278,7 @@ struct UI2ToolsView: View {
                     }
                 }
             }
+            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             HStack(spacing: 8) {
                 Text("每小节")
                     .font(.system(size: 13))

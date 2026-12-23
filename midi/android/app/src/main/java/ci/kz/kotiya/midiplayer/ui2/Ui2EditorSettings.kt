@@ -724,8 +724,18 @@ private fun Ui2SettingsDetail(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(track.subtitle,
-                                        color = Win.TextDim, fontSize = 12.sp)
+                                    Text(
+                                        track.subtitleFor(
+                                            displayNames[track.id]
+                                                ?: CoreLibrary
+                                                    .stripHashPrefix(
+                                                        track.title)
+                                                ?: "未命名曲目"),
+                                        color = Win.TextDim, fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui
+                                            .text.style.TextOverflow
+                                            .Ellipsis)
                                 }
                                 Ui2GhostButton("移回收站", danger = true) {
                                     scope.launch(Dispatchers.IO) {

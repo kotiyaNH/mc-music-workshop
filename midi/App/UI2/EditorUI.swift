@@ -308,6 +308,7 @@ struct UI2EditorView: View {
             .padding(.horizontal, DesignTokens.margin)
             .padding(.vertical, 8)
         }
+        .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
     }
 
     private func toolButton(_ title: String, icon: String,
@@ -610,6 +611,7 @@ struct UI2EditorView: View {
             .padding(.vertical, 12)
             .padding(.bottom, DesignTokens.dockClearance)
         }
+        .scrollEdgeGradientBlur(top: 40, bottom: 56)
     }
 
     // MARK: 导出真回执 / 草稿

@@ -293,8 +293,7 @@ private fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${coreFormatTime(track.duration)} · " +
-                    "${track.channelCount} 通道 · ${track.noteCount} 音符",
+                track.subtitleFor(title),
                 color = Win.TextDim,
                 fontSize = 11.sp,
                 maxLines = 1,

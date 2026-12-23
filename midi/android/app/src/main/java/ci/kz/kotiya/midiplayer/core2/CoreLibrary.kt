@@ -48,9 +48,88 @@ data class CoreTrack(
     val duration: Double,
     val channelCount: Int,
     val noteCount: Int,
+    /** 文件大小（字节），扫描/导入时填充；0 = 未知，
+     *  未命名小字格式化时回退读文件。 */
+    val fileSizeBytes: Long = 0L,
+    /** 添加日期（文件创建时刻，缺失退修改时刻，epoch ms），
+     *  扫描/导入时填充；0 = 未知，同上回退。 */
+    val addedAtMillis: Long = 0L,
 ) {
     val subtitle: String
         get() = "${coreFormatTime(duration)} · $channelCount 通道 · $noteCount 音符"
+
+    /**
+     * 未命名曲目小字：原始文件名 + 大小 + 添加日期，
+     * 如「3d38…c4.mid · 128 KB · 2026-12-23 添加」。
+     * 仅显示名为「未命名曲目（N）」时返回（用户明确要
+     * 看原始文件名，此处是唯一露哈希名的地方）；
+     * 已改名/有原名的曲目返回 null，走普通 [subtitle]。
+     * 双端同格式（iOS CoreTrack.unnamedDetailSubtitle）。
+     */
+    fun unnamedDetailSubtitle(displayTitle: String): String? {
+        if (displayTitle != "未命名曲目" &&
+            !displayTitle.startsWith("未命名曲目 ")
+        ) {
+            return null
+        }
+        var size = fileSizeBytes
+        var added = addedAtMillis
+        if (size <= 0L || added <= 0L) {
+            if (size <= 0L) size = runCatching { file.length() }
+                .getOrDefault(0L)
+            if (added <= 0L) added = runCatching {
+                file.lastModified()
+            }.getOrDefault(0L)
+        }
+        val parts = mutableListOf(id)
+        if (size > 0L) parts += coreFileSizeText(size)
+        if (added > 0L) parts += "${coreAddedDateText(added)} 添加"
+        return parts.joinToString(" · ")
+    }
+
+    /** 标题下方小字统一口径：未命名显原始文件名+大小+
+     *  添加日期，其余显时长·通道·音符。 */
+    fun subtitleFor(displayTitle: String): String =
+        unnamedDetailSubtitle(displayTitle) ?: subtitle
+}
+
+/** 文件大小文本：B/KB/MB/GB，1 位小数去尾零（双端同口径）。 */
+fun coreFileSizeText(bytes: Long): String {
+    val units = listOf("B", "KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024.0 && unit < units.lastIndex) {
+        value /= 1024.0
+        unit += 1
+    }
+    if (unit == 0) return "$bytes B"
+    val rounded = kotlin.math.round(value * 10) / 10
+    return if (rounded == kotlin.math.floor(rounded)) {
+        "${rounded.toInt()} ${units[unit]}"
+    } else {
+        String.format(Locale.US, "%.1f %s", rounded, units[unit])
+    }
+}
+
+/** 添加日期文本 yyyy-MM-dd（本地时区，双端同口径）。 */
+fun coreAddedDateText(epochMillis: Long): String {
+    val date = java.time.Instant.ofEpochMilli(epochMillis)
+        .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    return String.format(
+        Locale.US, "%04d-%02d-%02d",
+        date.year, date.monthValue, date.dayOfMonth,
+    )
+}
+
+/** 文件添加时刻：创建时间优先，取不到退修改时间。 */
+fun coreFileAddedAtMillis(file: File): Long {
+    val created = runCatching {
+        java.nio.file.Files.readAttributes(
+            file.toPath(),
+            java.nio.file.attribute.BasicFileAttributes::class.java,
+        ).creationTime().toMillis()
+    }.getOrDefault(0L)
+    return if (created > 0L) created else file.lastModified()
 }
 
 /** 秒 -> "m:ss"（畸形时长钳制，不抛异常）。 */
@@ -429,6 +508,8 @@ class CoreLibrary(context: Context) {
                 duration = parsed.duration,
                 channelCount = parsed.channels.size,
                 noteCount = parsed.notes.size,
+                fileSizeBytes = length,
+                addedAtMillis = coreFileAddedAtMillis(file),
             )
             trackCache[file.absolutePath] =
                 CachedTrack(length, modified, track)
@@ -531,6 +612,8 @@ class CoreLibrary(context: Context) {
                     duration = parsed.duration,
                     channelCount = parsed.channels.size,
                     noteCount = parsed.notes.size,
+                    fileSizeBytes = file.length(),
+                    addedAtMillis = coreFileAddedAtMillis(file),
                 )
                 return CoreImportResult(existingTrack, duplicate = true)
             }
@@ -558,6 +641,8 @@ class CoreLibrary(context: Context) {
             duration = parsed.duration,
             channelCount = parsed.channels.size,
             noteCount = parsed.notes.size,
+            fileSizeBytes = data.size.toLong(),
+            addedAtMillis = System.currentTimeMillis(),
         )
         return CoreImportResult(importedTrack, duplicate = false)
     }
@@ -885,6 +970,8 @@ class CoreLibrary(context: Context) {
                 duration = track.duration,
                 channelCount = track.channelCount,
                 noteCount = track.noteCount,
+                fileSizeBytes = track.fileSizeBytes,
+                addedAtMillis = track.addedAtMillis,
             )
             CorePlayer.replaceTrack(track.id, renamed)
             reload()

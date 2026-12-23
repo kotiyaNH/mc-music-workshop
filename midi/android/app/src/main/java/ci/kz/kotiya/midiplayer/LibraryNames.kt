@@ -203,6 +203,37 @@ data class Song(
 ) {
     val subtitle: String
         get() = "${formatTime(duration)} · $channelCount 通道 · $noteCount 音符"
+
+    /** 未命名曲目小字：原始文件名 + 大小 + 添加日期
+     *  （与 core2 CoreTrack 同口径）；非未命名返回 null。 */
+    fun unnamedDetailSubtitle(displayTitle: String): String? {
+        if (displayTitle != "未命名曲目" &&
+            !displayTitle.startsWith("未命名曲目 ")
+        ) {
+            return null
+        }
+        val parts = mutableListOf(id)
+        val size = file?.let {
+            runCatching { it.length() }.getOrDefault(0L)
+        } ?: 0L
+        if (size > 0L) {
+            parts += ci.kz.kotiya.midiplayer.core2
+                .coreFileSizeText(size)
+        }
+        val added = file?.let {
+            ci.kz.kotiya.midiplayer.core2
+                .coreFileAddedAtMillis(it)
+        } ?: 0L
+        if (added > 0L) {
+            parts += ci.kz.kotiya.midiplayer.core2
+                .coreAddedDateText(added) + " 添加"
+        }
+        return parts.joinToString(" · ")
+    }
+
+    /** 标题下方小字统一口径（同 CoreTrack.subtitleFor）。 */
+    fun subtitleFor(displayTitle: String): String =
+        unnamedDetailSubtitle(displayTitle) ?: subtitle
 }
 
 fun formatTime(seconds: Double): String {

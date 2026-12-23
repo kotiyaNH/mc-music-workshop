@@ -14,9 +14,79 @@ struct CoreTrack: Identifiable, Hashable {
     let duration: Double
     let channelCount: Int
     let noteCount: Int
+    /// 文件大小（字节），扫描/导入时填充；0 = 未知，
+    /// 未命名小字格式化时回退读文件属性。
+    var fileSizeBytes: Int64 = 0
+    /// 添加日期（文件创建日，缺失退修改日），
+    /// 扫描/导入时填充；nil = 未知，同上回退。
+    var addedAt: Date? = nil
 
     var subtitle: String {
         "\(CoreTimeFormat.string(duration)) · \(channelCount) 通道 · \(noteCount) 音符"
+    }
+
+    /// 未命名曲目小字：原始文件名 + 大小 + 添加日期，
+    /// 如「3d38…c4.mid · 128 KB · 2026-12-23 添加」。
+    /// 仅显示名为「未命名曲目（N）」时返回（用户明确要
+    /// 看原始文件名，此处是唯一露哈希名的地方）；
+    /// 已改名/有原名的曲目返回 nil，走普通 subtitle。
+    func unnamedDetailSubtitle(displayTitle: String) -> String? {
+        guard displayTitle == "未命名曲目"
+            || displayTitle.hasPrefix("未命名曲目 ") else {
+            return nil
+        }
+        var size = fileSizeBytes
+        var added = addedAt
+        if size <= 0 || added == nil {
+            let values = try? url.resourceValues(forKeys: [
+                .fileSizeKey, .creationDateKey,
+                .contentModificationDateKey])
+            if size <= 0, let fileSize = values?.fileSize {
+                size = Int64(fileSize)
+            }
+            if added == nil {
+                added = values?.creationDate
+                    ?? values?.contentModificationDate
+            }
+        }
+        var parts = [id]
+        if size > 0 {
+            parts.append(Self.fileSizeText(size))
+        }
+        if let added {
+            parts.append("\(Self.addedDateText(added)) 添加")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 标题下方小字统一口径：未命名显原始文件名+大小+
+    /// 添加日期，其余显时长·通道·音符。双端同格式。
+    func subtitle(displayTitle: String) -> String {
+        unnamedDetailSubtitle(displayTitle: displayTitle)
+            ?? subtitle
+    }
+
+    private static func fileSizeText(_ bytes: Int64) -> String {
+        let units = ["B", "KB", "MB", "GB"]
+        var value = Double(bytes)
+        var unit = 0
+        while value >= 1024, unit < units.count - 1 {
+            value /= 1024
+            unit += 1
+        }
+        if unit == 0 { return "\(bytes) B" }
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded()
+            ? "\(Int(rounded)) \(units[unit])"
+            : String(format: "%.1f %@", rounded, units[unit])
+    }
+
+    private static func addedDateText(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents(
+            [.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d",
+                      parts.year ?? 0, parts.month ?? 0,
+                      parts.day ?? 0)
     }
 }
 
@@ -527,8 +597,10 @@ final class CoreLibrary: ObservableObject {
     }
 
     private nonisolated static func makeTrack(url: URL) -> CoreTrack? {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))
-            .flatMap { $0.fileSize } ?? -1
+        let values = try? url.resourceValues(forKeys: [
+            .fileSizeKey, .creationDateKey,
+            .contentModificationDateKey])
+        let size = values.flatMap { $0.fileSize } ?? -1
         guard size >= 0, size <= CoreParsedMIDI.maxFileBytes,
               let data = try? Data(contentsOf: url),
               let parsed = try? CoreParsedMIDI.parse(data)
@@ -538,7 +610,10 @@ final class CoreLibrary: ObservableObject {
             title: url.deletingPathExtension().lastPathComponent,
             url: url, duration: parsed.duration,
             channelCount: parsed.channels.count,
-            noteCount: parsed.notes.count)
+            noteCount: parsed.notes.count,
+            fileSizeBytes: Int64(size),
+            addedAt: values?.creationDate
+                ?? values?.contentModificationDate)
     }
 
     /// 解析单曲（播放/工坊用，后台调用）。
@@ -632,7 +707,9 @@ final class CoreLibrary: ObservableObject {
                         .lastPathComponent,
                     url: dest, duration: parsed.duration,
                     channelCount: parsed.channels.count,
-                    noteCount: parsed.notes.count)
+                    noteCount: parsed.notes.count,
+                    fileSizeBytes: Int64(data.count),
+                    addedAt: Date())
                 // 新入库文件占了旧 id（旧曲在回收站/已真删）：
                 // 旧曲的收藏/别名/最近/断点一律不串到新曲，
                 // 免新歌顶着旧歌的名字与收藏出现。

@@ -1160,7 +1160,7 @@ internal fun Ui2WorkshopPanel(
                         )
                     } else {
                         Text(
-                            song.subtitle,
+                            song.subtitleFor(displayTitle(song)),
                             color = Color.White.copy(alpha = 0.8f),
                             fontSize = 12.sp,
                         )
@@ -1244,7 +1244,7 @@ internal fun Ui2WorkshopPanel(
                                                 modifier = Modifier.weight(1f),
                                             )
                                             Text(
-                                                item.subtitle,
+                                                item.subtitleFor(displayTitle(item)),
                                                 color = if (sel) {
                                                     Color.Black.copy(
                                                         alpha = 0.6f,

@@ -349,9 +349,11 @@ private fun TrackRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     when {
-                        isCurrent && isPlaying -> "正在播放 · ${track.subtitle}"
-                        isCurrent -> "已暂停 · ${track.subtitle}"
-                        else -> track.subtitle
+                        isCurrent && isPlaying ->
+                            "正在播放 · ${track.subtitleFor(displayTitle)}"
+                        isCurrent ->
+                            "已暂停 · ${track.subtitleFor(displayTitle)}"
+                        else -> track.subtitleFor(displayTitle)
                     },
                     color = if (isCurrent) Win.AccentBright else Win.TextDim,
                     fontSize = metrics.subSp,
@@ -634,7 +636,7 @@ internal fun Ui2LibraryPanel(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                track.subtitle,
+                                                track.subtitleFor(title),
                                                 color = Color.White.copy(alpha = 0.85f),
                                                 fontSize =
                                                     (m.subSp.value - 1f).sp,
@@ -1588,7 +1590,7 @@ internal fun Ui2ControlPanel(
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            track.subtitle,
+                            track.subtitleFor(title),
                             color = Win.TextDim,
                             fontSize = (m.subSp.value - 1f).sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1728,7 +1730,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     buildString {
-                        append(track.subtitle)
+                        append(track.subtitleFor(title))
                         append(" · ")
                         append(
                             when (playerState.soundMode) {
