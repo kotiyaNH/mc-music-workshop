@@ -39,6 +39,11 @@ jobs:
             echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  app/src/main/cpp/tsf.h" | sha256sum -c -
             if [ -f scripts/patch_tsf_mmap.py ]; then python3 scripts/patch_tsf_mmap.py app/src/main/cpp/tsf.h; fi
       - run:
+          name: Install CMake 3.22.1
+          command: |
+            yes | sdkmanager "cmake;3.22.1" > /dev/null
+            ls "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+      - run:
           name: Build debug APK
           command: |
             cd midi/android
