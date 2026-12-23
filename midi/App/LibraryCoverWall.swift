@@ -173,8 +173,8 @@ struct SongCoverView: View {
             var seedRng = LibrarySeededRNG(seedString: songID)
             let shade = Double(seedRng.next() & 0xFF) / 255
             let top = pal.isDark
-                ? Color(red: 0x23 / 255, green: 0x23 / 255,
-                        blue: 0x29 / 255)
+                ? Color(red: 0x1B / 255, green: 0x24 / 255,
+                        blue: 0x3D / 255)
                     .opacity(0.85 + shade * 0.15)
                 : Color(red: 0xF4 / 255, green: 0xF4 / 255,
                         blue: 0xF7 / 255)
@@ -189,6 +189,39 @@ struct SongCoverView: View {
                     Gradient(colors: [top, bottom]),
                     startPoint: .zero,
                     endPoint: CGPoint(x: 0, y: size.height)))
+            // 环境色晕染：本曲淡彩大半径径向光压在底上，
+            // 封面与极光背景同色系融合，不再黑块割裂
+            // （学 SoundOne 封面模糊作环境色，参数自定）
+            let tint = pastel(seed: seedRng.next())
+            let tintCenter = CGPoint(x: size.width * 0.78,
+                                     y: size.height * 0.10)
+            let tintRadius = max(size.width, size.height) * 0.95
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: tintCenter.x - tintRadius,
+                    y: tintCenter.y - tintRadius,
+                    width: tintRadius * 2,
+                    height: tintRadius * 2)),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        tint.opacity(pal.isDark ? 0.42 : 0.30),
+                        .clear]),
+                    center: tintCenter, startRadius: 0,
+                    endPoint: tintRadius))
+            let tint2Center = CGPoint(x: size.width * 0.08,
+                                      y: size.height * 0.95)
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: tint2Center.x - tintRadius,
+                    y: tint2Center.y - tintRadius,
+                    width: tintRadius * 2,
+                    height: tintRadius * 2)),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        tint.opacity(pal.isDark ? 0.26 : 0.18),
+                        .clear]),
+                    center: tint2Center, startRadius: 0,
+                    endPoint: tintRadius))
             let lanes = 9 // 同安卓 9 行卷帘
             let laneHeight = size.height / CGFloat(lanes)
             // 卷帘横格（音高行）+ 竖格（小节）
@@ -310,6 +343,8 @@ struct ContinuePlayingCard: View {
     let timeText: String
     let isPlaying: Bool
     let pal: Palette
+    var eyebrow: String? = nil
+    var height: CGFloat = 300
     let action: () -> Void
 
     var body: some View {
@@ -317,14 +352,15 @@ struct ContinuePlayingCard: View {
             ZStack(alignment: .bottomLeading) {
                 SongCoverView(songID: song.id, pal: pal,
                               cornerRadius: 28)
-                    .frame(height: 300)
+                    .frame(height: height)
                 LinearGradient(
                     colors: [.clear, .black.opacity(0.55)],
                     startPoint: .center, endPoint: .bottom)
                     .clipShape(RoundedRectangle(
                         cornerRadius: 28, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(isPlaying ? "继续播放 · 播放中" : "继续播放")
+                    Text(eyebrow ?? (isPlaying
+                         ? "继续播放 · 播放中" : "继续播放"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))
                     Text(displayTitle)
@@ -413,9 +449,6 @@ struct LibrarySearchCapsule: View {
         // 审计：补 material——液态玻璃三层（ultraThin
         // 模糊封面墙 + barGlass 底 + glassEffect 边缘），
         // 搜索字不压在封面色块上
-        .liquidGlass(in: Capsule(), base: pal.barGlass)
-        .overlay(Capsule().stroke(pal.border, lineWidth: 1))
-        .shadow(color: Color.black.opacity(pal.isDark ? 0.35 : 0.12),
-                radius: 10, y: 3)
+        .nativeGlassCapsule(dark: pal.isDark)
     }
 }

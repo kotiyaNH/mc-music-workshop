@@ -69,7 +69,7 @@ struct ContentView: View {
                                    startPoint: .top, endPoint: .bottom),
                     lineWidth: 1))
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
-                .padding(.bottom, 190)
+                .padding(.bottom, 150)
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -95,9 +95,12 @@ struct ContentView: View {
                            value: ui.phoneTab)
             // 走带+底栏不被键盘顶起挤压内容：键盘盖住它们，
             // 搜索/输入区靠滚动避让（各页 scrollDismissesKeyboard）。
-            VStack(spacing: 6) {
-                TransportView()
-                    .frame(height: 118)
+            // 底部只留迷你走带+悬浮底栏两层（学 SoundOne
+            // tabViewBottomAccessory 迷你播放器）：完整走带
+            // 点迷你条展开，不再三层压底挤内容
+            VStack(spacing: 8) {
+                MiniTransportView()
+                    .padding(.horizontal, 12)
                 PhoneBottomNavView()
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
@@ -369,12 +372,13 @@ struct PhoneTopBarView: View {
             }
             Spacer(minLength: 4)
             Button { ui.requestImport(.midi) } label: {
+                // 玻璃胶囊与极光环境色融合，不再白/绿实底跳色
                 Label("导入 MIDI", systemImage: "square.and.arrow.down")
                     .font(.system(size: 13, weight: .semibold))
                     .keyText()
-                    .foregroundStyle(pal.onAccent)
-                    .padding(.horizontal, 14).frame(minHeight: 34)
-                    .background(pal.playGreen, in: Capsule())
+                    .foregroundStyle(pal.text)
+                    .padding(.horizontal, 14).frame(minHeight: 38)
+                    .nativeGlassCapsule(dark: pal.isDark)
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -452,14 +456,7 @@ struct PhoneBottomNavView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
-            .background {
-                Capsule().fill(Color.white.opacity(
-                    pal.isDark ? 0.14 : 0.38))
-            }
-            .overlay(Capsule().stroke(
-                Color.white.opacity(pal.isDark ? 0.22 : 0.55),
-                lineWidth: 1))
-            .shadow(color: .black.opacity(0.25), radius: 14, y: 4)
+            .nativeGlassCapsule(dark: pal.isDark)
             circleButton(icon: "person.crop.circle.fill",
                          label: "设置") {
                 withAnimation(reduceMotion ? nil
@@ -486,13 +483,7 @@ struct PhoneBottomNavView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(pal.text)
                 .frame(width: 48, height: 48)
-                .background {
-                    Circle().fill(Color.white.opacity(
-                        pal.isDark ? 0.14 : 0.38))
-                }
-                .overlay(Circle().stroke(
-                    Color.white.opacity(pal.isDark ? 0.22 : 0.55),
-                    lineWidth: 1))
+                .nativeGlassCapsule(dark: pal.isDark)
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())

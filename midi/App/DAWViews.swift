@@ -625,3 +625,166 @@ struct TransportView: View {
         .frame(minHeight: 22)
     }
 }
+
+// MARK: - 迷你走带（悬浮玻璃条，点开完整走带）
+
+/// 迷你走带：封面缩略 + 标题/副题 + 白圆播放键 + 下一首，
+/// 底部一条细进度线。学 SoundOne tabViewBottomAccessory
+/// 迷你播放器收纳法（参数自定）：常驻只占一层，
+/// 循环/AB/音色/seek/LCD 全在点开的完整走带里，功能不丢。
+struct MiniTransportView: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var scheme
+    @State private var expanded = false
+
+    private var pal: Palette { Palette(isDark: scheme == .dark) }
+
+    private var progress: Double {
+        guard engine.duration > 0 else { return 0 }
+        return min(1, max(0, engine.position / engine.duration))
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { expanded = true } label: {
+                HStack(spacing: 10) {
+                    coverThumb
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(engine.currentSong?.title
+                             ?? "未打开曲目")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(pal.text)
+                            .keyText(minScale: 0.8)
+                        Text(miniSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(pal.secondary)
+                            .keyText(minScale: 0.8)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("展开完整走带")
+            playButton
+            Button { engine.onNext?() } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(pal.text)
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("下一首")
+        }
+        .padding(.leading, 8).padding(.trailing, 6)
+        .frame(height: 60)
+        .nativeGlassCapsule(dark: pal.isDark)
+        .overlay(alignment: .bottom) { progressLine }
+        .sheet(isPresented: $expanded) { fullTransport }
+    }
+
+    private var miniSubtitle: String {
+        guard let song = engine.currentSong else {
+            return "点曲库选一首，或导入 MIDI"
+        }
+        var parts: [String] = []
+        parts.append(formatTime(engine.position))
+        parts.append(formatTime(song.duration))
+        parts.append(String(format: "%.0f BPM", engine.bpm))
+        return parts.joined(separator: " / ")
+    }
+
+    @ViewBuilder
+    private var coverThumb: some View {
+        if let song = engine.currentSong {
+            SongCoverView(songID: song.id, pal: pal,
+                          cornerRadius: 12)
+                .frame(width: 44, height: 44)
+        } else {
+            RoundedRectangle(cornerRadius: 12,
+                             style: .continuous)
+                .fill(Color.white.opacity(pal.isDark ? 0.14 : 0.4))
+                .overlay(
+                    Image(systemName: "music.note")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(pal.secondary))
+                .frame(width: 44, height: 44)
+        }
+    }
+
+    private var playButton: some View {
+        Button { engine.togglePlay() } label: {
+            Group {
+                if engine.isPreparing {
+                    ProgressView().controlSize(.small)
+                        .tint(.black)
+                } else {
+                    Image(systemName: engine.isPlaying
+                          ? "pause.fill" : "play.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.black)
+                        .contentTransition(
+                            .symbolEffect(.replace))
+                }
+            }
+            .frame(width: 44, height: 44)
+            .background(.white, in: Circle())
+            .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+            .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(engine.isPlaying ? "暂停" : "播放")
+    }
+
+    private var progressLine: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22))
+                Capsule().fill(Color.white.opacity(0.88))
+                    .frame(width: geo.size.width * progress)
+            }
+        }
+        .frame(height: 3)
+        .padding(.horizontal, 22)
+        .offset(y: 1.5)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var fullTransport: some View {
+        VStack(spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(engine.currentSong?.title ?? "未打开曲目")
+                        .font(.system(size: 20, weight: .heavy))
+                        .foregroundStyle(pal.text)
+                        .keyText(minScale: 0.8)
+                    Text("完整走带 · 循环 / AB / 音色 / 进度")
+                        .font(.system(size: 12))
+                        .foregroundStyle(pal.secondary)
+                }
+                Spacer(minLength: 0)
+                Button { expanded = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(pal.text)
+                        .frame(width: 36, height: 36)
+                        .nativeGlassCapsule(dark: pal.isDark)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel("关闭完整走带")
+            }
+            .padding(.horizontal, NativeLayout.margin)
+            TransportView()
+                .frame(height: 190)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 18)
+        .background { AuroraBackgroundView().ignoresSafeArea() }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}

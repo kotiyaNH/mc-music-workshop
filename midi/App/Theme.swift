@@ -737,6 +737,72 @@ extension View {
     }
 }
 
+/// 原生布局 token（学开源 SoundOne Design.swift 的量级自定）：
+/// 页边距 20、卡间距 12、分区距 26、封面圆角随尺寸放大。
+enum NativeLayout {
+    static let margin: CGFloat = 20
+    static let gap: CGFloat = 12
+    static let sectionGap: CGFloat = 26
+    static let heroRadius: CGFloat = 28
+    static let panelRadius: CGFloat = 24
+}
+
+extension View {
+    /// 原生玻璃胶囊：clear interactive glassEffect 折射 +
+    /// 顶部高光渐变细边 + 轻投影；减弱透明度时退实底。
+    /// 学 SoundOne crystal 手法，参数自定，不复制其代码。
+    func nativeGlassCapsule(dark: Bool) -> some View {
+        modifier(NativeGlassCapsule(dark: dark))
+    }
+}
+
+private struct NativeGlassCapsule: ViewModifier {
+    let dark: Bool
+    @Environment(\.accessibilityReduceTransparency)
+    private var solid
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if solid {
+            content
+                .background(
+                    Color(white: dark ? 0.20 : 0.96),
+                    in: Capsule())
+                .overlay(Capsule().strokeBorder(
+                    Color.white.opacity(dark ? 0.36 : 0.7),
+                    lineWidth: 0.8).allowsHitTesting(false))
+        } else {
+            content
+                .background(
+                    Color.black.opacity(
+                        contrast == .increased ? 0.42
+                            : (dark ? 0.16 : 0.05)),
+                    in: Capsule())
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.18),
+                            Color.white.opacity(0.05),
+                            Color.white.opacity(0.13)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing),
+                    in: Capsule())
+                .glassEffect(.clear.interactive(), in: Capsule())
+                .overlay(Capsule().strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.62),
+                            Color.white.opacity(0.08),
+                            Color.white.opacity(0.30)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing),
+                    lineWidth: 0.8).allowsHitTesting(false))
+                .shadow(color: .black.opacity(0.14),
+                        radius: 10, y: 4)
+        }
+    }
+}
+
 /// 动态极光背景（2ONE 式环境色）：蓝→青→绿→紫→粉
 /// 缓慢流动循环的大色晕 + 底部压暗，全屏贯通顶/底栏，
 /// 不再黑灰拼色。TimelineView 24fps 单层 Canvas，
@@ -841,13 +907,45 @@ struct AuroraBackgroundView: View {
                                 endRadius: radius))
                     }
                 }
-                // 底部压暗，底栏/走带文字可读
+                // 顶部亮晕：环境光从上洒下（学 CoverLight
+                // softLight 高光层），玻璃面透色一致
+                if !blurOff {
+                    let glowCenter = CGPoint(
+                        x: size.width * 0.72,
+                        y: -size.height * 0.08)
+                    let glowRadius = max(size.width, size.height)
+                    g.fill(Path(ellipseIn: CGRect(
+                            x: glowCenter.x - glowRadius,
+                            y: glowCenter.y - glowRadius,
+                            width: glowRadius * 2,
+                            height: glowRadius * 2)),
+                           with: .radialGradient(
+                            Gradient(colors: [
+                                Color.white.opacity(
+                                    dark ? 0.20 : 0.34),
+                                .clear]),
+                            center: glowCenter, startRadius: 0,
+                            endRadius: glowRadius))
+                }
+                // 五档压暗（学 CoverLight stops）：顶轻压、
+                // 中段放开透色、底部深压托住底栏文字
+                let shade = dark
+                    ? [0.18, 0.04, 0.16, 0.42, 0.56]
+                    : [0.02, 0.0, 0.03, 0.08, 0.14]
                 g.fill(baseRect, with: .linearGradient(
-                    Gradient(colors: [
-                        .clear,
-                        Color.black.opacity(dark ? 0.55 : 0.12)]),
-                    startPoint: CGPoint(x: 0,
-                                        y: size.height * 0.55),
+                    Gradient(stops: [
+                        .init(color: .black.opacity(shade[0]),
+                              location: 0),
+                        .init(color: .black.opacity(shade[1]),
+                              location: 0.32),
+                        .init(color: .black.opacity(shade[2]),
+                              location: 0.52),
+                        .init(color: .black.opacity(shade[3]),
+                              location: 0.84),
+                        .init(color: .black.opacity(shade[4]),
+                              location: 1),
+                    ]),
+                    startPoint: .zero,
                     endPoint: CGPoint(x: 0, y: size.height)))
             }
         }

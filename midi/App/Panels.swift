@@ -20,6 +20,7 @@ struct LibraryView: View {
         LibraryViewMode.wall.rawValue
     @State private var aliases: [String: String] =
         LibraryNaming.loadAliases()
+    @State private var heroID: String?
     @State private var renameTarget: Song?
     @State private var renameText = ""
     @Environment(\.colorScheme) private var scheme
@@ -106,7 +107,7 @@ struct LibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             titleRow
-                .padding(.horizontal, 12).padding(.top, 10)
+                .padding(.horizontal, NativeLayout.margin).padding(.top, 10)
                 .padding(.bottom, 8)
                 .moduleEntrance(0)
             if library.songs.isEmpty {
@@ -124,13 +125,6 @@ struct LibraryView: View {
         // 列表与封面墙同底：都不自带底色，透出窗口底，
         // 行/格子不再有系统黑底断层
         .background(Color.clear)
-        .safeAreaInset(edge: .bottom) {
-            if !library.songs.isEmpty {
-                LibrarySearchCapsule(text: $search, pal: pal)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6).padding(.bottom, 10)
-            }
-        }
         .alert("重命名", isPresented: renamePresented) {
             TextField(renamePlaceholder, text: $renameText)
                 .autocorrectionDisabled()
@@ -177,13 +171,9 @@ struct LibraryView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.black)
-                    .frame(width: 40, height: 40)
-                    .background(Color.white, in: Circle())
-                    .overlay(Circle().stroke(pal.border, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(
-                                pal.isDark ? 0.35 : 0.12),
-                            radius: 6, y: 2)
+                    .foregroundStyle(pal.text)
+                    .frame(width: 44, height: 44)
+                    .nativeGlassCapsule(dark: pal.isDark)
                     .contentShape(Circle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -195,30 +185,100 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var header: some View {
-        VStack(spacing: 10) {
-            if search.isEmpty, let song = continueSong {
-                continueCard(song)
+        VStack(spacing: 14) {
+            // 搜索融入大卡区顶部（学 SoundOne CatalogField
+            // 玻璃胶囊），不再沉底与走带/底栏三层堆叠
+            LibrarySearchCapsule(text: $search, pal: pal)
+                .padding(.horizontal, NativeLayout.margin)
+            if !filtered.isEmpty {
+                heroCarousel
                 heroDots
             }
             filterRow
+                .padding(.horizontal, NativeLayout.margin)
         }
     }
 
-    /// 大卡下圆点指示（2ONE 式，封顶 8 点）
-    private var heroDots: some View {
-        HStack(spacing: 6) {
-            ForEach(0..<min(8, max(1, filtered.count)),
-                    id: \.self) { index in
-                Circle()
-                    .fill(index == 0 ? pal.text
-                          : pal.faint.opacity(0.5))
-                    .frame(width: 6, height: 6)
+    /// 封面大卡轮播（2ONE 式）：横滑 viewAligned 吸附、
+    /// 邻卡露边、卡占主视觉填满上半屏，不再上半有内容
+    /// 下半一大块空。学 SoundOne strip 的 contentMargins
+    /// + scrollTargetBehavior 手法，参数自定。
+    private var heroCarousel: some View {
+        GeometryReader { geo in
+            let cardWidth = min(348, geo.size.width - 56)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: NativeLayout.gap) {
+                    ForEach(filtered) { song in
+                        heroCard(song)
+                            .frame(width: cardWidth)
+                            .scrollTransition(
+                                .interactive, axis: .horizontal
+                            ) { content, phase in
+                                content
+                                    .scaleEffect(
+                                        1 - abs(phase.value) * 0.045)
+                                    .opacity(
+                                        1 - abs(phase.value) * 0.28)
+                            }
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .contentMargins(.horizontal, NativeLayout.margin,
+                            for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $heroID)
+            .scrollIndicators(.hidden)
+        }
+        .frame(height: 356)
+        .onAppear {
+            if heroID == nil {
+                heroID = continueSong?.id ?? filtered.first?.id
             }
         }
+        .onChange(of: filtered.map(\.id)) { _, ids in
+            if let heroID, !ids.contains(heroID) {
+                self.heroID = ids.first
+            }
+        }
+    }
+
+    private var heroIndex: Int {
+        guard let heroID,
+              let index = filtered.firstIndex(
+                where: { $0.id == heroID }) else { return 0 }
+        return index
+    }
+
+    /// 大卡下圆点指示（跟随轮播位置，封顶 8 点窗口）
+    private var heroDots: some View {
+        let total = min(8, max(1, filtered.count))
+        let active = filtered.count <= 8
+            ? heroIndex
+            : min(7, heroIndex * 8 / max(1, filtered.count))
+        return HStack(spacing: 6) {
+            ForEach(0..<total, id: \.self) { index in
+                Capsule()
+                    .fill(index == active ? pal.text
+                          : pal.faint.opacity(0.5))
+                    .frame(width: index == active ? 16 : 6,
+                           height: 6)
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25),
+                   value: heroIndex)
         .accessibilityHidden(true)
     }
 
-    private func continueCard(_ song: Song) -> some View {
+    private func heroEyebrow(_ song: Song) -> String {
+        var parts: [String] = []
+        parts.append(filter.label)
+        parts.append("\(song.channelCount) 通道")
+        if memory.isFavorite(song.id) { parts.append("已收藏") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func heroCard(_ song: Song) -> some View {
         let isCurrent = engine.currentSong?.id == song.id
         let resumeAt = memory.resumePosition(id: song.id,
                                              duration: song.duration)
@@ -238,10 +298,14 @@ struct LibraryView: View {
                 + formatTime(song.duration)
                 + (resumeAt > 0 ? " · 断点续播" : "")
         }()
+        let eyebrow = isCurrent
+            ? (engine.isPlaying ? "继续播放 · 播放中" : "继续播放")
+            : heroEyebrow(song)
         return ContinuePlayingCard(
             song: song, displayTitle: displayTitle(song),
             progress: progress, timeText: timeText,
-            isPlaying: isCurrent && engine.isPlaying, pal: pal) {
+            isPlaying: isCurrent && engine.isPlaying, pal: pal,
+            eyebrow: eyebrow, height: 356) {
             // 当前曲点按播/暂停切换；非当前曲走原 load，
             // 断点续播与最近播放记录都在 load 内完成
             if isCurrent {
@@ -331,6 +395,7 @@ struct LibraryView: View {
                 if filtered.isEmpty {
                     filteredEmptyState
                         .padding(.top, 24)
+                        .padding(.horizontal, NativeLayout.margin)
                 } else {
                     LazyVGrid(
                         columns: [GridItem(
@@ -342,10 +407,10 @@ struct LibraryView: View {
                             coverCell(song, staggerIndex: index)
                         }
                     }
+                    .padding(.horizontal, NativeLayout.margin)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 2).padding(.bottom, 12)
+            .padding(.top, 2).padding(.bottom, 16)
         }
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
@@ -450,8 +515,8 @@ struct LibraryView: View {
     private var songList: some View {
         List {
             header
-                .listRowInsets(EdgeInsets(top: 2, leading: 12,
-                                          bottom: 6, trailing: 12))
+                .listRowInsets(EdgeInsets(top: 2, leading: 0,
+                                          bottom: 6, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             if filtered.isEmpty {
