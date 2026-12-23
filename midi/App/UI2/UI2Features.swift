@@ -128,6 +128,9 @@ enum UI2SmartList: String, CaseIterable, Identifiable {
         }
     }
 
+    /// CoreLibrary 为 @MainActor，智能列表只在主线程
+    /// （View body）调用，显式标注隔离。
+    @MainActor
     func tracks(from library: CoreLibrary) -> [CoreTrack] {
         let all = library.tracks
         let result: [CoreTrack]

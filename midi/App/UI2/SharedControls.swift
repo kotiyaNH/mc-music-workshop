@@ -1,5 +1,21 @@
 import SwiftUI
 
+// MARK: - 时间格式化（旧 Stores.swift 删除后迁入，口径不变）
+
+func formatTime(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+    // 畸形 MIDI 时长可达天文数字，Int() 直接 trap 崩溃；钳上限
+    let total = Int(min(seconds, 359_999_999).rounded())
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+func formatTimeTenths(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0 else { return "0:00.0" }
+    let tenths = Int((min(seconds, 359_999_999) * 10).rounded())
+    return String(format: "%d:%02d.%d", tenths / 600,
+                  (tenths / 10) % 60, tenths % 10)
+}
+
 // MARK: - 共用小件（M/S、电平表、dB）+ Core 适配小件
 // CorePlayer 无 selectedChannel/effectiveMuted、
 // CoreParsedMIDI 无 level、CoreChannelInfo 无乐器名：
