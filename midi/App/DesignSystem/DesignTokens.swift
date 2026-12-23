@@ -198,8 +198,13 @@ final class UI2ThemeStore: ObservableObject {
         style = UI2ThemeStyle(
             rawValue: d.string(forKey: "ui2ThemeStyleV1")
                 ?? "") ?? .monet
-        accentID = d.string(forKey: "ui2AccentV1")
-            ?? MonetAccent.fallback.id
+        let savedAccent = d.string(forKey: "ui2AccentV1")
+        // 落盘值失效（旧版本色板）归一到默认，
+        // 防设置页无一色板选中、强调色却已回退
+        accentID = MonetAccent.all.contains {
+            $0.id == savedAccent
+        } ? (savedAccent ?? MonetAccent.fallback.id)
+            : MonetAccent.fallback.id
         monoCoverGray = d.bool(forKey: "ui2MonoCoverGray")
     }
 
@@ -233,7 +238,10 @@ extension DesignTokens {
     /// 莫奈模式原样。工坊彩卡/设置图标/环境光走此口。
     static func themed(_ color: Color) -> Color {
         guard isMono else { return color }
-        let ui = UIColor(color)
+        // 动态色先按当前 trait 解析再取 RGB，
+        // 否则 getRed 失败原样返回，单色漏彩
+        let ui = UIColor(color).resolvedColor(
+            with: UITraitCollection.current)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
         var a: CGFloat = 0
         guard ui.getRed(&r, green: &g, blue: &b,

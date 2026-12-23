@@ -455,6 +455,7 @@ struct WCOptions: Equatable, Sendable {
         let preset = inventoryPreset.enabled
             ? "\(inventoryPreset.blockId)|\(inventoryPreset.slot)"
                 + "|\(inventoryPreset.count)"
+                + "|\(inventoryPreset.structureName)"
             : "-"
         let layer = layerEnabled ? layerSound.rawValue : "-"
         return [title, structureName, layout.rawValue,

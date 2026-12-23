@@ -61,16 +61,6 @@ struct UI2RootContainer: View {
                 studio: {
                     UI2StudioView(onClose: { showStudio = false })
                 })
-            // 27.1 歌单/智能列表/批量导出/节拍器调音器入口
-            VStack {
-                Spacer()
-                HStack {
-                    UI2FeaturesEntryButton()
-                    Spacer()
-                }
-                .padding(.leading, 20)
-                .padding(.bottom, DesignTokens.dockClearance + 12)
-            }
             if !onboardingDone {
                 UI2OnboardingView(onStart: {
                     onboardingDone = true
@@ -80,6 +70,11 @@ struct UI2RootContainer: View {
             }
         }
         .tint(themeStore.accentColor)
+        .onAppear {
+            // 冷启即恢复播放设置（循环/音量/移调/音色模式），
+            // 不等进设置/播放页才 attach
+            PlaybackSettingsPersistence.shared.attach(engine)
+        }
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        .easeInOut(duration: 0.3)),

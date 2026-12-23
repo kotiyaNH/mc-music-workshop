@@ -36,6 +36,12 @@ final class WCWorkshopSession: ObservableObject {
     /// （曾是 WorkshopUI 的 @State，页面销毁即重置为关，
     /// 但 session 里已带入的静音/音量还在，开关与实际脱节）。
     @Published var applyMixer = false
+    /// 混音带入前的手动声部快照（常驻 session，页面销毁
+    /// 不丢）：关带入/播放曲目切走时恢复，防混音残留进
+    /// 导出、也防手动设置被带入覆盖后找不回。UI 维护。
+    var preMixerSnapshot: (muted: Set<Int>,
+                           volumes: [Int: Double],
+                           transpose: Int)?
 
     // MARK: 语法 / 布局 / 标题
 
@@ -92,6 +98,13 @@ final class WCWorkshopSession: ObservableObject {
 
     private var cancelToken: WCCancelToken?
     private var exportTask: Task<Void, Never>?
+    /// 导出代际：runExport 递增并捕获，cancelExport 再
+    /// 递增作废。已取消/已被换曲作废的导出即使后台跑完
+    /// 拿到回执，也绝不写 lastReceipt/状态/弹分享；
+    /// 物理任务的完成回调仍负责复位 isExporting（单飞，
+    /// 新导出须等旧任务真正收尾，防双份 150k 内存叠加）。
+    private var exportGeneration = 0
+    private var activeExportGeneration = 0
     /// 警告确认指纹：同 kind+同设置再点才放行，改设置重警告。
     private var confirmedWarningKey: String?
     private var derivedGeneration = 0
@@ -111,6 +124,7 @@ final class WCWorkshopSession: ObservableObject {
         soundOverrides = [:]
         channelVolumes = [:]
         transpose = 0
+        preMixerSnapshot = nil
         lastReceipt = nil
         confirmedWarningKey = nil
         title = newSong?.title ?? ""
@@ -185,7 +199,11 @@ final class WCWorkshopSession: ObservableObject {
         // 估算/预览后台算，代际守卫防旧结果写回。
         Task.detached(priority: .userInitiated) { [weak self] in
             let estimate = WCEngine.estimate(song, opt)
-            let preview = try? WCEngine.preview(song, opt)
+            // 超限（150k/体积/塔高）不建预览：buildCommandBlocks
+            // 会先把全部命令字符串建出来才在 layout 抛错，
+            // 正是上限要防的内存峰值。估算数字已足够提示。
+            let preview = estimate.limitError == nil
+                ? try? WCEngine.preview(song, opt) : nil
             let previewError = estimate.limitError
             let samples = WCEngine.commandPreview(song, opt)
             await MainActor.run {
@@ -303,6 +321,9 @@ final class WCWorkshopSession: ObservableObject {
     ) {
         let token = WCCancelToken()
         cancelToken = token
+        exportGeneration += 1
+        let generation = exportGeneration
+        activeExportGeneration = generation
         isExporting = true
         exportProgress = 0
         exportStage = "准备导出…"
@@ -311,7 +332,10 @@ final class WCWorkshopSession: ObservableObject {
             [weak self] in
             let progress: WCProgress = { fraction, stage in
                 Task { @MainActor in
-                    guard let self, self.isExporting else { return }
+                    // 旧代际的迟到进度不得覆盖新导出/取消态
+                    guard let self, self.isExporting,
+                          generation == self.exportGeneration
+                    else { return }
                     self.exportProgress = min(max(fraction, 0), 1)
                     self.exportStage = stage
                 }
@@ -319,48 +343,82 @@ final class WCWorkshopSession: ObservableObject {
             do {
                 let receipt = try work(token, progress)
                 await MainActor.run {
-                    guard let self else { return }
-                    self.isExporting = false
-                    self.exportProgress = 1
-                    self.lastReceipt = receipt
-                    if let warning = receipt.warning {
-                        self.setStatus(
-                            "\(receipt.fileName) 已生成（\(warning)）",
-                            .warning)
-                    } else {
-                        self.setStatus(
-                            "\(receipt.fileName) 已生成，"
-                                + "在分享面板里存到「文件」或发给游戏。",
-                            .success)
+                    self?.finishExport(generation: generation) {
+                        session in
+                        session.exportProgress = 1
+                        session.lastReceipt = receipt
+                        if let warning = receipt.warning {
+                            session.setStatus(
+                                "\(receipt.fileName) 已生成（\(warning)）",
+                                .warning)
+                        } else {
+                            session.setStatus(
+                                "\(receipt.fileName) 已生成，"
+                                    + "在分享面板里存到「文件」或发给游戏。",
+                                .success)
+                        }
                     }
                 }
             } catch is CancellationError {
                 await MainActor.run {
-                    guard let self else { return }
-                    self.isExporting = false
-                    self.setStatus("导出已取消", .cancelled)
+                    self?.finishExport(generation: generation) {
+                        session in
+                        session.setStatus("导出已取消", .cancelled)
+                    }
                 }
             } catch {
                 await MainActor.run {
-                    guard let self else { return }
-                    self.isExporting = false
-                    self.setStatus(
-                        "导出失败：\(error.localizedDescription)",
-                        .error)
+                    self?.finishExport(generation: generation) {
+                        session in
+                        session.setStatus(
+                            "导出失败：\(error.localizedDescription)",
+                            .error)
+                    }
                 }
             }
         }
     }
 
+    /// 物理收尾：无论代际是否已被取消作废，都复位
+    /// isExporting 解单飞；只有代际仍有效才发布结果
+    /// （回执/成功/失败状态），作废的回执直接丢弃。
+    private func finishExport(
+        generation: Int,
+        publish: (WCWorkshopSession) -> Void
+    ) {
+        guard generation == activeExportGeneration else { return }
+        isExporting = false
+        cancelToken = nil
+        exportTask = nil
+        guard generation == exportGeneration else { return }
+        publish(self)
+    }
+
     func cancelExport() {
+        guard isExporting else {
+            cancelToken?.cancel()
+            exportTask?.cancel()
+            return
+        }
+        // 先作废代际：后台即使已过最后取消检查点、跑完
+        // 拿到回执，完成回调也不会发布/弹分享。
+        exportGeneration += 1
         cancelToken?.cancel()
         exportTask?.cancel()
+        exportStage = "正在取消…"
+        setStatus("导出已取消", .cancelled)
     }
 
     // MARK: 导出记录
 
-    /// 分享面板真正完成后落记录（取消不记，UI 回调）。
+    /// 已落记录的回执 id（常驻，页面重建不重复记账）。
+    private var recordedReceiptIDs: Set<UUID> = []
+
+    /// 分享面板真正完成后落记录（取消不记，UI 回调；
+    /// 同一回执重复分享只记一次）。
     func markShared(_ receipt: WCReceipt) {
+        guard recordedReceiptIDs.insert(receipt.id).inserted
+        else { return }
         exportRecords = WCExportRecordStore.record(
             fileName: receipt.fileName,
             kindLabel: "\(receipt.kind.label) · "

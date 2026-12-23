@@ -146,6 +146,16 @@ final class CorePlayer: ObservableObject {
     private var sleepDeadline: Date?
     private var wasPlayingBeforeInterruption = false
     private var remoteCommandsInstalled = false
+    /// 加载中用户意图：play/pause/seek 在解析完成前先记下，
+    /// 解析成功按最新意图起播/落点，不吞操作。
+    private var pendingAutoplay = false
+    private var pendingStartPosition: Double = 0
+    /// onTrackStarted 每 load 只发一次（seek/重建/续播不重发，
+    /// 免最近播放被反复顶到最前）。
+    private var trackStartedNotified = false
+    /// SF2 连续参数（音量/声像滑杆）合并重建，免每 tick
+    /// 重建 AVMIDIPlayer 造成卡顿与断续。
+    private var pendingRebuildWork: DispatchWorkItem?
 
     init() {
         installObservers()
@@ -157,23 +167,88 @@ final class CorePlayer: ObservableObject {
     func setQueue(_ tracks: [CoreTrack], startAt index: Int = 0,
                   autoplay: Bool = true) {
         queue = tracks
-        guard tracks.indices.contains(index) else { return }
-        load(track: tracks[index], autoplay: autoplay)
+        guard tracks.indices.contains(index) else {
+            // 下标无效（含空队列）：清当前曲，队列保留，
+            // 不留「队列已换、旧曲还在播」的假状态。
+            stopAndClear()
+            queue = tracks
+            return
+        }
+        loadInternal(track: tracks[index], autoplay: autoplay,
+                     startAt: 0, queueIndexOverride: index)
     }
 
     func load(track: CoreTrack, autoplay: Bool,
               startAt startPosition: Double = 0) {
+        loadInternal(track: track, autoplay: autoplay,
+                     startAt: startPosition, queueIndexOverride: nil)
+    }
+
+    private func loadInternal(track: CoreTrack, autoplay: Bool,
+                              startAt startPosition: Double,
+                              queueIndexOverride: Int?) {
+        // 切歌前把旧曲最终位置落断点（手动切歌不丢最后
+        // 几秒）；旧文件已不存在（重命名迁移）不写旧 id。
+        if let previous = currentTrack, previous.id != track.id,
+           trackStartedNotified,
+           FileManager.default.fileExists(atPath: previous.url.path) {
+            onPositionTick?(previous, currentPositionNow())
+        }
+        // 同曲从头重载：断点随之清除。
+        if let previous = currentTrack, previous.id == track.id,
+           startPosition == 0 {
+            onPositionTick?(track, 0)
+        }
+        // 重命名后重载当前曲：队列里旧 id 条目就地换新，
+        // 上下首不指向已移动的旧文件。判据：新曲不在队列、
+        // 旧曲在队列且旧文件已不存在（区别于独立点播）。
+        var override = queueIndexOverride
+        if override == nil,
+           !queue.contains(where: { $0.id == track.id }),
+           let previous = currentTrack, previous.id != track.id,
+           let slot = queue.firstIndex(where: {
+               $0.id == previous.id
+           }),
+           !FileManager.default.fileExists(
+               atPath: previous.url.path) {
+            queue[slot] = track
+            override = slot
+        }
         generation += 1
         let current = generation
+        cancelPendingRebuild()
         stopSound()
         currentTrack = track
-        queueIndex = queue.firstIndex { $0.id == track.id } ?? -1
+        // 重复曲目队列靠 override 对齐具体槽位，
+        // firstIndex 会把第二处出现误对到第一处。
+        queueIndex = override
+            ?? queue.firstIndex { $0.id == track.id } ?? -1
+        // 旧 parsed 必须清：不清则加载中 play/seek 会拿
+        // 旧曲数据冒充新曲起播（标题新、声音旧）。
+        parsed = nil
         isPreparing = true
         isPlaying = false
-        position = max(0, startPosition)
+        pendingAutoplay = autoplay
+        pendingStartPosition = max(0, startPosition)
         duration = track.duration
+        position = duration > 0
+            ? min(pendingStartPosition, duration)
+            : pendingStartPosition
+        anchorPosition = position
+        lastTickCallback = position
+        errorMessage = nil
         abA = nil
         abB = nil
+        trackStartedNotified = false
+        // 每曲用户通道态在 load 时重置：解析完成才重置会
+        // 抹掉加载中用户的静音/移调等调整。
+        mutedChannels = []
+        soloChannels = []
+        channelVolumes = [:]
+        channelPans = [:]
+        transpose = 0
+        channelPrograms = [:]
+        updateNowPlaying()
         Task.detached(priority: .userInitiated) { [weak self] in
             let result = Result { try CoreLibrary.parse(track: track) }
             await MainActor.run {
@@ -185,9 +260,18 @@ final class CorePlayer: ObservableObject {
                     self.duration = parsed.duration
                     self.resetChannelState(from: parsed)
                     self.anchorPosition = min(
-                        max(0, startPosition), parsed.duration)
+                        max(0, self.pendingStartPosition),
+                        parsed.duration)
                     self.position = self.anchorPosition
-                    if autoplay {
+                    self.lastTickCallback = self.anchorPosition
+                    self.cancelPendingRebuild()
+                    if parsed.duration <= 0 {
+                        // 零时长曲：不起播不假装在播，
+                        // 明说原因（自动跳下一首会全队列
+                        // 零时长时无限循环，故停在此处）。
+                        self.pendingAutoplay = false
+                        self.errorMessage = "曲目时长为零，无法播放"
+                    } else if self.pendingAutoplay {
                         self.beginPlayback()
                     } else {
                         self.prepareSound(at: self.anchorPosition)
@@ -196,6 +280,8 @@ final class CorePlayer: ObservableObject {
                 case .failure(let error):
                     self.errorMessage = error.localizedDescription
                     self.parsed = nil
+                    self.isPlaying = false
+                    self.updateNowPlaying()
                 }
             }
         }
@@ -219,25 +305,43 @@ final class CorePlayer: ObservableObject {
 
     func stopAndClear() {
         generation += 1
+        cancelPendingRebuild()
         stopSound()
         queue = []
         currentTrack = nil
         parsed = nil
         isPlaying = false
+        // 加载中删当前曲：代际已失效，解析回调不会再清
+        // isPreparing，这里必须清，免永久「准备中」假状态。
+        isPreparing = false
+        pendingAutoplay = false
+        pendingStartPosition = 0
+        errorMessage = nil
         position = 0
+        anchorPosition = 0
+        lastTickCallback = 0
         duration = 0
         queueIndex = -1
+        abA = nil
+        abB = nil
+        trackStartedNotified = false
+        mutedChannels = []
+        soloChannels = []
+        channelVolumes = [:]
+        channelPans = [:]
+        transpose = 0
+        channelPrograms = [:]
+        // 睡眠定时随停播清除，免下一首被旧定时误停。
+        sleepDeadline = nil
+        sleepRemaining = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(
             false, options: .notifyOthersOnDeactivation)
     }
 
     private func resetChannelState(from parsed: CoreParsedMIDI) {
-        mutedChannels = []
-        soloChannels = []
-        channelVolumes = [:]
-        channelPans = [:]
-        transpose = 0
+        // 用户通道态已在 load 时重置（见 loadInternal），
+        // 这里只填解析出的初始音色，免抹加载中调整。
         channelPrograms = Dictionary(uniqueKeysWithValues:
             parsed.channels.map { ($0.channel, $0.program) })
     }
@@ -245,23 +349,58 @@ final class CorePlayer: ObservableObject {
     // MARK: 播放控制
 
     func play() {
-        guard currentTrack != nil, parsed != nil else { return }
-        if position >= duration - 0.05, duration > 0 {
+        if isPreparing {
+            pendingAutoplay = true
+            return
+        }
+        guard let track = currentTrack else { return }
+        guard parsed != nil else {
+            // 解析失败的当前曲：点播放即重试加载，
+            // 不留「点当前曲永远没反应」的死状态。
+            load(track: track, autoplay: true, startAt: position)
+            return
+        }
+        // 已在播再 play（锁屏/远程重复命令）：不重触发
+        // 长音、不把位置打回锚点。
+        guard !isPlaying else { return }
+        guard duration > 0 else {
+            errorMessage = "曲目时长为零，无法播放"
+            return
+        }
+        if position >= duration - 0.05 {
             seek(to: 0)
         }
         beginPlayback()
     }
 
     func pause() {
+        if isPreparing {
+            pendingAutoplay = false
+            return
+        }
         guard isPlaying else { return }
         position = currentPositionNow()
         anchorPosition = position
         isPlaying = false
         stopSound(keepPosition: true)
+        // 暂停即落断点（近尾/开头由曲库侧清除），
+        // 不等 5 秒节流、杀进程不丢。
+        if let track = currentTrack {
+            onPositionTick?(track, position)
+        }
+        if let deadline = sleepDeadline {
+            sleepRemaining = max(0, deadline.timeIntervalSinceNow)
+        }
         updateNowPlaying()
     }
 
-    func togglePlay() { isPlaying ? pause() : play() }
+    func togglePlay() {
+        if isPreparing {
+            pendingAutoplay.toggle()
+        } else {
+            isPlaying ? pause() : play()
+        }
+    }
 
     func stopPlayback() {
         pause()
@@ -269,12 +408,29 @@ final class CorePlayer: ObservableObject {
     }
 
     func seek(to time: Double) {
+        if isPreparing {
+            // 加载中 seek 先记落点，解析完成按此起播。
+            pendingStartPosition = max(0, time)
+            position = duration > 0
+                ? min(pendingStartPosition, duration)
+                : pendingStartPosition
+            anchorPosition = position
+            updateNowPlaying()
+            return
+        }
         guard let parsed else { return }
         let target = min(max(0, time), parsed.duration)
         let wasPlaying = isPlaying
+        cancelPendingRebuild()
         stopSound(keepPosition: true)
         anchorPosition = target
         position = target
+        lastTickCallback = target
+        // seek 落点即断点（拖回开头/拖到结尾随之清除），
+        // 免暂停/杀进程后仍续到 seek 前旧位置。
+        if let track = currentTrack {
+            onPositionTick?(track, target)
+        }
         if wasPlaying {
             beginPlayback()
         } else {
@@ -290,7 +446,9 @@ final class CorePlayer: ObservableObject {
     func next(auto: Bool = false) {
         guard !queue.isEmpty else { return }
         if auto, loopMode == .one, let track = currentTrack {
-            load(track: track, autoplay: true)
+            loadInternal(track: track, autoplay: true, startAt: 0,
+                         queueIndexOverride: queueIndex >= 0
+                             ? queueIndex : nil)
             return
         }
         let nextIndex: Int
@@ -304,9 +462,11 @@ final class CorePlayer: ObservableObject {
             nextIndex = queueIndex + 1
         }
         if queue.indices.contains(nextIndex) {
-            load(track: queue[nextIndex], autoplay: true)
+            loadInternal(track: queue[nextIndex], autoplay: true,
+                         startAt: 0, queueIndexOverride: nextIndex)
         } else if loopMode == .list || loopMode == .shuffle {
-            load(track: queue[0], autoplay: true)
+            loadInternal(track: queue[0], autoplay: true,
+                         startAt: 0, queueIndexOverride: 0)
         } else {
             pause()
             seek(to: 0)
@@ -319,9 +479,13 @@ final class CorePlayer: ObservableObject {
             seek(to: 0)
             return
         }
-        let prevIndex = queueIndex - 1
+        // 当前曲已删（queueIndex=-1）时上一首落队列末尾，
+        // 与下一首落队首对称，不落空。
+        let prevIndex = queueIndex >= 0
+            ? queueIndex - 1 : queue.count - 1
         if queue.indices.contains(prevIndex) {
-            load(track: queue[prevIndex], autoplay: true)
+            loadInternal(track: queue[prevIndex], autoplay: true,
+                         startAt: 0, queueIndexOverride: prevIndex)
         } else {
             seek(to: 0)
         }
@@ -383,7 +547,7 @@ final class CorePlayer: ObservableObject {
     func setMasterVolume(_ value: Float) {
         masterVolume = min(1, max(0, value))
         synth.setMasterGain(Double(masterVolume))
-        if soundMode == .soundFont { rebuildAtCurrentPosition() }
+        if soundMode == .soundFont { scheduleRebuild() }
     }
 
     func channelVolume(_ channel: Int) -> Float {
@@ -397,13 +561,13 @@ final class CorePlayer: ObservableObject {
     func setChannelVolume(_ channel: Int, _ value: Float) {
         channelVolumes[channel] = min(1, max(0, value))
         applyChannelGain(channel)
-        if soundMode == .soundFont { rebuildAtCurrentPosition() }
+        if soundMode == .soundFont { scheduleRebuild() }
     }
 
     func setChannelPan(_ channel: Int, _ value: Float) {
         channelPans[channel] = min(1, max(-1, value))
         synth.setChannelPan(channel, Double(channelPans[channel] ?? 0))
-        if soundMode == .soundFont { rebuildAtCurrentPosition() }
+        if soundMode == .soundFont { scheduleRebuild() }
     }
 
     func toggleMute(_ channel: Int) {
@@ -486,7 +650,26 @@ final class CorePlayer: ObservableObject {
 
     // MARK: 播放内核
 
+    /// 连续参数合并：停手 0.3 秒才重建一次 SF2。
+    private func scheduleRebuild() {
+        pendingRebuildWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.rebuildAtCurrentPosition()
+            }
+        }
+        pendingRebuildWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3,
+                                      execute: work)
+    }
+
+    private func cancelPendingRebuild() {
+        pendingRebuildWork?.cancel()
+        pendingRebuildWork = nil
+    }
+
     private func rebuildAtCurrentPosition() {
+        cancelPendingRebuild()
         guard parsed != nil else { return }
         let now = currentPositionNow()
         let wasPlaying = isPlaying
@@ -500,8 +683,16 @@ final class CorePlayer: ObservableObject {
         }
     }
 
+    private func notifyTrackStartedOnce(_ track: CoreTrack) {
+        guard !trackStartedNotified else { return }
+        trackStartedNotified = true
+        onTrackStarted?(track)
+    }
+
     private func beginPlayback() {
-        guard let parsed, let track = currentTrack else { return }
+        guard let parsed, let track = currentTrack,
+              duration > 0 else { return }
+        cancelPendingRebuild()
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default)
@@ -530,7 +721,7 @@ final class CorePlayer: ObservableObject {
         isPlaying = true
         anchorDate = Date()
         startTimer()
-        onTrackStarted?(track)
+        notifyTrackStartedOnce(track)
         updateNowPlaying()
     }
 
@@ -540,7 +731,7 @@ final class CorePlayer: ObservableObject {
         isPlaying = true
         anchorDate = Date()
         startTimer()
-        onTrackStarted?(track)
+        notifyTrackStartedOnce(track)
         updateNowPlaying()
     }
 
@@ -555,6 +746,16 @@ final class CorePlayer: ObservableObject {
         bendRanges = chase.bendRanges
         pedalDown = [:]
         pedalHeld = [:]
+        // RPN 选择寄存器不跨 seek 残留，免 seek 后
+        // CC6/38 被误当弯音范围写入。
+        rpnMSB = [:]
+        rpnLSB = [:]
+        // 通道音色显示与 chase 对齐：seek 回去后不留
+        // 未来 program 的假状态（试听音色亦随之正确）。
+        for info in parsed.channels {
+            channelPrograms[info.channel] =
+                chase.programs[info.channel] ?? info.program
+        }
         for (channel, cc) in chase.controllers {
             pedalDown[channel] = (cc[64] ?? 0) >= 64
         }
@@ -606,7 +807,9 @@ final class CorePlayer: ObservableObject {
         guard let parsed else { return }
         let muted = effectiveMuted
         for note in parsed.activeNotes(atSeconds: startPosition)
-        where !muted.contains(note.channel) {
+        where !muted.contains(note.channel)
+            // 恰在落点开始的音由事件流触发，补触发会双响。
+            && note.start < startPosition - 0.0005 {
             let pitch = note.channel == 9
                 ? note.pitch
                 : min(127, max(0, note.pitch + transpose))
@@ -703,6 +906,11 @@ final class CorePlayer: ObservableObject {
             onPositionTick?(track, now)
         }
         if now >= duration - 0.03, duration > 0 {
+            // 播完即清断点（曲库侧近尾清除规则），
+            // 免下次点播从结尾前几秒续起。
+            if let track = currentTrack {
+                onPositionTick?(track, duration)
+            }
             if practiceSpeedUp, loopMode == .one {
                 setRate(min(1.5, rate + 0.05))
             }
@@ -867,8 +1075,14 @@ final class CorePlayer: ObservableObject {
 
     private func updateNowPlaying() {
         guard let track = currentTrack else { return }
+        // 锁屏标题与曲库同口径：别名优先（哈希名编号
+        // 需曲库上下文，此处无编号兜底，永不露哈希）。
+        let aliases = UserDefaults.standard
+            .dictionary(forKey: "librarySongAliases")
+            as? [String: String] ?? [:]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: track.displayTitle,
+            MPMediaItemPropertyTitle: CoreTitleFormatter.title(
+                for: track, aliases: aliases, unnamed: [:]),
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime:
                 currentPositionNow(),

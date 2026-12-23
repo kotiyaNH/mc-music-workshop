@@ -118,24 +118,38 @@ enum CoreTitleFormatter {
         return result
     }
 
+    /// 单行化：别名/文件名里的换行制表压成空格，
+    /// 免列表与锁屏标题被撑成多行假名。
+    private static func singleLine(_ text: String) -> String {
+        // 只压换行/制表，保留标题内正常空格。
+        String(text.map {
+            $0.isNewline || $0 == "\t" ? " " : $0
+        }).trimmingCharacters(in: .whitespaces)
+    }
+
     /// 别名 > 去哈希前缀原名 > 未命名曲目 N > 原名。永不露哈希。
     static func title(for track: CoreTrack,
                       aliases: [String: String],
                       unnamed: [String: Int]) -> String {
         if let alias = aliases[track.id]?
-            .trimmingCharacters(in: .whitespaces),
-           !alias.isEmpty {
-            return alias
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !alias.isEmpty, !isHashName(alias) {
+            // 哈希形态别名（同步包带入等）不采纳，
+            // 落到下面原名规则，永不露哈希。
+            return singleLine(alias)
         }
-        let raw = track.title.trimmingCharacters(in: .whitespaces)
-        if let stripped = strippingHashPrefix(raw) { return stripped }
+        let raw = track.title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let stripped = strippingHashPrefix(raw) {
+            return singleLine(stripped)
+        }
         if isHashName(raw) {
             if let number = unnamed[track.id] {
                 return "未命名曲目 \(number)"
             }
             return "未命名曲目"
         }
-        return raw
+        return singleLine(raw)
     }
 }
 
@@ -295,6 +309,9 @@ enum CoreSyncKeys {
 @MainActor
 final class CoreLibrary: ObservableObject {
     @Published private(set) var tracks: [CoreTrack] = []
+    /// 首扫/重扫中：tracks 为空时区分「还在扫」与
+    /// 「真空库」，空态不误报。UI 空态应先看此标记。
+    @Published private(set) var isLoading = true
     @Published private(set) var favorites: Set<String> = []
     @Published private(set) var aliases: [String: String] = [:]
     @Published private(set) var lastPlayed: [String: Double] = [:]
@@ -307,6 +324,9 @@ final class CoreLibrary: ObservableObject {
                                   track: CoreTrack)] = [:]
     private var generation = 0
     private var saveWork: DispatchWorkItem?
+    /// 未命名编号缓存（apply 时算一次）：displayTitle
+    /// 逐行调用不再全库排序重算。
+    private var cachedUnnamed: [String: Int] = [:]
 
     /// 旧版数据目录（兼容）：Documents/MIDIPlayer
     nonisolated static var directory: URL {
@@ -345,9 +365,8 @@ final class CoreLibrary: ObservableObject {
     // MARK: 显示名 / 筛选
 
     func displayTitle(for track: CoreTrack) -> String {
-        CoreTitleFormatter.title(
-            for: track, aliases: aliases,
-            unnamed: CoreTitleFormatter.unnamedNumbers(tracks: tracks))
+        CoreTitleFormatter.title(for: track, aliases: aliases,
+                                 unnamed: cachedUnnamed)
     }
 
     func isFavorite(_ track: CoreTrack) -> Bool {
@@ -361,8 +380,11 @@ final class CoreLibrary: ObservableObject {
     var recentTracks: [CoreTrack] {
         let byID = Dictionary(uniqueKeysWithValues:
             tracks.map { ($0.id, $0) })
-        return lastPlayed.sorted { $0.value > $1.value }
-            .compactMap { byID[$0.key] }
+        // 同时刻以 id 定序，免字典序抖动让最近列表跳行。
+        return lastPlayed.sorted {
+            $0.value != $1.value
+                ? $0.value > $1.value : $0.key < $1.key
+        }.compactMap { byID[$0.key] }
     }
 
     func track(id: String) -> CoreTrack? {
@@ -374,12 +396,19 @@ final class CoreLibrary: ObservableObject {
     func reload() {
         generation += 1
         let current = generation
+        isLoading = true
         let snapshot = cache
         Task.detached(priority: .userInitiated) { [weak self] in
             let scanned = Self.scan(cache: snapshot)
             await MainActor.run {
-                guard let self, current == self.generation,
-                      let scanned else { return }
+                guard let self, current == self.generation
+                else { return }
+                guard let scanned else {
+                    // 扫描失败不清库，但加载态必须落下，
+                    // 免空态永久转圈/误报。
+                    self.isLoading = false
+                    return
+                }
                 self.apply(scanned)
             }
         }
@@ -387,7 +416,11 @@ final class CoreLibrary: ObservableObject {
 
     private func reloadSync() {
         generation += 1
-        if let scanned = Self.scan(cache: cache) { apply(scanned) }
+        if let scanned = Self.scan(cache: cache) {
+            apply(scanned)
+        } else {
+            isLoading = false
+        }
     }
 
     private struct ScanResult {
@@ -420,8 +453,12 @@ final class CoreLibrary: ObservableObject {
             sizes[url.path] = values?.fileSize ?? -1
         }
         let sorted = midiFiles.sorted {
-            (mtimes[$0.path] ?? .distantPast)
-                > (mtimes[$1.path] ?? .distantPast)
+            let lhs = mtimes[$0.path] ?? .distantPast
+            let rhs = mtimes[$1.path] ?? .distantPast
+            // 同 mtime（同步批量落盘）以文件名定序，
+            // 免每次重扫列表顺序抖动。
+            return lhs != rhs ? lhs > rhs
+                : $0.lastPathComponent < $1.lastPathComponent
         }
         var result: [CoreTrack] = []
         var newCache: [String: (mtime: Date, size: Int,
@@ -438,7 +475,10 @@ final class CoreLibrary: ObservableObject {
                 result.append(track)
             }
         }
-        var known = Set(result.map(\.id))
+        // 不可解析/超限的 MIDI 文件虽不入 tracks，
+        // 其收藏/别名/断点仍算已知，不被 prune 误删
+        // （文件修好或换回同名内容后记忆还在）。
+        var known = Set(midiFiles.map(\.lastPathComponent))
         var trash: [URL] = []
         var trashOK = true
         let trashDir = trashDirectory
@@ -466,7 +506,8 @@ final class CoreLibrary: ObservableObject {
             let rhs = (try? $1.resourceValues(
                 forKeys: [.contentModificationDateKey])
                 .contentModificationDate) ?? .distantPast
-            return lhs > rhs
+            return lhs != rhs ? lhs > rhs
+                : $0.lastPathComponent < $1.lastPathComponent
         }
         return ScanResult(tracks: result, cache: newCache,
                           knownIDs: known, trash: trash,
@@ -477,6 +518,9 @@ final class CoreLibrary: ObservableObject {
         cache = scanned.cache
         tracks = scanned.tracks
         trashTracks = scanned.trash
+        cachedUnnamed = CoreTitleFormatter
+            .unnamedNumbers(tracks: scanned.tracks)
+        isLoading = false
         guard scanned.trashOK else { return }
         migrateLegacyIDs(validIDs: scanned.knownIDs)
         pruneUnknown(validIDs: scanned.knownIDs)
@@ -512,6 +556,7 @@ final class CoreLibrary: ObservableObject {
 
     @discardableResult
     func importFiles(at sources: [URL]) -> [CoreTrack] {
+        errorMessage = nil
         var imported: [CoreTrack] = []
         var failures: [String] = []
         var duplicates: [String] = []
@@ -573,6 +618,11 @@ final class CoreLibrary: ObservableObject {
                     (name as NSString).pathExtension.lowercased()) {
                     name += ".mid"
                 }
+                if (name as NSString).deletingPathExtension
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines).isEmpty {
+                    name = "未命名.mid"
+                }
                 let dest = Self.uniqueDestination(
                     in: Self.directory, name: name)
                 try data.write(to: dest, options: .atomic)
@@ -583,9 +633,31 @@ final class CoreLibrary: ObservableObject {
                     url: dest, duration: parsed.duration,
                     channelCount: parsed.channels.count,
                     noteCount: parsed.notes.count)
-                // 新入库文件：同名旧曲残留断点不得串到新曲
-                if resume.removeValue(forKey: track.id) != nil {
-                    saveMemory(immediate: true)
+                // 新入库文件占了旧 id（旧曲在回收站/已真删）：
+                // 旧曲的收藏/别名/最近/断点一律不串到新曲，
+                // 免新歌顶着旧歌的名字与收藏出现。
+                // 与回收站同名同内容（删后重导入同一首）：
+                // 身份未变，保留其收藏/别名/最近/断点。
+                let sameAsTrashed = trashTracks.contains {
+                    Self.trashOriginalName($0) == track.id
+                        && CoreSyncKeys.contentHash(of: $0) == hash
+                }
+                if !sameAsTrashed {
+                    var staleCleared = false
+                    if favorites.remove(track.id) != nil {
+                        staleCleared = true
+                    }
+                    if aliases.removeValue(forKey: track.id) != nil {
+                        staleCleared = true
+                    }
+                    if lastPlayed.removeValue(
+                        forKey: track.id) != nil {
+                        staleCleared = true
+                    }
+                    if resume.removeValue(forKey: track.id) != nil {
+                        staleCleared = true
+                    }
+                    if staleCleared { saveMemory(immediate: true) }
                 }
                 imported.append(track)
                 hashToTrack[hash] = track
@@ -616,9 +688,10 @@ final class CoreLibrary: ObservableObject {
         _ raw: String) -> String {
         let cleaned = raw
             .components(separatedBy: CharacterSet(
-                charactersIn: "/\\:*?\"<>|"))
+                charactersIn: "/\\:*?\"<>|")
+                .union(.controlCharacters))
             .joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? "未命名.mid" : cleaned
     }
 
@@ -645,11 +718,31 @@ final class CoreLibrary: ObservableObject {
     }
 
     func trashTitle(_ trashed: URL) -> String {
-        (Self.trashOriginalName(trashed) as NSString)
-            .deletingPathExtension
+        // 与曲库同口径：别名优先、哈希名不露
+        // （回收站曲不在 tracks 内，无未命名编号）。
+        let original = Self.trashOriginalName(trashed)
+        let ghost = CoreTrack(
+            id: original,
+            title: (original as NSString).deletingPathExtension,
+            url: trashed, duration: 0, channelCount: 0,
+            noteCount: 0)
+        return CoreTitleFormatter.title(for: ghost,
+                                        aliases: aliases,
+                                        unnamed: cachedUnnamed)
     }
 
     func delete(track: CoreTrack) {
+        guard FileManager.default.fileExists(atPath: track.url.path)
+        else {
+            // 文件已不在（外部删除/同步清理）：清幽灵条目
+            // 与断点并重扫，不报「删除失败」假错。
+            cache.removeValue(forKey: track.id)
+            if resume.removeValue(forKey: track.id) != nil {
+                saveMemory(immediate: true)
+            }
+            reloadSync()
+            return
+        }
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
         let dest = Self.uniqueDestination(
             in: Self.trashDirectory,
@@ -673,6 +766,7 @@ final class CoreLibrary: ObservableObject {
         if resume.removeValue(forKey: track.id) != nil {
             saveMemory(immediate: true)
         }
+        errorMessage = nil
         reloadSync()
     }
 
@@ -691,9 +785,11 @@ final class CoreLibrary: ObservableObject {
                     at: trashed, to: dest)
                 try FileManager.default.removeItem(at: trashed)
             } catch {
+                errorMessage = "恢复失败，文件保留在回收站"
                 return false
             }
         }
+        errorMessage = nil
         if dest.lastPathComponent != original {
             migrateMemory(from: original, to: dest.lastPathComponent)
         }
@@ -704,9 +800,14 @@ final class CoreLibrary: ObservableObject {
     @discardableResult
     func emptyTrash() -> Int {
         var removed = 0
+        var failed = 0
         var resumeDirty = false
-        for file in trashTracks
-        where (try? FileManager.default.removeItem(at: file)) != nil {
+        for file in trashTracks {
+            guard (try? FileManager.default
+                .removeItem(at: file)) != nil else {
+                failed += 1
+                continue
+            }
             removed += 1
             // 真删后同名曲不在库内：断点一并清，防重导入串曲
             let original = Self.trashOriginalName(file)
@@ -716,6 +817,11 @@ final class CoreLibrary: ObservableObject {
             }
         }
         if resumeDirty { saveMemory(immediate: true) }
+        if failed > 0 {
+            errorMessage = "回收站有 \(failed) 首删除失败，已保留"
+        } else if removed > 0 {
+            errorMessage = nil
+        }
         if removed > 0 { reloadSync() }
         return removed
     }
@@ -746,7 +852,8 @@ final class CoreLibrary: ObservableObject {
 
     /// 改显示名（别名，不动文件；空串清除别名）。
     func setAlias(_ alias: String?, for track: CoreTrack) {
-        let cleaned = alias?.trimmingCharacters(in: .whitespaces)
+        let cleaned = alias?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if let cleaned, !cleaned.isEmpty {
             aliases[track.id] = cleaned
         } else {
@@ -760,21 +867,57 @@ final class CoreLibrary: ObservableObject {
     func renameFile(track: CoreTrack, newTitle: String) -> CoreTrack? {
         let cleaned = newTitle
             .components(separatedBy: CharacterSet(
-                charactersIn: "/\\:*?\"<>|"))
+                charactersIn: "/\\:*?\"<>|")
+                .union(.controlCharacters))
             .joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, cleaned != track.title else {
             return track
         }
-        let ext = track.url.pathExtension.isEmpty
-            ? "mid" : track.url.pathExtension
-        let dest = Self.uniqueDestination(
-            in: Self.directory, name: "\(cleaned).\(ext)")
-        do {
-            try FileManager.default.moveItem(at: track.url, to: dest)
-        } catch {
+        guard FileManager.default.fileExists(atPath: track.url.path)
+        else {
+            errorMessage = "曲目文件已不存在，列表已刷新"
+            reloadSync()
             return nil
         }
+        let ext = track.url.pathExtension.isEmpty
+            ? "mid" : track.url.pathExtension
+        let dest: URL
+        if cleaned.lowercased() == track.title.lowercased() {
+            // 仅改大小写：目标即自身，uniqueDestination
+            // 会误判占用生成「名 2」；经临时名两段移动。
+            dest = Self.directory.appendingPathComponent(
+                "\(cleaned).\(ext)")
+            let staging = Self.directory.appendingPathComponent(
+                ".rename-\(UUID().uuidString).tmp")
+            do {
+                try FileManager.default.moveItem(
+                    at: track.url, to: staging)
+                try FileManager.default.moveItem(
+                    at: staging, to: dest)
+            } catch {
+                if !FileManager.default.fileExists(
+                    atPath: track.url.path),
+                   FileManager.default.fileExists(
+                    atPath: staging.path) {
+                    try? FileManager.default.moveItem(
+                        at: staging, to: track.url)
+                }
+                errorMessage = "重命名失败，文件保留原名"
+                return nil
+            }
+        } else {
+            dest = Self.uniqueDestination(
+                in: Self.directory, name: "\(cleaned).\(ext)")
+            do {
+                try FileManager.default.moveItem(
+                    at: track.url, to: dest)
+            } catch {
+                errorMessage = "重命名失败，文件保留原名"
+                return nil
+            }
+        }
+        errorMessage = nil
         migrateMemory(from: track.id, to: dest.lastPathComponent)
         cache.removeValue(forKey: track.id)
         reloadSync()
@@ -788,6 +931,9 @@ final class CoreLibrary: ObservableObject {
             favorites.remove(track.id)
         } else if favorites.count < 1000 {
             favorites.insert(track.id)
+        } else {
+            errorMessage = "收藏已达上限（1000 首），未添加"
+            return
         }
         saveMemory(immediate: true)
     }
@@ -805,14 +951,16 @@ final class CoreLibrary: ObservableObject {
     func saveResume(track: CoreTrack, position: Double) {
         if !position.isFinite || position < 3
             || (track.duration > 0
-                && position > track.duration - 3) {
+                && position >= track.duration - 3) {
             guard resume[track.id] != nil else { return }
             resume.removeValue(forKey: track.id)
         } else {
             guard resume[track.id] != position else { return }
             resume[track.id] = position
         }
-        saveMemory()
+        // 断点 5 秒一存：立即落盘，暂停/杀进程不丢
+        // 防抖窗口内的最后位置。
+        saveMemory(immediate: true)
     }
 
     func resumePosition(for track: CoreTrack) -> Double {
@@ -825,16 +973,13 @@ final class CoreLibrary: ObservableObject {
     private func migrateMemory(from oldID: String, to newID: String) {
         guard oldID != newID else { return }
         if favorites.remove(oldID) != nil { favorites.insert(newID) }
-        if let value = aliases.removeValue(forKey: oldID),
-           aliases[newID] == nil {
+        if let value = aliases.removeValue(forKey: oldID) {
             aliases[newID] = value
         }
-        if let value = lastPlayed.removeValue(forKey: oldID),
-           lastPlayed[newID] == nil {
+        if let value = lastPlayed.removeValue(forKey: oldID) {
             lastPlayed[newID] = value
         }
-        if let value = resume.removeValue(forKey: oldID),
-           resume[newID] == nil {
+        if let value = resume.removeValue(forKey: oldID) {
             resume[newID] = value
         }
         saveMemory(immediate: true)
@@ -862,6 +1007,7 @@ final class CoreLibrary: ObservableObject {
         let now = Date().timeIntervalSince1970
         let unknown = Set(favorites)
             .union(lastPlayed.keys).union(resume.keys)
+            .union(aliases.keys)
             .subtracting(validIDs)
         var expired: Set<String> = []
         for id in unknown {
@@ -878,12 +1024,14 @@ final class CoreLibrary: ObservableObject {
         guard !expired.isEmpty else { return }
         defaults.set(
             ["favorites": Array(favorites),
-             "lastPlayed": lastPlayed, "resume": resume] as [String: Any],
+             "lastPlayed": lastPlayed, "resume": resume,
+             "aliases": aliases] as [String: Any],
             forKey: "playbackMemoryPruneBackup")
         favorites.subtract(expired)
         for id in expired {
             lastPlayed.removeValue(forKey: id)
             resume.removeValue(forKey: id)
+            aliases.removeValue(forKey: id)
         }
         saveMemory(immediate: true)
     }

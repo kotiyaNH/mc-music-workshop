@@ -95,6 +95,8 @@ extension CoverPalette {
         return curated[index]
     }
 
+    private static let ciContext = CIContext()
+
     /// 自定义相册封面兜底取色：CIAreaAverage 提取主色，
     /// 压低饱和/明度生成暗调 CoverPalette，环境光不断档。
     static func fromCustomImage(_ image: UIImage) -> CoverPalette {
@@ -109,12 +111,14 @@ extension CoverPalette {
                                     ]),
               let output = filter.outputImage else { return .fallback }
         var pixel: [UInt8] = [0, 0, 0, 0]
-        CIContext().render(output, toBitmap: &pixel,
+        Self.ciContext.render(output, toBitmap: &pixel,
                            rowBytes: 4,
                            bounds: CGRect(x: 0, y: 0, width: 1,
                                           height: 1),
                            format: .RGBA8,
                            colorSpace: CGColorSpaceCreateDeviceRGB())
+        // 近全透明图平均色无意义，回退策展色盘
+        guard pixel[3] >= 16 else { return .fallback }
         let r = Double(pixel[0]) / 255
         let g = Double(pixel[1]) / 255
         let b = Double(pixel[2]) / 255

@@ -164,6 +164,10 @@ struct GlassSegmented<T: Hashable>: View {
     private var reduceMotion
 
     var body: some View {
+        // 空选项不留死胶囊；单选项禁用点按（点了无变化）
+        if options.isEmpty {
+            EmptyView()
+        } else {
         HStack(spacing: 2) {
             ForEach(options, id: \.value) { option in
                 Button {
@@ -189,9 +193,14 @@ struct GlassSegmented<T: Hashable>: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                .disabled(options.count < 2)
+                .accessibilityAddTraits(
+                    selection == option.value
+                        ? .isSelected : [])
             }
         }
         .padding(4)
         .liquidGlassSurface(in: Capsule(), interactive: true)
+        }
     }
 }

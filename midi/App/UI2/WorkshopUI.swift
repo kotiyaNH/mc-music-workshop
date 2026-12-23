@@ -46,7 +46,9 @@ private enum WCWorkshopSongFactory {
         }
         let notes = parsed.notes.map { note in
             WCNote(
-                gameTick: 5 + Int((note.start * 20).rounded()),
+                // 钳制防畸形长曲 start*20 超 Int 范围陷阱崩溃
+                gameTick: 5 + Int((min(max(note.start, 0), 5_000_000)
+                    * 20).rounded()),
                 channel: note.channel,
                 midi: note.pitch,
                 velocity: note.velocity,
@@ -222,7 +224,8 @@ struct UI2WorkshopView: View {
     @State private var loadGeneration = 0
     @State private var showAllExports = false
     @State private var shareItem: WCShareItem?
-    @State private var recordedShareIDs: Set<UUID> = []
+    /// 已落记录的回执 id：同一回执重复分享不重复记账
+    @State private var recordedReceiptIDs: Set<UUID> = []
     /// 混音台警告确认指纹：同 kind+同设置再点才放行。
     @State private var mixerConfirmedKey: String?
 
@@ -308,8 +311,14 @@ struct UI2WorkshopView: View {
         .onAppear {
             loadEffective()
             // 离开期间混音台改动不触发本页 onChange，
-            // 回工坊时按常驻开关重同步，防导出带旧混音。
-            if mixerApplies { syncMixerToSession() }
+            // 回工坊时按常驻开关重同步，防导出带旧混音；
+            // 播放已切走则恢复手动声部，防混音残留进导出。
+            if mixerApplies {
+                syncMixerToSession()
+            } else if session.applyMixer,
+                      !sameTrackAsPlaying {
+                restorePreMixer()
+            }
         }
         .onChange(of: effectiveTrack?.id) { _, _ in
             loadEffective()
@@ -323,8 +332,18 @@ struct UI2WorkshopView: View {
                     .warning)
             }
         }
-        .onChange(of: sameTrackAsPlaying) { _, _ in
-            if mixerApplies { syncMixerToSession() }
+        .onChange(of: sameTrackAsPlaying) { _, same in
+            if mixerApplies {
+                syncMixerToSession()
+            } else if session.applyMixer, !same {
+                // 播放切走：混音不再属于工坊曲目，恢复
+                // 手动声部，绝不带着旧混音静默导出缺声部
+                restorePreMixer()
+            }
+        }
+        .onChange(of: player.isPreparing) { _, preparing in
+            // 播放器解析完才重置混音台，此时才同步新曲混音
+            if !preparing, mixerApplies { syncMixerToSession() }
         }
         .onChange(of: player.mutedChannels) { _, _ in
             if mixerApplies { syncMixerToSession() }
@@ -345,7 +364,8 @@ struct UI2WorkshopView: View {
         }
         .sheet(item: $shareItem) { item in
             WCShareSheet(url: item.url) {
-                if recordedShareIDs.insert(item.id).inserted {
+                if recordedReceiptIDs
+                    .insert(item.receipt.id).inserted {
                     session.markShared(item.receipt)
                 }
             }
@@ -362,10 +382,19 @@ struct UI2WorkshopView: View {
         guard let track = effectiveTrack else {
             loadGeneration += 1
             isParsing = false
+            parseError = nil
             if session.song != nil { session.select(song: nil) }
             return
         }
-        if !force, session.song?.id == track.id { return }
+        if !force, session.song?.id == track.id {
+            // 切去别曲解析中又切回当前曲：必须作废在途解析
+            // 并复位 isParsing，否则旧解析完成时被代际/曲目
+            // 守卫丢弃、无人复位，导出按钮永久禁用。
+            loadGeneration += 1
+            isParsing = false
+            parseError = nil
+            return
+        }
         loadGeneration += 1
         let generation = loadGeneration
         isParsing = true
@@ -382,8 +411,13 @@ struct UI2WorkshopView: View {
                     track: track, title: title, parsed: parsed)
             }
             await MainActor.run {
-                guard generation == loadGeneration,
-                      effectiveTrack?.id == track.id else { return }
+                guard generation == loadGeneration else { return }
+                guard effectiveTrack?.id == track.id else {
+                    // 目标曲已变但没人发起新解析：复位并补解析
+                    isParsing = false
+                    loadEffective()
+                    return
+                }
                 isParsing = false
                 switch result {
                 case .success(let song):
@@ -404,7 +438,17 @@ struct UI2WorkshopView: View {
     /// 混音台带入：静音（含独奏反选）/音量/移调写进
     /// session，估算/预览/导出同源生效。
     private func syncMixerToSession() {
-        guard mixerApplies, let song = session.song else { return }
+        // 播放器解析新曲期间混音台还是上一首的（解析完才
+        // 重置），此时同步会把旧曲混音记到新曲头上；
+        // isPreparing 落下时 onChange 会补同步。
+        guard mixerApplies, !player.isPreparing,
+              let song = session.song else { return }
+        if session.preMixerSnapshot == nil {
+            session.preMixerSnapshot = (
+                muted: session.mutedChannels,
+                volumes: session.channelVolumes,
+                transpose: session.transpose)
+        }
         var muted = player.mutedChannels
         if !player.soloChannels.isEmpty {
             for channel in song.channels
@@ -416,6 +460,18 @@ struct UI2WorkshopView: View {
         session.channelVolumes = player.channelVolumes
             .mapValues { Double($0) }
         session.transpose = player.transpose
+    }
+
+    /// 恢复混音带入前的手动声部（无快照=从未真正带入，
+    /// 手动设置原样保留，不清零）。
+    private func restorePreMixer() {
+        guard let snapshot = session.preMixerSnapshot else {
+            return
+        }
+        session.preMixerSnapshot = nil
+        session.mutedChannels = snapshot.muted
+        session.channelVolumes = snapshot.volumes
+        session.transpose = snapshot.transpose
     }
 
     // MARK: 顶栏（安全区内，不贴灵动岛）
@@ -827,12 +883,11 @@ struct UI2WorkshopView: View {
                     get: { session.applyMixer },
                     set: { on in
                         session.applyMixer = on
+                        mixerConfirmedKey = nil
                         if on {
                             if mixerApplies { syncMixerToSession() }
                         } else {
-                            session.mutedChannels = []
-                            session.channelVolumes = [:]
-                            session.transpose = 0
+                            restorePreMixer()
                         }
                     }))
                 .font(.system(size: 13, weight: .semibold))
@@ -916,6 +971,9 @@ struct UI2WorkshopView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                // 混音带入中静音/音量以混音台为准，手动改
+                // 会被下次同步覆盖且与警告口径脱节，禁用
+                .disabled(mixerApplies)
                 .accessibilityLabel(muted ? "取消静音" : "静音")
             }
             HStack(spacing: 8) {
@@ -929,6 +987,7 @@ struct UI2WorkshopView: View {
                                           channel: channel.channel)
                     }), in: 0...1)
                     .tint(DesignTokens.accentOnDark)
+                    .disabled(mixerApplies)
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.75))
@@ -1356,6 +1415,13 @@ struct UI2WorkshopView: View {
     }
 
     private func startExport(_ kind: WCExportKind) {
+        if session.applyMixer, sameTrackAsPlaying,
+           player.isPreparing {
+            session.setStatus(
+                "正在解析播放曲目，等混音台同步完成再导出。",
+                .warning)
+            return
+        }
         // 警告再点继续：语法不匹配先拦（注入在选文件前
         // 拦，免选完才警告重选），混音台缺声部再拦；
         // session.export/inject 内同指纹复核后放行。

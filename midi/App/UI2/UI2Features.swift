@@ -108,8 +108,9 @@ final class UI2PlaylistStore: ObservableObject {
     /// 保序解析，缺失曲目计数明示不静默改单。
     func resolve(_ playlist: UI2Playlist,
                  tracks: [CoreTrack]) -> ([CoreTrack], Int) {
-        let byID = Dictionary(uniqueKeysWithValues:
-            tracks.map { ($0.id, $0) })
+        let byID = Dictionary(
+            tracks.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
         let resolved = playlist.trackIDs.compactMap { byID[$0] }
         return (resolved, playlist.trackIDs.count - resolved.count)
     }
@@ -242,6 +243,39 @@ struct UI2FeaturesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .top)
         .background(DesignTokens.canvas)
+        .onAppear {
+            PlaybackSettingsPersistence.shared.attach(player)
+        }
+        .confirmationDialog(
+            "删除歌单？",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible) {
+            Button("删除歌单", role: .destructive) {
+                if let target = pendingDelete {
+                    store.delete(id: target.id)
+                    if expandedID == target.id {
+                        expandedID = nil
+                    }
+                    if addingToID == target.id {
+                        addingToID = nil
+                    }
+                    if renamingID == target.id {
+                        renamingID = nil
+                    }
+                    status = "已删除歌单「\(target.name)」"
+                }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            Text(pendingDelete.map {
+                "「\($0.name)」将被删除，曲目本身不受影响。"
+            } ?? "")
+        }
     }
 
     private func playQueue(_ queue: [CoreTrack],
@@ -261,6 +295,7 @@ struct UI2FeaturesView: View {
     @State private var renamingID: String?
     @State private var renameText = ""
     @State private var status: String?
+    @State private var pendingDelete: UI2Playlist?
 
     private var playlistsTab: some View {
         ScrollView {
@@ -340,12 +375,15 @@ struct UI2FeaturesView: View {
                             ? nil : playlist.id
                     }
                     featureChip("重命名", renamingID == playlist.id) {
-                        renamingID = playlist.id
-                        renameText = playlist.name
+                        if renamingID == playlist.id {
+                            renamingID = nil
+                        } else {
+                            renamingID = playlist.id
+                            renameText = playlist.name
+                        }
                     }
                     featureChip("删除歌单", false, danger: true) {
-                        store.delete(id: playlist.id)
-                        status = "已删除歌单「\(playlist.name)」"
+                        pendingDelete = playlist
                     }
                 }
                 if renamingID == playlist.id {
@@ -375,11 +413,18 @@ struct UI2FeaturesView: View {
                         let inside = playlist.trackIDs.contains(track.id)
                         trackRow(track, trailing: inside
                                  ? "已在单内" : "＋ 加入") {
-                            status = store.addTrack(
+                            if store.addTrack(
                                 playlistID: playlist.id,
-                                trackID: track.id)
-                                ? "已加入「\(library.displayTitle(for: track))」"
-                                : "已在歌单内"
+                                trackID: track.id) {
+                                status = "已加入「"
+                                    + library.displayTitle(
+                                        for: track) + "」"
+                            } else if inside {
+                                status = "已在歌单内"
+                            } else {
+                                status = "歌单已达上限 "
+                                    + "\(UI2PlaylistStore.maxTracks) 首"
+                            }
                         }
                     }
                 }
@@ -395,14 +440,16 @@ struct UI2FeaturesView: View {
                             playQueue(resolved, start: track)
                         }
                         featureChip("↑", false) {
-                            store.moveTrack(playlistID: playlist.id,
-                                            from: index, to: index - 1)
+                            moveResolved(playlist,
+                                         resolved: resolved,
+                                         from: index, delta: -1)
                         }
                         .disabled(index == 0)
                         .opacity(index == 0 ? 0.4 : 1)
                         featureChip("↓", false) {
-                            store.moveTrack(playlistID: playlist.id,
-                                            from: index, to: index + 1)
+                            moveResolved(playlist,
+                                         resolved: resolved,
+                                         from: index, delta: 1)
                         }
                         .disabled(index >= resolved.count - 1)
                         .opacity(index >= resolved.count - 1 ? 0.4 : 1)
@@ -423,6 +470,23 @@ struct UI2FeaturesView: View {
             cornerRadius: DesignTokens.cardRadius, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth))
+    }
+
+    /// 按解析后相邻曲移动：trackIDs 里混有已删曲目时，
+    /// 解析下标 != trackIDs 下标，直接用解析下标会移错曲。
+    private func moveResolved(_ playlist: UI2Playlist,
+                              resolved: [CoreTrack],
+                              from index: Int, delta: Int) {
+        let target = index + delta
+        guard resolved.indices.contains(index),
+              resolved.indices.contains(target),
+              let from = playlist.trackIDs.firstIndex(
+                  of: resolved[index].id),
+              let to = playlist.trackIDs.firstIndex(
+                  of: resolved[target].id)
+        else { return }
+        store.moveTrack(playlistID: playlist.id,
+                        from: from, to: to)
     }
 
     // MARK: 智能列表
@@ -474,6 +538,9 @@ struct UI2FeaturesView: View {
     }
 
     private var smartEmptyText: String {
+        if library.tracks.isEmpty {
+            return "曲库是空的，先导入 MIDI。"
+        }
         switch smartKind {
         case .recent: return "还没有播放记录，播一首就会出现在这里。"
         case .favorites: return "还没有收藏曲目。"
@@ -582,6 +649,9 @@ struct UI2BatchExportView: View {
     @State private var confirmMismatch = false
     @State private var shareItem: UI2ShareItem?
     @State private var task: Task<Void, Never>?
+    @State private var batchTask: Task<
+        (zipURL: URL?, receipts: [UI2BatchReceipt],
+         cancelled: Bool), Never>?
 
     private var style: WCCommandStyle {
         WCWorkshopSession.shared.commandStyle
@@ -594,6 +664,12 @@ struct UI2BatchExportView: View {
     }
     private var kinds: [WCExportKind] {
         [.structure, .flatWorld, .mcworld]
+    }
+    /// 选中里仍在曲库的数目（删曲后 selected 留旧 id，
+    /// 显示/按钮一律按此数，不报假数、不落空）
+    private var chosenCount: Int {
+        library.tracks.filter { selected.contains($0.id) }
+            .count
     }
 
     var body: some View {
@@ -609,7 +685,7 @@ struct UI2BatchExportView: View {
                 }
             }
             Text("语法跟随工坊设置：\(syntax.label) · 已选 "
-                 + "\(selected.count) 首 · 逐首真导出打包一个 zip，"
+                 + "\(chosenCount) 首 · 逐首真导出打包一个 zip，"
                  + "超限单首失败不拖累整批")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
@@ -624,16 +700,19 @@ struct UI2BatchExportView: View {
                 Spacer()
                 if exporting {
                     featureChip("取消导出", false, danger: true) {
+                        // detached 不继承外层取消，必须
+                        // 直接取消批量任务本体
+                        batchTask?.cancel()
                         task?.cancel()
                     }
                 } else {
                     featureChip(
                         confirmMismatch
                             ? "确认按\(syntax.label)导出"
-                            : "批量导出 \(selected.count) 首",
+                            : "批量导出 \(chosenCount) 首",
                         true) { startExport() }
-                    .disabled(selected.isEmpty)
-                    .opacity(selected.isEmpty ? 0.4 : 1)
+                    .disabled(chosenCount == 0)
+                    .opacity(chosenCount == 0 ? 0.4 : 1)
                 }
             }
             if let progressText {
@@ -711,11 +790,31 @@ struct UI2BatchExportView: View {
         .sheet(item: $shareItem) { item in
             UI2ShareSheet(url: item.url)
         }
+        .onChange(of: library.tracks.map(\.id)) { _, ids in
+            selected.formIntersection(Set(ids))
+        }
+        .onChange(of: selected) { _, _ in
+            if !exporting { confirmMismatch = false }
+        }
+        .onChange(of: syntax.label) { _, _ in
+            confirmMismatch = false
+        }
+        .onDisappear {
+            // 切页签/关 Sheet：取消批量，不留后台导出
+            // 完成后往已销毁视图塞分享页
+            batchTask?.cancel()
+            task?.cancel()
+        }
     }
 
     private func startExport() {
         let chosen = library.tracks.filter { selected.contains($0.id) }
-        guard !chosen.isEmpty, !exporting else { return }
+        guard !exporting else { return }
+        guard !chosen.isEmpty else {
+            selected = []
+            progressText = "所选曲目已不在曲库，请重新选择。"
+            return
+        }
         if mismatch && !confirmMismatch {
             confirmMismatch = true
             progressText = "警告：你选的是\(syntax.label)，与该格式"
@@ -727,18 +826,23 @@ struct UI2BatchExportView: View {
         receipts = []
         let exportKind = kind
         let exportSyntax = syntax
-        let titles = Dictionary(uniqueKeysWithValues:
-            chosen.map { ($0.id, library.displayTitle(for: $0)) })
+        let titles = Dictionary(
+            chosen.map { ($0.id, library.displayTitle(for: $0)) },
+            uniquingKeysWith: { first, _ in first })
+        let batch = Task.detached(priority: .userInitiated) {
+            Self.runBatch(chosen: chosen, titles: titles,
+                          kind: exportKind, syntax: exportSyntax)
+        }
+        batchTask = batch
         task = Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.runBatch(chosen: chosen, titles: titles,
-                              kind: exportKind, syntax: exportSyntax)
-            }.value
+            let result = await batch.value
             receipts = result.receipts
             exporting = false
             confirmMismatch = false
-            if Task.isCancelled {
-                progressText = "批量导出已取消。"
+            batchTask = nil
+            if result.cancelled {
+                progressText = "批量导出已取消（已完成 "
+                    + "\(result.receipts.count) 首，未打包）。"
             } else if let url = result.zipURL {
                 progressText = "批量导出完成：成功 "
                     + "\(result.receipts.filter(\.ok).count) 首，失败 "
@@ -757,7 +861,8 @@ struct UI2BatchExportView: View {
     private nonisolated static func runBatch(
         chosen: [CoreTrack], titles: [String: String],
         kind: WCExportKind, syntax: WCCommandSyntax
-    ) -> (zipURL: URL?, receipts: [UI2BatchReceipt]) {
+    ) -> (zipURL: URL?, receipts: [UI2BatchReceipt],
+          cancelled: Bool) {
         var receipts: [UI2BatchReceipt] = []
         var entries: [WCZip.Entry] = []
         var usedNames: Set<String> = []
@@ -771,7 +876,7 @@ struct UI2BatchExportView: View {
 
         for track in chosen {
             if Task.isCancelled { break }
-            let title = titles[track.id] ?? track.title
+            let title = titles[track.id] ?? track.displayTitle
             do {
                 let parsed = try CoreLibrary.parse(track: track)
                 let song = makeSong(track: track, title: title,
@@ -813,8 +918,11 @@ struct UI2BatchExportView: View {
                     detail: error.localizedDescription))
             }
         }
-        guard !entries.isEmpty, !Task.isCancelled else {
-            return (nil, receipts)
+        if Task.isCancelled {
+            return (nil, receipts, true)
+        }
+        guard !entries.isEmpty else {
+            return (nil, receipts, false)
         }
         do {
             let zipData = try WCZip.write(entries: entries)
@@ -829,13 +937,13 @@ struct UI2BatchExportView: View {
                 try? FileManager.default.removeItem(at: zipURL)
                 return (nil, receipts + [UI2BatchReceipt(
                     title: "打包", ok: false,
-                    detail: "zip 写入不完整，请重试")])
+                    detail: "zip 写入不完整，请重试")], false)
             }
-            return (zipURL, receipts)
+            return (zipURL, receipts, false)
         } catch {
             return (nil, receipts + [UI2BatchReceipt(
                 title: "打包", ok: false,
-                detail: error.localizedDescription)])
+                detail: error.localizedDescription)], false)
         }
     }
 
@@ -892,7 +1000,7 @@ struct UI2BatchExportView: View {
                     ? .drums : WCSound.forProgram(info.program))
         }
         return WCSong(id: track.id, title: title,
-                      fileName: track.id, notes: notes,
+                      fileName: title + ".mid", notes: notes,
                       channels: channels,
                       durationSec: parsed.duration)
     }
@@ -904,28 +1012,39 @@ struct UI2BatchExportView: View {
 final class UI2ToneEngine: ObservableObject {
     static let shared = UI2ToneEngine()
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
-    private var started = false
+    /// 节拍与参考音分开播放器：共用一个时参考音循环
+    /// 会把点击排到循环之后（永不响），停参考音
+    /// 又会掐掉节拍。
+    private let clickPlayer = AVAudioPlayerNode()
+    private let referencePlayer = AVAudioPlayerNode()
     @Published private(set) var referenceName: String?
 
     private init() {
-        engine.attach(player)
+        engine.attach(clickPlayer)
+        engine.attach(referencePlayer)
         let format = AVAudioFormat(
             standardFormatWithSampleRate: 44100, channels: 1)!
-        engine.connect(player, to: engine.mainMixerNode,
+        engine.connect(clickPlayer, to: engine.mainMixerNode,
+                       format: format)
+        engine.connect(referencePlayer,
+                       to: engine.mainMixerNode,
                        format: format)
     }
 
-    private func ensureRunning() {
-        guard !started else {
-            if !engine.isRunning { try? engine.start() }
-            return
+    /// 启动失败如实返回 false，UI 不假装在响。
+    @discardableResult
+    private func ensureRunning() -> Bool {
+        if engine.isRunning { return true }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(
+                .playback, mode: .default)
+            try AVAudioSession.sharedInstance()
+                .setActive(true)
+            try engine.start()
+            return engine.isRunning
+        } catch {
+            return false
         }
-        try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        try? engine.start()
-        started = true
     }
 
     private func toneBuffer(freq: Double, seconds: Double,
@@ -950,33 +1069,41 @@ final class UI2ToneEngine: ObservableObject {
     }
 
     /// 节拍点击：强拍 1568Hz 弱拍 1046Hz，60ms 衰减。
-    func click(accent: Bool) {
-        ensureRunning()
-        guard let buffer = toneBuffer(
-            freq: accent ? 1568 : 1046, seconds: 0.06, decay: true)
-        else { return }
-        if !player.isPlaying { player.play() }
-        player.scheduleBuffer(buffer, at: nil, options: [])
+    @discardableResult
+    func click(accent: Bool) -> Bool {
+        guard ensureRunning(),
+              let buffer = toneBuffer(
+                  freq: accent ? 1568 : 1046,
+                  seconds: 0.06, decay: true)
+        else { return false }
+        if !clickPlayer.isPlaying { clickPlayer.play() }
+        clickPlayer.scheduleBuffer(buffer, at: nil,
+                                   options: [])
+        return true
     }
 
     /// 参考音持续发声（1 秒缓冲无缝循环），再点同名停。
-    func toggleReference(name: String, freq: Double) {
+    /// 返回 false = 没发声（引擎起不来），UI 须明示。
+    @discardableResult
+    func toggleReference(name: String, freq: Double) -> Bool {
         if referenceName == name {
             stopReference()
-            return
+            return true
         }
-        ensureRunning()
-        guard let buffer = toneBuffer(
-            freq: freq, seconds: 1.0, decay: false)
-        else { return }
-        player.stop()
-        player.scheduleBuffer(buffer, at: nil, options: [.loops])
-        player.play()
+        guard ensureRunning(),
+              let buffer = toneBuffer(
+                  freq: freq, seconds: 1.0, decay: false)
+        else { return false }
+        referencePlayer.stop()
+        referencePlayer.scheduleBuffer(
+            buffer, at: nil, options: [.loops])
+        referencePlayer.play()
         referenceName = name
+        return true
     }
 
     func stopReference() {
-        player.stop()
+        referencePlayer.stop()
         referenceName = nil
     }
 }
@@ -990,6 +1117,7 @@ struct UI2ToolsView: View {
     @State private var task: Task<Void, Never>?
     @State private var lastTap: Date?
     @State private var tapCount = 0
+    @State private var audioStatus: String?
 
     var body: some View {
         ScrollView {
@@ -1048,6 +1176,7 @@ struct UI2ToolsView: View {
                 ForEach(2...6, id: \.self) { count in
                     featureChip("\(count) 拍", beatsPerBar == count) {
                         beatsPerBar = count
+                        if beat >= count { beat = count - 1 }
                     }
                 }
             }
@@ -1061,6 +1190,11 @@ struct UI2ToolsView: View {
             Text("强拍高音、弱拍低音；改 BPM/拍数下一拍生效。")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
+            if let audioStatus {
+                Text(audioStatus)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.red)
+            }
         }
         .padding(16)
         .background(RoundedRectangle(
@@ -1076,7 +1210,13 @@ struct UI2ToolsView: View {
             var next = ContinuousClock.now
             while !Task.isCancelled {
                 beat = current
-                tone.click(accent: current == 0)
+                if !tone.click(accent: current == 0) {
+                    audioStatus = "音频引擎启动失败，"
+                        + "节拍器没有发声"
+                    stopMetronome()
+                    return
+                }
+                audioStatus = nil
                 let interval = Duration.seconds(
                     60.0 / Double(min(max(bpm, 30), 240)))
                 next += interval
@@ -1103,7 +1243,8 @@ struct UI2ToolsView: View {
         if let lastTap {
             let gap = now.timeIntervalSince(lastTap)
             if gap >= 0.25 && gap <= 2.0 {
-                let measured = Int(60.0 / gap)
+                let measured = min(max(Int(60.0 / gap),
+                                       30), 240)
                 bpm = tapCount == 0
                     ? measured
                     : min(max((bpm + measured) / 2, 30), 240)
@@ -1163,7 +1304,10 @@ struct UI2ToolsView: View {
                         ? "\(name) · \(String(format: "%.1f", freq))Hz"
                         : name,
                     tone.referenceName == name) {
-                    tone.toggleReference(name: name, freq: freq)
+                    audioStatus = tone.toggleReference(
+                        name: name, freq: freq)
+                        ? nil
+                        : "音频引擎启动失败，参考音没有发声"
                 }
             }
         }

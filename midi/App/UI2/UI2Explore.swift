@@ -75,6 +75,7 @@ struct UI2ExploreView: View {
         UI2ExploreViewMode.gallery.rawValue
     @State private var heroID: String?
     @State private var palettes: [String: CoverPalette] = [:]
+    @State private var showFeatures = false
     @State private var renameTarget: CoreTrack?
     @State private var renameText = ""
     @State private var exportedNames: [String] = []
@@ -205,13 +206,17 @@ struct UI2ExploreView: View {
             // 中部高度弹性：空态原地替换，绝不挤动转盘
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            statusCapsules
-                .padding(.top, 8)
-            arcDial
+            pageDots
+                .padding(.top, 10)
+            doubleArcDial
                 .padding(.bottom, 2)
         }
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
         .tint(DesignTokens.accent)
+        .sheet(isPresented: $showFeatures) {
+            UI2FeaturesView(onClose: { showFeatures = false })
+                .presentationBackground(DesignTokens.canvas)
+        }
         .alert("重命名", isPresented: renamePresented) {
             TextField("曲名", text: $renameText)
                 .autocorrectionDisabled()
@@ -271,7 +276,7 @@ extension UI2ExploreView {
                 Text("曲库")
                     .font(DesignTokens.titleFont(34))
                     .foregroundStyle(DesignTokens.ink)
-                Text("\(filtered.count) 首 · \(filter.label)")
+                Text("MC 音乐工坊 · \(filtered.count) 首")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
@@ -292,7 +297,7 @@ extension UI2ExploreView {
                 }
             } label: {
                 Image(systemName: filter == .favorites
-                      ? "star.fill" : "star")
+                      ? "bookmark.fill" : "bookmark")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(filter == .favorites
                                      ? DesignTokens.accent
@@ -321,6 +326,11 @@ extension UI2ExploreView {
             }
             Divider()
             Button {
+                showFeatures = true
+            } label: {
+                Label("歌单 · 工具", systemImage: "music.note.list")
+            }
+            Button {
                 viewModeRaw = (viewMode == .gallery
                                ? UI2ExploreViewMode.list
                                : UI2ExploreViewMode.gallery).rawValue
@@ -330,16 +340,10 @@ extension UI2ExploreView {
                           ? "list.bullet" : "rectangle.stack")
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(sort.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-            }
+            Image(systemName: "list.bullet")
+                .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(DesignTokens.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+            .frame(width: 44, height: 44)
             .contentShape(Capsule())
         }
         .accessibilityLabel("排序，当前\(sort.label)")
@@ -350,7 +354,7 @@ extension UI2ExploreView {
     /// 切 engine.soundMode（setSoundMode 做未下载库回退校验）。
     private var timbreButton: some View {
         Button { tapTimbre() } label: {
-            Image(systemName: "waveform")
+            Image(systemName: "headphones")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
                 .frame(width: 44, height: 44)
@@ -384,9 +388,14 @@ extension UI2ExploreView {
     @ViewBuilder
     private var middle: some View {
         if library.tracks.isEmpty {
-            emptyCard(icon: "music.note.list", title: "曲库为空",
-                      message: "导入 MIDI 后，封面画廊会出现在这里",
-                      actionTitle: onImport == nil ? nil : "导入 MIDI",
+            // 首扫未完不误报空库（isLoading 由 CoreLibrary 发布）
+            emptyCard(icon: "music.note.list",
+                      title: library.isLoading ? "正在加载曲库" : "曲库为空",
+                      message: library.isLoading
+                          ? "正在扫描已导入的曲目"
+                          : "导入 MIDI 后，封面画廊会出现在这里",
+                      actionTitle: library.isLoading || onImport == nil
+                          ? nil : "导入 MIDI",
                       action: { onImport?() })
         } else if filtered.isEmpty {
             emptyCard(icon: emptyIcon, title: emptyTitle,
@@ -475,11 +484,11 @@ extension UI2ExploreView {
     /// 邻卡微缩至 0.95、淡至 0.7。
     private var carousel: some View {
         GeometryReader { geo in
-            let cardWidth = min(420, geo.size.width * 0.80)
+            let cardWidth = min(460, geo.size.width * 0.86)
             let cardHeight = min(max(geo.size.height - 8, 240),
                                  cardWidth * 1.34)
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 14) {
+                LazyHStack(spacing: 18) {
                     ForEach(filtered) { track in
                         heroCard(track)
                             .frame(width: cardWidth,
@@ -489,9 +498,12 @@ extension UI2ExploreView {
                             ) { content, phase in
                                 content
                                     .scaleEffect(
-                                        1 - abs(phase.value) * 0.05)
+                                        1 - abs(phase.value) * 0.06)
+                                    .rotationEffect(.degrees(
+                                        phase.value * -5))
+                                    .offset(y: abs(phase.value) * 14)
                                     .opacity(
-                                        1 - abs(phase.value) * 0.30)
+                                        1 - abs(phase.value) * 0.45)
                             }
                     }
                 }
@@ -526,7 +538,11 @@ extension UI2ExploreView {
             .contentShape(Rectangle())
             .onTapGesture { playOrToggle(track) }
             cardBottomShade(melt: melt)
-            cardInfo(track, isCurrent: isCurrent)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                cardInfo(track, isCurrent: isCurrent)
+                cardBottomStrip(track, melt: melt)
+            }
             cardMenu(track)
         }
         .clipShape(RoundedRectangle(
@@ -565,47 +581,97 @@ extension UI2ExploreView {
 
     private func cardInfo(_ track: CoreTrack, isCurrent: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(track.channelCount) 通道 · \(track.noteCount) 音符")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
                 Text(displayTitle(track))
-                    .font(DesignTokens.titleFont(29))
+                    .font(DesignTokens.titleFont(34))
                     .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.65)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.6)
                 HStack(spacing: 6) {
-                    tagChip("MIDI")
-                    tagChip(formatTime(track.duration))
-                    tagChip("\(track.channelCount) 通道")
+                    Text("MIDI · \(formatTime(track.duration))")
                     if library.isFavorite(track) {
                         Image(systemName: "star.fill")
-                            .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(DesignTokens.isMono
                                              ? Color.white
                                              : Color.yellow)
                     }
                     if isCurrent {
-                        tagChip(engine.isPlaying ? "播放中" : "已打开")
+                        Text(engine.isPlaying ? "· 播放中" : "· 已打开")
                     }
                 }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.78))
+                .lineLimit(1)
             }
             Spacer(minLength: 0)
-            WhiteCircleButton(
-                systemImage: isCurrent && engine.isPlaying
-                    ? "pause.fill" : "play.fill",
-                size: 58) {
-                playOrToggle(track)
+            // 2ONE 白色大圆播放键：恒白底黑图标（不随深浅反转）
+            Button { playOrToggle(track) } label: {
+                Image(systemName: isCurrent && engine.isPlaying
+                      ? "pause.fill" : "play.fill")
+                    .contentTransition(.symbolEffect(.replace))
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 64, height: 64)
+                    .background(Circle().fill(.white))
+                    .contentShape(Circle())
             }
-            // 浅色 primaryFill 为黑圆，压在深融底上靠白描边
-            // 分界保对比（深色白圆上描边不可见）
-            .overlay(Circle().stroke(
-                Color.white.opacity(0.35), lineWidth: 1)
-                .allowsHitTesting(false))
-            .shadow(color: DesignTokens.shadow, radius: 10, y: 4)
+            .buttonStyle(PressScaleButtonStyle())
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
             .accessibilityLabel(
                 isCurrent && engine.isPlaying
                     ? "暂停 \(displayTitle(track))"
                     : "播放 \(displayTitle(track))")
         }
-        .padding(20)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 14)
+    }
+
+    /// 卡底条（2ONE）：缩略图 + 曲名等 + 首数信息 + 展开钮
+    /// （展开切列表视图，真动作）。
+    private func cardBottomStrip(_ track: CoreTrack,
+                                 melt: Color) -> some View {
+        HStack(spacing: 12) {
+            CoverArtView(track: track, onPalette: { _ in },
+                         menuEnabled: false)
+                .equatable()
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 10,
+                                            style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(displayTitle(track)) · MIDI 等")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text("\(filtered.count) 首歌 · \(formatTime(track.duration))")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.66))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(UI2Motion.resolve(
+                              reduceMotion: reduceMotion,
+                              .snappy(duration: 0.28))) {
+                    viewModeRaw = UI2ExploreViewMode.list.rawValue
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("展开列表")
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 66)
+        .background(DesignTokens.themed(melt).opacity(0.55))
+        .background(.black.opacity(0.42))
     }
 
     private func tagChip(_ text: String) -> some View {
@@ -768,61 +834,59 @@ extension UI2ExploreView {
 // MARK: - 状态胶囊行 + 单圈弧形转盘
 
 extension UI2ExploreView {
-    /// 外环状态：转盘上方极简小胶囊行（一层玻璃容器）。
-    private var statusCapsules: some View {
-        HStack(spacing: 2) {
-            ForEach(UI2ExploreExportFilter.allCases,
-                    id: \.rawValue) { item in
-                Button {
-                    withAnimation(UI2Motion.resolve(
-                                  reduceMotion: reduceMotion,
-                                  .snappy(duration: 0.25))) {
-                        exportFilter = item
-                    }
-                } label: {
-                    Text(item.label)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(exportFilter == item
-                                         ? DesignTokens.ink
-                                         : DesignTokens.inkSecondary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 28)
-                        .background {
-                            if exportFilter == item {
-                                Color.clear.liquidSelectionSlider()
-                            }
-                        }
-                        .contentShape(Capsule())
+    /// 圆点指示（2ONE）：居中卡高亮，最多 9 点窗口跟随。
+    @ViewBuilder
+    private var pageDots: some View {
+        if viewMode == .gallery, filtered.count > 1 {
+            let heroIndex = filtered.firstIndex {
+                $0.id == heroID
+            } ?? 0
+            let start = min(max(heroIndex - 4, 0),
+                            max(filtered.count - 9, 0))
+            let window = Array(filtered.dropFirst(start).prefix(9))
+            HStack(spacing: 7) {
+                ForEach(window) { track in
+                    Circle()
+                        .fill(DesignTokens.ink.opacity(
+                            track.id == heroID ? 0.95 : 0.28))
+                        .frame(width: 6, height: 6)
                 }
-                .buttonStyle(PressScaleButtonStyle())
-                .accessibilityAddTraits(exportFilter == item
-                                        ? .isSelected : [])
             }
+            .frame(height: 8)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.25)), value: heroID)
+        } else {
+            Color.clear.frame(height: 8)
         }
-        .padding(3)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
-        .sensoryFeedback(.selection, trigger: exportFilter)
     }
 
-    /// 单圈弧转盘：全部/收藏/最近等距限位、零叠字。
-    /// 选中 14pt ink 粗体，未选中 11pt inkTertiary；刻度线在
-    /// 标签行下方独立弧带，不撞字。点按 + 横拨步进 + 触觉。
-    private var arcDial: some View {
+    /// 双层弧形转盘（2ONE）：上层分类（全部/收藏/最近）、
+    /// 下层子分类（全部状态/已导出/未导出），沿弧倾斜、
+    /// 选中 ink 粗体居中放大、两侧 inkTertiary 下沉倾斜，
+    /// 刻度弧带在最下方。点按 + 横拨步进上层 + 触觉。
+    private var doubleArcDial: some View {
         GeometryReader { geo in
-            let spacing = min(118, geo.size.width / 3.2)
+            let spacing = min(126, geo.size.width / 3.1)
             ZStack {
                 dialTicks(spacing: spacing)
                 ForEach(Array(UI2ExploreFilter.allCases.enumerated()),
                         id: \.offset) { index, item in
                     dialLabel(item, index: index, spacing: spacing)
                 }
+                ForEach(Array(UI2ExploreExportFilter.allCases
+                    .enumerated()), id: \.offset) { index, item in
+                    exportDialLabel(item, index: index,
+                                    spacing: spacing)
+                }
             }
-            .frame(width: geo.size.width, height: 78)
+            .frame(width: geo.size.width, height: 116)
             .contentShape(Rectangle())
             .gesture(dialDrag)
         }
-        .frame(height: 78)
+        .frame(height: 116)
         .sensoryFeedback(.selection, trigger: filter)
+        .sensoryFeedback(.selection, trigger: exportFilter)
     }
 
     /// 弧面落差：半径 340 的圆弧，中心最高、两侧下沉。
@@ -838,21 +902,50 @@ extension UI2ExploreView {
             selectFilter(item)
         } label: {
             Text(item.label)
-                .font(.system(size: selected ? 14 : 11,
+                .font(.system(size: selected ? 16 : 13,
                               weight: selected ? .bold : .medium))
                 .foregroundStyle(selected
                                  ? DesignTokens.ink
                                  : DesignTokens.inkTertiary)
-                .frame(width: spacing, height: 36)
+                .frame(width: spacing, height: 34)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .offset(x: x, y: -20 + arcDrop(x))
+        .rotationEffect(.radians(Double(x / 340)))
+        .offset(x: x, y: -38 + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// 刻度弧带：标签行下方 22pt 起排，中心刻度高亮加长。
+    private func exportDialLabel(
+        _ item: UI2ExploreExportFilter, index: Int,
+        spacing: CGFloat) -> some View {
+        let selected = exportFilter == item
+        let x = CGFloat(index - 1) * spacing * 0.92
+        return Button {
+            withAnimation(UI2Motion.resolve(
+                          reduceMotion: reduceMotion,
+                          .snappy(duration: 0.28))) {
+                exportFilter = item
+            }
+        } label: {
+            Text(item.label)
+                .font(.system(size: selected ? 14 : 12,
+                              weight: selected ? .bold : .medium))
+                .foregroundStyle(selected
+                                 ? DesignTokens.ink
+                                 : DesignTokens.inkTertiary)
+                .frame(width: spacing, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .rotationEffect(.radians(Double(x / 340)))
+        .offset(x: x, y: -2 + arcDrop(x))
+        .accessibilityLabel(item.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// 刻度弧带：双层标签下方，中心刻度高亮加长。
     private func dialTicks(spacing: CGFloat) -> some View {
         ForEach(-12...12, id: \.self) { step in
             let x = CGFloat(step) * spacing / 4.4
@@ -860,9 +953,9 @@ extension UI2ExploreView {
             Capsule()
                 .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
                 .frame(width: center ? 2 : 1.5,
-                       height: center ? 11 : 6)
+                       height: center ? 13 : 7)
                 .rotationEffect(.radians(Double(x / 340)))
-                .offset(x: x, y: 16 + arcDrop(x))
+                .offset(x: x, y: 36 + arcDrop(x))
         }
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // MARK: - 时间格式化（旧 Stores.swift 删除后迁入，口径不变）
@@ -20,6 +21,90 @@ func formatTimeTenths(_ seconds: Double) -> String {
 // CorePlayer 无 selectedChannel/effectiveMuted、
 // CoreParsedMIDI 无 level、CoreChannelInfo 无乐器名：
 // 在本文件本地实现，不改 Core、不依赖旧引擎。
+
+/// 播放设置持久化桥：CorePlayer 的循环模式/练习提速/
+/// 主音量/移调/音色模式只在内存（安卓同项全落盘），
+/// 设置页改完重启全丢。首次 attach 先恢复落盘值再订阅
+/// 发布者回写；各入口页 onAppear 调用，幂等。
+/// 倍速安卓不落盘，此处同样不存。
+@MainActor
+final class PlaybackSettingsPersistence {
+    static let shared = PlaybackSettingsPersistence()
+    private var attachedID: ObjectIdentifier?
+    private var cancellables: Set<AnyCancellable> = []
+
+    private init() {}
+
+    func attach(_ engine: CorePlayer) {
+        let id = ObjectIdentifier(engine)
+        guard attachedID != id else { return }
+        attachedID = id
+        cancellables.removeAll()
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(
+            forKey: "playbackLoopModeV1"),
+           let mode = CoreLoopMode(rawValue: raw) {
+            engine.loopMode = mode
+        }
+        if defaults.object(
+            forKey: "playbackPracticeSpeedUpV1") != nil {
+            engine.practiceSpeedUp = defaults.bool(
+                forKey: "playbackPracticeSpeedUpV1")
+        }
+        if let saved = defaults.object(
+            forKey: "playbackMasterVolumeV1") as? Double,
+           saved.isFinite {
+            engine.setMasterVolume(
+                Float(min(1, max(0, saved))))
+        }
+        if defaults.object(
+            forKey: "playbackTransposeV1") != nil {
+            engine.setTranspose(min(12, max(-12,
+                defaults.integer(
+                    forKey: "playbackTransposeV1"))))
+        }
+        if let raw = defaults.string(
+            forKey: "playbackSoundModeV1"),
+           let mode = CoreSoundMode(rawValue: raw) {
+            // 保存的音色库已删/未下载时不恢复真实乐器，
+            // 防选中却播不了的悬空状态
+            let catalog = CoreSoundFontCatalog.shared
+            let usable = catalog.item(
+                forCoreID: engine.soundFontID)
+                .map { catalog.url(for: $0) != nil } ?? false
+            engine.setSoundMode(
+                mode == .soundFont && !usable
+                    ? .noteBlock : mode)
+        }
+        engine.$loopMode
+            .sink { defaults.set($0.rawValue,
+                                 forKey: "playbackLoopModeV1") }
+            .store(in: &cancellables)
+        engine.$practiceSpeedUp
+            .sink {
+                defaults.set(
+                    $0, forKey: "playbackPracticeSpeedUpV1")
+            }
+            .store(in: &cancellables)
+        engine.$masterVolume
+            .sink {
+                defaults.set(
+                    Double($0),
+                    forKey: "playbackMasterVolumeV1")
+            }
+            .store(in: &cancellables)
+        engine.$transpose
+            .sink {
+                defaults.set(
+                    $0, forKey: "playbackTransposeV1")
+            }
+            .store(in: &cancellables)
+        engine.$soundMode
+            .sink { defaults.set($0.rawValue,
+                                 forKey: "playbackSoundModeV1") }
+            .store(in: &cancellables)
+    }
+}
 
 /// 跨面板共享的选中通道（卷帘/乐谱/混音/音轨共用，
 /// 替代旧引擎的 selectedChannel）。换曲后若选中通道
@@ -113,7 +198,9 @@ func coreGlobalTimbreLabel(_ engine: CorePlayer) -> String {
 
 
 func dbText(_ volume: Float) -> String {
-    if volume <= 0.001 { return "-∞ dB" }
+    guard volume.isFinite, volume > 0.001 else {
+        return "-∞ dB"
+    }
     return String(format: "%.1f dB", 20 * log10(Double(volume)))
 }
 
@@ -144,6 +231,7 @@ struct MSButton: View {
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label == "M" ? "静音" : "独奏")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 

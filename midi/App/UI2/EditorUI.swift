@@ -50,7 +50,30 @@ struct UI2EditorView: View {
         self.onRegisterActions = onRegisterActions
     }
 
+    /// 显示名消哈希：父级误传原始哈希名也不露
+    private var displayTitle: String {
+        if let stripped = CoreTitleFormatter
+            .strippingHashPrefix(title) {
+            return stripped
+        }
+        return CoreTitleFormatter.isHashName(title)
+            ? "未命名曲目" : title
+    }
     private var document: MidiEditorDocument { state.document }
+    private var maxEndTick: Int {
+        state.notes.map(\.endTick).max() ?? 0
+    }
+    /// 缩放后窗口变大时把起始页钳回最后一页，
+    /// 不停在全空的越界窗口
+    private func clampViewStart() {
+        guard maxEndTick > 0 else {
+            viewStartTick = 0
+            return
+        }
+        let lastPage = (maxEndTick - 1) / windowTicks
+            * windowTicks
+        viewStartTick = min(viewStartTick, lastPage)
+    }
     private var windowTicks: Int {
         max(document.ticksPerBar, visibleBars * document.ticksPerBar)
     }
@@ -84,7 +107,11 @@ struct UI2EditorView: View {
         }
         .onDisappear {
             onRegisterActions?(songID, nil)
+            // 先落盘再取消防抖任务，防旧任务在
+            // 放弃/导出后把旧草稿写回
             saveDraftNow()
+            draftWork?.cancel()
+            draftWork = nil
         }
         .onChange(of: state.notes) { _, _ in scheduleDraftSave() }
         .confirmationDialog("有未导出的改动",
@@ -109,7 +136,7 @@ struct UI2EditorView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
+                    Text(displayTitle)
                         .font(DesignTokens.titleFont(21))
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
@@ -203,7 +230,8 @@ struct UI2EditorView: View {
                     _ = state.addNote(
                         startTick: aligned(cursorTick),
                         pitch: cursorPitch,
-                        channel: channelFilter ?? 0)
+                        channel: channelFilter
+                            ?? state.channels.first ?? 0)
                 }
                 toolButton("复制", icon: "plus.square.on.square",
                            enabled: state.selectedNote != nil) {
@@ -215,11 +243,13 @@ struct UI2EditorView: View {
                     _ = state.deleteSelected()
                 }
                 toolButton("升八度", icon: "arrow.up",
-                           enabled: state.selectedNote != nil) {
+                           enabled: (state.selectedNote?.pitch
+                               ?? 127) < 127) {
                     _ = state.transposeSelected(12)
                 }
                 toolButton("降八度", icon: "arrow.down",
-                           enabled: state.selectedNote != nil) {
+                           enabled: (state.selectedNote?.pitch
+                               ?? 0) > 0) {
                     _ = state.transposeSelected(-12)
                 }
                 Menu {
@@ -259,16 +289,20 @@ struct UI2EditorView: View {
                            enabled: viewStartTick > 0) {
                     viewStartTick = max(0, viewStartTick - windowTicks)
                 }
-                toolButton("下一页", icon: "chevron.right") {
+                toolButton("下一页", icon: "chevron.right",
+                           enabled: viewStartTick + windowTicks
+                               < maxEndTick) {
                     viewStartTick += windowTicks
                 }
                 toolButton("放大", icon: "plus.magnifyingglass",
                            enabled: visibleBars > 1) {
                     visibleBars = max(1, visibleBars / 2)
+                    clampViewStart()
                 }
                 toolButton("缩小", icon: "minus.magnifyingglass",
                            enabled: visibleBars < 32) {
                     visibleBars = min(32, visibleBars * 2)
+                    clampViewStart()
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
@@ -427,15 +461,18 @@ struct UI2EditorView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DesignTokens.ink)
                     HStack(spacing: 16) {
-                        stepper("音高", value: note.pitch) {
+                        stepper("音高", value: note.pitch,
+                                range: 0...127) {
                             _ = state.setSelectedPitch($0)
                         }
-                        stepper("力度", value: note.velocity) {
+                        stepper("力度", value: note.velocity,
+                                range: 1...127) {
                             _ = state.setSelectedVelocity($0)
                         }
                     }
                     HStack(spacing: 8) {
-                        toolButton("左移一格", icon: "arrow.left") {
+                        toolButton("左移一格", icon: "arrow.left",
+                                   enabled: note.startTick > 0) {
                             _ = state.moveSelected(
                                 deltaTicks: -document.gridTicks)
                         }
@@ -443,7 +480,9 @@ struct UI2EditorView: View {
                             _ = state.moveSelected(
                                 deltaTicks: document.gridTicks)
                         }
-                        toolButton("时值减半", icon: "divide") {
+                        toolButton("时值减半", icon: "divide",
+                                   enabled: note.durationTicks
+                                       > state.minDurationTicks) {
                             _ = state.scaleSelectedDuration(
                                 numerator: 1, denominator: 2)
                         }
@@ -471,6 +510,7 @@ struct UI2EditorView: View {
     }
 
     private func stepper(_ label: String, value: Int,
+                         range: ClosedRange<Int>,
                          set: @escaping (Int) -> Void) -> some View {
         HStack(spacing: 8) {
             Text(label)
@@ -487,6 +527,8 @@ struct UI2EditorView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(PressScaleButtonStyle())
+            .disabled(value <= range.lowerBound)
+            .opacity(value <= range.lowerBound ? 0.35 : 1)
             .accessibilityLabel("\(label)减小")
             Text("\(value)")
                 .font(.system(size: 15, weight: .bold,
@@ -504,6 +546,8 @@ struct UI2EditorView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(PressScaleButtonStyle())
+            .disabled(value >= range.upperBound)
+            .opacity(value >= range.upperBound ? 0.35 : 1)
             .accessibilityLabel("\(label)增大")
         }
     }
@@ -572,7 +616,8 @@ struct UI2EditorView: View {
 
     @discardableResult
     private func performExport() -> Bool {
-        let name = MidiExportFileName.suggestedName(title: title)
+        let name = MidiExportFileName
+            .suggestedName(title: displayTitle)
         let ok = onExport(state.exportData(), name)
         receiptOK = ok
         if ok {

@@ -82,15 +82,17 @@ enum MidiCoverArtEngine {
         }
     }
 
-    /// 文件戳：大小 + 修改时间（秒），读不到退空串
-    /// （空戳只走内存缓存，不写磁盘索引防串曲）。
+    /// 文件戳：大小 + 修改时间（毫秒）。同秒同大小替换
+    /// 文件也要失效；任一读不到退无效戳（"-" 开头，
+    /// 不写磁盘索引防串曲）。
     static func fileStamp(_ url: URL) -> String {
         let attrs = try? FileManager.default
             .attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
         let mtime = (attrs?[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? -1
-        return "\(size)-\(Int(mtime))"
+        guard size >= 0, mtime >= 0 else { return "-1--1" }
+        return "\(size)-\(Int64(mtime * 1000))"
     }
 
     // MARK: 签名磁盘缓存（sidecar + trackID 索引）
@@ -153,11 +155,15 @@ enum MidiCoverArtEngine {
             return UIImage(data: data)
         }
         let url = cacheURL(fingerprint: fingerprint)
+        let generation = CoverCache.shared
+            .pngGeneration(for: fingerprint)
         let data = await Task.detached(priority: .utility) {
             try? Data(contentsOf: url)
         }.value
         guard let data else { return nil }
-        CoverCache.shared.storePNGData(data, for: fingerprint)
+        // 读取期间模板已切换（代次变）：旧图不回填内存
+        CoverCache.shared.storePNGData(
+            data, for: fingerprint, generation: generation)
         return UIImage(data: data)
     }
 
@@ -169,25 +175,29 @@ enum MidiCoverArtEngine {
         let bpm = parsed.bpm(atSeconds: 0)
         var histogram = [Double](repeating: 0, count: 12)
         var pitchSum = 0.0
-        for note in notes {
+        // 畸形 MIDI 可产出 inf/NaN 时间，直接 Int() 会 trap
+        let finiteNotes = notes.filter {
+            $0.start.isFinite && $0.end.isFinite
+        }
+        for note in finiteNotes {
             histogram[((note.pitch % 12) + 12) % 12] += 1
             pitchSum += Double(note.pitch)
         }
-        let total = max(Double(notes.count), 1)
+        let total = max(Double(finiteNotes.count), 1)
         histogram = histogram.map { $0 / total }
         // 能量线：40 段力度加权密度，归一化
         let segments = 40
         var energy = [Double](repeating: 0, count: segments)
-        for note in notes {
+        for note in finiteNotes {
+            let ratio = min(max(note.start / duration, 0), 1)
             let idx = min(segments - 1,
-                          max(0, Int(note.start / duration
-                                     * Double(segments))))
+                          Int(ratio * Double(segments)))
             energy[idx] += Double(note.velocity) / 127
         }
         let peak = max(energy.max() ?? 1, 0.001)
         energy = energy.map { $0 / peak }
         // 主旋律精选：非鼓、力度高权重，取前 100 按时间排
-        let ranked = notes
+        let ranked = finiteNotes
             .filter { $0.channel != 9 }
             .sorted { $0.velocity > $1.velocity }
             .prefix(100)
@@ -206,8 +216,9 @@ enum MidiCoverArtEngine {
         return MidiCoverSignature(
             fingerprint: fingerprint,
             bpm: bpm.isFinite ? bpm : 120,
-            noteDensity: Double(notes.count) / duration,
-            avgPitch: notes.isEmpty ? 60 : pitchSum / total,
+            noteDensity: min(
+                Double(finiteNotes.count) / duration, 1_000),
+            avgPitch: finiteNotes.isEmpty ? 60 : pitchSum / total,
             trackCount: parsed.channels.count,
             pitchClassHistogram: histogram,
             energyTimeline: energy,
@@ -272,12 +283,17 @@ enum MidiCoverArtEngine {
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2.0
         guard let image = renderer.uiImage else { return }
+        let generation = CoverCache.shared
+            .pngGeneration(for: signature.fingerprint)
         Task.detached(priority: .utility) {
-            if let data = image.pngData() {
-                CoverCache.shared.storePNGData(
-                    data, for: signature.fingerprint)
-                try? data.write(to: url, options: .atomic)
-            }
+            // 写盘前模板已被切换：旧模板图不落盘复活
+            guard CoverCache.shared.pngGeneration(
+                for: signature.fingerprint) == generation,
+                let data = image.pngData() else { return }
+            CoverCache.shared.storePNGData(
+                data, for: signature.fingerprint,
+                generation: generation)
+            try? data.write(to: url, options: .atomic)
         }
     }
 
@@ -287,10 +303,14 @@ enum MidiCoverArtEngine {
         guard let image = UIImage(data: data) else { return nil }
         let palette = CoverPalette.fromCustomImage(image)
         let url = customURL(fingerprint: fingerprint)
-        await Task.detached(priority: .utility) {
-            try? data.write(to: url, options: .atomic)
+        let written = await Task.detached(
+            priority: .utility) {
+            (try? data.write(to: url, options: .atomic)) != nil
+                && FileManager.default
+                    .fileExists(atPath: url.path)
         }.value
-        return palette
+        // 写盘失败不假装已保存（重启即丢还无提示）
+        return written ? palette : nil
     }
 }
 
@@ -304,6 +324,7 @@ final class CoverCache: @unchecked Sendable {
     private let lock = NSLock()
     private var signatures: [String: MidiCoverSignature] = [:]
     private var pngDatas: [String: Data] = [:]
+    private var pngGenerations: [String: Int] = [:]
     private var inFlight: [String: Task<MidiCoverSignature?,
                                         Never>] = [:]
 
@@ -340,8 +361,17 @@ final class CoverCache: @unchecked Sendable {
         return pngDatas[fingerprint]
     }
 
-    func storePNGData(_ data: Data, for fingerprint: String) {
+    func pngGeneration(for fingerprint: String) -> Int {
         lock.lock(); defer { lock.unlock() }
+        return pngGenerations[fingerprint] ?? 0
+    }
+
+    /// 代次不符（模板已切换）拒绝回填，防旧图复活。
+    func storePNGData(_ data: Data, for fingerprint: String,
+                      generation: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard (pngGenerations[fingerprint] ?? 0)
+            == generation else { return }
         if pngDatas.count >= 64 { pngDatas.removeAll() }
         pngDatas[fingerprint] = data
     }
@@ -349,6 +379,8 @@ final class CoverCache: @unchecked Sendable {
     func evictPNG(for fingerprint: String) {
         lock.lock(); defer { lock.unlock() }
         pngDatas[fingerprint] = nil
+        pngGenerations[fingerprint] =
+            (pngGenerations[fingerprint] ?? 0) + 1
     }
 
     /// 磁盘索引读-改-写串行化，防并发提取互相覆盖。
@@ -487,31 +519,63 @@ struct CoverArtCanvas: View {
         }
     }
 
-    /// 音符块浮雕：6×6 磨砂方格，亮度/缩放随能量线
+    /// 音符块浮雕（柔弥散版）：5×5 大留白，低能量格只留
+    /// 极淡小点，高能量格柔光晕染（模糊层+淡实层），
+    /// 不再密排灯板。
     private var noteblockMosaic: some View {
         Canvas { context, size in
-            let grid = 6
-            let area = min(size.width, size.height) * 0.72
+            let grid = 5
+            let area = min(size.width, size.height) * 0.64
             let cell = area / Double(grid)
             let originX = (size.width - area) / 2
-            let originY = size.height * 0.08
+            let originY = size.height * 0.10
+            func tile(row: Int, col: Int)
+                -> (rect: CGRect, energy: Double) {
+                let idx = (row * grid + col)
+                    % max(signature.energyTimeline.count, 1)
+                let energy = signature.energyTimeline.isEmpty
+                    ? 0.3 : signature.energyTimeline[idx]
+                let inset = cell * (0.34 - energy * 0.16)
+                return (CGRect(
+                    x: originX + Double(col) * cell + inset,
+                    y: originY + Double(row) * cell + inset,
+                    width: cell - inset * 2,
+                    height: cell - inset * 2), energy)
+            }
+            // 柔光层：整层模糊晕染
+            var glow = context
+            glow.addFilter(.blur(radius: cell * 0.22))
             for row in 0..<grid {
                 for col in 0..<grid {
-                    let idx = (row * grid + col)
-                        % max(signature.energyTimeline.count, 1)
-                    let energy = signature.energyTimeline.isEmpty
-                        ? 0.3 : signature.energyTimeline[idx]
-                    let inset = cell * (0.30 - energy * 0.18)
-                    let rect = CGRect(
-                        x: originX + Double(col) * cell + inset,
-                        y: originY + Double(row) * cell + inset,
-                        width: cell - inset * 2,
-                        height: cell - inset * 2)
-                    context.fill(
-                        Path(roundedRect: rect,
-                             cornerRadius: cell * 0.22),
-                        with: .color(.white
-                            .opacity(0.10 + energy * 0.55)))
+                    let t = tile(row: row, col: col)
+                    guard t.energy > 0.16 else { continue }
+                    glow.fill(
+                        Path(roundedRect: t.rect,
+                             cornerRadius: cell * 0.26),
+                        with: .color(palette.accentColor
+                            .opacity(0.10 + t.energy * 0.30)))
+                }
+            }
+            // 淡实层：低能量小点留白，高能量淡白块
+            for row in 0..<grid {
+                for col in 0..<grid {
+                    let t = tile(row: row, col: col)
+                    if t.energy <= 0.16 {
+                        let d = cell * 0.10
+                        let dot = CGRect(
+                            x: t.rect.midX - d / 2,
+                            y: t.rect.midY - d / 2,
+                            width: d, height: d)
+                        context.fill(Path(ellipseIn: dot),
+                                     with: .color(.white
+                                         .opacity(0.10)))
+                    } else {
+                        context.fill(
+                            Path(roundedRect: t.rect,
+                                 cornerRadius: cell * 0.26),
+                            with: .color(.white
+                                .opacity(0.06 + t.energy * 0.30)))
+                    }
                 }
             }
         }
@@ -564,6 +628,9 @@ struct CoverArtView: View, Equatable {
     static func == (lhs: CoverArtView,
                     rhs: CoverArtView) -> Bool {
         lhs.track.id == rhs.track.id
+            && lhs.track.url == rhs.track.url
+            && lhs.track.title == rhs.track.title
+            && lhs.track.channelCount == rhs.track.channelCount
             && lhs.track.noteCount == rhs.track.noteCount
             && lhs.track.duration == rhs.track.duration
             && lhs.menuEnabled == rhs.menuEnabled
@@ -629,8 +696,13 @@ struct CoverArtView: View, Equatable {
                 Button(template.title) {
                     applyTemplate(template)
                 }
+                // 签名未就绪点了没反应；自定义封面
+                // 盖着时换模板也看不见——禁用明示
+                .disabled(signature == nil
+                          || customImage != nil)
             }
             Button("导入相册封面") { showPhotoPicker = true }
+                .disabled(signature == nil)
             if customImage != nil {
                 Button("恢复程序化封面", role: .destructive) {
                     removeCustom()
@@ -648,6 +720,7 @@ struct CoverArtView: View, Equatable {
     }
 
     private func load() async {
+        let loadTrackID = track.id
         appeared = false
         // 切歌先清旧图：新封面就绪前显占位，提取失败
         // 也不残留上一首封面/自定义图冒充当前曲。
@@ -660,7 +733,8 @@ struct CoverArtView: View, Equatable {
             appeared = true
             return
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled,
+              track.id == loadTrackID else { return }
         signature = sig
         templateOverride = MidiCoverArtEngine
             .templateOverride(fingerprint: sig.fingerprint)
@@ -673,11 +747,18 @@ struct CoverArtView: View, Equatable {
             onPalette?(CoverPalette.fromCustomImage(image))
         } else {
             onPalette?(sig.palette)
+            let overrideAtLoad = templateOverride
             // 先读缓存 PNG 真图，读不到才 Canvas 绘制
             // 并回填缓存（下次冷启动直接读图）
             let image = await MidiCoverArtEngine
                 .cachedCoverImage(fingerprint: sig.fingerprint)
-            guard !Task.isCancelled else { return }
+            // 等待期间切歌/换模板/导入自定义：旧缓存图
+            // 不得盖回当前显示
+            guard !Task.isCancelled,
+                  track.id == loadTrackID,
+                  signature?.fingerprint == sig.fingerprint,
+                  templateOverride == overrideAtLoad,
+                  customImage == nil else { return }
             cachedImage = image
             if cachedImage == nil {
                 MidiCoverArtEngine.renderAndCache(
@@ -699,12 +780,19 @@ struct CoverArtView: View, Equatable {
     }
 
     private func importCustom(_ item: PhotosPickerItem) async {
-        guard let signature,
-              let data = try? await item.loadTransferable(
+        // 先捕获目标曲指纹：选图期间切歌，封面仍写
+        // 原曲，不串到新曲；界面只在仍是原曲时更新
+        guard let signature else { return }
+        let fingerprint = signature.fingerprint
+        let targetTrackID = track.id
+        guard let data = try? await item.loadTransferable(
                 type: Data.self),
               let palette = await MidiCoverArtEngine
                 .saveCustomCover(data: data,
-                                 fingerprint: signature.fingerprint)
+                                 fingerprint: fingerprint)
+        else { return }
+        guard track.id == targetTrackID,
+              self.signature?.fingerprint == fingerprint
         else { return }
         customImage = UIImage(data: data)
         cachedImage = nil
@@ -713,9 +801,14 @@ struct CoverArtView: View, Equatable {
 
     private func removeCustom() {
         guard let signature else { return }
-        try? FileManager.default.removeItem(
-            at: MidiCoverArtEngine
-                .customURL(fingerprint: signature.fingerprint))
+        let url = MidiCoverArtEngine
+            .customURL(fingerprint: signature.fingerprint)
+        // 删失败保留显示，不假装已恢复（下次打开又冒出）
+        if FileManager.default.fileExists(atPath: url.path),
+           (try? FileManager.default
+               .removeItem(at: url)) == nil {
+            return
+        }
         customImage = nil
         onPalette?(signature.palette)
     }

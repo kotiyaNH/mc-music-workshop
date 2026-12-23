@@ -161,7 +161,7 @@ struct UI2Backdrop: View {
     /// 生效强度：浅色降 alpha（×0.45），深色原强度
     private var intensity: Double {
         ambient.effectiveIntensity
-            * (colorScheme == .light ? 0.45 : 1)
+            * (colorScheme == .light ? 0.72 : 1)
     }
 
     /// 背景模糊设置（0...30%）：0 = 静态画布无环境光，
@@ -211,7 +211,7 @@ struct UI2Backdrop: View {
             ],
             center: UnitPoint(x: 0.5, y: 0.14),
             startRadius: 40,
-            endRadius: 620)
+            endRadius: 760)
     }
 
     /// 辅光：右下 accent 低强度呼应，避免单点死板
@@ -289,7 +289,7 @@ struct UI2Dock: View {
                       systemImage: "arrow.triangle.2.circlepath")
             }
         } label: {
-            Image(systemName: "plus")
+            Image(systemName: "ellipsis")
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
                 .frame(width: DesignTokens.dockRoundSize,

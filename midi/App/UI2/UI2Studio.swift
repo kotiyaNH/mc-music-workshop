@@ -72,6 +72,32 @@ struct UI2StudioView: View {
         }
         .onChange(of: desktop.config.hiddenKinds) { _, _ in
             if !panelVisible(panel) { panel = .none }
+            // 选中段被隐藏时切到仍可见的段，
+            // 防面板内容落到已隐藏的混音台/五线谱
+            if trackSegment == .tracks,
+               desktop.isHidden(.project),
+               !desktop.isHidden(.mixer) {
+                trackSegment = .mixer
+            } else if trackSegment == .mixer,
+                      desktop.isHidden(.mixer),
+                      !desktop.isHidden(.project) {
+                trackSegment = .tracks
+            }
+            if rollSegment == .roll,
+               desktop.isHidden(.roll),
+               !desktop.isHidden(.score) {
+                rollSegment = .score
+            } else if rollSegment == .score,
+                      desktop.isHidden(.score),
+                      !desktop.isHidden(.roll) {
+                rollSegment = .roll
+            }
+        }
+        .onAppear {
+            PlaybackSettingsPersistence.shared.attach(engine)
+        }
+        .onChange(of: track?.id) { _, _ in
+            editorStatus = nil
         }
         .task(id: library.tracks.first?.id) { ensureLoaded() }
         .task(id: track?.id) { await refreshPalette() }
@@ -91,10 +117,20 @@ struct UI2StudioView: View {
     /// 环境光跟随播放曲：新色就绪前保留旧色，0.45s
     /// 平滑过渡不闪烁；同步喂全局环境光 store。
     private func refreshPalette() async {
-        guard let track,
-              let sig = await MidiCoverArtEngine
-                  .extractSignature(track: track),
-              !Task.isCancelled else { return }
+        guard let track else { return }
+        let trackID = track.id
+        guard let sig = await MidiCoverArtEngine
+            .extractSignature(track: track),
+              !Task.isCancelled,
+              self.track?.id == trackID else {
+            // 提取失败不残留上一首环境光冒充当前曲
+            if !Task.isCancelled,
+               self.track?.id == trackID {
+                palette = .fallback
+                UI2AmbientStore.shared.setPlayback(nil)
+            }
+            return
+        }
         let custom = MidiCoverArtEngine
             .customURL(fingerprint: sig.fingerprint)
         if let data = try? Data(contentsOf: custom),
@@ -221,7 +257,13 @@ struct UI2StudioView: View {
     @ViewBuilder
     private var coverBlock: some View {
         if let track {
-            CoverArtView(track: track)
+            CoverArtView(track: track,
+                         onPalette: { newPalette in
+                             // 长按换自定义封面后环境光同步
+                             palette = newPalette
+                             UI2AmbientStore.shared
+                                 .setPlayback(newPalette)
+                         })
                 .equatable()
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 420, maxHeight: 420)
@@ -360,10 +402,16 @@ extension UI2StudioView {
         let list = engine.queue.isEmpty
             ? library.tracks : engine.queue
         guard !list.isEmpty else { return }
-        let current = list.firstIndex {
+        let next: Int
+        if let current = list.firstIndex(where: {
             $0.id == engine.currentTrack?.id
-        } ?? 0
-        let next = (current + delta + list.count) % list.count
+        }) {
+            next = (current + delta + list.count) % list.count
+        } else {
+            // 当前曲不在队列：下一首从头、上一首从尾，
+            // 不跳过首曲
+            next = delta >= 0 ? 0 : list.count - 1
+        }
         if engine.queue.isEmpty {
             engine.setQueue(list, startAt: next,
                             autoplay: engine.isPlaying)
@@ -402,13 +450,16 @@ extension UI2StudioView {
 
     private var abCapsule: some View {
         HStack(spacing: 2) {
-            abButton("A", set: engine.abA != nil) {
+            abButton("A", set: engine.abA != nil,
+                     enabled: engine.currentTrack != nil) {
                 engine.setABPointA()
             }
-            abButton("B", set: engine.abB != nil) {
+            abButton("B", set: engine.abB != nil,
+                     enabled: engine.abA != nil
+                         && engine.currentTrack != nil) {
                 engine.setABPointB()
             }
-            if engine.abA != nil {
+            if engine.abA != nil || engine.abB != nil {
                 Button { engine.clearAB() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
@@ -425,6 +476,7 @@ extension UI2StudioView {
     }
 
     private func abButton(_ label: String, set: Bool,
+                          enabled: Bool = true,
                           action: @escaping () -> Void)
         -> some View {
         Button(action: action) {
@@ -442,6 +494,8 @@ extension UI2StudioView {
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel("设 AB 循环 \(label) 点")
     }
 
@@ -478,6 +532,8 @@ extension UI2StudioView {
                     .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(engine.transpose <= -12)
+            .opacity(engine.transpose <= -12 ? 0.35 : 1)
             .accessibilityLabel("降半音")
             Text(transposeText)
                 .font(.system(size: 14, weight: .semibold,
@@ -490,6 +546,8 @@ extension UI2StudioView {
                     .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
             }
+            .disabled(engine.transpose >= 12)
+            .opacity(engine.transpose >= 12 ? 0.35 : 1)
             .accessibilityLabel("升半音")
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -634,11 +692,12 @@ extension UI2StudioView {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            if panel == .tracksMixer {
+            if panel == .tracksMixer, trackOptions.count > 1 {
                 GlassSegmented(
                     options: trackOptions,
                     selection: $trackSegment)
-            } else if panel == .rollScore {
+            } else if panel == .rollScore,
+                      rollOptions.count > 1 {
                 GlassSegmented(
                     options: rollOptions,
                     selection: $rollSegment)
@@ -685,6 +744,12 @@ extension UI2StudioView {
 
     @ViewBuilder
     private var panelContent: some View {
+        // 解析中 engine.parsed 还是上一首：依赖解析结果
+        // 的面板先占位，防编辑器把旧曲音符存进新曲草稿
+        if engine.isPreparing, panel != .sound,
+           panel != .none {
+            emptyPanelText("正在加载曲目…")
+        } else {
         switch panel {
         case .none:
             Color.clear
@@ -695,21 +760,30 @@ extension UI2StudioView {
         case .sound:
             SoundFontView()
         case .tracksMixer:
-            if trackSegment == .tracks,
-               !desktop.isHidden(.project) {
-                ProjectView()
-            } else {
+            if trackSegment == .mixer,
+               !desktop.isHidden(.mixer) {
                 MixerView()
+            } else if !desktop.isHidden(.project) {
+                ProjectView()
+            } else if !desktop.isHidden(.mixer) {
+                MixerView()
+            } else {
+                emptyPanelText("音轨与混音台已在设置中隐藏")
             }
         case .rollScore:
-            if rollSegment == .roll,
-               !desktop.isHidden(.roll) {
-                PianoRollView()
-            } else {
+            if rollSegment == .score,
+               !desktop.isHidden(.score) {
                 ScoreView()
+            } else if !desktop.isHidden(.roll) {
+                PianoRollView()
+            } else if !desktop.isHidden(.score) {
+                ScoreView()
+            } else {
+                emptyPanelText("卷帘与五线谱已在设置中隐藏")
             }
         case .editor:
             editorPanel
+        }
         }
     }
 
@@ -767,15 +841,15 @@ private struct UI2LCDLeaf: View {
 var body: some View {
     let bbt = engine.parsed?.barBeatTick(
         atSeconds: engine.position)
-        ?? (bar: 1, beat: 1, tick: 1)
     let rows: [(String, String, String, String)] = [
-        ("小节.拍", "\(bbt.bar).\(bbt.beat).\(bbt.tick)",
-         "BPM", String(format: "%.1f",
-                       engine.parsed?.bpm(
-                           atSeconds: engine.position)
-                           ?? 120)),
-        ("拍号", engine.parsed?.timeSignatureText ?? "4/4",
-         "调号", engine.parsed?.keySignatureText ?? "C"),
+        ("小节.拍", bbt.map { "\($0.bar).\($0.beat).\($0.tick)" }
+             ?? "—",
+         "BPM", engine.parsed.map {
+             String(format: "%.1f",
+                    $0.bpm(atSeconds: engine.position))
+         } ?? "—"),
+        ("拍号", engine.parsed?.timeSignatureText ?? "—",
+         "调号", engine.parsed?.keySignatureText ?? "—"),
         ("时间", formatTimeTenths(engine.position),
          "总时长", formatTime(engine.duration)),
         ("倍速", String(format: "%.2g×", engine.rate),
@@ -867,9 +941,11 @@ GeometryReader { geo in
         Capsule().fill(DesignTokens.ink.opacity(0.18))
             .frame(height: 3)
         if let a = engine.abA {
-            let start = CGFloat(a / duration) * width
-            let end = CGFloat((engine.abB ?? duration)
-                              / duration) * width
+            let start = min(width, max(0,
+                CGFloat(a / duration) * width))
+            let end = min(width, max(start,
+                CGFloat((engine.abB ?? duration)
+                        / duration) * width))
             Capsule()
                 .fill(accent.opacity(0.45))
                 .frame(width: max(0, end - start),
@@ -889,6 +965,7 @@ GeometryReader { geo in
     .gesture(
         DragGesture(minimumDistance: 0)
             .onChanged { drag in
+                guard engine.duration > 0 else { return }
                 let r = min(1, max(0,
                     drag.location.x / width))
                 seekDrag = Double(r) * duration

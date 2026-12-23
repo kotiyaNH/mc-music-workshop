@@ -112,6 +112,11 @@ struct UI2SettingsSheet: View {
                         .font(DesignTokens.titleFont(30))
                         .foregroundStyle(DesignTokens.ink)
                         .padding(.top, 8)
+                    if let statusText {
+                        Text(statusText)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(DesignTokens.themed(hex: 0x1F8A4C))
+                    }
                     appearanceGroup
                     playbackGroup
                     syntaxGroup
@@ -119,11 +124,6 @@ struct UI2SettingsSheet: View {
                     libraryGroup
                     aboutGroup
                     diagnosticsGroup
-                    if let statusText {
-                        Text(statusText)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(DesignTokens.themed(hex: 0x1F8A4C))
-                    }
                 }
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.bottom, 40)
@@ -146,17 +146,33 @@ struct UI2SettingsSheet: View {
             Button("取消", role: .cancel) { renameTarget = nil }
             Button("保存") {
                 if let track = renameTarget {
-                    let wasCurrent = engine.currentTrack?.id == track.id
-                    if let renamed = library.renameFile(
-                        track: track, newTitle: renameText) {
-                        if wasCurrent, renamed.id != track.id {
-                            engine.load(track: renamed,
-                                        autoplay: engine.isPlaying)
-                        }
-                        statusText = renamed.id != track.id
-                            ? "已重命名" : "名称未改动"
+                    if renameText.trimmingCharacters(
+                        in: .whitespaces).isEmpty {
+                        statusText = "名称不能为空，未改动"
                     } else {
-                        statusText = "重命名失败，文件保留原名"
+                        let wasCurrent =
+                            engine.currentTrack?.id == track.id
+                        let position = engine.position
+                        let playing = engine.isPlaying
+                        if let renamed = library.renameFile(
+                            track: track, newTitle: renameText) {
+                            if wasCurrent,
+                               renamed.id != track.id {
+                                // 保留播放位置，改名不重播
+                                engine.load(
+                                    track: renamed,
+                                    autoplay: playing,
+                                    startAt: position)
+                            }
+                            statusText = renamed.id != track.id
+                                ? "已重命名为「"
+                                    + library.displayTitle(
+                                        for: renamed) + "」"
+                                : "名称未改动"
+                        } else {
+                            statusText =
+                                "重命名失败，文件保留原名"
+                        }
                     }
                 }
                 renameTarget = nil
@@ -168,10 +184,18 @@ struct UI2SettingsSheet: View {
                             titleVisibility: .visible) {
             Button("移入回收站", role: .destructive) {
                 if let track = deleteTarget {
-                    engine.removeFromQueue(trackID: track.id)
+                    let title = library.displayTitle(for: track)
                     library.delete(track: track)
                     trashTick += 1
-                    statusText = "已移入回收站，可在曲库文件里恢复"
+                    if library.tracks.contains(
+                        where: { $0.id == track.id }) {
+                        statusText = "删除「\(title)」失败，"
+                            + "文件保留在曲库"
+                    } else {
+                        engine.removeFromQueue(trackID: track.id)
+                        statusText = "已移入回收站，"
+                            + "可在曲库文件里恢复"
+                    }
                 }
                 deleteTarget = nil
             }
@@ -186,9 +210,13 @@ struct UI2SettingsSheet: View {
                             isPresented: $emptyTrashConfirm,
                             titleVisibility: .visible) {
             Button("清空", role: .destructive) {
+                let before = trashFiles.count
                 let removed = library.emptyTrash()
                 trashTick += 1
-                statusText = "回收站已清空（\(removed) 首）"
+                statusText = removed >= before
+                    ? "回收站已清空（\(removed) 首）"
+                    : "已删 \(removed) 首，"
+                        + "还有 \(before - removed) 首没删掉"
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -230,7 +258,18 @@ struct UI2SettingsSheet: View {
             set: { if $0 == nil { logShareURL = nil } })) { file in
             ShareSheet(items: [file.url])
         }
-        .onAppear { AppLog.install(); catalog.reload() }
+        .onAppear {
+            AppLog.install()
+            catalog.reload()
+            PlaybackSettingsPersistence.shared.attach(engine)
+        }
+        .onDisappear {
+            // 拖动中关设置：预览音量也要落点
+            if let previewMasterVolume {
+                engine.setMasterVolume(previewMasterVolume)
+                self.previewMasterVolume = nil
+            }
+        }
     }
 
     // MARK: 分组卡骨架
@@ -552,8 +591,17 @@ struct UI2SettingsSheet: View {
                       subtitle: "AB 循环每圈 +0.05×",
                       isOn: $engine.practiceSpeedUp)
             Picker("睡眠定时", selection: Binding(
-                get: { engine.sleepRemaining
-                    .map { Int(($0 / 60).rounded(.up)) } ?? 0 },
+                // 剩余分钟向下走时吸附到档位，避免
+                // selection 落在无 tag 值上变空白
+                get: {
+                    guard let remaining = engine.sleepRemaining
+                    else { return 0 }
+                    let minutes = Int((remaining / 60)
+                        .rounded(.up))
+                    return [15, 30, 45, 60].first {
+                        $0 >= minutes
+                    } ?? 60
+                },
                 set: { engine.setSleepTimer(
                     minutes: $0 == 0 ? nil : $0) })) {
                 Text("关闭").tag(0)
@@ -583,8 +631,13 @@ struct UI2SettingsSheet: View {
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
             actionRow("打开 MC 工坊", icon: "cube.box") {
-                dismiss()
-                onOpenWorkshop?()
+                if let onOpenWorkshop {
+                    dismiss()
+                    onOpenWorkshop()
+                } else {
+                    statusText = "工坊入口未接线，"
+                        + "请从底栏进入 MC 工坊"
+                }
             }
         }
     }
@@ -627,10 +680,18 @@ struct UI2SettingsSheet: View {
             }
             actionRow("打开音色页（下载/导入/每轨音色）",
                       icon: "waveform") {
-                dismiss()
-                onOpenSoundFont?()
+                if let onOpenSoundFont {
+                    dismiss()
+                    onOpenSoundFont()
+                } else {
+                    statusText = "音色页入口未接线，"
+                        + "请从搜索页切到音色库"
+                }
             }
             ForEach(catalog.items) { item in
+              Button {
+                selectSoundFont(item)
+              } label: {
                 HStack(spacing: 10) {
                     Image(systemName: item.isDownloadable
                           && !item.isDownloaded
@@ -659,8 +720,31 @@ struct UI2SettingsSheet: View {
                             .background(Capsule().fill(DesignTokens.primaryFill))
                     }
                 }
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(PressScaleButtonStyle())
+              .accessibilityLabel(
+                "设为默认音色 \(item.shortName)")
             }
         }
+    }
+
+    /// 音色行点选设默认：未下载的只提示去音色页，
+    /// 不把默认指向播不了的库。
+    private func selectSoundFont(_ item: CoreSoundFontItem) {
+        if item.isDownloadable, !item.isDownloaded {
+            statusText = "「\(item.shortName)」未下载，"
+                + "点上方打开音色页下载后再选"
+            return
+        }
+        guard catalog.url(for: item) != nil else {
+            statusText = "「\(item.shortName)」文件缺失，"
+                + "未设为默认"
+            return
+        }
+        engine.setSoundFont(id: item.id)
+        engine.setSoundMode(.soundFont)
+        statusText = "默认音色已设为「\(item.shortName)」"
     }
 
     // MARK: 曲库文件
@@ -718,13 +802,13 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.ink.opacity(0.8))
                 ForEach(trashFiles, id: \.path) { trashed in
                     HStack(spacing: 10) {
-                        Text(library.trashTitle(trashed))
+                        Text(trashDisplayTitle(trashed))
                             .font(.system(size: 14))
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Spacer()
                         Button("恢复") {
-                            let title = library.trashTitle(trashed)
+                            let title = trashDisplayTitle(trashed)
                             statusText = library.restoreTrash(trashed)
                                 ? "已恢复「\(title)」到曲库"
                                 : "恢复失败，文件还在回收站"
@@ -757,6 +841,27 @@ struct UI2SettingsSheet: View {
                 clearRecordsConfirm = true
             }
         }
+    }
+
+    /// 回收站显示名：别名 > 去哈希前缀 > 未命名曲目，
+    /// 永不露哈希文件名（trashTitle 是原始名）。
+    private func trashDisplayTitle(_ trashed: URL) -> String {
+        let original = trashed.lastPathComponent
+            .replacingOccurrences(
+                of: "^\\d+_", with: "",
+                options: .regularExpression)
+        if let alias = library.aliases[original]?
+            .trimmingCharacters(in: .whitespaces),
+           !alias.isEmpty {
+            return alias
+        }
+        let raw = library.trashTitle(trashed)
+        if let stripped = CoreTitleFormatter
+            .strippingHashPrefix(raw) {
+            return stripped
+        }
+        return CoreTitleFormatter.isHashName(raw)
+            ? "未命名曲目" : raw
     }
 
     private func exportSync() {

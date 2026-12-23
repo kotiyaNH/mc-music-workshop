@@ -41,8 +41,13 @@ struct UI2SearchSoundView: View {
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 12)
         .foregroundStyle(DesignTokens.ink)
-        .onAppear { recomputeTitled() }
-        .onChange(of: library.tracks.map(\.id)) { _, _ in
+        .onAppear {
+            recomputeTitled()
+            PlaybackSettingsPersistence.shared.attach(engine)
+        }
+        // 整表比较：同 id 元数据变化（时长/音符数）也刷新，
+        // 只比 id 会留旧行数据
+        .onChange(of: library.tracks) { _, _ in
             recomputeTitled()
         }
         .onChange(of: library.aliases) { _, _ in
@@ -188,10 +193,20 @@ struct UI2SearchSoundView: View {
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(DesignTokens.inkTertiary)
             Text(library.tracks.isEmpty
-                 ? "曲库还是空的"
+                 ? "曲库还是空的，先导入 MIDI"
                  : "没有找到「\(query)」")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
+            if !library.tracks.isEmpty, !query.isEmpty {
+                Button("清除搜索") { query = "" }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .liquidGlassSurface(
+                        in: Capsule(), interactive: true)
+                    .buttonStyle(PressScaleButtonStyle())
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, DesignTokens.dockClearance)
@@ -236,6 +251,7 @@ struct UI2ControlView: View {
         .scrollIndicators(.hidden)
         .foregroundStyle(DesignTokens.ink)
         .onAppear {
+            PlaybackSettingsPersistence.shared.attach(engine)
             guard !appeared else { return }
             withAnimation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
