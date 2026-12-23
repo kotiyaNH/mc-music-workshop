@@ -207,7 +207,7 @@ struct SongCoverView: View {
                         tint.opacity(pal.isDark ? 0.42 : 0.30),
                         .clear]),
                     center: tintCenter, startRadius: 0,
-                    endPoint: tintRadius))
+                    endRadius: tintRadius))
             let tint2Center = CGPoint(x: size.width * 0.08,
                                       y: size.height * 0.95)
             context.fill(
@@ -221,7 +221,7 @@ struct SongCoverView: View {
                         tint.opacity(pal.isDark ? 0.26 : 0.18),
                         .clear]),
                     center: tint2Center, startRadius: 0,
-                    endPoint: tintRadius))
+                    endRadius: tintRadius))
             let lanes = 9 // 同安卓 9 行卷帘
             let laneHeight = size.height / CGFloat(lanes)
             // 卷帘横格（音高行）+ 竖格（小节）
