@@ -34,7 +34,7 @@ struct UI2StudioView: View {
     /// 半屏分屏比例（面板占内容高比）：中间分屏条
     /// 拖动自分配空间，持久化记住上次分配。
     @AppStorage("studioPanelRatio")
-    private var panelRatio: Double = 0.55
+    private var panelRatio: Double = 0.42
     @State private var splitDragStartRatio: Double?
     @State private var didAutoLoad = false
 
@@ -237,14 +237,19 @@ struct UI2StudioView: View {
                 // 标题+工具栏，只留进度+播控——切换到
                 // 音轨状态用不上的不占地方。
                 GeometryReader { geo in
+                    // 底部可选件按剩余空间逐级撤：面板
+                    // 高度连续变化不跳变，空间不够先撤
+                    // AB/变速/移调，再撤标题，最后工具栏
+                    let panelH = panelHeight(
+                        total: geo.size.height)
+                    let remaining = geo.size.height
+                        - panelH - 234
                     VStack(spacing: 10) {
                         header
-                        panelBlock
-                            .frame(height: panelHeight(
-                                total: geo.size.height))
+                        panelBlock.frame(height: panelH)
                         splitDivider(
                             total: geo.size.height)
-                        if panelRatio < 0.78 {
+                        if remaining >= 124 {
                             titleRow
                                 .transition(.gradientBlurPop)
                         }
@@ -252,11 +257,11 @@ struct UI2StudioView: View {
                             seekDrag: $seekDrag,
                             accent: DesignTokens.accent)
                         controls
-                        if panelRatio < 0.68 {
+                        if remaining >= 178 {
                             secondaryControls
                                 .transition(.gradientBlurPop)
                         }
-                        if panelRatio < 0.78 {
+                        if remaining >= 62 {
                             toolbar
                                 .transition(.gradientBlurPop)
                         }
@@ -285,14 +290,16 @@ struct UI2StudioView: View {
     }
 
     /// 面板高：比例分配，上下留底线（面板至少
-    /// 220，底部进度+播控至少留 210 不被挤没）。
+    /// 底部进度+播控底线不被挤没）。
     private func panelHeight(total: CGFloat) -> CGFloat {
-        let upper = max(220, total - 210)
-        return min(upper, max(220, total * panelRatio))
+        // 234 = 顶栏+分屏条+进度+播控+间距底线
+        let upper = max(160, total - 234)
+        let lower = min(220, total * 0.4)
+        return min(upper, max(lower, total * panelRatio))
     }
 
     /// 分屏条：手机分屏式抓取条，拖动分配空间，
-    /// 双击复位 55%，无障碍可调。
+    /// 双击复位 42%，无障碍可调。
     private func splitDivider(total: CGFloat) -> some View {
         Capsule()
             .fill(DesignTokens.inkSecondary.opacity(0.55))
@@ -320,7 +327,7 @@ struct UI2StudioView: View {
                     withAnimation(UI2Motion.resolve(
                         reduceMotion: reduceMotion,
                         .snappy(duration: 0.3))) {
-                        panelRatio = 0.55
+                        panelRatio = 0.42
                     }
                 })
             .accessibilityLabel("调整面板大小")
@@ -496,6 +503,7 @@ extension UI2StudioView {
             }
             WhiteCircleButton(
                 systemImage: engine.isPlaying
+                    || engine.isLoadingSoundFont
                     ? "pause.fill" : "play.fill",
                 size: 76) {
                 togglePlay()
