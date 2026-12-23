@@ -780,22 +780,27 @@ struct UI2BatchExportView: View {
         return "\(mark)\(receipt.title)：\(receipt.detail)"
     }
 
+    private func receiptRow(_ receipt: UI2BatchReceipt) -> some View {
+        let color: Color = receipt.ok
+            ? DesignTokens.ink
+            : DesignTokens.themed(.red)
+        return Text(receiptText(receipt))
+            .font(.system(size: 12))
+            .foregroundStyle(color)
+    }
+
     @ViewBuilder
     private var receiptsView: some View {
         if !receipts.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(receipts.prefix(8))) { receipt in
-                    Text(receiptText(receipt))
-                        .font(.system(size: 12))
-                        .foregroundStyle(receipt.ok
-                                         ? DesignTokens.ink
-                                         : DesignTokens.themed(.red))
+                    receiptRow(receipt)
                 }
-            }
-            if receipts.count > 8 {
-                Text("…另有 \(receipts.count - 8) 条回执")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                if receipts.count > 8 {
+                    Text("…另有 \(receipts.count - 8) 条回执")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
