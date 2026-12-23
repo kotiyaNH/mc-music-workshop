@@ -68,11 +68,17 @@ targets:
             LSItemContentTypes:
               - public.midi-audio
               - ci.kz.kotiya.midi
+              - public.audio
           - CFBundleTypeName: SF2 音色库
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - ci.kz.kotiya.sf2
+          - CFBundleTypeName: 同步包
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.json
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: ci.kz.kotiya.midi
             UTTypeDescription: MIDI 音乐文件
@@ -83,6 +89,8 @@ targets:
               public.filename-extension:
                 - mid
                 - midi
+                - kar
+                - rmi
               public.mime-type:
                 - audio/midi
                 - audio/x-midi
@@ -94,6 +102,8 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - sf2
+                - sf3
+                - dls
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer

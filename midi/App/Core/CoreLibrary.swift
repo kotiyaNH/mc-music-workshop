@@ -685,7 +685,23 @@ final class CoreLibrary: ObservableObject {
                         "\(source.lastPathComponent)：文件过大（上限 64MB）")
                     continue
                 }
-                let data = try Data(contentsOf: source)
+                // 协调读：外部打开 iCloud 未下载文件时触发
+                // 下载再读，裸 Data(contentsOf:) 直接失败
+                // 表现为「分享进来不导入」。
+                var coordinated: Data?
+                var coordError: Error?
+                NSFileCoordinator().coordinate(
+                    readingItemAt: source, options: [],
+                    error: nil) { readURL in
+                    do { coordinated = try Data(contentsOf: readURL) }
+                    catch { coordError = error }
+                }
+                if let coordError { throw coordError }
+                guard let data = coordinated else {
+                    failures.append(
+                        "\(source.lastPathComponent)：文件读取失败")
+                    continue
+                }
                 let hash = SHA256.hash(data: data)
                     .map { String(format: "%02x", $0) }.joined()
                 if let existing = hashToTrack[hash] {

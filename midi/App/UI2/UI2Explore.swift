@@ -149,6 +149,10 @@ struct UI2ExploreView: View {
     /// 大卡随之放大；隐藏后顶部留小胶囊恢复
     /// （真机反馈：上面几个固定着没法隐藏）。
     @State private var chromeHidden = false
+    /// 转盘拖动实时偏移（pt）：标签/刻度随手指真转动，
+    /// 跨半格步进选中，松手吸附回中。
+    @State private var dialOffset: CGFloat = 0
+    @State private var dialDragLayer = 0
     @StateObject private var trackActions =
         UI2TrackActionController()
     @State private var exportedNames: [String] = []
@@ -316,19 +320,23 @@ struct UI2ExploreView: View {
                                      edges: .bottom)
             }
             .allowsHitTesting(false)
+            // 最上面标签栏恒显不隐藏；只隐藏头像行圆形/
+            // 刻度/转盘，且移出层级（只设 opacity 头像
+            // 圆圈真机残留不隐，实证）。
             VStack(spacing: 0) {
                 topBar
                     .padding(.horizontal, isLandscape ? 20 : 16)
                     .padding(.top, isLandscape ? 6 : 10)
                 // 横屏头像行并入顶栏横向排布，不再
                 // 单独占一整行高（见 topBar）
-                if !isLandscape, collectionMode == .tracks,
+                if !chromeHidden, !isLandscape,
+                   collectionMode == .tracks,
                    !library.tracks.isEmpty {
                     avatarRow
                         .padding(.top, 10)
                 }
                 Spacer(minLength: 0)
-                if collectionMode == .tracks {
+                if !chromeHidden, collectionMode == .tracks {
                     // 横屏隐刻度行（分类标签与转盘重复，
                     // 歌单工具入口左上菜单已有），省 30pt
                     if !isLandscape {
@@ -341,36 +349,10 @@ struct UI2ExploreView: View {
             }
             // 沉浸隐藏：整组 chrome 渐变模糊上移淡出，
             // 隐藏时不拦触摸（大卡全域可点/可滑）
-            .opacity(chromeHidden ? 0 : 1)
-            .blur(radius: chromeHidden ? 8 : 0)
-            .offset(y: chromeHidden ? -28 : 0)
-            .allowsHitTesting(!chromeHidden)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 .easeInOut(duration: 0.32)),
                 value: chromeHidden)
-            if chromeHidden {
-                VStack(spacing: 0) {
-                    Button {
-                        chromeHidden = false
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 13,
-                                          weight: .bold))
-                            .foregroundStyle(DesignTokens.ink)
-                            .frame(width: 56, height: 30)
-                            .liquidGlassSurface(
-                                in: Capsule(),
-                                interactive: true, clear: true)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .accessibilityLabel("显示顶栏")
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 10)
-                .transition(.gradientBlurPop)
-            }
         }
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
         .tint(DesignTokens.accent)
@@ -435,7 +417,7 @@ extension UI2ExploreView {
                 HStack(spacing: 12) {
                     menuCircle
                     collectionSegment
-                    if collectionMode == .tracks,
+                    if !chromeHidden, collectionMode == .tracks,
                        !library.tracks.isEmpty {
                         avatarRow
                             .frame(maxWidth: .infinity)
@@ -463,9 +445,10 @@ extension UI2ExploreView {
     /// 隐藏后顶部小胶囊恢复（不靠手势猜）。
     private var hideChromeButton: some View {
         Button {
-            chromeHidden = true
+            chromeHidden.toggle()
         } label: {
-            Image(systemName: "chevron.up")
+            Image(systemName: chromeHidden
+                  ? "chevron.down" : "chevron.up")
                 .font(.system(size: isLandscape ? 15 : 17,
                               weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
@@ -477,7 +460,7 @@ extension UI2ExploreView {
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel("隐藏顶栏")
+        .accessibilityLabel(chromeHidden ? "显示头像与转盘" : "隐藏头像与转盘")
     }
 
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
@@ -1241,7 +1224,7 @@ extension UI2ExploreView {
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.28)), value: exportFilter)
             .contentShape(Rectangle())
-            .gesture(dialDrag)
+            .simultaneousGesture(dialDrag)
         }
         .frame(height: isLandscape ? 64 : 116)
         .sensoryFeedback(.selection, trigger: filter)
@@ -1262,6 +1245,7 @@ extension UI2ExploreView {
         let selectedIndex = UI2ExploreFilter.allCases
             .firstIndex(of: filter) ?? 1
         let x = CGFloat(index - selectedIndex) * spacing
+            + (dialDragLayer == 0 ? dialOffset : 0)
         return Button {
             selectFilter(item)
         } label: {
@@ -1294,6 +1278,7 @@ extension UI2ExploreView {
         let selectedIndex = UI2ExploreExportFilter.allCases
             .firstIndex(of: exportFilter) ?? 1
         let x = CGFloat(index - selectedIndex) * spacing * 0.92
+            + (dialDragLayer == 1 ? dialOffset : 0)
         return Button {
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
@@ -1326,7 +1311,7 @@ extension UI2ExploreView {
     /// 刻度弧带：双层标签下方，中心刻度高亮加长。
     private func dialTicks(spacing: CGFloat) -> some View {
         ForEach(-12...12, id: \.self) { step in
-            let x = CGFloat(step) * spacing / 4.4
+            let x = CGFloat(step) * spacing / 4.4 + dialOffset * 0.6
             let center = step == 0
             Capsule()
                 .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
@@ -1337,12 +1322,58 @@ extension UI2ExploreView {
         }
     }
 
+    /// 真拖动转动：手指位移实时映射标签/刻度弧面偏移，
+    /// 跨半格即步进选中并回扣偏移（连续转多格），
+    /// 松手按速度补步进后吸附回中。上半拖分类、
+    /// 下半拖导出状态，两层各自转动。
     private var dialDrag: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onEnded { value in
-                guard abs(value.translation.width) > 36 else { return }
-                stepFilter(value.translation.width < 0 ? 1 : -1)
+        DragGesture(minimumDistance: 6)
+            .onChanged { value in
+                dialDragLayer = value.startLocation.y
+                    > (isLandscape ? 32 : 58) ? 1 : 0
+                dialOffset = value.translation.width
+                let spacing: CGFloat = 96
+                while dialOffset < -spacing / 2 {
+                    if stepDial(1) { dialOffset += spacing }
+                    else { dialOffset = -spacing / 2; break }
+                }
+                while dialOffset > spacing / 2 {
+                    if stepDial(-1) { dialOffset -= spacing }
+                    else { dialOffset = spacing / 2; break }
+                }
             }
+            .onEnded { value in
+                let velocity = value.predictedEndTranslation.width
+                    - value.translation.width
+                if abs(velocity) > 60 {
+                    _ = stepDial(velocity < 0 ? 1 : -1)
+                }
+                withAnimation(UI2Motion.resolve(
+                              reduceMotion: reduceMotion,
+                              .snappy(duration: 0.28))) {
+                    dialOffset = 0
+                }
+            }
+    }
+
+    @discardableResult
+    private func stepDial(_ delta: Int) -> Bool {
+        if dialDragLayer == 1 {
+            let cases = UI2ExploreExportFilter.allCases
+            guard let current = cases.firstIndex(of: exportFilter)
+            else { return false }
+            let next = current + delta
+            guard cases.indices.contains(next) else { return false }
+            exportFilter = cases[next]
+            return true
+        }
+        let cases = UI2ExploreFilter.allCases
+        guard let current = cases.firstIndex(of: filter)
+        else { return false }
+        let next = current + delta
+        guard cases.indices.contains(next) else { return false }
+        filter = cases[next]
+        return true
     }
 
     private func selectFilter(_ item: UI2ExploreFilter) {

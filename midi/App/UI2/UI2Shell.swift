@@ -280,6 +280,7 @@ struct UI2Dock: View {
     let onOpenStudio: () -> Void
 
     @Namespace private var dockNS
+    @State private var showImportDialog = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.verticalSizeClass)
@@ -334,18 +335,10 @@ struct UI2Dock: View {
     // MARK: 左：导入菜单
 
     private var importMenuButton: some View {
-        Menu {
-            Button(action: onImportMidi) {
-                Label("导入 MIDI", systemImage: "music.note")
-            }
-            Button(action: onImportSoundFont) {
-                Label("导入 .sf2 音色", systemImage: "waveform")
-            }
-            Button(action: onImportSync) {
-                Label("导入同步包",
-                      systemImage: "arrow.triangle.2.circlepath")
-            }
-        } label: {
+        // 原生 confirmationDialog 替代 Menu：Menu 消失动画
+        // 与 DocumentPicker 呈现竞态，真机菜单项点不动/
+        // 选择器被吞（截图实证）；dialog 关闭后回调呈现。
+        Button { showImportDialog = true } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
@@ -357,6 +350,13 @@ struct UI2Dock: View {
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("导入：MIDI、音色、同步包")
+        .confirmationDialog("导入", isPresented: $showImportDialog,
+                            titleVisibility: .visible) {
+            Button("导入 MIDI") { onImportMidi() }
+            Button("导入 .sf2 音色") { onImportSoundFont() }
+            Button("导入同步包") { onImportSync() }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     // MARK: 中：四图标胶囊

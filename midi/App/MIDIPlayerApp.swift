@@ -101,15 +101,51 @@ struct MIDIPlayerApp: App {
                     ThemeMode(rawValue: themeModeRaw)?.colorScheme,
                     for: .navigationBar, .tabBar, .bottomBar)
                 .onOpenURL { url in
+                    // 外部分享/打开方式导入全覆盖：MIDI（含无
+                    // 扩展名/kar/rmi，靠 MThd 头判定）、SF2、
+                    // 同步包 JSON；成败都明说，不静默吞。
                     let ext = url.pathExtension.lowercased()
                     if ["sf2", "sf3", "dls"].contains(ext) {
                         importSoundFont(at: url)
+                    } else if ext == "json" {
+                        importSyncPack(at: url)
                     } else if let track = library.importFile(at: url) {
                         engine.playFromLibrary(
                             track, queue: library.tracks,
                             library: library)
+                        if library.errorMessage == nil {
+                            library.errorMessage =
+                                "已导入并播放："
+                                + library.displayTitle(for: track)
+                        }
+                    } else if library.errorMessage == nil {
+                        library.errorMessage =
+                            "导入失败：不是有效的 MIDI 文件"
                     }
                 }
+        }
+    }
+
+    /// 外部分享同步包 JSON：与设置页同一合并口径。
+    private func importSyncPack(at url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            catalog.reload()
+            library.flushMemory()
+            let report = try LibrarySyncStore.importJSON(
+                try readLibrarySyncFile(at: url),
+                tracks: library.tracks,
+                localFontIDs: Set(catalog.items.map(\.legacyID)))
+            library.reloadAfterSyncImport()
+            library.errorMessage =
+                "同步包合并完成：收藏 \(report.favoritesApplied)、"
+                + "播放列表 \(report.playlistsAlive)"
+        } catch {
+            library.errorMessage =
+                "同步包导入失败：" + error.localizedDescription
         }
     }
 

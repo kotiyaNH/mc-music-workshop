@@ -125,6 +125,11 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         while let presented = top?.presentedViewController {
             top = presented
         }
+        // 正在消失的菜单/dialog 不能当 presenter（present
+        // 被系统吞、菜单项像点不动）：退回其呈现者。
+        while let current = top, current.isBeingDismissed {
+            top = current.presentingViewController
+        }
         return top
     }
 }
