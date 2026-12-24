@@ -79,42 +79,6 @@ private final class UI2PaletteBox {
     var pending: [String: CoverPalette] = [:]
 }
 
-/// 大卡滚动变换（独立 VisualEffect 拆分）：
-/// scrollTransition 闭包的 content 是
-/// EmptyVisualEffect，不是 View，没有
-/// modifier(_:) 可挂 ViewModifier，闭包须
-/// 直接返回 some VisualEffect。旧版闭包内
-/// 多组三元数值（Double/CGFloat 混算）叠在
-/// heroCard 大 opaque 类型上，735 行调用点
-/// 类型推断超时；数值在此显式定型，闭包
-/// 只剩构造本类型。shadow 不在 VisualEffect
-/// 方法集内，移到 carouselCard 的
-/// scrollTransition 内侧静态挂（居中值
-/// radius 18 / y 10），随整卡透明/缩放/
-/// 翻转一起变换。
-private struct UI2HeroScrollEffect: VisualEffect {
-    let phaseValue: Double
-    let flipEnabled: Bool
-
-    func body(content: EmptyVisualEffect)
-        -> some VisualEffect {
-        let distance: Double = abs(phaseValue)
-        let opacity: Double = 1 - distance * 0.28
-        let scale: CGFloat = CGFloat(1 - distance * 0.045)
-        let offsetY: CGFloat = CGFloat(distance * 16)
-        let angle: Double = flipEnabled ? phaseValue * -26 : 0
-        return content
-            .opacity(opacity)
-            .scaleEffect(scale)
-            .offset(y: offsetY)
-            .rotation3DEffect(
-                .degrees(angle),
-                axis: (x: 0, y: 1, z: 0),
-                anchor: .center,
-                perspective: 0.45)
-    }
-}
-
 struct UI2ExploreView: View {
     /// 导入回调（空曲库空态动作）；nil 时空态不渲染死按钮。
     var onImport: (() -> Void)? = nil
@@ -834,15 +798,27 @@ extension UI2ExploreView {
                     radius: 18, y: 10)
             .zIndex(track.id == heroID ? 2 : 1)
             .scrollTransition(.interactive,
-                              axis: .horizontal) { _, phase in
-                // 缩放+透明+下沉+Y 轴 3D 翻转连续变换
-                // （GPU 直走，不逐帧重栅格模糊层）；
-                // content 是 EmptyVisualEffect 无
-                // modifier，直接返回 VisualEffect
-                // 类型，数值定型见 UI2HeroScrollEffect。
-                UI2HeroScrollEffect(
-                    phaseValue: phase.value,
-                    flipEnabled: flipEnabled)
+                              axis: .horizontal) { content, phase in
+                // 官方签名：闭包 (EmptyVisualEffect,
+                // ScrollTransitionPhase) -> some
+                // VisualEffect，只能链 VisualEffect
+                // 方法（opacity/scaleEffect/offset/
+                // rotation3DEffect），不挂 ViewModifier
+                // /shadow。数值显式定型防推断超时。
+                let distance: Double = abs(phase.value)
+                let opacity: Double = 1 - distance * 0.28
+                let scale: CGFloat = CGFloat(1 - distance * 0.045)
+                let offsetY: CGFloat = CGFloat(distance * 16)
+                let angle: Double = flipEnabled ? phase.value * -26 : 0
+                return content
+                    .opacity(opacity)
+                    .scaleEffect(scale)
+                    .offset(y: offsetY)
+                    .rotation3DEffect(
+                        .degrees(angle),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: .center,
+                        perspective: 0.45)
             }
     }
 
