@@ -1862,7 +1862,7 @@ struct UI2WorkshopView: View {
                               ? "chevron.up" : "chevron.down")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, DesignTokens.margin)
                         .padding(.vertical, 9)
                         .background(Color.white.opacity(0.14),
                                     in: Capsule())
@@ -1877,7 +1877,7 @@ struct UI2WorkshopView: View {
                               systemImage: "square.and.arrow.up")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, DesignTokens.margin)
                             .padding(.vertical, 9)
                             .background(Color.white.opacity(0.14),
                                         in: Capsule())

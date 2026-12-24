@@ -458,7 +458,7 @@ struct UI2FeaturesView: View {
                         featureTabChips
                         closeButton
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, DesignTokens.margin)
                     .padding(.top, 10)
                     .padding(.bottom, 8)
                 } else {
@@ -543,7 +543,7 @@ struct UI2FeaturesView: View {
         Button("关闭") { onClose() }
             .font(.system(size: 14, weight: .bold))
             .foregroundStyle(DesignTokens.ink)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DesignTokens.margin)
             .frame(height: 44)
             .liquidGlassSurface(in: Capsule(),
                                 interactive: true)

@@ -97,9 +97,9 @@ struct MixerStripMetrics: Equatable {
         return stripHeight - fixed
     }
     var faderW: CGFloat {
-        min(84, max(36, (innerWidth * 0.45).rounded()))
+        min(130, max(36, (innerWidth * 0.55).rounded()))
     }
-    var meterW: CGFloat { stripWidth >= 120 ? 18 : 14 }
+    var meterW: CGFloat { stripWidth >= 160 ? 26 : (stripWidth >= 120 ? 18 : 14) }
 }
 
 struct MixerView: View {
@@ -157,7 +157,7 @@ struct MixerView: View {
                 // 旋转/分屏动画中不逐帧亚像素重排。
                 let channelCount = parsed.channels.count
                 let landscape = geo.size.width > geo.size.height
-                let widthCap: CGFloat = landscape ? 120 : 132
+                let widthCap: CGFloat = channelCount <= 2 ? (landscape ? 170 : 210) : (landscape ? 120 : 132)
                 // 总宽 = (通道+Master) 条宽 + 通道间距
                 // (n-1)*6 + 分隔区 13（6+分隔线 1+6）
                 // + 外边距 8，反解恰好填满时的条宽。
@@ -167,8 +167,8 @@ struct MixerView: View {
                 let fewChannels = fitWidth >= widthCap
                     || channelCount <= 2
                 let heightCap: CGFloat = landscape
-                    ? (fewChannels ? 300 : 360)
-                    : (fewChannels ? 420 : 600)
+                    ? (fewChannels ? 420 : 360)
+                    : (fewChannels ? 720 : 600)
                 let stripWidth = min(widthCap,
                                      max(76, fitWidth))
                     .rounded(.down)

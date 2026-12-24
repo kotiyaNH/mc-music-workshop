@@ -260,7 +260,7 @@ struct UI2SearchSoundView: View {
                 .accessibilityLabel("清除搜索")
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.margin)
         .frame(minHeight: isLandscape ? 44 : 50)
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
@@ -449,7 +449,7 @@ struct UI2SearchSoundView: View {
         }
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(DesignTokens.ink)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.margin)
         .frame(height: isLandscape ? 46 : 52)
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }

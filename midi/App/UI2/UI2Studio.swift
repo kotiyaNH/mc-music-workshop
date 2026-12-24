@@ -46,9 +46,9 @@ struct UI2StudioView: View {
     /// 裕，轨道吃更多小节、混音仍留足通道条）。
     // v2 键：布局重排后默认竖 52%/横 50%（旧 58/55
     // 把混音挤到通道条裁切），旧分配不沿用。
-    @AppStorage("studioTrackMixerRatioV2")
-    private var trackMixerRatioPortrait: Double = 0.52
-    @AppStorage("studioTrackMixerRatioLandscapeV2")
+    @AppStorage("studioTrackMixerRatioV3")
+    private var trackMixerRatioPortrait: Double = 0.44
+    @AppStorage("studioTrackMixerRatioLandscapeV3")
     private var trackMixerRatioLandscape: Double = 0.50
     /// 拖动中的实时比例（不写 AppStorage）：旧版每帧
     /// 写 @AppStorage 触发 UserDefaults 同步+整页失效，
@@ -62,8 +62,8 @@ struct UI2StudioView: View {
     @State private var editorStatus: String?
     /// 半屏分屏比例（面板占内容高比）：中间分屏条
     /// 拖动自分配空间，持久化记住上次分配。
-    @AppStorage("studioPanelRatio")
-    private var panelRatio: Double = 0.42
+    @AppStorage("studioPanelRatioV2")
+    private var panelRatio: Double = 0.54
     @State private var splitDragStartRatio:
         (ratio: Double, translation: CGFloat)?
     @State private var splitDragging = false
@@ -488,7 +488,7 @@ struct UI2StudioView: View {
 
     private func trackMixerDefaultRatio(horizontal: Bool)
         -> Double {
-        horizontal ? 0.50 : 0.52
+        horizontal ? 0.50 : 0.44
     }
 
     /// 轨道/混音比例有效区间：下限用内容真实最小，
@@ -619,7 +619,7 @@ struct UI2StudioView: View {
                     withAnimation(UI2Motion.resolve(
                         reduceMotion: reduceMotion,
                         .snappy(duration: 0.3))) {
-                        panelRatio = clampedRatio(0.42, bounds)
+                        panelRatio = clampedRatio(0.54, bounds)
                     }
                 })
             .accessibilityLabel("调整面板大小")
@@ -743,7 +743,8 @@ struct UI2StudioView: View {
                                .easeInOut(duration: 0.35)),
                            value: engine.isPlaying)
                 .frame(maxWidth: side ?? .infinity,
-                       maxHeight: side ?? .infinity)
+                       maxHeight: side ?? .infinity,
+                       alignment: .top)
         }
     }
 
@@ -1360,7 +1361,7 @@ extension UI2StudioView {
                 // 376，走比例兜底守硬底线不叠压。
                 let bounds = trackMixerBounds(
                     avail: avail,
-                    minFirst: 170, minSecond: 218,
+                    minFirst: 170, minSecond: 270,
                     hardFirst: 150, hardSecond: 160)
                 let topH = (avail * CGFloat(clampedRatio(
                     trackMixerStoredRatio(horizontal: false),

@@ -354,7 +354,7 @@ struct UI2ExploreView: View {
                     // 歌单工具入口左上菜单已有），省 30pt
                     if !isLandscape {
                         tickRow
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, DesignTokens.margin)
                     }
                     doubleArcDial
                         .padding(.bottom, isLandscape ? 34 : 56)
@@ -700,7 +700,7 @@ extension UI2ExploreView {
                 style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ui2StaggerAppear(1)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.margin)
         .padding(.top, isLandscape ? gridTopInset : 82)
         .padding(.bottom, gridBottomInset)
     }
@@ -1548,7 +1548,7 @@ extension UI2ExploreView {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, DesignTokens.margin)
                     .padding(.top, gridTopInset)
                     .padding(.bottom, gridBottomInset)
                 }
@@ -1696,7 +1696,7 @@ extension UI2ExploreView {
                     newPlaylistCard(width: layout.cardWidth)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, gridTopInset)
                 .padding(.bottom, gridBottomInset)
             }
@@ -2020,7 +2020,7 @@ extension UI2ExploreView {
                               action: emptyAction)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DesignTokens.margin)
             .padding(.top, gridTopInset)
             .padding(.bottom, gridBottomInset)
         }

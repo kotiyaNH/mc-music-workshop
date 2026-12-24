@@ -285,7 +285,7 @@ struct UI2WallpaperSettingsSection: View {
                 Button("从相册选择") { showPicker = true }
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(DesignTokens.primaryInk)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, DesignTokens.margin)
                     .padding(.vertical, 9)
                     .background(DesignTokens.primaryFill,
                                 in: Capsule())
@@ -295,7 +295,7 @@ struct UI2WallpaperSettingsSection: View {
                 }
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, DesignTokens.margin)
                 .padding(.vertical, 9)
                 .background(DesignTokens.cardStrong,
                             in: Capsule())

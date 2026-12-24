@@ -293,7 +293,7 @@ struct ProjectView: View {
                             : avail / CGFloat(channels.count)
                         // 行高取整：分屏拖动时小数行高让
                         // lane Canvas 每帧全重绘抽搐
-                        let rowHeight = min(140, max(
+                        let rowHeight = min(420, max(
                             baseRow, fitRow.rounded()))
                         // 下限只防除零/负宽：旧下限 80 在
                         // 容器 <88 宽时反把 lane 顶出卡外

@@ -82,6 +82,7 @@ final class WCMcFolderStore: ObservableObject {
     }
 
     func authorize() {
+        setStatus("正在打开文件夹选择器…")
         DocumentPicker.shared.presentFolder { [weak self] result in
             guard let self else { return }
             switch result {
@@ -427,7 +428,7 @@ struct WCMcFolderSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DesignTokens.gap) {
             Divider().overlay(Color.white.opacity(0.18))
             HStack(spacing: 8) {
                 Image(systemName: "folder.badge.gearshape")
@@ -435,7 +436,7 @@ struct WCMcFolderSection: View {
                     .foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("MC 文件夹")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(DesignTokens.headingFont(17))
                         .foregroundStyle(.white)
                     Text("合法授权 · 加密自动解密 · 状态明示")
                         .font(.system(size: 11))
@@ -485,7 +486,7 @@ struct WCMcFolderSection: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .expandedTouchTarget(vertical: 3)
-                .disabled(store.isBusy)
+                .opacity(store.isBusy ? 0.45 : 1)
             }
 
             if let result = store.scanResult {

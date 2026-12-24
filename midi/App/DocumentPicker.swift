@@ -84,7 +84,9 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         picker.allowsMultipleSelection = allowsMultiple
         picker.shouldShowFileExtensions = true
         picker.delegate = self
-        top.present(picker, animated: true)
+        DispatchQueue.main.async { [weak top] in
+            top?.present(picker, animated: true)
+        }
         // 呈现看门狗：present 被系统吞掉时 delegate 永不回调，
         // 旧版 completion 就此卡死、后续导入全没反应。0.8 秒后
         // 选择器不在窗口层级且回调未结 -> 明确失败收尾。

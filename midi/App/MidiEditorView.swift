@@ -1625,21 +1625,16 @@ private struct MidiEditorPianoRoll: View {
               let maxPitch = notes.map(\.pitch).max() else {
             return (48, 72)
         }
-        var lo = minPitch - 2
-        var hi = maxPitch + 2
-        while hi - lo < 24 {
-            if lo > 0 { lo -= 1 }
-            if hi < 127 { hi += 1 }
-            if lo == 0 && hi == 127 { break }
-        }
-        // 纵轴封顶 37 行以光标为中心：全音域行高
-        // 塌到 2pt 音符挤成线（界面显示异常）。
-        if hi - lo > 36 {
-            let center = min(max(cursorPitch, 18), 109)
-            lo = max(0, center - 18)
-            hi = min(127, lo + 36)
-            lo = max(0, hi - 36)
-        }
+        // 以音符范围中点为中心对称外扩：旧版以光标
+        // (默认 C4) 为中心截 37 行，低音曲音符全沉底、
+        // 高音曲被裁。现音符恒居中铺满纵轴。
+        let center = (minPitch + maxPitch) / 2
+        let half = min(18, max(12, (maxPitch - minPitch) / 2 + 2))
+        var lo = center - half
+        var hi = lo + half * 2
+        if lo < 0 { hi -= lo; lo = 0 }
+        if hi > 127 { lo -= hi - 127; hi = 127 }
+        lo = max(0, lo); hi = min(127, hi)
         return (max(0, lo), min(127, hi))
     }
 
