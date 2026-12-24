@@ -785,14 +785,12 @@ extension UI2ExploreView {
             .scrollIndicators(.hidden)
         }
         // chrome 隐藏时大卡放大占满（只留恢复胶囊/Dock）
+        // 不动画 padding/卡尺寸：逐帧改 ScrollView 几何
+        // + 每卡融底重栅格 = 切换时整屏卡死（真机实证
+        // 「卡屏特别大」）。chrome 本体仍渐变淡出，
+        // 大卡一次性落位，滚动偏移不被动画拽偏溢出。
         .padding(.top, chromeTopInset)
         .padding(.bottom, chromeBottomInset)
-        .animation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            .easeInOut(duration: 0.32)), value: chromeHidden)
-        .animation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            .easeInOut(duration: 0.32)), value: isLandscape)
     }
 
     private func heroCard(_ track: CoreTrack) -> some View {
@@ -813,6 +811,19 @@ extension UI2ExploreView {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // 卡顶渐变融进画布：隐藏 chrome 后卡顶上移，
+            // 顶栏色雾够不到卡顶，封面直边切黑底无渐变
+            // （真机实证）；卡内自带顶部羽化与底融同相位。
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.55), location: 0),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.18), location: 0.12),
+                    .init(color: .clear, location: 0.26),
+                ],
+                startPoint: .top, endPoint: .bottom)
+            .allowsHitTesting(false)
             cardBottomShade(melt: melt, track: track)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -825,6 +836,8 @@ extension UI2ExploreView {
             }
             cardMenu(track)
         }
+        // 锁提案尺寸：子层（封面/融底）绝不反撑整卡
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(
             cornerRadius: DesignTokens.largeCardRadius,
             style: .continuous))
@@ -848,27 +861,12 @@ extension UI2ExploreView {
                                  track: CoreTrack? = nil,
                                  start: Double = 0.38)
         -> some View {
+        // 不再叠第二份封面副本模糊：每卡一份离屏
+        // blur+drawingGroup，隐藏/滚动时逐帧重栅格
+        // 是卡屏主因；GradientBlurMelt 色雾+黑罩
+        // 多停靠点渐变已羽化无硬边（track 参数保留
+        // 调用口径，不再取封面）。
         ZStack {
-            if let track {
-                CoverArtView(track: track, menuEnabled: false)
-                    .equatable()
-                    .scaleEffect(1.10)
-                    // 性能：26→14，每卡一份封面副本
-                    // 离屏模糊；14 已化成色雾（下有
-                    // melt 渐变+黑罩兜底，无硬边）。
-                    .blur(radius: 10)
-                    .mask(LinearGradient(
-                        stops: [
-                            .init(color: .clear,
-                                  location: start),
-                            .init(color: .black.opacity(0.55),
-                                  location: start + 0.24),
-                            .init(color: .black,
-                                  location: min(start + 0.48,
-                                                0.94)),
-                        ],
-                        startPoint: .top, endPoint: .bottom))
-            }
             GradientBlurMelt(melt: melt, start: start)
             LinearGradient(
                 stops: [
@@ -881,9 +879,6 @@ extension UI2ExploreView {
                 ],
                 startPoint: .top, endPoint: .bottom)
         }
-        // 光栅化缓存：融底静态，滚动时整层平移
-        // 不再逐帧重算模糊/遮罩合成。
-        .drawingGroup()
         .clipped()
         .allowsHitTesting(false)
     }
@@ -1693,6 +1688,7 @@ extension UI2ExploreView {
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .clipShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
@@ -1806,6 +1802,7 @@ extension UI2ExploreView {
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .clipShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))

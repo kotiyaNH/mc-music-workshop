@@ -818,30 +818,44 @@ struct CoverArtView: View, Equatable {
     @State private var photoItem: PhotosPickerItem?
 
     var body: some View {
-        ZStack {
-            if let customImage {
-                Image(uiImage: customImage)
-                    .resizable()
-                    .scaledToFill()
-            } else if let cachedImage {
-                // 磁盘/内存 PNG 真读：免 Canvas 重绘
-                Image(uiImage: cachedImage)
-                    .resizable()
-                    .scaledToFill()
-            } else if let signature {
-                CoverArtCanvas(
-                    signature: signature,
-                    template: templateOverride ?? signature.template)
-            } else {
-                MeshGradient(
-                    width: 3, height: 3,
-                    points: [
-                        SIMD2(0, 0), SIMD2(0.5, 0), SIMD2(1, 0),
-                        SIMD2(0, 0.5), SIMD2(0.5, 0.5), SIMD2(1, 0.5),
-                        SIMD2(0, 1), SIMD2(0.5, 1), SIMD2(1, 1),
-                    ],
-                    colors: CoverPalette.fallback.meshColors)
+        // 几何约束根治溢出：scaledToFill 方图在高卡里
+        // 按高放大、宽超提案，ZStack 被撑宽，整卡标题/
+        // 播放键被推出屏外（隐藏 chrome 大卡变高后
+        // 真机实证）。先锁提案尺寸再裁剪，封面只在
+        // 框内填充裁切，绝不反撑父布局。
+        GeometryReader { geo in
+            ZStack {
+                if let customImage {
+                    Image(uiImage: customImage)
+                        .resizable()
+                        .scaledToFill()
+                } else if let cachedImage {
+                    // 磁盘/内存 PNG 真读：免 Canvas 重绘
+                    Image(uiImage: cachedImage)
+                        .resizable()
+                        .scaledToFill()
+                } else if let signature {
+                    CoverArtCanvas(
+                        signature: signature,
+                        template: templateOverride
+                            ?? signature.template)
+                } else {
+                    MeshGradient(
+                        width: 3, height: 3,
+                        points: [
+                            SIMD2(0, 0), SIMD2(0.5, 0),
+                            SIMD2(1, 0),
+                            SIMD2(0, 0.5), SIMD2(0.5, 0.5),
+                            SIMD2(1, 0.5),
+                            SIMD2(0, 1), SIMD2(0.5, 1),
+                            SIMD2(1, 1),
+                        ],
+                        colors: CoverPalette.fallback.meshColors)
+                }
             }
+            .frame(width: geo.size.width,
+                   height: geo.size.height)
+            .clipped()
         }
         .clipped()
         .saturation(monoGray ? 0 : 1)
