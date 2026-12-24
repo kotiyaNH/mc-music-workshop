@@ -201,6 +201,40 @@ enum MidiCoverArtEngine {
         return image
     }
 
+    /// 锁屏/Now Playing 封面图：与 CoverArtView 同
+    /// 优先级（自定义封面 > 缓存 PNG > 程序化渲染），
+    /// 供 CorePlayer 带 MPMediaItemPropertyArtwork。
+    /// 签名提取失败返回 nil，锁屏只显标题不假装。
+    static func nowPlayingArtwork(track: CoreTrack) async
+        -> UIImage? {
+        guard let signature = await extractSignature(
+            track: track) else { return nil }
+        let fingerprint = signature.fingerprint
+        let custom = customURL(fingerprint: fingerprint)
+        if let data = try? Data(contentsOf: custom),
+           let image = downsampledImage(data: data) {
+            return image
+        }
+        if let image = await cachedCoverImage(
+            fingerprint: fingerprint) {
+            return image
+        }
+        // 无缓存图：主线程渲染一份并回填缓存（与
+        // CoverArtView 首次显示同一路径），解码图
+        // 同步进 CoverCache，渲染后立即可取。
+        let template = templateOverride(
+            fingerprint: fingerprint) ?? signature.template
+        await MainActor.run {
+            renderAndCache(signature: signature,
+                           template: template)
+        }
+        if let image = CoverCache.shared.decodedImage(
+            for: fingerprint) {
+            return image
+        }
+        return await cachedCoverImage(fingerprint: fingerprint)
+    }
+
     private static func makeSignature(fingerprint: String,
                                       parsed: CoreParsedMIDI)
         -> MidiCoverSignature {

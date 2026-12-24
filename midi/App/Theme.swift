@@ -49,6 +49,28 @@ enum Layout {
     static let chipHeight: CGFloat = 32
 }
 
+/// scaledFont 的实现体：@ScaledMetric 须挂在
+/// ViewModifier 上才随 Dynamic Type 环境变化重算。
+struct ScaledFontModifier: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    private let weight: Font.Weight
+    private let design: Font.Design
+
+    init(baseSize: CGFloat, weight: Font.Weight,
+         design: Font.Design,
+         relativeTo style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: baseSize,
+                             relativeTo: style)
+        self.weight = weight
+        self.design = design
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: weight,
+                             design: design))
+    }
+}
+
 extension View {
     /// 关键文字防截断：单行 + 允许收紧/缩放（动态字体大字号、
     /// 长曲名、窄屏时先缩字不切字）。正文段落不要用（应换行）。
@@ -58,8 +80,28 @@ extension View {
             .allowsTightening(true)
             .truncationMode(.tail)
     }
+    /// Dynamic Type 适配入口：固定设计字号按系统
+    /// 大字体设置缩放（@ScaledMetric），替代
+    /// .font(.system(size:)) 写死 pt——写死字号不随
+    /// 设置缩放，是大字体全 App 不生效的根源。
+    /// 各页把 .font(.system(size: N, weight: W))
+    /// 换成 .scaledFont(size: N, weight: W) 即可，
+    /// 基准字号不变、只多跟随系统缩放；relativeTo
+    /// 选与设计字号接近的文本样式定缩放曲线。
+    /// 本入口不设 dynamicTypeSize 上限，不阻断
+    /// 无障碍大字号（布局防截断靠 keyText/换行）。
+    func scaledFont(size: CGFloat,
+                    weight: Font.Weight = .regular,
+                    design: Font.Design = .default,
+                    relativeTo style: Font.TextStyle = .body)
+        -> some View {
+        modifier(ScaledFontModifier(
+            baseSize: size, weight: weight,
+            design: design, relativeTo: style))
+    }
     /// 键盘上方「完成」条：搜索/输入框统一收键盘入口，
     /// 不靠用户猜下滑手势。配合 scrollDismissesKeyboard。
+    /// 签名稳定：各输入页直接 .keyboardDoneBar() 挂载。
     func keyboardDoneBar() -> some View {
         toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -100,7 +142,8 @@ struct ChipButtonStyle: ButtonStyle {
     var danger = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .scaledFont(size: 12, weight: .medium,
+                        relativeTo: .footnote)
             .foregroundStyle(danger ? pal.danger : pal.text)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -129,7 +172,9 @@ struct TimbreTag: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 9, weight: assigned ? .semibold : .regular))
+            .scaledFont(size: 9,
+                        weight: assigned ? .semibold : .regular,
+                        relativeTo: .caption2)
             // 已指定浅灰底配主文字（同安卓 TimbreTag），
             // 绿字在浅灰底对比度不足
             .foregroundStyle(assigned ? pal.text : pal.secondary)
@@ -479,8 +524,10 @@ struct CapsuleTabs<Value: Hashable>: View {
                     selection = option.0
                 } label: {
                     Text(option.1)
-                        .font(.system(size: 12,
-                                      weight: selected ? .semibold : .regular))
+                        .scaledFont(size: 12,
+                                    weight: selected
+                                        ? .semibold : .regular,
+                                    relativeTo: .footnote)
                         .foregroundStyle(selected ? pal.onAccent : pal.secondary)
                         .keyText(minScale: 0.7)
                         .frame(maxWidth: .infinity)
@@ -546,12 +593,14 @@ struct ModuleHeader<Trailing: View>: View {
         HStack(spacing: 6) {
             Circle().fill(pal.green).frame(width: 6, height: 6)
             Text(number)
-                .font(.system(size: 10, weight: .semibold,
-                              design: .monospaced))
+                .scaledFont(size: 10, weight: .semibold,
+                            design: .monospaced,
+                            relativeTo: .caption)
                 .foregroundStyle(pal.faint)
             if !compact {
                 Text(title)
-                    .font(.system(size: 15, weight: .bold))
+                    .scaledFont(size: 15, weight: .bold,
+                            relativeTo: .subheadline)
                     .tracking(1)
                     .foregroundStyle(pal.text)
                     .keyText()
@@ -654,10 +703,12 @@ struct StatTiles: View {
             ForEach(Array(tiles.enumerated()), id: \.offset) { _, tile in
                 VStack(spacing: 2) {
                     Text(tile.0)
-                        .font(.system(size: 20, weight: .heavy))
+                        .scaledFont(size: 20, weight: .heavy,
+                                    relativeTo: .title3)
                         .foregroundStyle(pal.text).keyText()
                     Text(tile.1)
-                        .font(.system(size: 11)).tracking(1.5)
+                        .scaledFont(size: 11, relativeTo: .caption)
+                        .tracking(1.5)
                         .foregroundStyle(pal.faint).keyText()
                 }
                 .frame(maxWidth: .infinity)
@@ -685,10 +736,12 @@ struct WindowBigTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 28, weight: .heavy))
+                .scaledFont(size: 28, weight: .heavy,
+                        relativeTo: .title)
                 .foregroundStyle(pal.text).keyText()
             Text(subtitle)
-                .font(.system(size: 11)).tracking(3)
+                .scaledFont(size: 11, relativeTo: .caption)
+                .tracking(3)
                 .foregroundStyle(pal.faint).keyText()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1014,16 +1067,18 @@ struct BentoTile: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 0) {
                 Image(systemName: icon)
-                    .font(.system(size: 26, weight: .semibold))
+                    .scaledFont(size: 26, weight: .semibold,
+                            relativeTo: .title2)
                     .foregroundStyle(pal.text)
                 Spacer(minLength: 18)
                 Text(title)
-                    .font(.system(size: 19, weight: .heavy))
+                    .scaledFont(size: 19, weight: .heavy,
+                            relativeTo: .title3)
                     .foregroundStyle(pal.text)
                     .keyText(minScale: 0.8)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(pal.secondary)
                         .keyText()
                 }
@@ -1089,8 +1144,9 @@ struct ArcCategoryPicker: View {
         let selected = distance == 0
         return Button { onSelect(index) } label: {
             Text(item)
-                .font(.system(size: selected ? 15 : 12,
-                              weight: selected ? .bold : .medium))
+                .scaledFont(size: selected ? 15 : 12,
+                            weight: selected ? .bold : .medium,
+                            relativeTo: .subheadline)
                 .foregroundStyle(selected ? pal.text
                                  : pal.faint)
                 .keyText(minScale: 0.8)

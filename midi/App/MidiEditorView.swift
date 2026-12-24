@@ -24,9 +24,11 @@ import SwiftUI
 /// 否则 @StateObject 初值只生效一次会串曲（26.4.6 P0-1）。
 /// ```
 /// 导出的是全新 SMF（`CoreParsedMIDI.renderSMF` format 0，
-/// 含拍号/速度图/每通道 program 与默认控制器快照）。
-/// 原曲的 CC、弯音、歌词、SysEx、标题 meta 不保留
-/// （编辑器只编辑音符层）；需要保真合并时在集成层另行处理。
+/// 含标题 meta/首个拍号/速度图/每通道首个 program
+/// 与默认控制器快照）。
+/// 原曲的 CC 曲线、bank（CC0/32）、弯音、歌词、调号、
+/// SysEx 不保留（编辑器只编辑音符层）；拍号分子钳到
+/// 16，SMPTE 曲转 PPQ 480 且只留起始速度。
 ///
 /// `CoreNote` 自带 startTick/endTick、`CoreParsedMIDI` 的
 /// division/tempoSegments 公开，故 tick 与速度图逐一保留。
@@ -67,12 +69,73 @@ struct MidiEditorDocument: Equatable {
     var programs: [Int: Int] = [:]
     var tempos: [EditorTempo] = [EditorTempo(tick: 0,
                                               microsPerQuarter: 500_000)]
+    /// 源曲是否 SMPTE 分辨率（导出警告如实说明用）：
+    /// SMPTE 曲 tick 已按起始 BPM 换算成 PPQ 480，
+    /// 速度变化不保留。
+    var sourceWasSMPTE: Bool = false
 
     var ticksPerBeat: Int { max(1, division * 4 / max(1, beatUnit)) }
     var ticksPerBar: Int { max(1, ticksPerBeat * max(1, beatsPerBar)) }
     /// 编辑网格：十六分音符。
     var gridTicks: Int { max(1, ticksPerBeat / 4) }
     var endTick: Int { notes.map(\.endTick).max() ?? 0 }
+
+    /// tick -> 秒（按速度图积分；播放头定位用）。
+    func seconds(atTick tick: Int) -> Double {
+        let sorted = tempos.sorted { $0.tick < $1.tick }
+        var seconds = 0.0
+        var lastTick = 0
+        var lastMPQ = 500_000
+        for tempo in sorted {
+            let t = max(0, tempo.tick)
+            if t >= tick { break }
+            if t > lastTick {
+                seconds += Double(t - lastTick)
+                    * Double(lastMPQ) / 1_000_000.0
+                    / Double(max(1, division))
+                lastTick = t
+            }
+            lastMPQ = max(1, tempo.microsPerQuarter)
+        }
+        if tick > lastTick {
+            seconds += Double(tick - lastTick)
+                * Double(lastMPQ) / 1_000_000.0
+                / Double(max(1, division))
+        }
+        return seconds
+    }
+
+    /// 秒 -> tick（seconds(atTick:) 的逆；播放头用，
+    /// SMPTE 源曲为近似换算）。
+    func tick(atSeconds seconds: Double) -> Int {
+        guard seconds > 0 else { return 0 }
+        let sorted = tempos.sorted { $0.tick < $1.tick }
+        var elapsed = 0.0
+        var lastTick = 0
+        var lastMPQ = 500_000
+        for tempo in sorted {
+            let t = max(0, tempo.tick)
+            if t > lastTick {
+                let span = Double(t - lastTick)
+                    * Double(lastMPQ) / 1_000_000.0
+                    / Double(max(1, division))
+                if elapsed + span >= seconds {
+                    let spt = Double(lastMPQ) / 1_000_000.0
+                        / Double(max(1, division))
+                    return lastTick
+                        + Int(((seconds - elapsed) / spt).rounded())
+                }
+                elapsed += span
+                lastTick = t
+            }
+            lastMPQ = max(1, tempo.microsPerQuarter)
+        }
+        let spt = Double(lastMPQ) / 1_000_000.0
+            / Double(max(1, division))
+        guard spt > 0 else { return lastTick }
+        return lastTick
+            + Int(((seconds - elapsed) / spt).rounded())
+    }
 }
 
 /// 音高名（C4 = 60）与黑键判断，卷帘/列表共用。
@@ -100,11 +163,41 @@ struct MidiEditorDraft: Codable {
     let savedAt: Date
     let division: Int
     let notes: [EditableNote]
+    /// 源曲内容指纹（打开时原曲音符哈希）：同 songID
+    /// 换了文件（删后重导同名等）指纹不符不恢复，
+    /// 防草稿串到另一首曲。旧草稿无此字段为 nil，
+    /// 按旧口径（仅 division）兼容恢复。
+    var fingerprint: String? = nil
 }
 
 enum MidiEditorDraftStore {
+    /// 串行 IO 队列：保存/清除/加载全部排队执行，
+    /// 后台大草稿写盘不再与 clear 竞态复活（旧版
+    /// detached 写 + 同步删，删完旧写落盘草稿复活）。
+    private static let ioQueue = DispatchQueue(
+        label: "midi.editor.draft", qos: .utility)
+    /// 每曲代际号（generationLock 保护，调用线程
+    /// 同步自增不堵 IO 队列）：每次 save/clear 自增，
+    /// 排队中的旧 save 执行时见代际已变直接丢弃，
+    /// 双保险防复活/防旧草稿覆盖新草稿。
+    private static var generations: [String: Int] = [:]
+    private static let generationLock = NSLock()
+    private static func nextGeneration(_ songID: String) -> Int {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        let next = (generations[songID] ?? 0) + 1
+        generations[songID] = next
+        return next
+    }
+    private static func isCurrent(_ generation: Int,
+                                  songID: String) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return generations[songID] == generation
+    }
     /// 加载缓存：View init 随父级 body 反复执行，按文件
-    /// 修改时间判新鲜，避免每帧读盘解码（仅主线程访问）。
+    /// 修改时间判新鲜，避免每帧读盘解码（仅主线程访问，
+    /// 写盘完成回主线程失效）。
     private static var loadCache:
         [String: (mtime: Date, draft: MidiEditorDraft?)] = [:]
 
@@ -125,19 +218,17 @@ enum MidiEditorDraftStore {
 
     static func save(_ draft: MidiEditorDraft) {
         guard let url = fileURL(songID: draft.songID) else { return }
-        // 大曲草稿 JSON 编码+写盘移后台：旧版主线程
-        // 同步编码数万音符，每次编辑后卡一下。
-        // 小草稿同步写，保关闭即重开不丢。
-        if draft.notes.count > 2000 {
-            Task.detached(priority: .utility) {
-                write(draft, to: url)
-                await MainActor.run {
-                    loadCache.removeValue(forKey: draft.songID)
-                }
-            }
-        } else {
+        let generation = nextGeneration(draft.songID)
+        ioQueue.async {
+            // 已被更新的 save/clear 取代：丢弃不写
+            guard isCurrent(generation, songID: draft.songID)
+            else { return }
+            // 编码+写盘都在串行队列：大曲不卡主线程，
+            // 顺序与 clear/load 严格一致
             write(draft, to: url)
-            loadCache.removeValue(forKey: draft.songID)
+            DispatchQueue.main.async {
+                loadCache.removeValue(forKey: draft.songID)
+            }
         }
     }
 
@@ -156,31 +247,41 @@ enum MidiEditorDraftStore {
         guard let url = fileURL(songID: songID) else { return nil }
         let mtime = (try? FileManager.default.attributesOfItem(
             atPath: url.path))?[.modificationDate] as? Date
-        guard let mtime else {
-            loadCache.removeValue(forKey: songID)
-            return nil
-        }
-        if let cached = loadCache[songID], cached.mtime == mtime {
+        if let mtime, let cached = loadCache[songID],
+           cached.mtime == mtime {
             return cached.draft
         }
-        var draft: MidiEditorDraft?
-        if let data = try? Data(contentsOf: url) {
+        // 排在未完成的 save/clear 之后读，读到的
+        // 恒为最新状态，不读到半路/已删的草稿
+        let draft = ioQueue.sync { () -> MidiEditorDraft? in
+            guard let data = try? Data(contentsOf: url) else {
+                return nil
+            }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            if let decoded = try? decoder.decode(MidiEditorDraft.self,
-                                                 from: data),
-               decoded.songID == songID {
-                draft = decoded
-            }
+            guard let decoded = try? decoder.decode(
+                    MidiEditorDraft.self, from: data),
+                  decoded.songID == songID else { return nil }
+            return decoded
         }
-        loadCache[songID] = (mtime: mtime, draft: draft)
+        if let mtime = (try? FileManager.default.attributesOfItem(
+            atPath: url.path))?[.modificationDate] as? Date {
+            loadCache[songID] = (mtime: mtime, draft: draft)
+        } else {
+            loadCache.removeValue(forKey: songID)
+        }
         return draft
     }
 
     static func clear(songID: String) {
         loadCache.removeValue(forKey: songID)
         guard let url = fileURL(songID: songID) else { return }
-        try? FileManager.default.removeItem(at: url)
+        // 同步排队执行：返回时文件已删且代际已自增，
+        // 之前排队的 save 不可能在删除后复活草稿
+        _ = nextGeneration(songID)
+        ioQueue.sync {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 
@@ -266,9 +367,13 @@ final class MidiEditorState: ObservableObject {
     /// 草稿恢复时间（init 内定，视图懒建时读）
     var draftRestoredAt: Date?
 
-    /// 撤销上限按曲目大小缩放：大曲 100 份全量快照
-    /// 内存爆炸（COW 共享页仍随编辑逐份复制）。
-    var maxUndo: Int { notes.count > 20000 ? 20 : 100 }
+    /// 撤销上限按打开时曲目大小定死（init 固定）：
+    /// 大曲 20 份、小曲 100 份。旧版随当前音符数
+    /// 动态算，跨 20000 阈值时上限 100->20 跳变，
+    /// 一次 commit 砍掉大半撤销历史。
+    let maxUndo: Int
+    /// 源曲内容指纹（草稿身份校验，见 MidiEditorDraft）。
+    let sourceFingerprint: String
     /// SMPTE 曲目重建 tick 用的固定 PPQ（与安卓 EDITOR_PPQ 一致）。
     static let editorPPQ = 480
 
@@ -277,6 +382,9 @@ final class MidiEditorState: ObservableObject {
         let sorted = Self.sortNotes(document.notes)
         self.notes = sorted
         self.initialNotes = sorted
+        self.maxUndo = sorted.count > 20000 ? 20 : 100
+        self.sourceFingerprint = Self.fingerprint(
+            notes: sorted, division: document.division)
         self.nextID = (sorted.map(\.id).max() ?? -1) + 1
         refreshCaches()
     }
@@ -471,8 +579,11 @@ final class MidiEditorState: ObservableObject {
 
     @discardableResult
     func deleteSelected() -> Bool {
-        guard let note = selectedNote else { return false }
-        commit(notes.filter { $0.id != note.id })
+        guard let note = selectedNote,
+              let index = indexByID[note.id] else { return false }
+        var next = notes
+        next.remove(at: index)
+        commitPresorted(next)
         selectedID = nil
         return true
     }
@@ -493,7 +604,11 @@ final class MidiEditorState: ObservableObject {
             channel: min(15, max(0, channel)),
             velocity: min(127, max(1, velocity)))
         nextID += 1
-        commit(notes + [note])
+        // 二分插入保序，不全量重排（大曲每加一音
+        // 全 sort 是 E7 卡顿源之一）
+        var next = notes
+        next.insert(note, at: Self.insertionIndex(of: note, in: next))
+        commitPresorted(next)
         selectedID = note.id
         return note.id
     }
@@ -532,14 +647,49 @@ final class MidiEditorState: ObservableObject {
         return true
     }
 
-    /// 导出为新 MIDI 数据：编辑结果组装回 CoreParsedMIDI，
-    /// 走 renderSMF 写出（拍号/速度图/program 保留，
-    /// CC/弯音/歌词/标题 meta 不保留，见文件头）。
-    func exportData() -> Data {
+    /// 内容指纹：FNV-1a 哈希音符五元组+division，
+    /// 同曲恒同、换文件必不同（碰撞概率可忽略）。
+    static func fingerprint(notes: [EditableNote],
+                            division: Int) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        func mix(_ value: Int) {
+            var v = UInt64(bitPattern: Int64(value))
+            for _ in 0..<8 {
+                hash ^= v & 0xFF
+                hash &*= 0x0000_0100_0000_01B3
+                v >>= 8
+            }
+        }
+        mix(division)
+        mix(notes.count)
+        for note in notes {
+            mix(note.startTick)
+            mix(note.endTick)
+            mix(note.pitch)
+            mix(note.channel)
+            mix(note.velocity)
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// 导出快照（值语义）：大曲导出挪后台线程组装
+    /// 渲染时传这个，不跨线程碰 State 本体。
+    func exportDocument() -> MidiEditorDocument {
         var doc = document
         doc.notes = notes
-        return Self.coreParsed(from: doc)
+        return doc
+    }
+
+    static func exportData(document: MidiEditorDocument) -> Data {
+        coreParsed(from: document)
             .renderSMF(options: CoreParsedMIDI.CoreRenderOptions())
+    }
+
+    /// 导出为新 MIDI 数据：编辑结果组装回 CoreParsedMIDI，
+    /// 走 renderSMF 写出（标题 meta/拍号/速度图/program
+    /// 保留，CC/bank/弯音/歌词不保留，见文件头）。
+    func exportData() -> Data {
+        Self.exportData(document: exportDocument())
     }
 
     /// 编辑文档 → CoreParsedMIDI（renderSMF 的输入）。
@@ -659,18 +809,42 @@ final class MidiEditorState: ObservableObject {
     var minDurationTicks: Int { max(1, document.gridTicks / 2) }
 
     private func replace(_ updated: EditableNote) -> Bool {
-        commit(notes.map { $0.id == updated.id ? updated : $0 })
+        guard let index = indexByID[updated.id] else { return false }
+        var next = notes
+        next.remove(at: index)
+        next.insert(updated,
+                    at: Self.insertionIndex(of: updated, in: next))
+        commitPresorted(next)
         return true
     }
 
-    private func commit(_ next: [EditableNote]) {
+    /// 已保序的变更提交：入撤销栈后直接采用，
+    /// 不再全量 sort（单音编辑大曲不卡）。
+    private func commitPresorted(_ next: [EditableNote]) {
         undoStack.append(notes)
         while undoStack.count > maxUndo { undoStack.removeFirst() }
         redoStack.removeAll()
-        notes = Self.sortNotes(next)
+        notes = next
         refreshCaches()
         keepSelectionValid()
         refreshUndoFlags()
+    }
+
+    private static func insertionIndex(of note: EditableNote,
+                                       in list: [EditableNote]) -> Int {
+        var lo = 0
+        var hi = list.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let other = list[mid]
+            if (other.startTick, other.channel, other.pitch, other.id)
+                < (note.startTick, note.channel, note.pitch, note.id) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
     }
 
     private func keepSelectionValid() {
@@ -724,7 +898,8 @@ final class MidiEditorState: ObservableObject {
                 tempos: [EditorTempo(
                     tick: 0,
                     microsPerQuarter: min(0xFF_FFFF, max(1,
-                        Int((60_000_000 / bpm).rounded()))))]))
+                        Int((60_000_000 / bpm).rounded()))))],
+                sourceWasSMPTE: true))
         }
         let notes = parsed.notes.map { note in
             EditableNote(
@@ -764,8 +939,15 @@ final class MidiEditorState: ObservableObject {
         if let draft = MidiEditorDraftStore.load(songID: songID),
            draft.division == session.document.division,
            draft.notes != session.notes {
-            session.applyDraft(draft.notes)
-            session.draftRestoredAt = draft.savedAt
+            // 指纹不符 = 同 id 已换文件，草稿不串曲：
+            // 不恢复并清掉，避免每次打开都误判
+            if let fingerprint = draft.fingerprint,
+               fingerprint != session.sourceFingerprint {
+                MidiEditorDraftStore.clear(songID: songID)
+            } else {
+                session.applyDraft(draft.notes)
+                session.draftRestoredAt = draft.savedAt
+            }
         }
         return session
     }
@@ -804,6 +986,9 @@ struct MidiEditorView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 试听与播放头：engine.audition 点选/加音/移调
+    /// 即时发声；播放头只在编辑曲=当前播放曲时显示。
+    @EnvironmentObject private var engine: CorePlayer
     @State private var channelFilter: Int?
     @State private var visibleBars = 4
     @State private var viewStartTick = 0
@@ -815,6 +1000,33 @@ struct MidiEditorView: View {
     @State private var showCloseConfirm = false
     @State private var showExportDetail = false
     @State private var draftWork: DispatchWorkItem?
+    /// 播放头跟随开关：开时播放位置出窗自动翻页
+    @State private var followPlayhead = true
+    /// 纵轴中心音高（nil=全曲范围中心）；宽音域封顶
+    /// 49 行时靠它上下滚动音域，范围外音符有提示
+    /// 不静默消失（E2）。
+    @State private var pitchCenter: Int?
+    /// 音符列表已展开条数（超 300 可继续加载，D8）
+    @State private var listLimit = 300
+    /// 力度滑杆拖动预览值（松手才提交入撤销栈）
+    @State private var velocityPreview: Double?
+    /// 大曲后台导出进行中（防重复点/关窗竞态）
+    @State private var exporting = false
+
+    /// 显示名消哈希（合并自旧 UI2 编辑器）：父级误传
+    /// 原始哈希名也不露哈希串。
+    private var displayTitle: String {
+        if let stripped = CoreTitleFormatter
+            .strippingHashPrefix(title) {
+            return stripped
+        }
+        return CoreTitleFormatter.isHashName(title)
+            ? "未命名曲目" : title
+    }
+    /// 编辑曲是否为当前播放曲（播放头/跟随前提）
+    private var isPlayingSong: Bool {
+        !songID.isEmpty && engine.currentTrack?.id == songID
+    }
 
     /// 容器尺寸分档（GeometryReader 实测，不看机型）：
     /// compactPhone = 窄宽手机竖屏（iPhone 17 402pt 含
@@ -837,24 +1049,29 @@ struct MidiEditorView: View {
         /// 卷帘左侧音高标签槽：窄屏收窄还给音符区
         /// （C 行标签 10pt 字约 20pt 宽，28 够放）。
         var gutter: CGFloat { compactPhone ? 28 : 36 }
-        /// 卷帘高：矮高压到 210 保检查器/列表可见；
-        /// 高屏（容器 ≥620，iPhone 17 竖屏约 700+）
-        /// 放大到 320...340，37 行行高 6.5→约 9pt；
-        /// 常规容器维持原 240。
-        var rollHeight: CGFloat {
-            // 卷帘是主角：按容器实高占比吃满首屏，
-            // 半屏面板（约 470）也给到 260，不再被
-            // 工具卡挤成一条；全屏封顶 400。
-            if shortHeight { return 210 }
-            return min(400, max(260, height * 0.52))
+        /// 卷帘高按可用高反推（D1）：可用高 − 工具区
+        /// − 卷帘头 − 间距，半屏/横屏/SE 首屏卷帘
+        /// 完整露出，不再固定下限 260 硬顶把下半截
+        /// 截在屏外。extraToolHeight = 条件行（草稿
+        /// 横幅/导出详情/范围外提示等）实际占高。
+        /// 下限 120 只防极端矮窗塌成一条（此时整页
+        /// 滚动兜底），上限 400 防全屏过高。
+        func rollHeight(extraToolHeight: CGFloat) -> CGFloat {
+            // 工具区：标题行 + 导出说明行 + 通道行 +
+            // 间距与页边距；窄屏标题双行 +44；
+            // 横屏压缩（间距收紧、chip 30 高）约 84
+            let toolArea: CGFloat = shortHeight ? 96
+                : (compactPhone ? 172 : 128)
+            let rollHeader: CGFloat = shortHeight ? 38 : 44
+            let derived = height - toolArea - rollHeader
+                - extraToolHeight - pagePadding
+            return min(400, max(120, derived))
         }
-        /// 底部留白：末行滚出悬浮 Dock/Home 指示条
-        /// 之上（口径同各页 dockClearance，再叠容器
-        /// 自身底部安全区，防父级忽略安全区时双算漏算）。
+        /// 底部留白：编辑器在 sheet/面板内，底部无
+        /// 悬浮 Dock 遮挡，旧版叠 dockClearance 58
+        /// 纯属多余空白（D8）；只留安全区 + 12。
         var bottomPadding: CGFloat {
-            (shortHeight ? UI2Landscape.dockClearance
-                         : DesignTokens.dockClearance)
-                + bottomSafeInset
+            bottomSafeInset + 12
         }
     }
 
@@ -890,12 +1107,45 @@ struct MidiEditorView: View {
     /// 失败原样保留（P0-2）。父级拦截确认也走这一条。
     @discardableResult
     private func performExport() -> Bool {
-        let ok = Self.export(state: state, title: title,
+        let ok = Self.export(state: state, title: displayTitle,
                              songID: songID, onExport: onExport)
         exportedOnce = ok || exportedOnce
         exportFailed = !ok
         if ok { state.draftRestoredAt = nil }
         return ok
+    }
+
+    /// UI 导出入口：大曲（>2000 音符）组装+渲染挪
+    /// 后台，免主线程冻结数秒（E7）；小曲同步即时
+    /// 回执。落盘回调恒回主线程（曲库导入）。
+    /// 父级拦截的同步 export 动作仍走 performExport。
+    private func performExportAsync(thenClose: Bool = false) {
+        guard !exporting else { return }
+        guard state.notes.count > 2000 else {
+            if performExport(), thenClose { onClose?() }
+            return
+        }
+        exporting = true
+        let snapshot = state.exportDocument()
+        let exportTitle = displayTitle
+        let handler = onExport
+        Task.detached(priority: .userInitiated) {
+            let data = MidiEditorState.exportData(
+                document: snapshot)
+            await MainActor.run {
+                exporting = false
+                let ok = handler(data, MidiExportFileName
+                    .suggestedName(title: exportTitle))
+                exportedOnce = ok || exportedOnce
+                exportFailed = !ok
+                if ok {
+                    state.markExported()
+                    MidiEditorDraftStore.clear(songID: songID)
+                    state.draftRestoredAt = nil
+                    if thenClose { onClose?() }
+                }
+            }
+        }
     }
 
     private static func export(state: MidiEditorState, title: String,
@@ -932,7 +1182,9 @@ struct MidiEditorView: View {
         if state.isDirty {
             MidiEditorDraftStore.save(MidiEditorDraft(
                 songID: songID, title: title, savedAt: Date(),
-                division: state.document.division, notes: state.notes))
+                division: state.document.division,
+                notes: state.notes,
+                fingerprint: state.sourceFingerprint))
         } else {
             MidiEditorDraftStore.clear(songID: songID)
         }
@@ -958,6 +1210,16 @@ struct MidiEditorView: View {
         let selected = state.selectedNote
         let addChannel = channelFilter ?? selected?.channel
             ?? state.channels.first ?? 0
+        // 纵轴按全曲音域定（E2）：翻页不漂移、窗口外
+        // 音高不消失；超 49 行封顶时范围外计数提示
+        let pitchWindow = pitchWindowRange()
+        let outsideNotes = visibleNotes.filter {
+            $0.pitch < pitchWindow.lo || $0.pitch > pitchWindow.hi
+        }
+        let outsideAbove = outsideNotes.filter {
+            $0.pitch > pitchWindow.hi
+        }.count
+        let outsideBelow = outsideNotes.count - outsideAbove
 
         // 整页滚动：音符列表与页面共用一根滚动轴，避免嵌套
         // ScrollView 嵌套高度塌陷/无限展开。
@@ -967,11 +1229,21 @@ struct MidiEditorView: View {
         let layout = LayoutMetrics(
             width: geo.size.width, height: geo.size.height,
             bottomSafeInset: geo.safeAreaInsets.bottom)
+        // 条件行占高计入卷帘反推，首屏不截（D1）
+        let extraToolHeight: CGFloat =
+            (showExportDetail ? 44 : 0)
+            + (state.draftRestoredAt != nil ? 44 : 0)
+            + (exportFailed ? 24 : 0)
+            + (!outsideNotes.isEmpty ? 36 : 0)
+        let rollHeight = layout.rollHeight(
+            extraToolHeight: extraToolHeight)
         ScrollView {
         VStack(spacing: 10) {
             // 工具区拍平：面板本身已是卡，内层不再套
             // 编号模块卡；标题只出现一次（面板头）。
-            VStack(alignment: .leading, spacing: 8) {
+            // 横屏压缩工具区（D1）：间距收紧给卷帘
+            VStack(alignment: .leading,
+                   spacing: layout.shortHeight ? 4 : 8) {
                 toolHeader(pal, layout)
                 // 有损重写明示（P1-2）：默认一行人话，
                 // 细节按需展开，不再红字墙占屏。
@@ -996,7 +1268,7 @@ struct MidiEditorView: View {
                 .accessibilityLabel(showExportDetail
                     ? "收起导出说明" : "展开导出说明")
                 if showExportDetail {
-                    Text("导出仅保留音符/标题/拍号/速度/每通道音色；CC（踏板等）、弯音、歌词、调号、轨名、音量/声像、曲中音色与拍号变化、SysEx 将丢失。")
+                    Text(exportWarningText(document))
                         .font(.system(size: 11))
                         .foregroundStyle(pal.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1020,16 +1292,19 @@ struct MidiEditorView: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Text("\(state.notes.count) 音符 · \(state.channels.count) 通道")
+                        Text("\(state.notes.count) 音符")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(pal.secondary)
                             .fixedSize()
-                        chip(pal, "全部通道", filled: channelFilter == nil) {
+                        chip(pal, "全部通道",
+                             filled: channelFilter == nil,
+                             compact: layout.shortHeight) {
                             channelFilter = nil
                         }
                         ForEach(state.channels, id: \.self) { channel in
                             chip(pal, channelLabel(channel),
-                                 filled: channelFilter == channel) {
+                                 filled: channelFilter == channel,
+                                 compact: layout.shortHeight) {
                                 channelFilter = channelFilter == channel
                                     ? nil : channel
                             }
@@ -1047,29 +1322,79 @@ struct MidiEditorView: View {
             // 卷帘拍平直达：无编号头、无套卡边框
             VStack(alignment: .leading, spacing: 8) {
                 rollHeader(pal, document, layout)
-                MidiEditorPianoRoll(
-                    notes: visibleNotes,
-                    selectedID: state.selectedID,
-                    document: document,
-                    viewStartTick: viewStartTick,
-                    visibleTicks: document.ticksPerBar * visibleBars,
-                    cursorTick: cursorTick,
-                    cursorPitch: cursorPitch,
-                    height: layout.rollHeight,
-                    gutter: layout.gutter,
-                    pal: pal,
-                    onTapNote: { state.select($0.id) },
-                    onTapEmpty: { tick, pitch in
-                        cursorTick = tick
-                        cursorPitch = pitch
-                        state.select(nil)
-                    },
-                    onLongPressEmpty: { tick, pitch in
-                        cursorTick = tick
-                        cursorPitch = pitch
-                        state.addNote(startTick: tick, pitch: pitch,
-                                      channel: addChannel)
-                    })
+                if !outsideNotes.isEmpty {
+                    // 范围外音符不静默消失（E2）：计数
+                    // 明示，点按把纵轴居中到范围外音符
+                    Button {
+                        if let target = outsideNotes.first {
+                            pitchCenter = target.pitch
+                        }
+                    } label: {
+                        Text("本页有 \(outsideNotes.count) 个音符在当前音域外（上 \(outsideAbove) · 下 \(outsideBelow)），点此居中查看；也可用音域 ↑↓ 滚动")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(pal.danger)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false,
+                                       vertical: true)
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                ZStack(alignment: .topLeading) {
+                    MidiEditorPianoRoll(
+                        notes: visibleNotes,
+                        selectedID: state.selectedID,
+                        document: document,
+                        viewStartTick: viewStartTick,
+                        visibleTicks: document.ticksPerBar
+                            * visibleBars,
+                        cursorTick: cursorTick,
+                        cursorPitch: cursorPitch,
+                        pitchLo: pitchWindow.lo,
+                        pitchHi: pitchWindow.hi,
+                        height: rollHeight,
+                        gutter: layout.gutter,
+                        pal: pal,
+                        onTapNote: { note in
+                            state.select(note.id)
+                            cursorTick = note.startTick
+                            cursorPitch = note.pitch
+                            engine.audition(
+                                pitch: note.pitch,
+                                channel: note.channel)
+                        },
+                        onTapEmpty: { tick, pitch in
+                            cursorTick = tick
+                            cursorPitch = pitch
+                            state.select(nil)
+                        },
+                        onLongPressEmpty: { tick, pitch in
+                            cursorTick = tick
+                            cursorPitch = pitch
+                            state.addNote(
+                                startTick: tick, pitch: pitch,
+                                channel: addChannel)
+                            engine.audition(
+                                pitch: pitch,
+                                channel: addChannel)
+                        })
+                    if isPlayingSong {
+                        // 播放头叶子：只观察时钟重绘红线，
+                        // 跟随翻页也在叶子内处理（E3）
+                        EditorPlayheadLeaf(
+                            document: document,
+                            viewStartTick: $viewStartTick,
+                            visibleTicks: document.ticksPerBar
+                                * visibleBars,
+                            gutter: layout.gutter,
+                            follow: followPlayhead,
+                            pal: pal)
+                            .frame(height: rollHeight)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
 
             Divider().opacity(0.35)
@@ -1094,16 +1419,16 @@ struct MidiEditorView: View {
                     HStack(spacing: 6) {
                         let has = selected != nil
                         chip(pal, "音高 −12", enabled: has) {
-                            state.transposeSelected(-12)
+                            transposeAudition(-12)
                         }
                         chip(pal, "−1", enabled: has) {
-                            state.transposeSelected(-1)
+                            transposeAudition(-1)
                         }
                         chip(pal, "＋1", enabled: has) {
-                            state.transposeSelected(1)
+                            transposeAudition(1)
                         }
                         chip(pal, "＋12", enabled: has) {
-                            state.transposeSelected(12)
+                            transposeAudition(12)
                         }
                         chip(pal, "时值 ½", enabled: has) {
                             state.scaleSelectedDuration(numerator: 1,
@@ -1122,12 +1447,16 @@ struct MidiEditorView: View {
                                 deltaTicks: document.gridTicks)
                         }
                         chip(pal, "◀ 移", enabled: has) {
-                            state.moveSelected(
-                                deltaTicks: -document.gridTicks)
+                            if state.moveSelected(
+                                deltaTicks: -document.gridTicks) {
+                                auditionSelected()
+                            }
                         }
                         chip(pal, "移 ▶", enabled: has) {
-                            state.moveSelected(
-                                deltaTicks: document.gridTicks)
+                            if state.moveSelected(
+                                deltaTicks: document.gridTicks) {
+                                auditionSelected()
+                            }
                         }
                         chip(pal, "复制", enabled: has) {
                             if state.duplicateSelected(),
@@ -1143,6 +1472,46 @@ struct MidiEditorView: View {
                                           pitch: cursorPitch,
                                           channel: addChannel)
                             ensureVisible(cursorTick, document)
+                            engine.audition(
+                                pitch: cursorPitch,
+                                channel: addChannel)
+                        }
+                    }
+                }
+                // 力度编辑（E1 合并补齐主入口缺失项）：
+                // 步进 chip + 滑杆，松手提交入撤销栈
+                if let selected {
+                    HStack(spacing: 6) {
+                        Text("力度 \(Int(velocityPreview ?? Double(selected.velocity)))")
+                            .font(.system(size: 12,
+                                          design: .monospaced))
+                            .foregroundStyle(pal.text)
+                            .fixedSize()
+                        chip(pal, "−10") {
+                            setVelocity(selected.velocity - 10)
+                        }
+                        chip(pal, "−1") {
+                            setVelocity(selected.velocity - 1)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: {
+                                    velocityPreview
+                                        ?? Double(selected.velocity)
+                                },
+                                set: { velocityPreview = $0 }),
+                            in: 1...127, step: 1) { editing in
+                            if !editing, let preview =
+                                velocityPreview {
+                                velocityPreview = nil
+                                setVelocity(Int(preview.rounded()))
+                            }
+                        }
+                        chip(pal, "＋1") {
+                            setVelocity(selected.velocity + 1)
+                        }
+                        chip(pal, "＋10") {
+                            setVelocity(selected.velocity + 10)
                         }
                     }
                 }
@@ -1159,17 +1528,20 @@ struct MidiEditorView: View {
                         .foregroundStyle(pal.secondary)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(visibleNotes.prefix(300)
+                        ForEach(Array(visibleNotes
+                                        .prefix(listLimit)
                                         .enumerated()),
                                 id: \.element.id) { index, note in
                             noteRow(pal, document, index, note,
                                         compact: layout.compactPhone)
                         }
                     }
-                    if visibleNotes.count > 300 {
-                        Text("本页仅列前 300 个，放大卷帘或按通道过滤查看其余。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(pal.secondary)
+                    if visibleNotes.count > listLimit {
+                        // 超限可达（D8）：分批加载，不再
+                        // 300 之后够不着
+                        chip(pal, "加载更多（还剩 \(visibleNotes.count - listLimit) 个）") {
+                            listLimit += 300
+                        }
                     }
                 }
             }
@@ -1186,10 +1558,14 @@ struct MidiEditorView: View {
             reduceMotion: reduceMotion,
             .snappy(duration: 0.25)), value: layout.tierKey)
         }
+        // dirty 时禁 sheet 下拉关闭（E6）：必须点
+        // 关闭走确认（导出/放弃/取消），不静默溜走；
+        // 草稿另有自动保存兜底。面板内嵌时无副作用。
+        .interactiveDismissDisabled(state.isDirty)
         .confirmationDialog("有未保存改动", isPresented: $showCloseConfirm,
                             titleVisibility: .visible) {
             Button("导出保存") {
-                if performExport() { onClose?() }
+                performExportAsync(thenClose: true)
             }
             Button("放弃改动", role: .destructive) {
                 discardEdits()
@@ -1201,7 +1577,7 @@ struct MidiEditorView: View {
         }
         .onAppear {
             let session = state
-            let exportTitle = title
+            let exportTitle = displayTitle
             let exportSongID = songID
             let exportHandler = onExport
             onRegisterActions?(songID, MidiEditorActions(
@@ -1225,29 +1601,55 @@ struct MidiEditorView: View {
             exportFailed = false
             scheduleDraftSave()
         }
+        .onChange(of: viewStartTick) { _, _ in listLimit = 300 }
+        .onChange(of: channelFilter) { _, _ in listLimit = 300 }
+        .onChange(of: visibleBars) { _, _ in listLimit = 300 }
+        .onChange(of: state.selectedID) { _, _ in
+            velocityPreview = nil
+        }
     }
 
-    /// 工具行单行：曲名/未保存/撤销/重做/导出/关闭。
+    /// 工具行：曲名/未保存/撤销/重做/导出/关闭。
+    /// 窄屏双行（D3）：曲名单独一行吃满宽、长曲名
+    /// 不被按钮挤成省略号；宽屏/横屏单行省高。
     @ViewBuilder
     private func toolHeader(_ pal: Palette,
                             _ layout: LayoutMetrics) -> some View {
-        // 单行工具栏：曲名截断让位，撤销/重做/导出/
-        // 关闭恒同行，不再两行堆高挤卷帘。
-        HStack(spacing: 6) {
-            titleLabel(pal)
-            dirtyBadge(pal)
-            editChips(pal, expandExport: false)
-            if onClose != nil {
-                chip(pal, "关闭") { requestClose() }
+        if layout.compactPhone, !layout.shortHeight {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    titleLabel(pal)
+                    dirtyBadge(pal)
+                    if onClose != nil {
+                        chip(pal, "关闭") { requestClose() }
+                    }
+                }
+                HStack(spacing: 6) {
+                    editChips(pal, expandExport: true)
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                titleLabel(pal)
+                dirtyBadge(pal)
+                editChips(pal, expandExport: false)
+                if onClose != nil {
+                    chip(pal, "关闭",
+                         compact: layout.shortHeight) {
+                        requestClose()
+                    }
+                }
             }
         }
     }
 
     private func titleLabel(_ pal: Palette) -> some View {
-        Text(title)
+        Text(displayTitle)
             .font(.system(size: 14, weight: .bold))
             .foregroundStyle(pal.text)
             .keyText()
+            .lineLimit(2)
+            .layoutPriority(1)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -1272,9 +1674,10 @@ struct MidiEditorView: View {
         chip(pal, "重做", enabled: state.canRedo) {
             state.redo()
         }
-        chip(pal, "导出保存", filled: true,
+        chip(pal, exporting ? "导出中…" : "导出保存",
+             enabled: !exporting, filled: true,
              expand: expandExport) {
-            performExport()
+            performExportAsync()
         }
     }
 
@@ -1283,10 +1686,12 @@ struct MidiEditorView: View {
     private func rollHeader(_ pal: Palette,
                             _ document: MidiEditorDocument,
                             _ layout: LayoutMetrics) -> some View {
-        // 单行控件：提示不再独占一行，收进无障碍说明。
-        HStack(spacing: 6) {
-            rollControls(pal, document,
-                         spread: layout.compactPhone)
+        // 单行控件（横滚不挤压）：提示收进无障碍说明
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                rollControls(pal, document,
+                             spread: layout.compactPhone)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityHint("点选音符，点空白设光标，长按空白加音")
@@ -1319,6 +1724,95 @@ struct MidiEditorView: View {
             .foregroundStyle(pal.secondary)
             .fixedSize()
         chip(pal, "＋") { visibleBars = max(1, visibleBars / 2) }
+        // 音域纵滚（E2）：全曲超 49 行时上下移窗；
+        // 未超限时禁用（全音域已在一屏内）
+        let fullSpan = state.cachedMaxPitch
+            - state.cachedMinPitch + 1
+        chip(pal, "音域 ↑", enabled: fullSpan > 49) {
+            shiftPitchCenter(by: 12)
+        }
+        chip(pal, "音域 ↓", enabled: fullSpan > 49) {
+            shiftPitchCenter(by: -12)
+        }
+        // 播放头跟随开关（E3）：仅编辑曲=播放曲有效
+        chip(pal, "跟随播放",
+             enabled: isPlayingSong,
+             filled: followPlayhead && isPlayingSong) {
+            followPlayhead.toggle()
+        }
+    }
+
+    /// 纵轴窗口：全曲音域外扩 2 半音、至少 25 行；
+    /// 超 49 行封顶并以 pitchCenter（默认全曲中心）
+    /// 为窗心，范围外由提示行计数（E2）。
+    private func pitchWindowRange() -> (lo: Int, hi: Int) {
+        var lo = max(0, state.cachedMinPitch - 2)
+        var hi = min(127, state.cachedMaxPitch + 2)
+        if hi - lo + 1 < 25 {
+            let center = (lo + hi) / 2
+            lo = max(0, center - 12)
+            hi = min(127, lo + 24)
+            lo = max(0, hi - 24)
+        }
+        if hi - lo + 1 > 49 {
+            let center = pitchCenter
+                ?? (state.cachedMinPitch
+                    + state.cachedMaxPitch) / 2
+            lo = min(max(0, center - 24), 127 - 48)
+            hi = lo + 48
+        }
+        return (lo, hi)
+    }
+
+    private func shiftPitchCenter(by semitones: Int) {
+        let window = pitchWindowRange()
+        let center = (window.lo + window.hi) / 2
+        pitchCenter = min(127, max(0, center + semitones))
+    }
+
+    /// 导出警告按代码实况（E5）：保留项与丢失项
+    /// 逐项对 renderSMF/coreParsed 核对后写死，
+    /// SMPTE 源曲追加换算说明。
+    private func exportWarningText(
+        _ document: MidiEditorDocument) -> String {
+        var text = "导出保留：音符（音高/位置/时值/力度/通道）、"
+            + "标题、首个拍号（分子超过 16 钳到 16）、"
+            + "速度图、每通道首个音色（program）。"
+            + "将丢失：CC 曲线（踏板等）、bank 音色库选择"
+            + "（CC0/32，导出后回 GM 默认 bank）、弯音、"
+            + "触后、歌词、调号、轨名、曲中音色与拍号"
+            + "变化、SysEx；多轨合并为单轨，音量/声像/"
+            + "踏板重置为默认值。"
+        if document.sourceWasSMPTE {
+            text += "本曲为 SMPTE 分辨率：导出转 PPQ 480，"
+                + "只保留起始速度，速度变化将丢失，"
+                + "音符位置按秒换算可能有细微偏移。"
+        }
+        return text
+    }
+
+    private func auditionSelected() {
+        guard let note = state.selectedNote else { return }
+        engine.audition(pitch: note.pitch, channel: note.channel)
+    }
+
+    private func transposeAudition(_ semitones: Int) {
+        if state.transposeSelected(semitones) {
+            auditionSelected()
+            if let note = state.selectedNote {
+                let window = pitchWindowRange()
+                if note.pitch < window.lo
+                    || note.pitch > window.hi {
+                    pitchCenter = note.pitch
+                }
+            }
+        }
+    }
+
+    private func setVelocity(_ velocity: Int) {
+        if state.setSelectedVelocity(velocity) {
+            auditionSelected()
+        }
     }
 
     /// 音符行：窄屏隐藏序号列、通道/力度缩写
@@ -1331,6 +1825,12 @@ struct MidiEditorView: View {
         return Button {
             state.select(note.id)
             ensureVisible(note.startTick, document)
+            let window = pitchWindowRange()
+            if note.pitch < window.lo || note.pitch > window.hi {
+                pitchCenter = note.pitch
+            }
+            engine.audition(pitch: note.pitch,
+                            channel: note.channel)
         } label: {
             HStack(spacing: compact ? 6 : 8) {
                 if isSelected {
@@ -1391,6 +1891,7 @@ struct MidiEditorView: View {
     private func chip(_ pal: Palette, _ label: String,
                       enabled: Bool = true, filled: Bool = false,
                       danger: Bool = false, expand: Bool = false,
+                      compact: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
@@ -1404,7 +1905,7 @@ struct MidiEditorView: View {
                 .fixedSize()
                 .padding(.horizontal, 10)
                 .frame(maxWidth: expand ? .infinity : nil,
-                       minHeight: 36)
+                       minHeight: compact ? 30 : 36)
                 .background(filled ? pal.accent : pal.glassFill,
                             in: Capsule())
                 .overlay(Capsule().stroke(
@@ -1467,6 +1968,10 @@ private struct MidiEditorPianoRoll: View {
     /// （默认原 240/36，宽屏不回退）。
     var height: CGFloat = 240
     var gutter: CGFloat = 36
+    /// 纵轴窗口（父级按全曲音域算，E2）：翻页恒定，
+    /// 不再按当前窗口音符 min/max 漂移/消失
+    var pitchLo: Int = 48
+    var pitchHi: Int = 72
     let pal: Palette
     let onTapNote: (EditableNote) -> Void
     let onTapEmpty: (Int, Int) -> Void
@@ -1475,7 +1980,6 @@ private struct MidiEditorPianoRoll: View {
     @State private var pressBegan: Date?
 
     var body: some View {
-        let (pitchLo, pitchHi) = pitchRange
         let rows = pitchHi - pitchLo + 1
         let viewEndTick = viewStartTick + visibleTicks
 
@@ -1502,12 +2006,22 @@ private struct MidiEditorPianoRoll: View {
                             with: .color(pal.blackKeyRow))
                     }
                     if pitch % 12 == 0 {
-                        context.draw(
-                            Text(MidiPitchNames.name(pitch))
-                                .font(.system(size: 10))
-                                .foregroundColor(pal.keyLabel),
-                            at: CGPoint(x: 4, y: y + rowHeight / 2),
-                            anchor: .leading)
+                        // C 标签：行高小时按八度抽稀保留
+                        // （D5，不整列消失），y 钳进画布
+                        // 防顶/底行被圆角裁切
+                        let octaveStep = rowHeight >= 14 ? 1
+                            : rowHeight >= 7 ? 2 : 3
+                        if (pitch / 12) % octaveStep == 0 {
+                            let labelY = min(
+                                max(7, y + rowHeight / 2),
+                                max(7, size.height - 7))
+                            context.draw(
+                                Text(MidiPitchNames.name(pitch))
+                                    .font(.system(size: 10))
+                                    .foregroundColor(pal.keyLabel),
+                                at: CGPoint(x: 4, y: labelY),
+                                anchor: .leading)
+                        }
                         var line = Path()
                         line.move(to: CGPoint(x: gutter,
                                               y: y + rowHeight))
@@ -1534,24 +2048,46 @@ private struct MidiEditorPianoRoll: View {
                     }
                     tick += document.ticksPerBeat
                 }
-                // 音符块（只画窗口内；灰度随力度，选中 accent 填充）
-                for note in notes
-                where note.endTick > viewStartTick
-                    && note.startTick < viewEndTick
-                    && note.pitch >= pitchLo && note.pitch <= pitchHi {
+                // 音符块（只画窗口内；灰度随力度）。
+                // 选中音最后画置顶 + 描边（E4），
+                // 密音区不被邻音盖住看不见选中态
+                func drawNote(_ note: EditableNote,
+                              selected: Bool) {
                     let x1 = max(gutter, xOf(note.startTick))
                     let x2 = min(size.width, xOf(note.endTick))
                     let rect = CGRect(
                         x: x1, y: yOf(note.pitch) + 1,
                         width: max(3, x2 - x1 - 1),
                         height: max(3, rowHeight - 2))
-                    let fill = note.id == selectedID
+                    let fill = selected
                         ? pal.accent
                         : pal.secondary.opacity(
                             0.45 + 0.5 * Double(note.velocity) / 127)
                     context.fill(
                         Path(roundedRect: rect, cornerRadius: 3),
                         with: .color(fill))
+                    if selected {
+                        context.stroke(
+                            Path(roundedRect: rect,
+                                 cornerRadius: 3),
+                            with: .color(pal.text), lineWidth: 1.5)
+                    }
+                }
+                for note in notes
+                where note.id != selectedID
+                    && note.endTick > viewStartTick
+                    && note.startTick < viewEndTick
+                    && note.pitch >= pitchLo && note.pitch <= pitchHi {
+                    drawNote(note, selected: false)
+                }
+                if let selected = notes.first(where: {
+                    $0.id == selectedID
+                        && $0.endTick > viewStartTick
+                        && $0.startTick < viewEndTick
+                        && $0.pitch >= pitchLo
+                        && $0.pitch <= pitchHi
+                }) {
+                    drawNote(selected, selected: true)
                 }
                 // 加音光标：一格宽描边框
                 if cursorTick >= viewStartTick, cursorTick < viewEndTick,
@@ -1598,13 +2134,44 @@ private struct MidiEditorPianoRoll: View {
                             Int(value.startLocation.y
                                 / max(1, size.height) * CGFloat(rows))))
                         let pitch = pitchHi - row
+                        // 命中容差（E4）：横向扩到至少
+                        // 12pt 换算 tick，取距离最近者；
+                        // 行高 <10pt 时纵向容忍 ±1 半音
+                        // （密音区点不中/点错），距离加权
+                        let rowHeight = size.height
+                            / CGFloat(rows)
+                        let toleranceTicks = max(
+                            1, Int((12.0 / Double(rollWidth)
+                                * Double(visibleTicks)).rounded()))
+                        let pitchTolerance = rowHeight < 10 ? 1 : 0
                         let hit = notes
                             .filter {
-                                $0.pitch == pitch
+                                abs($0.pitch - pitch)
+                                    <= pitchTolerance
                                     && tick >= $0.startTick
+                                        - toleranceTicks
                                     && tick < $0.endTick
+                                        + toleranceTicks
                             }
-                            .min { $0.durationTicks < $1.durationTicks }
+                            .min { lhs, rhs in
+                                func score(_ note: EditableNote)
+                                    -> Int {
+                                    let horizontal = tick
+                                        < note.startTick
+                                        ? note.startTick - tick
+                                        : tick >= note.endTick
+                                            ? tick - note.endTick + 1
+                                            : 0
+                                    return horizontal
+                                        + abs(note.pitch - pitch)
+                                            * toleranceTicks * 2
+                                }
+                                let ls = score(lhs)
+                                let rs = score(rhs)
+                                if ls != rs { return ls < rs }
+                                return lhs.durationTicks
+                                    < rhs.durationTicks
+                            }
                         if let hit {
                             onTapNote(hit)
                         } else if held >= 0.45 {
@@ -1617,27 +2184,61 @@ private struct MidiEditorPianoRoll: View {
         .frame(height: height)
     }
 
-    /// 纵轴：音符范围外扩，至少两个八度；无音符时 C3...C5。
-    private var pitchRange: (Int, Int) {
-        guard let minPitch = notes.map(\.pitch).min(),
-              let maxPitch = notes.map(\.pitch).max() else {
-            return (48, 72)
-        }
-        // 以音符范围中点为中心对称外扩：旧版以光标
-        // (默认 C4) 为中心截 37 行，低音曲音符全沉底、
-        // 高音曲被裁。现音符恒居中铺满纵轴。
-        let center = (minPitch + maxPitch) / 2
-        let half = min(18, max(12, (maxPitch - minPitch) / 2 + 2))
-        var lo = center - half
-        var hi = lo + half * 2
-        if lo < 0 { hi -= lo; lo = 0 }
-        if hi > 127 { lo -= hi - 127; hi = 127 }
-        lo = max(0, lo); hi = min(127, hi)
-        return (max(0, lo), min(127, hi))
-    }
-
     private func snap(_ tick: Int) -> Int {
         let grid = document.gridTicks
         return max(0, Int((Double(tick) / Double(grid)).rounded()) * grid)
+    }
+}
+
+/// 编辑器播放头叶子（E3）：只观察 PlaybackClock，
+/// 15fps 只重绘本层红线不失效整个编辑器；
+/// 跟随开且播放位置出窗时自动翻页（页对齐）。
+private struct EditorPlayheadLeaf: View {
+    let document: MidiEditorDocument
+    @Binding var viewStartTick: Int
+    let visibleTicks: Int
+    let gutter: CGFloat
+    let follow: Bool
+    let pal: Palette
+    @EnvironmentObject private var clock: PlaybackClock
+
+    var body: some View {
+        let playheadTick = document.tick(
+            atSeconds: clock.position)
+        GeometryReader { geo in
+            Canvas { context, size in
+                guard playheadTick >= viewStartTick,
+                      playheadTick < viewStartTick + visibleTicks
+                else { return }
+                let rollWidth = max(1, size.width - gutter)
+                let x = gutter
+                    + CGFloat(playheadTick - viewStartTick)
+                    / CGFloat(max(1, visibleTicks)) * rollWidth
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(path,
+                               with: .color(pal.playhead),
+                               lineWidth: 2)
+                var triangle = Path()
+                triangle.move(to: CGPoint(x: x - 5, y: 0))
+                triangle.addLine(to: CGPoint(x: x + 5, y: 0))
+                triangle.addLine(to: CGPoint(x: x, y: 7))
+                triangle.closeSubpath()
+                context.fill(triangle,
+                             with: .color(pal.playhead))
+            }
+        }
+        .onChange(of: clock.position) { _, position in
+            guard follow else { return }
+            let tick = document.tick(atSeconds: position)
+            if tick < viewStartTick
+                || tick >= viewStartTick + visibleTicks {
+                // 翻到播放头所在页（小节对齐）
+                let bar = max(1, document.ticksPerBar)
+                viewStartTick = max(0, tick / bar * bar
+                    - bar)
+            }
+        }
     }
 }

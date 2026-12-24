@@ -20,7 +20,7 @@ enum WCInjector {
         let reader = try WCZipReader(url: saveURL)
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
-        try guardNoWal(reader, dbPrefix: dbPrefix)
+        let walNote = walWarning(reader, dbPrefix: dbPrefix)
         let detection = try WCSaveCrypto.detect(
             reader: reader, dbPrefix: dbPrefix)
         let (manifestName, info, _) = try readManifest(
@@ -36,7 +36,7 @@ enum WCInjector {
             dbPrefix: dbPrefix,
             manifestName: manifestName,
             liveTableCount: info.liveTables.count,
-            warning: [level.warning, stateNote]
+            warning: [level.warning, stateNote, walNote]
                 .compactMap { $0 }.joined(separator: "；"))
     }
 
@@ -59,23 +59,25 @@ enum WCInjector {
         throw WCError("存档里找不到 db/CURRENT，不是世界存档")
     }
 
-    private static func guardNoWal(
+    /// WAL 非空只警告不拒绝（kotiya 拍板）：真实网易
+    /// 存档 .log 常非空，一票否决等于注入恒不可用。
+    /// .log 条目原样拷贝进副本，警告提醒最近改动
+    /// 可能未落盘、注入副本可能漏掉这部分。
+    private static func walWarning(
         _ reader: WCZipReader, dbPrefix: String
-    ) throws {
-        // WAL 非空说明有未落盘记录，只扫 .ldb 会丢数据。
-        if let wal = reader.entries.first(where: { entry in
+    ) -> String? {
+        guard let wal = reader.entries.first(where: { entry in
             entry.rawSize > 0
                 && entry.name.hasPrefix(dbPrefix)
                 && !entry.name.dropFirst(dbPrefix.count).contains("/")
                 && entry.name.lowercased().hasSuffix(".log")
-        }) {
-            let walName = String(wal.name.dropFirst(dbPrefix.count))
-            throw WCError(
-                "存档数据库还有未落盘的日志（db/\(walName) 非空），"
-                    + "直接注入可能丢数据或损坏存档，已拒绝注入。"
-                    + "请先在游戏里打开这个存档，正常保存退出后，"
-                    + "再重新导出/解密存档，然后重试注入。")
-        }
+        }) else { return nil }
+        let walName = String(wal.name.dropFirst(dbPrefix.count))
+        return "注意：存档数据库日志非空（db/\(walName) "
+            + "\(wal.rawSize) 字节），最近改动可能未落盘，"
+            + "注入副本可能漏掉这部分；日志已原样保留。"
+            + "若进游戏异常，请先在游戏里正常保存退出后"
+            + "重新导出存档再注入"
     }
 
     /// 读 MANIFEST（加密输入先解密）：返回名、解析信息
@@ -277,7 +279,7 @@ enum WCInjector {
                     + "无法注入")
         }
         let dbPrefix = try locateDbPrefix(reader)
-        try guardNoWal(reader, dbPrefix: dbPrefix)
+        let walNote = walWarning(reader, dbPrefix: dbPrefix)
         // 输入加密状态自动识别；输出按 opt.saveEncryption，
         // 加密沿用输入密钥（明文输入用默认密钥）。
         let detection = try WCSaveCrypto.detect(
@@ -290,6 +292,7 @@ enum WCInjector {
         var warnings: [String] = []
         warnings.append(WCSaveCrypto.stateNote(
             input: detection.state, output: outputEncryption))
+        if let walNote { warnings.append(walNote) }
         if let warning = level.warning { warnings.append(warning) }
         let effectiveSyntax: WCCommandSyntax
         if commandStyle == .follow {
@@ -407,6 +410,10 @@ enum WCInjector {
                     "存档无本地玩家记录，已放弃背包预置"
                         + "（结构模板已注入）")
             }
+        }
+        guard maxSeq >= 0,
+              maxSeq < (Int64(1) << 56) - 1024 else {
+            throw WCError("存档 sequence 异常，已拒绝注入")
         }
         let seq = maxSeq + 1
         onProgress(0.66, "打包数据库…")

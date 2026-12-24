@@ -85,6 +85,10 @@ struct McSimulatorModule: View {
     // @State 持有：struct 重建不换合成器，旧声部不 orphan
     @State private var synth = CoreNoteBlockSynth()
     @State private var showFull = false
+    /// B1：打开全屏时快照塔（WCPreview 值类型，
+    /// 数组 COW 廉价）；全屏期间 preview 变 nil
+    /// （换曲/清曲）也不空白被困。
+    @State private var fullPreview: WCPreview?
     @State private var latest = McSimLatest()
     /// 30Hz 时钟按需启停（同 10）：只在播放时订阅，
     /// 静止/无曲/滚出屏外不唤醒。旧版 autoconnect 常驻。
@@ -122,8 +126,14 @@ struct McSimulatorModule: View {
 
     var body: some View {
         latest.sim = preview
-        return ModuleCard(number: "09", title: "MC 模拟器", pal: pal,
-                   entranceIndex: entranceIndex) {
+        // D6 拍平：去编号 ModuleCard 卡层，只留
+        // 小标题 + 内容直接铺（entranceIndex 保留
+        // 兼容调用方入场次序）。
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("MC 模拟器")
+                .font(.system(size: 13, weight: .bold))
+                .tracking(1)
+                .foregroundStyle(pal.secondary)
             if let sim = preview {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("\(sim.syntax.label) · 占地 \(sim.sizeX)×\(sim.sizeZ)"
@@ -137,7 +147,10 @@ struct McSimulatorModule: View {
                             .font(.system(size: 11))
                             .foregroundStyle(pal.faint)
                         Spacer(minLength: 0)
-                        pill("全屏") { showFull = true }
+                        pill("全屏") {
+                            fullPreview = preview
+                            showFull = true
+                        }
                     }
                     HStack(spacing: 8) {
                         pill("按按钮", primary: true) {
@@ -206,6 +219,8 @@ struct McSimulatorModule: View {
                     .foregroundStyle(pal.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .moduleEntrance(entranceIndex)
         .onChange(of: playing) { _, _ in syncClock() }
         .onChange(of: resetFingerprint) { _, _ in
             latest.sim = preview
@@ -225,7 +240,9 @@ struct McSimulatorModule: View {
             lastAdvance = nil
         }
         .fullScreenCover(isPresented: $showFull) {
-            if let sim = preview {
+            // B1：优先打开时快照；快照与当前 preview
+            // 都 nil 时渲染占位 + 退出按钮，绝不空白被困。
+            if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("MC 模拟器 · 全屏")
@@ -266,7 +283,20 @@ struct McSimulatorModule: View {
                        alignment: .topLeading)
                 .background(pal.isDark ? Color(white: 0.05)
                             : Color(white: 0.96))
+            } else {
+                VStack(spacing: 14) {
+                    Text("模拟塔已失效（换曲或清曲）")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(pal.secondary)
+                    pill("退出全屏") { showFull = false }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(pal.isDark ? Color(white: 0.05)
+                            : Color(white: 0.96))
             }
+        }
+        .onChange(of: showFull) { _, shown in
+            if !shown { fullPreview = nil }
         }
     }
 

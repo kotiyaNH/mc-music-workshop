@@ -269,7 +269,11 @@ struct ProjectView: View {
                     }
                     toolbar(pal: pal, parsed: parsed,
                             width: outer.size.width,
-                            compact: compactHeight)
+                            compact: compactHeight,
+                            // 曲名头已显示轨数/时长时工具栏
+                            // 不再重复（D3 去重）
+                            showCounts: embedded
+                                || sizeClass != .compact)
                     Divider()
                     GeometryReader { geo in
                         // 音轨头横放上面、轨道下面铺满
@@ -639,9 +643,10 @@ struct ProjectView: View {
                 Text(title)
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(pal.text)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.75)
                     .allowsTightening(true)
+                    .layoutPriority(1)
                 Spacer(minLength: 4)
                 Text("\(parsed.channels.count) 轨 · \(CoreTimeFormat.string(engine.duration))")
                     .font(.system(size: 11))
@@ -689,7 +694,8 @@ struct ProjectView: View {
     /// 下（<176）改三行。功能全保留、不溢出。
     /// 矮高/横屏紧凑档高 36（常规 44、双行 68、三行 100）。
     private func toolbar(pal: Palette, parsed: CoreParsedMIDI,
-                         width: CGFloat, compact: Bool) -> some View {
+                         width: CGFloat, compact: Bool,
+                         showCounts: Bool = true) -> some View {
         let twoRow = width < (engine.abA != nil ? 230 : 198)
         let threeRow = width < 176
         let full = width >= 680
@@ -744,7 +750,7 @@ struct ProjectView: View {
                                      pal: pal)
                             .fixedSize()
                     }
-                    if width >= 400 {
+                    if width >= 400, showCounts {
                         Text(full
                              ? "\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符"
                              : "\(parsed.channels.count) 轨")

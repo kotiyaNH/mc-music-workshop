@@ -20,6 +20,16 @@ struct UI2SearchSoundView: View {
         isLandscape ? UI2Landscape.dockClearance
             : DesignTokens.dockClearance
     }
+    /// B3：批量栏悬浮时列表底边距 = Dock 避让 +
+    /// 批量栏高（竖 52/横 46）+ 其底距 10 + 呼吸 8，
+    /// 末行滚得到批量栏上方，不被盖住点不着。
+    /// 键盘升起批量栏隐藏时不加（结果区不留空带）。
+    private var listBottomMargin: CGFloat {
+        dockClearance
+            + (selecting && segment == .search
+               && !searchFocused
+               ? (isLandscape ? 46 : 52) + 18 : 0)
+    }
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
 
@@ -46,6 +56,9 @@ struct UI2SearchSoundView: View {
         FilterKind.all.rawValue
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
+    /// 搜索框焦点：键盘升起时批量栏让位（见 overlay），
+    /// 键盘不盖批量栏、批量栏也不盖搜索结果。
+    @FocusState private var searchFocused: Bool
     @State private var batchDeleteConfirm = false
     @State private var batchShareURLs: [URL]?
     @ObservedObject private var playlistStore =
@@ -157,6 +170,19 @@ struct UI2SearchSoundView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .frame(maxWidth: .infinity)
+            // D2：顶栏加背景材质（.bar 随深浅自适应），
+            // 列表滚到栏下只透模糊、不与标题/胶囊叠字；
+            // 背景向上延伸进状态栏区，顶边不留透字缝。
+            .background {
+                Rectangle().fill(.bar)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(DesignTokens.glassStroke)
+                    .frame(height: 0.5)
+                    .allowsHitTesting(false)
+            }
             .animation(UI2Motion.resolve(
                 reduceMotion: searchReduceMotion,
                 .easeInOut(duration: 0.3)),
@@ -167,8 +193,14 @@ struct UI2SearchSoundView: View {
             .easeInOut(duration: 0.32)), value: segment)
         .foregroundStyle(DesignTokens.ink)
         .ui2TrackActions(trackActions)
+        // D7：键盘上方「完成」条（Theme.keyboardDoneBar
+        // 此前零调用），收键盘不靠猜下滑手势。
+        .keyboardDoneBar()
         .overlay(alignment: .bottom) {
-            if selecting, segment == .search {
+            // D7：搜索键盘升起时批量栏让位隐藏，键盘
+            // 不盖批量栏、批量栏不压搜索结果；点
+            // 「完成」收键盘后批量栏原样回来，选中不丢。
+            if selecting, segment == .search, !searchFocused {
                 batchBar
                     .padding(.horizontal, DesignTokens.margin)
                     .padding(.bottom, dockClearance + 10)
@@ -246,6 +278,7 @@ struct UI2SearchSoundView: View {
                 .foregroundStyle(DesignTokens.ink)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .focused($searchFocused)
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -515,11 +548,13 @@ struct UI2SearchSoundView: View {
                 }
                 .padding(.horizontal, DesignTokens.margin)
             }
-            .contentMargins(.bottom, dockClearance,
+            .contentMargins(.bottom, listBottomMargin,
                             for: .scrollContent)
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
             .scrollIndicators(.hidden)
+            // D7：滑动列表交互式收键盘，配合完成条
+            .scrollDismissesKeyboard(.interactively)
             .animation(UI2Motion.resolve(
                 reduceMotion: searchReduceMotion,
                 .snappy(duration: 0.3)),
@@ -568,11 +603,13 @@ struct UI2SearchSoundView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .contentMargins(.bottom, dockClearance,
+            .contentMargins(.bottom, listBottomMargin,
                             for: .scrollContent)
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
             .scrollIndicators(.hidden)
+            // D7：滑动列表交互式收键盘，配合完成条
+            .scrollDismissesKeyboard(.interactively)
             .animation(UI2Motion.resolve(
                 reduceMotion: searchReduceMotion,
                 .snappy(duration: 0.3)),

@@ -1,4 +1,27 @@
 import SwiftUI
+import UIKit
+
+/// 后台下载唤起钩子（W5）：系统因后台 URLSession
+/// 事件拉起进程时回调此处——存 completionHandler
+/// 待下载收尾后由 catalog 调用（不调用系统会收紧
+/// 后台时间），并触碰 catalog 单例确保同
+/// identifier 的后台 session 重建、接回在途任务。
+final class MIDIPlayerAppDelegate: NSObject,
+    UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession
+            identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        CoreSoundFontBackgroundEvents.completionHandler =
+            completionHandler
+        // 回调在主线程；catalog 为 @MainActor 隔离
+        MainActor.assumeIsolated {
+            _ = CoreSoundFontCatalog.shared
+        }
+    }
+}
 
 extension CorePlayer {
     /// 点播入口：队列对齐给定列表（上下首/循环走 Core
@@ -25,6 +48,8 @@ extension CorePlayer {
 
 @main
 struct MIDIPlayerApp: App {
+    @UIApplicationDelegateAdaptor(MIDIPlayerAppDelegate.self)
+    private var appDelegate
     @StateObject private var library: CoreLibrary
     @StateObject private var engine: CorePlayer
     // 音色目录/下载/导入归 CoreSoundFontCatalog（单例，
@@ -77,6 +102,30 @@ struct MIDIPlayerApp: App {
             }
             engine.setSoundFont(id: coreID)
         }
+        // P5 队列共用收尾：重命名/删除通知统一清队列
+        // 旧 id 条目。当前曲重命名不移除（调用方 load
+        // 新曲时 Core 队列槽位就地换新）；非当前曲旧
+        // 条目指向已移动文件，必须移除防上下首串位。
+        // CorePlayer 无队列条目替换 API，移除后该槽
+        // 位消失（上下首跳过它），不播错曲。
+        NotificationCenter.default.addObserver(
+            forName: .coreLibraryTrackRenamed,
+            object: nil, queue: .main) { [weak engine] note in
+            guard let engine,
+                  let oldID = note.userInfo?["oldID"] as? String,
+                  engine.currentTrack?.id != oldID
+            else { return }
+            engine.removeFromQueue(trackID: oldID)
+        }
+        NotificationCenter.default.addObserver(
+            forName: .coreLibraryTrackDeleted,
+            object: nil, queue: .main) { [weak engine] note in
+            guard let engine,
+                  let trackID = note.userInfo?["trackID"]
+                      as? String
+            else { return }
+            engine.removeFromQueue(trackID: trackID)
+        }
         _library = StateObject(wrappedValue: library)
         _engine = StateObject(wrappedValue: engine)
     }
@@ -101,38 +150,63 @@ struct MIDIPlayerApp: App {
                     ThemeMode(rawValue: themeModeRaw)?.colorScheme,
                     for: .navigationBar, .tabBar, .bottomBar)
                 .onOpenURL { url in
-                    // 外部分享/打开方式导入全覆盖：MIDI（含无
-                    // 扩展名/kar/rmi，靠 MThd 头判定）、SF2、
-                    // 同步包 JSON；成败都明说，不静默吞。
+                    // 外部分享/打开方式导入全覆盖：压缩包
+                    // 先探包（存档/MIDI/音色/同步包分流，
+                    // mcpack/mcaddon/7z/rar 明示文案）、
+                    // MIDI（含无扩展名/kar/rmi，靠 MThd
+                    // 头判定）、SF2、同步包 JSON；成败
+                    // 都明说，不静默吞。
                     let ext = url.pathExtension.lowercased()
-                    if ["zip", "mcworld", "mcpack",
-                        "mcaddon"].contains(ext) {
-                        // 存档压缩包分享进来：解压只读识别，
-                        // 结果在工坊导出步 MC 文件夹区。
-                        WCMcFolderStore.shared
-                            .importArchive(at: url)
-                        library.errorMessage =
-                            "存档压缩包导入中，去工坊导出步"
-                            + "「MC 文件夹」区看识别结果"
+                    if ["zip", "mcworld", "mcpack", "mcaddon",
+                        "7z", "rar"].contains(ext) {
+                        Task { @MainActor in
+                            await SharedArchiveImporter.handle(
+                                url: url, library: library,
+                                catalog: catalog) { message in
+                                library.errorMessage = message
+                            }
+                        }
                     } else if ["sf2", "sf3", "dls"].contains(ext) {
                         importSoundFont(at: url)
                     } else if ext == "json" {
                         importSyncPack(at: url)
-                    } else if let track = library.importFile(at: url) {
-                        engine.playFromLibrary(
-                            track, queue: library.tracks,
-                            library: library)
-                        if library.errorMessage == nil {
-                            library.errorMessage =
-                                "已导入并播放："
-                                + library.displayTitle(for: track)
+                    } else {
+                        Task { @MainActor in
+                            await importSharedMIDI(at: url)
                         }
-                    } else if library.errorMessage == nil {
-                        library.errorMessage =
-                            "导入失败：不是有效的 MIDI 文件"
                     }
                 }
         }
+    }
+
+    /// 外部分享单曲 MIDI（P3 后台导入 + P7 回执）：
+    /// 新曲导入即播且不弹窗（播放本身即回执）；
+    /// 重复导入只明示不重播、不边播边弹窗；
+    /// 同名改名/失败走 errorMessage 明示。
+    @MainActor
+    private func importSharedMIDI(at url: URL) async {
+        let knownIDs = Set(library.tracks.map(\.id))
+        let imported = await library.importFilesAsync(at: [url])
+        let notice = library.errorMessage
+        guard let track = imported.first else {
+            if notice == nil {
+                library.errorMessage =
+                    "导入失败：不是有效的 MIDI 文件"
+            }
+            return
+        }
+        if knownIDs.contains(track.id) {
+            // 重复：notice 已含「已在曲库中」明示，
+            // 不重播当前播放、不再叠弹窗。
+            if notice == nil {
+                library.errorMessage = "已在曲库中，未重复导入："
+                    + library.displayTitle(for: track)
+            }
+            return
+        }
+        library.errorMessage = notice
+        engine.playFromLibrary(
+            track, queue: library.tracks, library: library)
     }
 
     /// 外部分享同步包 JSON：与设置页同一合并口径。
@@ -149,9 +223,8 @@ struct MIDIPlayerApp: App {
                 tracks: library.tracks,
                 localFontIDs: Set(catalog.items.map(\.legacyID)))
             library.reloadAfterSyncImport()
-            library.errorMessage =
-                "同步包合并完成：收藏 \(report.favoritesApplied)、"
-                + "播放列表 \(report.playlistsAlive)"
+            // P1：warnings/未匹配明示，不报假成功。
+            library.errorMessage = report.summaryText
         } catch {
             library.errorMessage =
                 "同步包导入失败：" + error.localizedDescription
@@ -162,14 +235,349 @@ struct MIDIPlayerApp: App {
     /// 不改选中，校验失败不误选（库保留在列表里）；
     /// 导入本身失败由 catalog.errorMessage 经根容器 Alert 明说。
     private func importSoundFont(at url: URL) {
-        guard let item = catalog.importFile(at: url) else { return }
-        if let bankURL = catalog.url(for: item),
-           CoreSoundFontLocator.canLoad(url: bankURL) {
-            engine.setSoundFont(id: item.id)
-            engine.setSoundMode(.soundFont)
-        } else {
-            catalog.errorMessage =
-                "音色库已导入但无法加载，未选用"
+        // W5：走后台版（哈希去重+拷贝后台），外部
+        // 分享大 SF2 不再卡主线程/拖播放调度；
+        // 校验选用回主线程接。
+        Task { @MainActor in
+            guard let item = await catalog
+                .importFileAsync(at: url) else { return }
+            if let bankURL = catalog.url(for: item),
+               CoreSoundFontLocator.canLoad(url: bankURL) {
+                engine.setSoundFont(id: item.id)
+                engine.setSoundMode(.soundFont)
+            } else {
+                catalog.errorMessage =
+                    "音色库已导入但无法加载，未选用"
+            }
         }
+    }
+}
+
+// MARK: - 压缩包探包导入（P2）
+
+/// 分享/选择器进来的压缩包先探内容再分流：
+///  - 有 level.dat -> 世界存档，走现有
+///    WCMcFolderStore.importArchive 只读识别
+///    （WorkshopCore 接口只读调用，不改其实现）；
+///  - 只有 .mid/.sf2/同步包 JSON -> 逐个抽取走
+///    现有导入链并汇总回执；
+///  - mcpack/mcaddon 附加包、7z/rar 明示文案，
+///    不再误报「没找到 level.dat」。
+/// 抽取防路径穿越：条目名只取最后一段并剥 / 与 \，
+/// 符号链接条目跳过，落点恒在临时抽取目录内。
+/// 曲库/存档选择器可复用 handle（同一入口）。
+enum SharedArchiveImporter {
+
+    struct Extracted {
+        var directory: URL
+        var midiFiles: [URL] = []
+        var soundFonts: [URL] = []
+        var syncPacks: [URL] = []
+        var notes: [String] = []
+    }
+
+    enum ProbeOutcome {
+        case saveArchive
+        case extracted(Extracted)
+        case message(String)
+    }
+
+    private static let maxEntries = 5_000
+    private static let maxTotalBytes = 1_073_741_824
+    private static let maxPerKind = 200
+
+    @MainActor
+    static func handle(
+        url: URL, library: CoreLibrary,
+        catalog: CoreSoundFontCatalog,
+        notice: @escaping (String) -> Void
+    ) async {
+        let scoped = url.startAccessingSecurityScopedResource()
+        let outcome = await Task.detached(
+            priority: .userInitiated) {
+            probe(url: url)
+        }.value
+        if scoped { url.stopAccessingSecurityScopedResource() }
+        switch outcome {
+        case .message(let text):
+            notice(text)
+        case .saveArchive:
+            WCMcFolderStore.shared.importArchive(at: url)
+            notice("已识别为世界存档压缩包，导入中，"
+                + "去工坊导出步「MC 存档」区看识别结果")
+        case .extracted(let extracted):
+            defer {
+                try? FileManager.default
+                    .removeItem(at: extracted.directory)
+            }
+            var lines: [String] = []
+            if !extracted.midiFiles.isEmpty {
+                let knownIDs = Set(library.tracks.map(\.id))
+                let imported = await library.importFilesAsync(
+                    at: extracted.midiFiles)
+                let fresh = imported.filter {
+                    !knownIDs.contains($0.id)
+                }
+                lines.append(
+                    "MIDI：新导入 \(fresh.count) 首"
+                        + (imported.count > fresh.count
+                            ? "，已在曲库 \(imported.count - fresh.count) 首未重复"
+                            : ""))
+                if let message = library.errorMessage {
+                    lines.append(message)
+                    library.errorMessage = nil
+                }
+            }
+            for font in extracted.soundFonts {
+                catalog.errorMessage = nil
+                if let item = await catalog
+                    .importFileAsync(at: font) {
+                    lines.append("音色库已导入：「\(item.shortName)」"
+                        + (catalog.errorMessage.map {
+                            "（\($0)）"
+                        } ?? ""))
+                    catalog.errorMessage = nil
+                } else {
+                    lines.append("音色库「\(font.lastPathComponent)」"
+                        + "导入失败："
+                        + (catalog.errorMessage ?? "未知原因"))
+                    catalog.errorMessage = nil
+                }
+            }
+            for pack in extracted.syncPacks {
+                do {
+                    catalog.reload()
+                    library.flushMemory()
+                    let report = try LibrarySyncStore.importJSON(
+                        try readLibrarySyncFile(at: pack),
+                        tracks: library.tracks,
+                        localFontIDs: Set(
+                            catalog.items.map(\.legacyID)))
+                    library.reloadAfterSyncImport()
+                    lines.append(report.summaryText)
+                } catch {
+                    lines.append("同步包「\(pack.lastPathComponent)」"
+                        + "导入失败："
+                        + error.localizedDescription)
+                }
+            }
+            lines.append(contentsOf: extracted.notes)
+            notice(lines.isEmpty
+                ? "压缩包里没有可导入的 MIDI/音色/同步包。"
+                : "压缩包导入回执：\n"
+                    + lines.joined(separator: "\n"))
+        }
+    }
+
+    /// 后台探包+抽取（nonisolated）：只读压缩包、
+    /// 只写临时抽取目录。
+    nonisolated static func probe(url: URL) -> ProbeOutcome {
+        let ext = url.pathExtension.lowercased()
+        let name = url.lastPathComponent
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let magic = try? handle.read(upToCount: 6),
+              magic.count >= 4 else {
+            return .message("读不到「\(name)」，请重新分享导入。")
+        }
+        try? handle.close()
+        let is7z = magic.prefix(6) == Data(
+            [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
+        let isRar = magic.prefix(4) == Data(
+            [0x52, 0x61, 0x72, 0x21])
+        if is7z || isRar || ext == "7z" || ext == "rar" {
+            return .message(
+                "「\(name)」是 .\(is7z ? "7z" : "rar") 压缩包，"
+                    + "暂不支持直接导入。请先解压后重新压缩"
+                    + "成 .zip 再分享导入，或把里面的 "
+                    + ".mid/.sf2/.mcworld 单独分享进来。")
+        }
+        let isZip = magic[0] == 0x50 && magic[1] == 0x4B
+            && [0x03, 0x05, 0x07].contains(magic[2])
+        guard isZip else {
+            return .message(
+                "「\(name)」不是 zip 压缩包（内容校验未过）。"
+                    + "请分享 .zip/.mcworld 存档，或 .mid/"
+                    + ".sf2/同步包 JSON 文件。")
+        }
+        let reader: WCZipReader
+        do {
+            reader = try WCZipReader(url: url)
+        } catch {
+            return .message(
+                "「\(name)」压缩包目录读不出来："
+                    + error.localizedDescription)
+        }
+        defer { reader.close() }
+        guard reader.entries.count <= maxEntries else {
+            return .message(
+                "「\(name)」条目太多（\(reader.entries.count)），"
+                    + "已拒绝导入。")
+        }
+        func baseName(_ entryName: String) -> String {
+            // 防路径穿越：剥目录段与反斜杠，只留文件名。
+            let stripped = entryName
+                .components(separatedBy: "/").last ?? entryName
+            return stripped
+                .components(separatedBy: "\\").last ?? stripped
+        }
+        let visible = reader.entries.filter {
+            !$0.name.hasSuffix("/")
+                && !$0.name.hasPrefix("__MACOSX/")
+                && !$0.name.contains("/__MACOSX/")
+        }
+        if visible.contains(where: {
+            baseName($0.name).lowercased() == "level.dat"
+        }) {
+            return .saveArchive
+        }
+        let isAddonPack = ext == "mcpack" || ext == "mcaddon"
+            || visible.contains {
+                baseName($0.name).lowercased() == "manifest.json"
+            }
+        var extracted = Extracted(
+            directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "archive-probe-\(UUID().uuidString)",
+                    isDirectory: true))
+        var usedNames: Set<String> = []
+        var totalBytes = 0
+        var skippedUnsupported = 0
+        do {
+            try FileManager.default.createDirectory(
+                at: extracted.directory,
+                withIntermediateDirectories: true)
+            for meta in visible {
+                // 符号链接条目跳过，防链接穿越落盘。
+                if (meta.externalAttrs >> 16) & 0o170000
+                    == 0o120000 {
+                    extracted.notes.append(
+                        "跳过符号链接条目：\(meta.name)")
+                    continue
+                }
+                let fileName = baseName(meta.name)
+                let fileExt = (fileName as NSString)
+                    .pathExtension.lowercased()
+                let kind: String
+                let cap: Int
+                switch fileExt {
+                case "mid", "midi", "kar", "rmi":
+                    kind = "midi"
+                    cap = CoreParsedMIDI.maxFileBytes
+                    guard extracted.midiFiles.count
+                        < maxPerKind else {
+                        extracted.notes.append(
+                            "MIDI 超过 \(maxPerKind) 首，"
+                                + "其余未抽取。")
+                        continue
+                    }
+                case "sf2":
+                    kind = "sf2"
+                    cap = 512 * 1024 * 1024
+                    guard extracted.soundFonts.count
+                        < maxPerKind else { continue }
+                case "json":
+                    kind = "json"
+                    cap = LibrarySyncProtocol.maxPackageBytes
+                    guard extracted.syncPacks.count
+                        < maxPerKind else { continue }
+                case "sf3", "dls":
+                    skippedUnsupported += 1
+                    continue
+                default:
+                    continue
+                }
+                guard meta.rawSize >= 0, meta.rawSize <= cap else {
+                    extracted.notes.append(
+                        "跳过超大条目「\(fileName)」"
+                            + "（\(meta.rawSize / 1024 / 1024)MB）。")
+                    continue
+                }
+                totalBytes += meta.rawSize
+                guard totalBytes <= maxTotalBytes else {
+                    extracted.notes.append(
+                        "抽取总量超 1GB，其余条目未抽取。")
+                    break
+                }
+                let data = try reader.entryData(
+                    meta, maxBytes: cap)
+                if kind == "json",
+                   !String(decoding: data, as: UTF8.self)
+                       .contains(LibrarySyncProtocol.schema) {
+                    // 非同步包 JSON 不抽取不误报失败。
+                    continue
+                }
+                var destName = fileName
+                if destName.isEmpty || destName == "."
+                    || destName == ".." {
+                    destName = "未命名.\(fileExt)"
+                }
+                let stem = (destName as NSString)
+                    .deletingPathExtension
+                var suffix = 2
+                while usedNames.contains(destName.lowercased()) {
+                    destName = "\(stem) \(suffix).\(fileExt)"
+                    suffix += 1
+                }
+                usedNames.insert(destName.lowercased())
+                let dest = extracted.directory
+                    .appendingPathComponent(destName)
+                // 落点复核：标准化后必须仍在抽取目录内。
+                let dirPath = extracted.directory
+                    .standardizedFileURL.path
+                guard dest.standardizedFileURL.path
+                    .hasPrefix(dirPath + "/") else {
+                    extracted.notes.append(
+                        "跳过不安全路径条目：\(meta.name)")
+                    continue
+                }
+                try data.write(to: dest, options: .atomic)
+                switch kind {
+                case "midi": extracted.midiFiles.append(dest)
+                case "sf2": extracted.soundFonts.append(dest)
+                default: extracted.syncPacks.append(dest)
+                }
+            }
+        } catch {
+            try? FileManager.default
+                .removeItem(at: extracted.directory)
+            return .message(
+                "「\(name)」抽取失败："
+                    + error.localizedDescription)
+        }
+        if skippedUnsupported > 0 {
+            extracted.notes.append(
+                "含 \(skippedUnsupported) 个 SF3/DLS 音色，"
+                    + "不支持，已跳过（请换 SF2）。")
+        }
+        let importable = extracted.midiFiles.count
+            + extracted.soundFonts.count
+            + extracted.syncPacks.count
+        if importable == 0 {
+            try? FileManager.default
+                .removeItem(at: extracted.directory)
+            if isAddonPack {
+                return .message(
+                    "「\(name)」是 MC 附加包"
+                        + "（.mcpack/.mcaddon 资源/行为包），"
+                        + "不是世界存档，里面也没有可导入的 "
+                        + "MIDI/音色/同步包。本 App 不安装"
+                        + "附加包，请在游戏内导入；要注入"
+                        + "音乐请分享 .mcworld 存档或 .mid。")
+            }
+            return .message(
+                "「\(name)」里没有世界存档（level.dat），"
+                    + "也没有 .mid/.sf2/同步包 JSON，"
+                    + "无可导入内容。"
+                    + (extracted.notes.isEmpty
+                        ? ""
+                        : "\n" + extracted.notes
+                            .joined(separator: "\n")))
+        }
+        if isAddonPack {
+            extracted.notes.append(
+                "注：此包同时是 MC 附加包，附加包本体"
+                    + "未安装，只导入了其中的曲目/音色/同步包。")
+        }
+        return .extracted(extracted)
     }
 }

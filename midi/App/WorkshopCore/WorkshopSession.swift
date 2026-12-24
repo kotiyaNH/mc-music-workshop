@@ -59,7 +59,9 @@ final class WCWorkshopSession: ObservableObject {
         }
     }
     /// 输出存档加密状态，持久化（saveEncryption）；
-    /// 默认解密明文保持现行字节，结构文件不适用。
+    /// 注入时默认跟随进来状态（probe 回填），用户
+    /// 手动改过则按手动选择（见 userSetSaveEncryption）。
+    /// 结构文件不适用。
     @Published var saveEncryption: WCSaveEncryption = {
         let raw = UserDefaults.standard
             .string(forKey: "saveEncryption")
@@ -73,6 +75,30 @@ final class WCWorkshopSession: ObservableObject {
             confirmedWarningKey = nil
         }
     }
+    /// 用户是否手动改过加密选择（本次会话内）：改过
+    /// 则注入 probe 不回填覆盖；注入用掉后复位，
+    /// 下次注入重新跟随进来状态。
+    private(set) var saveEncryptionUserEdited = false
+
+    /// UI 手动选择加密状态（与 probe 回填区分）。
+    func userSetSaveEncryption(_ value: WCSaveEncryption) {
+        saveEncryptionUserEdited = true
+        saveEncryption = value
+    }
+
+    /// 注入 probe 回填默认选择：进来加密默认加密、
+    /// 明文默认明文；用户手动改过则不覆盖。
+    /// 返回实际生效的选择。
+    @discardableResult
+    func applyProbedSaveEncryption(
+        _ incoming: WCSaveEncryption
+    ) -> WCSaveEncryption {
+        if !saveEncryptionUserEdited {
+            saveEncryption = incoming
+        }
+        return saveEncryption
+    }
+
     @Published var layout: WCLayout = .spiral {
         didSet { refreshDerived() }
     }
@@ -309,9 +335,11 @@ final class WCWorkshopSession: ObservableObject {
         }
     }
 
-    /// 注入存档副本。saveURL 须已取得 security-scoped 访问权
-    /// （UI 负责 start/stop，或把副本拷进沙盒后传入）。
-    func inject(saveURL: URL, destination: URL) {
+    /// 注入存档副本。saveURL 为选择器给的沙盒副本。
+    /// outputExtension 保持进来扩展名（.mcworld 进
+    /// .mcworld 出，其余 .zip）。
+    func inject(saveURL: URL, destination: URL,
+                outputExtension: String = "zip") {
         guard let song else {
             setStatus("请先选择一首曲目", .warning)
             return
@@ -335,6 +363,10 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         let opt = options(for: .injectSave)
+        // 手动选择已被本次注入消费，下次重新跟随进来状态。
+        saveEncryptionUserEdited = false
+        let ext = outputExtension.lowercased() == "mcworld"
+            ? "mcworld" : "zip"
         let base = WCEngine.sanitizeFileBase(
             saveURL.deletingPathExtension().lastPathComponent,
             fallback: "存档")
@@ -347,8 +379,10 @@ final class WCWorkshopSession: ObservableObject {
                 song: song, opt: opt, commandStyle: style,
                 fileName: "", onProgress: progress, cancel: token)
             var named = receipt
-            named.fileName = WCExportKind.injectSave.fileName(
+            let zipName = WCExportKind.injectSave.fileName(
                 base: base, syntax: receipt.syntax)
+            named.fileName = ext == "zip" ? zipName
+                : String(zipName.dropLast(4)) + ".mcworld"
             return named
         }
     }
@@ -387,9 +421,12 @@ final class WCWorkshopSession: ObservableObject {
                         session.exportProgress = 1
                         session.lastReceipt = receipt
                         if let warning = receipt.warning {
+                            // 已成功生成：警告只是附带说明
+                            // （如状态/WAL 提醒），不显示
+                            // 警告态冒充失败。
                             session.setStatus(
                                 "\(receipt.fileName) 已生成（\(warning)）",
-                                .warning)
+                                .success)
                         } else {
                             session.setStatus(
                                 "\(receipt.fileName) 已生成，"

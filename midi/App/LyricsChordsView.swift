@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 // ============================================================
@@ -113,6 +114,64 @@ struct LyricsChordsAnalysis {
             if startAt(mid) <= position { lo = mid + 1 } else { hi = mid }
         }
         return lo - 1
+    }
+
+    /// 内容强指纹（W5）：SHA256 覆盖全部分析相关
+    /// 内容（标题/时长/拍号/调号/速度图/全部音符/
+    /// 全部歌词）。旧弱指纹只取首尾音+计数，同计数
+    /// 不同曲可撞车串用上一首和弦。后台计算，
+    /// 不在主线程/body 里跑。
+    static func strongFingerprint(
+        _ parsed: CoreParsedMIDI?) -> String {
+        guard let parsed else { return "nil" }
+        var hasher = SHA256()
+        func feed(_ data: Data) { hasher.update(data: data) }
+        func feedUInt64(_ value: UInt64) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { feed(Data($0)) }
+        }
+        func feedDouble(_ value: Double) {
+            feedUInt64(value.bitPattern)
+        }
+        func feedInt(_ value: Int) {
+            feedUInt64(UInt64(bitPattern: Int64(value)))
+        }
+        func feedText(_ text: String?) {
+            let bytes = Data((text ?? "").utf8)
+            feedUInt64(UInt64(bytes.count))
+            feed(bytes)
+        }
+        feedText(parsed.title)
+        feedDouble(parsed.duration)
+        feedInt(parsed.division)
+        feedInt(parsed.timeSignatureNumerator)
+        feedInt(parsed.timeSignatureDenominator)
+        feedInt(parsed.keySignatureSharps)
+        feedUInt64(UInt64(parsed.tempoSegments.count))
+        for segment in parsed.tempoSegments {
+            feedUInt64(UInt64(bitPattern: segment.tick))
+            feedDouble(segment.secondsAtStart)
+            feedDouble(segment.secondsPerTick)
+            feedInt(segment.microsPerQuarter)
+        }
+        feedUInt64(UInt64(parsed.notes.count))
+        for note in parsed.notes {
+            feedDouble(note.start)
+            feedDouble(note.end)
+            feedUInt64(UInt64(bitPattern: note.startTick))
+            feedUInt64(UInt64(bitPattern: note.endTick))
+            feed(Data([UInt8(clamping: note.pitch),
+                       UInt8(clamping: note.channel),
+                       UInt8(clamping: note.velocity)]))
+        }
+        feedUInt64(UInt64(parsed.lyrics.count))
+        for lyric in parsed.lyrics {
+            feedDouble(lyric.time)
+            feedUInt64(UInt64(bitPattern: lyric.tick))
+            feedText(lyric.text)
+        }
+        return hasher.finalize()
+            .map { String(format: "%02x", $0) }.joined()
     }
 
     /// 全曲分析（O(音符 + 拍数×模板数)）。不要在每帧 position 更新时重算。
@@ -508,8 +567,12 @@ struct LyricsChordsView: View {
     var onSeek: ((Double) -> Void)?
 
     @State private var follow = true
-    @State private var cachedKey = ""
+    /// 强指纹缓存键（后台算出）；与当前曲强指纹
+    /// 一致才复用 cachedAnalysis。
+    @State private var cachedStrongKey = ""
     @State private var cachedAnalysis: LyricsChordsAnalysis?
+    @State private var lastTriggerKey = ""
+    @State private var analysisGeneration = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(parsed: CoreParsedMIDI?, position: Double, pal: Palette,
@@ -537,30 +600,71 @@ struct LyricsChordsView: View {
         self.onSeek = onSeek
     }
 
-    /// 曲目指纹：CoreParsedMIDI 为值类型无身份，靠多字段组合判换曲。
-    private var cacheKey: String {
-        guard let parsed else { return "provided" }
+    /// 换曲触发键（只作 .task 重启触发，不作缓存
+    /// 身份）：切歌时 engine.parsed 先变 nil 再落
+    /// 新曲，触发键必变；缓存是否复用由后台算出
+    /// 的内容强指纹决定（strongFingerprint），
+    /// 弱字段撞车不会串用上一首分析。
+    private var triggerKey: String {
+        guard let parsed else { return "nil" }
+        let notes = parsed.notes
+        func sample(_ index: Int) -> String {
+            guard notes.indices.contains(index) else { return "-" }
+            let note = notes[index]
+            return "\(note.pitch)@\(note.startTick)"
+        }
         return [
-            "\(parsed.duration)", "\(parsed.notes.count)",
+            "\(parsed.duration)", "\(notes.count)",
             "\(parsed.lyrics.count)", "\(parsed.division)",
-            "\(parsed.minPitch)", "\(parsed.maxPitch)",
-            "\(parsed.notes.first?.pitch ?? -1)",
-            "\(parsed.notes.last?.end ?? 0)",
+            sample(0), sample(notes.count / 4),
+            sample(notes.count / 2),
+            sample(notes.count * 3 / 4),
+            sample(notes.count - 1),
             "\(parsed.lyrics.first?.text.hashValue ?? 0)",
+            "\(parsed.lyrics.last?.text.hashValue ?? 0)",
             "\(parsed.title?.hashValue ?? 0)",
         ].joined(separator: "|")
     }
 
     private var analysis: LyricsChordsAnalysis {
         if let providedAnalysis { return providedAnalysis }
-        if cachedKey == cacheKey, let cachedAnalysis { return cachedAnalysis }
-        return LyricsChordsAnalysis.analyze(parsed)
+        // 后台分析未回前显示空，不在 body 主线程
+        // 同步 analyze（大曲必卡播放调度），也不
+        // 拿上一首的分析冒充当前曲。
+        return cachedAnalysis ?? .empty
     }
 
-    private func refreshCache() {
-        guard providedAnalysis == nil, cachedKey != cacheKey else { return }
-        cachedAnalysis = LyricsChordsAnalysis.analyze(parsed)
-        cachedKey = cacheKey
+    /// 后台算强指纹 + 分析，回主线程刷新（W5）。
+    /// 强指纹与缓存一致（同曲重进面板）直接复用，
+    /// 不重分析；代际校验防切歌后旧结果覆盖新曲。
+    private func refreshCache() async {
+        guard providedAnalysis == nil else { return }
+        let trigger = triggerKey
+        if trigger != lastTriggerKey {
+            lastTriggerKey = trigger
+            cachedAnalysis = nil
+        }
+        analysisGeneration += 1
+        let generation = analysisGeneration
+        let snapshot = parsed
+        let knownStrongKey = cachedStrongKey
+        let result = await Task.detached(
+            priority: .userInitiated) {
+            () -> (String, LyricsChordsAnalysis?)? in
+            let strong = LyricsChordsAnalysis
+                .strongFingerprint(snapshot)
+            if strong == knownStrongKey {
+                return (strong, nil)
+            }
+            return (strong,
+                    LyricsChordsAnalysis.analyze(snapshot))
+        }.value
+        guard generation == analysisGeneration,
+              let result else { return }
+        cachedStrongKey = result.0
+        if let fresh = result.1 {
+            cachedAnalysis = fresh
+        }
     }
 
     var body: some View {
@@ -568,28 +672,44 @@ struct LyricsChordsView: View {
         let currentLine = analysis.lineIndex(at: position)
         let currentSegment = analysis.segmentIndex(at: position)
         let currentMerged = analysis.mergedIndex(at: position)
-        VStack(spacing: Layout.gap + 4) {
-            ModuleCard(number: "\(moduleNumber).1", title: "当前和弦",
-                       pal: pal, entranceIndex: 0) {
+        // D6 拍平：去编号 ModuleCard 卡层（旧版卡套
+        // 卡：ModuleCard 圆角卡内再套玻璃块），三段
+        // 只留小标题 + 内容直接铺在面板上；moduleNumber
+        // 参数保留兼容调用方，不再显示编号。
+        VStack(alignment: .leading, spacing: 18) {
+            flatSection("当前和弦") {
                 currentChordBlock(analysis: analysis,
                                   currentSegment: currentSegment,
                                   currentMerged: currentMerged)
             }
-            ModuleCard(number: "\(moduleNumber).2", title: "同步歌词",
-                       pal: pal, entranceIndex: 1) {
+            flatSection("同步歌词") {
                 lyricsBlock(analysis: analysis, currentLine: currentLine)
             }
-            ModuleCard(number: "\(moduleNumber).3", title: "和弦进行",
-                       pal: pal, entranceIndex: 2) {
+            flatSection("和弦进行") {
                 progressionBlock(analysis: analysis,
                                  currentMerged: currentMerged)
             }
         }
-        .onAppear { refreshCache() }
-        .onChange(of: cacheKey) { _, _ in refreshCache() }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: triggerKey) { await refreshCache() }
     }
 
-    // MARK: - 01.1 当前和弦大字
+    /// 拍平段头：无编号、无卡面，只小标题 + 内容。
+    private func flatSection<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .bold))
+                .tracking(1)
+                .foregroundStyle(pal.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 当前和弦大字
 
     @ViewBuilder
     private func currentChordBlock(analysis: LyricsChordsAnalysis,
@@ -661,14 +781,8 @@ struct LyricsChordsView: View {
                     .keyText()
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(pal.glassFill,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .stroke(LinearGradient(colors: [pal.glassHighlight, .clear],
-                                   startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1))
+        // D6：去内层玻璃卡面，内容直接铺面板（拍平）
+        .padding(.vertical, 2)
     }
 
     private func chordDetail(chord: LyricsChordInfo?,
@@ -695,7 +809,7 @@ struct LyricsChordsView: View {
             .background(highlighted ? pal.accent : pal.glassFill, in: Capsule())
     }
 
-    // MARK: - 01.2 同步歌词
+    // MARK: - 同步歌词
 
     @ViewBuilder
     private func lyricsBlock(analysis: LyricsChordsAnalysis,
@@ -728,35 +842,28 @@ struct LyricsChordsView: View {
             Text("导入带歌词（meta lyric）的 MIDI 后这里同步滚动")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.faint)
-                .frame(maxWidth: .infinity)
-                .frame(height: 72)
-                .background(pal.glassFill,
-                            in: RoundedRectangle(cornerRadius: 14,
-                                                 style: .continuous))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 10)
         } else {
+            // D6：去内层固定高 220 嵌套滚动——歌词行
+            // 直接铺进外层滚动（两调用方均 ScrollView
+            // 包裹），ScrollViewReader 的 proxy 滚动外层，
+            // 跟随当前行居中不变；不再卡套卡、不用在
+            // 220 高小窗里抢手势。行 id 加前缀防与外层
+            // 其它 id 撞车。
             ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(analysis.lines) { line in
-                            lyricRow(line: line,
-                                     isCurrent: line.id == currentLine,
-                                     isPast: line.id < currentLine)
-                                .id(line.id)
-                        }
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(analysis.lines) { line in
+                        lyricRow(line: line,
+                                 isCurrent: line.id == currentLine,
+                                 isPast: line.id < currentLine)
+                            .id("lyric-\(line.id)")
                     }
-                    .padding(6)
                 }
-                .frame(height: 220)
-                .background(pal.glassFill,
-                            in: RoundedRectangle(cornerRadius: 14,
-                                                 style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(LinearGradient(
-                        colors: [pal.glassHighlight, .clear],
-                        startPoint: .top, endPoint: .bottom), lineWidth: 1))
                 .onAppear {
                     if follow, currentLine >= 0 {
-                        proxy.scrollTo(currentLine, anchor: .center)
+                        proxy.scrollTo("lyric-\(currentLine)",
+                                       anchor: .center)
                     }
                 }
                 .onChange(of: currentLine) { _, newValue in
@@ -764,7 +871,8 @@ struct LyricsChordsView: View {
                     withAnimation(UI2Motion.resolve(
                         reduceMotion: reduceMotion,
                         .easeInOut(duration: 0.35))) {
-                        proxy.scrollTo(newValue, anchor: .center)
+                        proxy.scrollTo("lyric-\(newValue)",
+                                       anchor: .center)
                     }
                 }
             }
@@ -839,7 +947,7 @@ struct LyricsChordsView: View {
         return result
     }
 
-    // MARK: - 01.3 和弦进行
+    // MARK: - 和弦进行
 
     @ViewBuilder
     private func progressionBlock(analysis: LyricsChordsAnalysis,

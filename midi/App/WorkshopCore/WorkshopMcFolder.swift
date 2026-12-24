@@ -1,24 +1,22 @@
 import Foundation
 import CryptoKit
 
-// MARK: - MC 文件夹合法授权接入（只读扫描 + 安全写回）
+// MARK: - MC 存档压缩包接入（只读扫描 + 状态统一）
 //
 // 安全口径（文件管理铁律）：
-// - 只走系统 UIDocumentPicker 文件夹授权 +
-//   security-scoped bookmark，绝不使用任何沙盒漏洞；
+// - 存档只来自压缩包导入的沙盒解压副本（原包不动）；
+//   文件夹入口已删（网易 MC 文件夹不暴露给「文件」）；
 // - 默认只读：扫描存档只读 db 文件字节（加密存档自动
-//   在内存解密），不写存档任何文件；进来时加密状态
-//   在列表/扫描结果明示提醒；
-// - 唯一改存档本体的操作是用户确认后的加密回去/解密
+//   在内存解密），不写存档任何文件；加密状态在列表/
+//   扫描结果按实况明示；
+// - 唯一改存档副本的操作是用户确认后的加密回去/解密
 //   统一（transformSaveEncryption）：只动 db 范围内
 //   文件，整份备份+原子写+校验+失败回滚；
-// - 写回只写授权目录内新建的「MC音乐工坊导出/<存档名>/」
-//   子目录，绝不覆盖存档原有文件；
-// - 覆盖既有导出文件前先备份（.backup-<时间>），
-//   原子写（同目录临时文件 + fsync + rename），
-//   写后 SHA-256 回读校验，校验失败自动用备份恢复；
-// - 恢复 = 把最新备份原子写回导出文件（恢复前同样
-//   先备份当前文件），全程不碰存档本体。
+// - db 目录/文件为符号链接时拒绝变换，真实路径必须
+//   仍在存档内，防改到目录外；
+// - 覆盖既有文件前先备份（.backup-<时间>），原子写
+//   （同目录临时文件 + fsync + rename），写后 SHA-256
+//   回读校验，校验失败自动用备份恢复。
 
 /// 存档进来时的加密状态（只读文件头判定，不改磁盘）。
 enum WCMcSaveEncryptionState: String, Equatable, Sendable {
@@ -74,12 +72,33 @@ enum WCMcSaveEncryptionState: String, Equatable, Sendable {
         case .noDatabase:
             return "这个存档没有数据库，无法识别命令方块。"
         case .unreadable:
-            return "存档加密状态读不出来，请确认授权后刷新。"
+            return "存档加密状态读不出来，请重新导入压缩包。"
+        }
+    }
+
+    /// 当前状态提醒（变换后标签用实况，不再写进来时）。
+    var currentNote: String {
+        switch self {
+        case .encrypted:
+            return "现在是网易加密：导出压缩包保持加密，"
+                + "网易版可直接导入。"
+        case .plain:
+            return "现在是解密明文：导出压缩包保持明文，"
+                + "国际版可直接打开；需要时可一键加密回去。"
+        case .mixed:
+            return "现在是加密/明文混合：建议一键统一加密"
+                + "或解密，操作前会自动备份。"
+        case .oldEncrypted:
+            return "现在是旧版加密（AES），目前无法解密识别。"
+        case .noDatabase:
+            return "这个存档没有数据库，无法识别命令方块。"
+        case .unreadable:
+            return "存档加密状态读不出来，请重新导入压缩包。"
         }
     }
 }
 
-/// 授权目录下发现的一个世界存档。
+/// 导入容器内发现的一个世界存档。
 struct WCMcSaveEntry: Identifiable, Equatable, Sendable {
     var id: String { url.path }
     var name: String
@@ -117,7 +136,7 @@ struct WCMcScanResult: Sendable {
     var warnings: [String]
 }
 
-/// 写回/恢复回执。
+/// 加密状态变换回执。
 struct WCMcWriteReceipt: Sendable {
     var directory: URL
     var fileNames: [String]
@@ -135,7 +154,7 @@ enum WCMcFolder {
 
     // MARK: 列存档（只读）
 
-    /// 在授权目录下找世界存档：目录本身是存档、直接子
+    /// 在导入容器内找世界存档：目录本身是存档、直接子
     /// 目录是存档、或 minecraftWorlds 子层。深度封顶，
     /// 只读目录项与 levelname.txt，不写任何文件。
     static func listSaves(root: URL) throws -> [WCMcSaveEntry] {
@@ -350,6 +369,12 @@ enum WCMcFolder {
             throw WCError("这个存档没有 db/CURRENT，"
                 + "无法只读识别命令方块。")
         }
+        // db 为符号链接时真实路径可能在存档外，拒绝跟随。
+        if (try? dbDir.resourceValues(
+                forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink
+            == true {
+            throw WCError("存档 db 是符号链接，已拒绝识别。")
+        }
         let currentRaw = try readBounded(
             currentURL, maxBytes: WCSaveCrypto.maxCurrentSize)
         if WCSaveCrypto.isOldEncrypted(currentRaw) {
@@ -399,7 +424,8 @@ enum WCMcFolder {
             if name.lowercased().hasSuffix(".log") {
                 let size = (try? file.resourceValues(
                     forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                walBytes += size
+                walBytes = min(walBytes + min(size, 1 << 40),
+                               1 << 40)
             }
             if let number = WCLevelDb.fileNumberOf(name),
                name.lowercased().hasSuffix(".ldb")
@@ -416,6 +442,10 @@ enum WCMcFolder {
         // 读存活表，按内部键 seq 取最新版本
         var latest: [Data: (seq: UInt64, type: UInt8, value: Data)] = [:]
         var entryCount = 0
+        // 驻内存方块实体总量封顶：条目数上限挡不住
+        // 单值几十 MB 的存档把内存吃满。
+        var retainedBytes = 0
+        let maxRetainedBytes = 256 * 1024 * 1024
         for number in info.liveTables.sorted() {
             guard let tableURL = tableByNumber[number] else {
                 warnings.append("存活表 \(number) 文件缺失，已跳过。")
@@ -451,8 +481,14 @@ enum WCMcFolder {
                 }
                 guard userKey[userKey.startIndex + tagOffset]
                         == 0x31 else { continue }
-                if let old = latest[userKey], old.seq >= seq {
-                    continue
+                if let old = latest[userKey] {
+                    if old.seq >= seq { continue }
+                    retainedBytes -= old.value.count
+                }
+                retainedBytes += value.count
+                guard retainedBytes <= maxRetainedBytes else {
+                    throw WCError("存档方块实体数据量过大，"
+                        + "已停止扫描以免内存溢出。")
                 }
                 latest[userKey] = (seq, type, value)
             }
@@ -502,7 +538,10 @@ enum WCMcFolder {
                 blocks.append(RawBlock(
                     command: command,
                     mode: int("LPCommandMode") ?? 0,
-                    delay: max(0, int("TickDelay") ?? 0),
+                    // TickDelay 钳制：异常大值累加会溢出
+                    // tick 计数，正常延迟远小于此上限。
+                    delay: min(max(0, int("TickDelay") ?? 0),
+                               1_000_000),
                     auto: int("auto") ?? 0,
                     x: int("x") ?? 0,
                     y: int("y") ?? 0,
@@ -639,12 +678,15 @@ enum WCMcFolder {
                     let rest = component.filter { !seen.contains($0) }
                     let from = blocks[current]
                     current = rest.min { a, b in
-                        let da = abs(blocks[a].x - from.x)
-                            + abs(blocks[a].y - from.y)
-                            + abs(blocks[a].z - from.z)
-                        let db = abs(blocks[b].x - from.x)
-                            + abs(blocks[b].y - from.y)
-                            + abs(blocks[b].z - from.z)
+                        func dist(_ i: Int) -> Int64 {
+                            abs(Int64(blocks[i].x) - Int64(from.x))
+                                + abs(Int64(blocks[i].y)
+                                      - Int64(from.y))
+                                + abs(Int64(blocks[i].z)
+                                      - Int64(from.z))
+                        }
+                        let da = dist(a)
+                        let db = dist(b)
                         return da < db
                     } ?? rest[0]
                 }
@@ -700,14 +742,11 @@ enum WCMcFolder {
             var first = true
             for i in order {
                 let block = blocks[i]
-                if first {
-                    tick += block.delay
-                    first = false
-                } else if block.mode == 2 || block.delay > 0 {
-                    tick += block.delay
-                } else {
-                    tick += 1
-                }
+                // tick 饱和累加：delay 已钳制仍防长链溢出。
+                let step = first || block.mode == 2
+                    || block.delay > 0 ? block.delay : 1
+                first = false
+                tick = min(tick + step, Int.max / 2)
                 guard block.isPlaysound else { continue }
                 let parsed = parsePlaysound(block.command)
                 events.append(WCMcPlaysoundEvent(
@@ -865,7 +904,7 @@ enum WCMcFolder {
     // 这是唯一会改存档本体的操作，用户在 UI 明确确认后
     // 才调用：只动 db 直接子层范围内文件（CURRENT /
     // MANIFEST-* / *.ldb / *.sst），LOCK、*.log、level.dat
-    // 与目录结构永不触碰。改前整份备份到授权目录导出
+    // 与目录结构永不触碰。改前整份备份到容器导出
     // 子目录，逐文件原子替换+哈希校验，任一步失败把已改
     // 文件全部回滚到备份。顺序防中断：加密先写 CURRENT
     // （状态先变加密、明文表仍可读），解密最后写 CURRENT
@@ -879,15 +918,15 @@ enum WCMcFolder {
         to target: WCSaveEncryption
     ) throws -> WCMcWriteReceipt {
         let fm = FileManager.default
-        // 存档必须在授权目录内（解析符号链接后判定），
-        // 防书签目录外的路径被误改。
+        // 存档必须在导入容器内（解析符号链接后判定），
+        // 防容器外的路径被误改。
         let rootPath = root.resolvingSymlinksInPath()
             .standardizedFileURL.path
         let savePath = save.url.resolvingSymlinksInPath()
             .standardizedFileURL.path
         guard savePath == rootPath
                 || savePath.hasPrefix(rootPath + "/") else {
-            throw WCError("存档不在授权文件夹内，已拒绝改动。")
+            throw WCError("存档不在导入容器内，已拒绝改动。")
         }
         let incoming = detectEncryptionState(saveURL: save.url)
         switch incoming {
@@ -907,7 +946,7 @@ enum WCMcFolder {
             return WCMcWriteReceipt(
                 directory: save.url, fileNames: [],
                 backupNames: [],
-                message: "存档进来时就是\(incoming.label)，"
+                message: "存档现在就是\(incoming.label)，"
                     + "已是目标状态，未改动任何文件。")
         }
 
@@ -952,8 +991,10 @@ enum WCMcFolder {
             key = WCSaveCrypto.defaultKey
         }
 
-        // WAL 非空 = 有未落盘记录：此时统一加密/解密会
-        // 让日志与表状态对不上（注入侧同样拒绝），先拦。
+        // WAL 非空只警告不拒绝（kotiya 拍板）：真实网易
+        // 存档 .log 常非空，一票否决等于功能恒不可用；
+        // .log 本身不在变换范围、原样保留，警告提醒
+        // 最近改动可能未落盘、与表状态可能对不上。
         let walBytes = ((try? fm.contentsOfDirectory(
             at: dbDir, includingPropertiesForKeys: [.fileSizeKey],
             options: [.skipsHiddenFiles])) ?? [])
@@ -962,14 +1003,28 @@ enum WCMcFolder {
                     .hasSuffix(".log")
             }
             .reduce(0) {
-                $0 + ((try? $1.resourceValues(
-                    forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                min($0 + min((try? $1.resourceValues(
+                    forKeys: [.fileSizeKey]))?.fileSize ?? 0,
+                    1 << 40), 1 << 40)
             }
-        guard walBytes == 0 else {
-            throw WCError("存档数据库还有未落盘的日志"
-                + "（\(walBytes) 字节），现在统一加密/解密"
-                + "会让日志与数据库对不上，已拒绝。请先进"
-                + "游戏正常保存退出后再试。")
+        let walWarning = walBytes > 0
+            ? "注意：数据库日志非空（\(walBytes) 字节），"
+                + "最近改动可能未落盘，日志原样保留未变换；"
+                + "若进游戏异常，请先在游戏里正常保存退出"
+                + "后重新导出存档再试。"
+            : nil
+        // db 目录为符号链接时真实路径在存档外，变换会
+        // 改到目录外文件，拒绝；逐文件真实父目录也验。
+        if (try? dbDir.resourceValues(
+                forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink
+            == true {
+            throw WCError("存档 db 是符号链接，已拒绝改动。")
+        }
+        let resolvedDbPath = dbDir.resolvingSymlinksInPath()
+            .standardizedFileURL.path
+        guard resolvedDbPath == savePath + "/db" else {
+            throw WCError("存档 db 真实路径不在存档内，"
+                + "已拒绝改动。")
         }
         var files = transformableDbFiles(dbDir: dbDir)
         guard !files.isEmpty, files.count <= 10_000 else {
@@ -977,6 +1032,16 @@ enum WCMcFolder {
         }
         // 预检：文件头/大小全过才动手，旧魔数直接拦。
         for file in files {
+            if (try? file.resourceValues(
+                    forKeys: [.isSymbolicLinkKey]))?
+                .isSymbolicLink == true
+                || file.resolvingSymlinksInPath()
+                    .standardizedFileURL
+                    .deletingLastPathComponent().path
+                    != resolvedDbPath {
+                throw WCError("\(file.lastPathComponent) "
+                    + "是符号链接或指向存档外，已拒绝改动。")
+            }
             guard let header = readHeader(file) else {
                 throw WCError("\(file.lastPathComponent) 读不出来，"
                     + "已拒绝改动。")
@@ -1082,15 +1147,16 @@ enum WCMcFolder {
             directory: backupDir,
             fileNames: changed,
             backupNames: [backupDir.lastPathComponent],
-            message: "进来时是\(incoming.label)，已"
+            message: "变换前是\(incoming.label)，已"
                 + (target == .encrypted ? "加密回去" : "解密")
                 + "：改了 \(changed.count) 个数据库文件，"
                 + "现在是\(targetState.label)。"
                 + "原文件整份备份在导出子目录，"
-                + "LOCK/.log/level.dat 未触碰。")
+                + "LOCK/.log/level.dat 未触碰。"
+                + (walWarning.map { " " + $0 } ?? ""))
     }
 
-    // MARK: 安全写回（备份 + 原子写 + 校验 + 恢复）
+    // MARK: 导出目录与原子写（备份 + 校验）
 
     static func exportDirectory(
         root: URL, outputName: String
@@ -1101,97 +1167,6 @@ enum WCMcFolder {
                 sanitizeOutputName(outputName,
                                    fallback: "playsound"),
                 isDirectory: true)
-    }
-
-    /// 写回授权目录内的导出子目录。只新建/覆盖本功能
-    /// 的导出文件，覆盖前备份，原子替换，写后哈希
-    /// 校验，失败自动恢复备份。存档本体永不触碰。
-    static func writeExports(
-        files: [(fileName: String, data: Data)],
-        root: URL, outputName: String
-    ) throws -> WCMcWriteReceipt {
-        let dir = exportDirectory(root: root,
-                                  outputName: outputName)
-        var backups: [String] = []
-        for file in files {
-            let dest = dir.appendingPathComponent(file.fileName)
-            if let backup = try atomicWriteWithBackup(
-                file.data, to: dest) {
-                backups.append(backup.lastPathComponent)
-            }
-        }
-        return WCMcWriteReceipt(
-            directory: dir,
-            fileNames: files.map(\.fileName),
-            backupNames: backups,
-            message: backups.isEmpty
-                ? "已写回授权文件夹的「\(exportFolderName)」子目录，"
-                    + "存档本体未改动。"
-                : "已写回并备份上一份（\(backups.count) 个备份），"
-                    + "存档本体未改动。")
-    }
-
-    /// 导出目录里是否有可恢复的备份。
-    static func hasBackup(in dir: URL) -> Bool {
-        !backupFiles(in: dir).isEmpty
-    }
-
-    private static func backupFiles(
-        in dir: URL
-    ) -> [(base: String, url: URL, modified: Date)] {
-        let items = (try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys:
-                [.contentModificationDateKey],
-            options: [.skipsHiddenFiles])) ?? []
-        return items.compactMap { url in
-            let name = url.lastPathComponent
-            guard let range = name.range(of: ".backup-")
-            else { return nil }
-            let base = String(name[..<range.lowerBound])
-            guard !base.isEmpty else { return nil }
-            let modified = (try? url.resourceValues(
-                forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate ?? .distantPast
-            return (base, url, modified)
-        }
-    }
-
-    /// 恢复最新备份：每份导出文件取最新备份原子写回，
-    /// 恢复前先备份当前文件，写后哈希校验。
-    static func restoreLatestBackup(
-        in dir: URL
-    ) throws -> WCMcWriteReceipt {
-        let backups = backupFiles(in: dir)
-        guard !backups.isEmpty else {
-            throw WCError("没有可恢复的备份。")
-        }
-        var latestByBase: [String: URL] = [:]
-        var latestDate: [String: Date] = [:]
-        for backup in backups {
-            if backup.modified >= (latestDate[backup.base]
-                                    ?? .distantPast) {
-                latestByBase[backup.base] = backup.url
-                latestDate[backup.base] = backup.modified
-            }
-        }
-        var restored: [String] = []
-        var newBackups: [String] = []
-        for (base, backupURL) in latestByBase.sorted(
-            by: { $0.key < $1.key }) {
-            let data = try Data(contentsOf: backupURL)
-            let dest = dir.appendingPathComponent(base)
-            if let backup = try atomicWriteWithBackup(
-                data, to: dest) {
-                newBackups.append(backup.lastPathComponent)
-            }
-            restored.append(base)
-        }
-        return WCMcWriteReceipt(
-            directory: dir,
-            fileNames: restored,
-            backupNames: newBackups,
-            message: "已恢复 \(restored.count) 个文件的最新备份，"
-                + "恢复前的版本也已备份。")
     }
 
     /// 原子写 + 备份 + 校验：目标存在先复制备份并验
@@ -1222,7 +1197,7 @@ enum WCMcFolder {
             let verify = try Data(contentsOf: candidate)
             guard sha256(verify) == sha256(existing) else {
                 try? fm.removeItem(at: candidate)
-                throw WCError("备份校验失败，已取消写回，"
+                throw WCError("备份校验失败，已取消写入，"
                     + "原文件未改动。")
             }
             backupURL = candidate
@@ -1231,17 +1206,17 @@ enum WCMcFolder {
             try WCAtomicFile.write(data, to: dest)
             let written = try Data(contentsOf: dest)
             guard sha256(written) == sha256(data) else {
-                throw WCError("写回校验失败")
+                throw WCError("写入校验失败")
             }
         } catch {
             // 校验/写入失败：有备份就恢复，没有就删半成品
             if let backupURL,
                let backupData = try? Data(contentsOf: backupURL) {
                 try? WCAtomicFile.write(backupData, to: dest)
-                throw WCError("写回失败，已自动恢复备份，"
+                throw WCError("写入失败，已自动恢复备份，"
                     + "原导出文件完好。")
             }
-            throw WCError("写回失败：\(error.localizedDescription)")
+            throw WCError("写入失败：\(error.localizedDescription)")
         }
         return backupURL
     }

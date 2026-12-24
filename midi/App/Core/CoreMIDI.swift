@@ -447,6 +447,11 @@ struct CoreParsedMIDI {
         rawEvents.reserveCapacity(
             min(maxEvents, max(4096, bytes.count / 3)))
         var rawLyrics: [(tick: Int64, text: String)] = []
+        // meta 0x01 是通用文本（常塞版权/制作信息），
+        // 与真歌词 0x05 分开收集：有 0x05 时 0x01
+        // 绝不混入歌词；无 0x05 的卡拉OK 文件才用
+        // 0x01 兜底（见下方 lyrics 组装）。
+        var rawTextEvents: [(tick: Int64, text: String)] = []
         // 未配对 note-on：key = channel<<7|pitch，FIFO 队列
         // （头指针防 O(n²)）。固定 2048 槽数组替代字典，
         // 逐 note 免哈希（密集曲解析热路径）。
@@ -563,12 +568,21 @@ struct CoreParsedMIDI {
                     case 0x03 where title == nil && len > 0:
                         let slice = Array(bytes[payloadStart..<p])
                         title = Self.decodeText(slice)
-                    case 0x05, 0x01:
+                    case 0x05:
                         if rawLyrics.count < 100_000, len > 0 {
                             let slice = Array(bytes[payloadStart..<p])
                             if let text = Self.decodeText(slice),
                                !text.isEmpty {
                                 rawLyrics.append((tick, text))
+                            }
+                        }
+                    case 0x01:
+                        if rawTextEvents.count < 100_000, len > 0 {
+                            let slice = Array(bytes[payloadStart..<p])
+                            if let text = Self.decodeText(slice),
+                               !text.isEmpty,
+                               !Self.isCopyrightText(text) {
+                                rawTextEvents.append((tick, text))
                             }
                         }
                     case 0x2F:
@@ -754,6 +768,7 @@ struct CoreParsedMIDI {
                 return tickPriority($0) < tickPriority($1)
             }
             rawLyrics.sort { $0.tick < $1.tick }
+            rawTextEvents.sort { $0.tick < $1.tick }
         }
         for index in rawEvents.indices {
             rawEvents[index].time = secondsFast(rawEvents[index].tick)
@@ -769,7 +784,11 @@ struct CoreParsedMIDI {
             default: break
             }
         }
-        let lyrics = rawLyrics
+        // 有真歌词 0x05 就只用它；0x01 仅在无 0x05
+        // 时兜底，且版权行已在收集时剔除。
+        let lyricSource = rawLyrics.isEmpty
+            ? rawTextEvents : rawLyrics
+        let lyrics = lyricSource
             .enumerated()
             .map { CoreLyricEvent(id: $0.offset,
                                   time: secondsFast($0.element.tick),
@@ -817,17 +836,72 @@ struct CoreParsedMIDI {
             noteEndTree: noteEndTree)
     }
 
+    /// 版权/制作信息行判定（meta 0x01 兜底歌词时剔除，
+    /// 防 © 行混进歌词屏）。
+    private static func isCopyrightText(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return text.contains("©") || text.contains("(c)")
+            || lower.contains("copyright")
+            || lower.hasPrefix("all rights reserved")
+    }
+
+    /// MIDI 文本解码：UTF-8 优先，其次 GB18030 与
+    /// Shift-JIS 真解码按可读性评分择优（老中文/日文
+    /// 文件此前退 Latin1 必乱码），最后 Latin1 兜底不丢。
     private static func decodeText(_ slice: [UInt8]) -> String? {
-        let data = Data(slice)
-        if let utf8 = String(data: data, encoding: .utf8) {
-            let trimmed = utf8.trimmingCharacters(
-                in: .whitespacesAndNewlines)
+        // 去掉尾部 NUL 填充（部分写入器定长填充）
+        var bytes = slice
+        while bytes.last == 0 { bytes.removeLast() }
+        guard !bytes.isEmpty else { return nil }
+        let data = Data(bytes)
+        func cleaned(_ text: String?) -> String? {
+            guard let text else { return nil }
+            let trimmed = text.trimmingCharacters(
+                in: .whitespacesAndNewlines
+                    .union(CharacterSet(charactersIn: "\u{FEFF}")))
             return trimmed.isEmpty ? nil : trimmed
         }
-        // 老文件常见 GB18030/Shift-JIS，退 Latin1 至少不丢
-        let latin = String(data: data, encoding: .isoLatin1)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (latin?.isEmpty ?? true) ? nil : latin
+        if let utf8 = cleaned(String(data: data, encoding: .utf8)),
+           !utf8.contains("\u{FFFD}") {
+            return utf8
+        }
+        let gb18030 = String.Encoding(rawValue:
+            CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(
+                    CFStringEncodings.GB_18030_2000.rawValue)))
+        let candidates = [gb18030, .shiftJIS].compactMap {
+            cleaned(String(data: data, encoding: $0))
+        }
+        if let best = candidates.max(by: {
+            decodeScore($0) < decodeScore($1)
+        }), decodeScore(best) > 0 {
+            return best
+        }
+        return cleaned(String(data: data, encoding: .isoLatin1))
+    }
+
+    /// 解码可读性分：CJK/假名/谚文与常用标点加分，
+    /// 替换符/私用区/控制符重罚。GB 与 SJIS 互解
+    /// 对方字节常产出私用区或生僻字，靠此分开。
+    private static func decodeScore(_ text: String) -> Int {
+        var score = 0
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x4E00...0x9FFF, 0x3400...0x4DBF:
+                score += 3            // 汉字
+            case 0x3040...0x30FF, 0x31F0...0x31FF:
+                score += 4            // 假名（SJIS 强信号）
+            case 0xAC00...0xD7AF:
+                score += 3            // 谚文
+            case 0x20...0x7E:
+                score += 1            // ASCII 可见
+            case 0xFFFD, 0xE000...0xF8FF, 0x00...0x1F:
+                score -= 6            // 替换/私用/控制
+            default:
+                score -= 1
+            }
+        }
+        return score
     }
 
     // MARK: SF2 播放用 SMF 重建
@@ -901,7 +975,23 @@ struct CoreParsedMIDI {
             lastTick = max(lastTick, tick)
         }
 
-        // 头部 tick0：当前 tempo + 拍号 + chase + 长音 on
+        // 头部 tick0：标题 meta（仅整曲渲染时写，
+        // 编辑器导出标题真落盘；中途 seek 重建不写）
+        // + 当前 tempo + 拍号 + chase + 长音 on
+        if startTick == 0, let title,
+           !title.trimmingCharacters(
+               in: .whitespacesAndNewlines).isEmpty {
+            var titleBytes: [UInt8] = []
+            for scalar in title.unicodeScalars {
+                let chunk = Array(String(scalar).utf8)
+                if titleBytes.count + chunk.count > 255 { break }
+                titleBytes.append(contentsOf: chunk)
+            }
+            var meta: [UInt8] = [0xFF, 0x03]
+            Self.appendVLQ(Int64(titleBytes.count), to: &meta)
+            meta.append(contentsOf: titleBytes)
+            emit(0, meta)
+        }
         let currentSeg = segment(forTick: startTick)
         emit(0, Self.metaTempo(currentSeg.microsPerQuarter))
         let denPow = UInt8(max(0, Int(log2(Double(

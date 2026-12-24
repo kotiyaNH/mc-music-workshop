@@ -218,16 +218,26 @@ struct PianoKeysView: View {
                     line.addLine(to: CGPoint(x: size.width, y: y + rowH))
                     context.stroke(line, with: .color(pal.grid), lineWidth: 0.5)
                 }
-                if pitch % 12 == 0, rowH >= 8 {
-                    context.draw(Text("C\(pitch / 12 - 1)")
-                                    .font(.system(size: 9, weight: .semibold,
-                                                  design: .monospaced))
-                                    // 激活键 accent 底（深色近白）必须
-                                    // onAccent 字，旧版白字白底看不见
-                                    .foregroundColor(active ? pal.onAccent
-                                                     : pal.keyLabel),
-                                 at: CGPoint(x: size.width - 3, y: y + rowH / 2),
-                                 anchor: .trailing)
+                if pitch % 12 == 0 {
+                    // C 标签（D5）：行高 <8 不整列消失，
+                    // 按八度抽稀保留；y 钳进画布防
+                    // 顶/底行被裁
+                    let octaveStep = rowH >= 14 ? 1
+                        : rowH >= 7 ? 2 : 3
+                    if (pitch / 12) % octaveStep == 0 {
+                        let labelY = min(
+                            max(6, y + rowH / 2),
+                            max(6, size.height - 6))
+                        context.draw(Text("C\(pitch / 12 - 1)")
+                                        .font(.system(size: 9, weight: .semibold,
+                                                      design: .monospaced))
+                                        // 激活键 accent 底（深色近白）必须
+                                        // onAccent 字，旧版白字白底看不见
+                                        .foregroundColor(active ? pal.onAccent
+                                                         : pal.keyLabel),
+                                     at: CGPoint(x: size.width - 3, y: labelY),
+                                     anchor: .trailing)
+                    }
                 }
             }
         }
@@ -387,228 +397,6 @@ struct VelocityCanvas: View, Equatable {
         .background(pal.panel)
         .overlay(alignment: .top) {
             Rectangle().fill(pal.border).frame(height: 1)
-        }
-    }
-}
-
-// MARK: - 卷帘窗三模式（26.4.2）：卷帘 / MIDI 编辑 / 歌词和弦
-
-struct RollWindowView: View {
-    @EnvironmentObject private var engine: CorePlayer
-    @EnvironmentObject private var playbackClock: PlaybackClock
-    @EnvironmentObject private var library: CoreLibrary
-    @Environment(\.colorScheme) private var scheme
-    @State private var mode = 0
-    @State private var statusText: String?
-    /// 状态语义：成功绿、失败红、提示灰（26.4.6 P0-2，
-    /// 旧版失败也绿字）。
-    @State private var statusKind: StatusKind = .info
-    /// 当前编辑器注册的拦截动作（切模式/换歌确认用，P0-3）。
-    @State private var editorActions: MidiEditorActions?
-    @State private var editorActionsSongID: String?
-    @State private var pendingMode: Int?
-    @State private var showSongChangeConfirm = false
-    /// 编辑器快照（曲目标识/标题/解析结果）：编辑中换歌且 dirty
-    /// 时不立即跟随，先弹确认；取消则继续编辑旧曲（草稿已存），
-    /// 导出/放弃后才采纳新曲。`.id(snapshotID)` 强制换歌重建
-    /// 编辑状态，防 @StateObject 初值只生效一次串曲（P0-1）。
-    @State private var editorSongID: String?
-    @State private var editorTitle = "未命名"
-    @State private var editorParsed: CoreParsedMIDI?
-
-    private enum StatusKind { case success, error, info }
-
-    var body: some View {
-        let pal = Palette(isDark: scheme == .dark)
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Picker("模式", selection: Binding(
-                    get: { mode },
-                    set: { requestMode($0) })) {
-                    Text("钢琴卷帘").tag(0)
-                    Text("MIDI 编辑").tag(1)
-                    Text("歌词和弦").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 420)
-                if let statusText {
-                    Text(statusText)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(statusColor(pal))
-                        .lineLimit(1)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            Divider()
-            if let parsed = engine.parsed {
-                switch mode {
-                case 1:
-                    // 快照未就绪（首帧）时用当前曲兜底，onAppear
-                    // 采纳快照后 .id 不变、编辑状态不重建。
-                    MidiEditorView(
-                        parsed: editorParsed ?? parsed,
-                        title: editorSongID == nil
-                            ? (engine.currentTrack.map {
-                                library.displayTitle(for: $0)
-                            } ?? "未命名")
-                            : editorTitle,
-                        songID: editorSongID
-                            ?? engine.currentTrack?.id ?? "",
-                        onExport: { data, suggestedName in
-                            exportEdited(data: data,
-                                         name: suggestedName)
-                        },
-                        onClose: { requestMode(0) },
-                        onRegisterActions: { songID, actions in
-                            if let actions {
-                                editorActions = actions
-                                editorActionsSongID = songID
-                            } else if editorActionsSongID == songID {
-                                editorActions = nil
-                                editorActionsSongID = nil
-                            }
-                        })
-                    .id(editorSongID ?? engine.currentTrack?.id ?? "-")
-                case 2:
-                    ScrollView {
-                        LyricsChordsView(
-                            parsed: parsed,
-                            position: playbackClock.position,
-                            pal: pal,
-                            moduleNumber: "01",
-                            isPlaying: engine.isPlaying,
-                            onSeek: { engine.seek(to: $0) })
-                            .padding(12)
-                    }
-                default:
-                    PianoRollView()
-                }
-            } else {
-                EmptySongView()
-            }
-        }
-        .confirmationDialog(
-            "有未保存改动",
-            isPresented: Binding(
-                get: { pendingMode != nil },
-                set: { if !$0 { pendingMode = nil } }),
-            titleVisibility: .visible) {
-            Button("导出保存") {
-                let target = pendingMode ?? 0
-                pendingMode = nil
-                // 导出失败留在编辑器，dirty 与草稿保留
-                if editorActions?.export() == true {
-                    adoptCurrentSong(clearStatus: false)
-                    mode = target
-                }
-            }
-            Button("放弃改动", role: .destructive) {
-                let target = pendingMode ?? 0
-                pendingMode = nil
-                editorActions?.discard()
-                adoptCurrentSong()
-                mode = target
-            }
-            Button("取消", role: .cancel) { pendingMode = nil }
-        } message: {
-            Text("切换模式前如何处理未导出的改动？草稿已自动保存，放弃将删除草稿。")
-        }
-        .confirmationDialog(
-            "已切换曲目，编辑器有未保存改动",
-            isPresented: $showSongChangeConfirm,
-            titleVisibility: .visible) {
-            Button("导出保存旧曲") {
-                if editorActions?.export() == true {
-                    adoptCurrentSong(clearStatus: false)
-                }
-            }
-            Button("放弃旧曲改动", role: .destructive) {
-                editorActions?.discard()
-                adoptCurrentSong()
-            }
-            Button("继续编辑旧曲", role: .cancel) {
-                statusText = "继续编辑旧曲（草稿已自动保存），当前播放为新曲"
-                statusKind = .info
-            }
-        } message: {
-            Text("旧曲改动尚未导出。导出/放弃后编辑器切换到新曲；继续编辑则保留旧曲编辑器。")
-        }
-        .onAppear {
-            if editorSongID == nil { adoptCurrentSong() }
-        }
-        .onChange(of: engine.currentTrack?.id) { _, _ in
-            handleSongChange()
-        }
-    }
-
-    private func statusColor(_ pal: Palette) -> Color {
-        switch statusKind {
-        case .success: return pal.green
-        case .error: return pal.danger
-        case .info: return pal.secondary
-        }
-    }
-
-    /// 切模式拦截：离开编辑器且 dirty 先确认（P0-3）。
-    private func requestMode(_ newMode: Int) {
-        guard newMode != mode else { return }
-        if mode == 1, editorActions?.isDirty() == true {
-            pendingMode = newMode
-            return
-        }
-        if newMode == 1 { adoptCurrentSong() }
-        statusText = nil
-        mode = newMode
-    }
-
-    /// 换歌拦截：编辑中且 dirty 不采纳新曲，先确认（P0-1/P0-3）；
-    /// 其余情况立即采纳，编辑器靠 .id(songID) 重建。
-    private func handleSongChange() {
-        guard editorSongID != engine.currentTrack?.id else {
-            statusText = nil
-            return
-        }
-        if mode == 1, editorActions?.isDirty() == true {
-            showSongChangeConfirm = true
-        } else {
-            adoptCurrentSong()
-        }
-    }
-
-    private func adoptCurrentSong(clearStatus: Bool = true) {
-        editorSongID = engine.currentTrack?.id
-        editorTitle = engine.currentTrack.map {
-            library.displayTitle(for: $0)
-        } ?? "未命名"
-        editorParsed = engine.parsed
-        if clearStatus { statusText = nil }
-    }
-
-    /// 编辑导出落盘入库：写临时文件后走 CoreLibrary 导入
-    /// （校验/去重/重名加序号都在曲库）。文件名先消毒防
-    /// 路径穿越，返回是否真的成功，失败保留 dirty（P0-2）。
-    @discardableResult
-    private func exportEdited(data: Data, name: String) -> Bool {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(
-                MidiExportFileName.sanitizedFileName(name))
-        do {
-            try data.write(to: tmp, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: tmp) }
-            if let track = library.importFile(at: tmp) {
-                statusText = "已保存到曲库：\(library.displayTitle(for: track))"
-                statusKind = .success
-                return true
-            }
-            statusText = library.errorMessage ?? "编辑导出失败，请重试"
-            statusKind = .error
-            return false
-        } catch {
-            statusText = "编辑导出失败：\(error.localizedDescription)"
-            statusKind = .error
-            return false
         }
     }
 }

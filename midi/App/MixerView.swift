@@ -37,12 +37,21 @@ struct MixerStripMetrics: Equatable {
         default: return .mini
         }
     }
-    var showSub: Bool { tier == .full }
-    var showStereo: Bool { tier == .full }
-    var showTimbre: Bool { tier == .full || tier == .compact }
-    var showPanLabel: Bool { tier != .mini }
+    /// 窄条模式（条宽 <56）：横屏 15 通道一屏看全
+    /// 时条宽约 44，副标题/Timbre/Pan 标签/Stereo
+    /// 全撤，名称只显通道号，M/S 改窄键（见
+    /// ChannelStrip），核心行（号/Pan/M·S/dB/推子
+    /// +电平）保留。高度分档 tier 与宽度正交。
+    var narrow: Bool { stripWidth < 56 }
+    var showSub: Bool { tier == .full && !narrow }
+    var showStereo: Bool { tier == .full && !narrow }
+    var showTimbre: Bool {
+        (tier == .full || tier == .compact) && !narrow
+    }
+    var showPanLabel: Bool { tier != .mini && !narrow }
 
-    var innerWidth: CGFloat { stripWidth - 12 }
+    var hPad: CGFloat { narrow ? 4 : 6 }
+    var innerWidth: CGFloat { stripWidth - hPad * 2 }
     /// 上下内边距（左右恒 6，innerWidth 已扣）。
     var vPad: CGFloat { tier == .mini ? 4 : 6 }
     var gap: CGFloat {
@@ -97,9 +106,19 @@ struct MixerStripMetrics: Equatable {
         return stripHeight - fixed
     }
     var faderW: CGFloat {
-        min(130, max(36, (innerWidth * 0.55).rounded()))
+        // 窄条：推子吃满内宽扣电平表 6 与间距 4
+        // （条宽 44→内宽 36→推子 26），不设 36 下限
+        // 把整行顶出条宽被裁。
+        if narrow {
+            return max(18, innerWidth - meterW - 4)
+        }
+        return min(130, max(36, (innerWidth * 0.55).rounded()))
     }
-    var meterW: CGFloat { stripWidth >= 160 ? 26 : (stripWidth >= 120 ? 18 : 14) }
+    var meterW: CGFloat {
+        if narrow { return 6 }
+        return stripWidth >= 160 ? 26
+            : (stripWidth >= 120 ? 18 : 14)
+    }
 }
 
 struct MixerView: View {
@@ -134,7 +153,10 @@ struct MixerView: View {
                         .fixedSize()
                     }
                     Spacer()
-                    Button { engine.clearMuteSolo() } label: {
+                    Button {
+                        engine.clearMuteSolo()
+                        saveMixerSettings()
+                    } label: {
                         Label("清除 M/S", systemImage: "speaker.slash")
                     }
                     .buttonStyle(ChipButtonStyle(pal: pal))
@@ -169,9 +191,18 @@ struct MixerView: View {
                 let heightCap: CGFloat = landscape
                     ? (fewChannels ? 420 : 360)
                     : (fewChannels ? 720 : 600)
-                let stripWidth = min(widthCap,
-                                     max(76, fitWidth))
-                    .rounded(.down)
+                // kotiya 拍板横屏 15 通道一屏看全：
+                // fitWidth ≥38 时条宽就按 fitWidth
+                // 自适应收窄（进窄条模式），全部通道
+                // +Master 一屏排满不靠横滚。例横屏
+                // 全宽面板 812：fit=(812-15-90)/16
+                // =44.2→条宽 44，15+Master 全露。
+                // fitWidth <38（竖屏多通道/SE 横屏
+                // 627：fit=32.6）条宽守 76 下限横滚，
+                // 不把推子/M·S 压到点不着。
+                let stripWidth = (fitWidth >= 38
+                    ? min(widthCap, fitWidth)
+                    : max(76, fitWidth)).rounded(.down)
                 let stripHeight = min(heightCap,
                                       max(132, geo.size.height - 8))
                     .rounded(.down)
@@ -215,8 +246,14 @@ struct MixerView: View {
                                         timbreAssigned: false,
                                         pal: pal, metrics: metrics,
                                         onSelect: { selection.channel = info.channel },
-                                        onMute: { engine.toggleMute(info.channel) },
-                                        onSolo: { engine.toggleSolo(info.channel) },
+                                        onMute: {
+                                            engine.toggleMute(info.channel)
+                                            saveMixerSettings()
+                                        },
+                                        onSolo: {
+                                            engine.toggleSolo(info.channel)
+                                            saveMixerSettings()
+                                        },
                                         onVolume: { value, commit in
                                             if commit {
                                                 previewVolumes[info.channel] = nil
@@ -228,8 +265,21 @@ struct MixerView: View {
                                                     engine.setChannelVolume(
                                                         info.channel, value)
                                                 }
+                                                saveMixerSettings()
                                             } else {
                                                 previewVolumes[info.channel] = value
+                                                // P9 推子实时生效：拖动中
+                                                // 即提交引擎（applyChannelGain
+                                                // 即时改增益，SF2 重建由引擎
+                                                // 0.3s 防抖合并），不等松手。
+                                                // 变化 >0.004 才提交防逐帧刷
+                                                // Published。
+                                                if abs(value - engine
+                                                    .channelVolume(info.channel))
+                                                    > 0.004 {
+                                                    engine.setChannelVolume(
+                                                        info.channel, value)
+                                                }
                                             }
                                         },
                                         onPan: { value, commit in
@@ -241,8 +291,16 @@ struct MixerView: View {
                                                     engine.setChannelPan(
                                                         info.channel, value)
                                                 }
+                                                saveMixerSettings()
                                             } else {
                                                 previewPans[info.channel] = value
+                                                // P9 Pan 同推子实时生效
+                                                if abs(value - engine
+                                                    .channelPan(info.channel))
+                                                    > 0.008 {
+                                                    engine.setChannelPan(
+                                                        info.channel, value)
+                                                }
                                             }
                                         })
                                     .equatable()
@@ -279,8 +337,90 @@ struct MixerView: View {
                 .scrollDisabled(fitsH)
                 }
             }
+            // P9：打开混音台/换曲时按曲恢复通道设置
+            .task(id: engine.currentTrack?.id) {
+                restoreMixerSettings()
+            }
         } else {
             EmptySongView()
+        }
+    }
+
+    // MARK: P9 通道设置按曲保存/恢复
+
+    /// 按曲存档（UserDefaults JSON，键含曲目 id）：
+    /// 音量/Pan/Mute/Solo。引擎 load 时重置通道态
+    /// 且 CorePlayer 不在本批文件内，故在混音台层
+    /// 提交时存、打开/换曲时恢复（力所能及：没打开
+    /// 过混音台的曲目播放中不自动恢复，打开即恢复）。
+    private struct MixerTrackSettings: Codable {
+        var volumes: [String: Float] = [:]
+        var pans: [String: Float] = [:]
+        var muted: [Int] = []
+        var solo: [Int] = []
+    }
+
+    private func mixerSettingsKey(_ trackID: String) -> String {
+        "mixerPerTrackV1.\(trackID)"
+    }
+
+    private func saveMixerSettings() {
+        guard let trackID = engine.currentTrack?.id else {
+            return
+        }
+        let settings = MixerTrackSettings(
+            volumes: Dictionary(uniqueKeysWithValues:
+                engine.channelVolumes.map {
+                    (String($0.key), $0.value)
+                }),
+            pans: Dictionary(uniqueKeysWithValues:
+                engine.channelPans.map {
+                    (String($0.key), $0.value)
+                }),
+            muted: engine.mutedChannels.sorted(),
+            solo: engine.soloChannels.sorted())
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(
+                data, forKey: mixerSettingsKey(trackID))
+        }
+    }
+
+    /// 恢复守卫：仅当引擎通道态仍是 load 后默认态
+    /// （音量全 1/Pan 全 0/无 M·S）才恢复——用户已
+    /// 在音轨头等别处调整过时不覆盖其新调整；混音台
+    /// 重开同曲时状态本就正确也不重复恢复。
+    private func restoreMixerSettings() {
+        guard let trackID = engine.currentTrack?.id,
+              engine.mutedChannels.isEmpty,
+              engine.soloChannels.isEmpty,
+              engine.channelVolumes.values
+                  .allSatisfy({ $0 == 1 }),
+              engine.channelPans.values
+                  .allSatisfy({ $0 == 0 }),
+              let data = UserDefaults.standard.data(
+                  forKey: mixerSettingsKey(trackID)),
+              let settings = try? JSONDecoder().decode(
+                  MixerTrackSettings.self, from: data)
+        else { return }
+        for (key, value) in settings.volumes
+            .sorted(by: { $0.key < $1.key }) {
+            if let channel = Int(key) {
+                engine.setChannelVolume(channel, value)
+            }
+        }
+        for (key, value) in settings.pans
+            .sorted(by: { $0.key < $1.key }) {
+            if let channel = Int(key) {
+                engine.setChannelPan(channel, value)
+            }
+        }
+        for channel in settings.muted
+        where !engine.mutedChannels.contains(channel) {
+            engine.toggleMute(channel)
+        }
+        for channel in settings.solo
+        where !engine.soloChannels.contains(channel) {
+            engine.toggleSolo(channel)
         }
     }
 
@@ -293,7 +433,7 @@ struct MixerView: View {
         VStack(spacing: metrics.gap) {
             Capsule().fill(pal.green)
                 .frame(width: 24, height: 4)
-            Text("Master")
+            Text(metrics.narrow ? "主输出" : "Master")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(pal.text).keyText()
                 .frame(maxWidth: .infinity,
@@ -345,6 +485,13 @@ struct MixerView: View {
                         }
                     } else {
                         previewMaster = value
+                        // P9 Master 推子实时生效（阈值
+                        // 0.01：masterVolume 变化会写
+                        // UserDefaults，限频防刷盘）
+                        if abs(value - engine.masterVolume)
+                            > 0.01 {
+                            engine.setMasterVolume(value)
+                        }
                     }
                 }
                 .frame(width: metrics.faderW,
@@ -368,7 +515,7 @@ struct MixerView: View {
         .frame(width: metrics.innerWidth,
                height: metrics.stripHeight - metrics.vPad * 2,
                alignment: .top)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, metrics.hPad)
         .padding(.vertical, metrics.vPad)
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
@@ -413,6 +560,9 @@ struct ChannelStrip: View, Equatable {
     static func == (lhs: ChannelStrip, rhs: ChannelStrip) -> Bool {
         lhs.info.channel == rhs.info.channel
             && lhs.info.program == rhs.info.program
+            // P9：补 noteCount，换曲同通道同音色但
+            // 音符数变时副标题不留旧数
+            && lhs.info.noteCount == rhs.info.noteCount
             && lhs.volume == rhs.volume && lhs.pan == rhs.pan
             && lhs.muted == rhs.muted && lhs.solo == rhs.solo
             && lhs.dimmed == rhs.dimmed && lhs.selected == rhs.selected
@@ -428,7 +578,11 @@ struct ChannelStrip: View, Equatable {
             // 选中与否只换色不换宽，色条不再大小不一
             Capsule().fill(selected ? pal.green : color)
                 .frame(width: 24, height: 4)
-            Text(coreInstrumentName(info))
+            // 窄条只显通道号（乐器名 36 宽必截成
+            // 省略号无信息量），无障碍仍报乐器名
+            Text(metrics.narrow
+                 ? "\(info.channel + 1)"
+                 : coreInstrumentName(info))
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                 .foregroundStyle(dimmed ? pal.faint : pal.text)
                 .keyText(minScale: 0.75)
@@ -468,10 +622,22 @@ struct ChannelStrip: View, Equatable {
             .frame(width: metrics.innerWidth,
                    height: metrics.panH)
             HStack(spacing: 4) {
-                MSButton(label: "M", active: muted, activeColor: pal.muteRed,
-                         pal: pal, action: onMute)
-                MSButton(label: "S", active: solo, activeColor: pal.soloYellow,
-                         pal: pal, action: onSolo)
+                if metrics.narrow {
+                    // 窄条 M/S 窄键：MSButton 定宽 26×2
+                    // 超内宽 36，自绘同色窄键各
+                    // (内宽-4)/2 宽、高同 20 对齐行高
+                    narrowMSButton(
+                        label: "M", active: muted,
+                        activeColor: pal.muteRed, action: onMute)
+                    narrowMSButton(
+                        label: "S", active: solo,
+                        activeColor: pal.soloYellow, action: onSolo)
+                } else {
+                    MSButton(label: "M", active: muted, activeColor: pal.muteRed,
+                             pal: pal, action: onMute)
+                    MSButton(label: "S", active: solo, activeColor: pal.soloYellow,
+                             pal: pal, action: onSolo)
+                }
             }
             .frame(maxWidth: .infinity,
                    minHeight: metrics.msH,
@@ -505,7 +671,7 @@ struct ChannelStrip: View, Equatable {
         .frame(width: metrics.innerWidth,
                height: metrics.stripHeight - metrics.vPad * 2,
                alignment: .top)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, metrics.hPad)
         .padding(.vertical, metrics.vPad)
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
@@ -520,6 +686,30 @@ struct ChannelStrip: View, Equatable {
             .easeInOut(duration: 0.2)), value: selected)
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
+    }
+
+    private func narrowMSButton(label: String, active: Bool,
+                                activeColor: Color,
+                                action: @escaping () -> Void)
+        -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(active
+                    ? (label == "M" ? Color.white : pal.text)
+                    : pal.secondary)
+                .frame(width: max(14, (metrics.innerWidth - 4) / 2),
+                       height: 20)
+                .background(active
+                    ? (label == "M" ? activeColor : pal.greenSoft)
+                    : pal.panelAlt, in: Capsule())
+                .overlay(Capsule().stroke(pal.border))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(label == "M" ? "静音" : "独奏")
+        .accessibilityValue(active ? "已开启" : "已关闭")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var panLabel: String {
@@ -639,7 +829,8 @@ struct VerticalFader: View {
         GeometryReader { geo in
             let shown = dragValue ?? value
             let thumbH: CGFloat = 18
-            let thumbW = max(28, min(44, geo.size.width - 12))
+            // 窄推子（宽 26）拇指随宽收，不溢出条外被裁
+            let thumbW = max(16, min(44, geo.size.width - 12))
             let travel = max(1, geo.size.height - thumbH)
             let thumbY = travel * CGFloat(1 - shown)
             ZStack(alignment: .top) {

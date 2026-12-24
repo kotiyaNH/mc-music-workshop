@@ -296,6 +296,25 @@ final class CorePlayer: ObservableObject {
     private var sleepDeadline: Date?
     private var wasPlayingBeforeInterruption = false
     private var remoteCommandsInstalled = false
+    /// 锁屏封面缓存（按 track.id）：updateNowPlaying
+    /// 高频调用（seek/暂停/变速）只复用已备好 artwork，
+    /// 不每回重提取签名/重渲染；切曲才异步刷新，
+    /// 刷新完成且仍是当前曲再补发 Now Playing。
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var nowPlayingArtworkTrackID: String?
+    private var nowPlayingArtworkFetchID: String?
+
+    /// 播放意图（含 pending）：正在播、SF2 后台加载中
+    /// 已登记起播、曲目解析中已登记 autoplay，三者
+    /// 任一为真都算「用户要播」。上下首/seek/参数重建
+    /// 一律按意图续播——旧版只看 isPlaying，SF2 加载中
+    /// （isPlaying=false）点上下首/上一首回曲首/改参数
+    /// 全误变暂停。暂停意图同理：意图为假时切歌保持
+    /// 暂停，锁屏与 App 内同一口径。
+    var wantsPlayback: Bool {
+        isPlaying || pendingPlayAfterPrep
+            || (isPreparing && pendingAutoplay)
+    }
     /// 加载中用户意图：play/pause/seek 在解析完成前先记下，
     /// 解析成功按最新意图起播/落点，不吞操作。
     private var pendingAutoplay = false
@@ -401,6 +420,14 @@ final class CorePlayer: ObservableObject {
             queue[slot] = track
             override = slot
         }
+        // SF2 加载/解析中已登记的起播意图不因切歌丢失：
+        // App 内上下首传 autoplay=isPlaying，加载中
+        // isPlaying=false 会把意图误传成暂停，此处按
+        // pending 意图兜底（真暂停时 pending 皆假，
+        // 切歌仍保持暂停，不误播）。
+        let effectiveAutoplay = autoplay
+            || pendingPlayAfterPrep
+            || (isPreparing && pendingAutoplay)
         generation += 1
         let current = generation
         cancelPendingRebuild()
@@ -415,7 +442,7 @@ final class CorePlayer: ObservableObject {
         parsed = nil
         isPreparing = true
         isPlaying = false
-        pendingAutoplay = autoplay
+        pendingAutoplay = effectiveAutoplay
         pendingStartPosition = max(0, startPosition)
         duration = track.duration
         position = duration > 0
@@ -521,6 +548,9 @@ final class CorePlayer: ObservableObject {
         // 睡眠定时随停播清除，免下一首被旧定时误停。
         sleepDeadline = nil
         sleepRemaining = nil
+        nowPlayingArtwork = nil
+        nowPlayingArtworkTrackID = nil
+        nowPlayingArtworkFetchID = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(
             false, options: .notifyOthersOnDeactivation)
@@ -650,7 +680,9 @@ final class CorePlayer: ObservableObject {
         }
         guard let parsed else { return }
         let target = min(max(0, time), parsed.duration)
-        let wasPlaying = isPlaying
+        // 意图含 SF2 加载中 pending：加载中 seek（含
+        // 上一首 >3 秒回曲首）续播，不误变暂停备好态
+        let wasPlaying = wantsPlayback
         // SF2 前跳快路：已备好数据覆盖目标位置时只设
         // currentPosition，免整库重载无声间隙（后跳到
         // 切点前需 chase/长音补触发，仍走重建）。
@@ -708,8 +740,14 @@ final class CorePlayer: ObservableObject {
         seek(to: currentPositionNow() + delta)
     }
 
+    /// 上/下首统一口径（锁屏远程命令与 App 内共用
+    /// 本实现）：按播放意图续播（含 SF2 加载中
+    /// pending），暂停时切歌保持暂停；上一首
+    /// >3 秒先回曲首。App 内自算下标切歌的入口
+    /// 应改走 next()/previous()，勿再分叉。
     func next(auto: Bool = false) {
         guard !queue.isEmpty else { return }
+        let autoplay = wantsPlayback
         if auto, loopMode == .one, let track = currentTrack {
             // 已解析同曲直接 seek 回头：旧版整曲重载
             // （停声+异步重解析+通道态重置），黑 MIDI
@@ -737,10 +775,11 @@ final class CorePlayer: ObservableObject {
             nextIndex = queueIndex + 1
         }
         if queue.indices.contains(nextIndex) {
-            loadInternal(track: queue[nextIndex], autoplay: true,
+            loadInternal(track: queue[nextIndex],
+                         autoplay: autoplay,
                          startAt: 0, queueIndexOverride: nextIndex)
         } else if loopMode == .list || loopMode == .shuffle {
-            loadInternal(track: queue[0], autoplay: true,
+            loadInternal(track: queue[0], autoplay: autoplay,
                          startAt: 0, queueIndexOverride: 0)
         } else {
             pause()
@@ -750,6 +789,7 @@ final class CorePlayer: ObservableObject {
 
     func previous() {
         guard !queue.isEmpty else { return }
+        let autoplay = wantsPlayback
         if currentPositionNow() > 3 {
             seek(to: 0)
             return
@@ -759,7 +799,8 @@ final class CorePlayer: ObservableObject {
         let prevIndex = queueIndex >= 0
             ? queueIndex - 1 : queue.count - 1
         if queue.indices.contains(prevIndex) {
-            loadInternal(track: queue[prevIndex], autoplay: true,
+            loadInternal(track: queue[prevIndex],
+                         autoplay: autoplay,
                          startAt: 0, queueIndexOverride: prevIndex)
         } else {
             seek(to: 0)
@@ -975,7 +1016,8 @@ final class CorePlayer: ObservableObject {
         cancelPendingRebuild()
         guard parsed != nil else { return }
         let now = currentPositionNow()
-        let wasPlaying = isPlaying
+        // SF2 加载中改参数同样按意图续播，不误变暂停
+        let wasPlaying = wantsPlayback
         // SF2 播放中改参数（音量/声像/移调/换库/静音）：
         // 双缓冲——旧播放器继续响，后台备新，备好按
         // 实际进度无缝切换。旧版先停声再整库重载，
@@ -1966,7 +2008,7 @@ final class CorePlayer: ObservableObject {
         let aliases = UserDefaults.standard
             .dictionary(forKey: "librarySongAliases")
             as? [String: String] ?? [:]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: CoreTitleFormatter.title(
                 for: track, aliases: aliases, unnamed: [:]),
             MPMediaItemPropertyPlaybackDuration: duration,
@@ -1975,6 +2017,44 @@ final class CorePlayer: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate:
                 isPlaying ? Double(rate) : 0,
         ]
+        // 队列位置：锁屏/控制中心显「第 N 首/共 M 首」
+        if queue.indices.contains(queueIndex) {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] =
+                queueIndex
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] =
+                queue.count
+        }
+        // 封面：与 App 内同源（自定义封面优先，其次
+        // 程序化封面）；缓存命中直接带上，未命中先
+        // 发无封面版不阻塞播放，异步备好再补发。
+        if nowPlayingArtworkTrackID == track.id,
+           let artwork = nowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = artwork
+        } else {
+            refreshNowPlayingArtwork(for: track)
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func refreshNowPlayingArtwork(for track: CoreTrack) {
+        guard nowPlayingArtworkFetchID != track.id else { return }
+        nowPlayingArtworkFetchID = track.id
+        Task { [weak self] in
+            let image = await MidiCoverArtEngine
+                .nowPlayingArtwork(track: track)
+            guard let self else { return }
+            if self.nowPlayingArtworkFetchID == track.id {
+                self.nowPlayingArtworkFetchID = nil
+            }
+            // 等待期间已切曲：旧封面不盖新曲锁屏
+            guard let image,
+                  self.currentTrack?.id == track.id else { return }
+            self.nowPlayingArtwork = MPMediaItemArtwork(
+                boundsSize: CGSize(width: 600, height: 600)
+            ) { _ in image }
+            self.nowPlayingArtworkTrackID = track.id
+            self.updateNowPlaying()
+        }
     }
 
     private func installObservers() {

@@ -6,13 +6,48 @@ import Foundation
 
 /// 损坏 JSON 备份：解析失败先备份到 `<key>.bak` 再写默认；
 /// 已有 .bak 永不覆盖，不同原文另存带时间戳的备份键。
+///
+/// SEC4 口径（歌单/别名/收藏/最近/断点等本地存储）：
+///  - 解码/类型校验失败：先把损坏原文备份（Data 键存原文，
+///    plist 型键存 PropertyList 序列化），备份回读校验成功
+///    后才允许回空并被后续保存覆盖；备份失败则该键进入
+///    封锁集，后续自动保存跳过它，未经确认绝不覆盖原文。
+///  - 能逐条抢救的（歌单数组、字典条目）抢救有效条目，
+///    原文照样先备份，不整表陪葬。
 enum CorruptDataBackup {
-    static func backup(key: String, data: Data) {
-        guard !data.isEmpty else { return }
+    /// 备份失败被封锁的键（本进程内）：保存路径必须查
+    /// isBlocked 后跳过，宁可不落盘也不覆盖损坏原文。
+    private static let lock = NSLock()
+    private static var blockedKeys: Set<String> = []
+
+    static func isBlocked(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return blockedKeys.contains(key)
+    }
+
+    private static func block(_ key: String) {
+        lock.lock()
+        blockedKeys.insert(key)
+        lock.unlock()
+    }
+
+    /// 用户确认放弃损坏原文后解除封锁（备份仍保留）。
+    static func confirmOverwrite(_ key: String) {
+        lock.lock()
+        blockedKeys.remove(key)
+        lock.unlock()
+    }
+
+    /// 备份原文并回读校验；返回是否备份成功。
+    /// 已有相同备份视为成功（不重复堆时间戳键）。
+    @discardableResult
+    static func backup(key: String, data: Data) -> Bool {
+        guard !data.isEmpty else { return true }
         let defaults = UserDefaults.standard
         let first = "\(key).bak"
         if let existing = defaults.data(forKey: first) {
-            if existing == data { return }
+            if existing == data { return true }
             var candidate = "\(key).bak.\(Int(Date().timeIntervalSince1970 * 1000))"
             var counter = 2
             while let other = defaults.data(forKey: candidate),
@@ -20,11 +55,130 @@ enum CorruptDataBackup {
                 candidate = "\(key).bak.\(Int(Date().timeIntervalSince1970 * 1000))-\(counter)"
                 counter += 1
             }
-            if defaults.data(forKey: candidate) == data { return }
+            if defaults.data(forKey: candidate) == data {
+                return true
+            }
             defaults.set(data, forKey: candidate)
-        } else {
-            defaults.set(data, forKey: first)
+            return defaults.data(forKey: candidate) == data
         }
+        defaults.set(data, forKey: first)
+        return defaults.data(forKey: first) == data
+    }
+
+    /// 备份 UserDefaults 现值原文：Data 存原文，其余 plist
+    /// 型（数组/字典/字符串/数值）存 plist 序列化。
+    /// 键不存在返回 true（无原文可丢）；备份失败封锁该键
+    /// 并返回 false，调用方不得再覆盖它。
+    @discardableResult
+    static func backupValue(key: String) -> Bool {
+        let defaults = UserDefaults.standard
+        guard let value = defaults.object(forKey: key) else {
+            return true
+        }
+        let data: Data?
+        if let raw = value as? Data {
+            data = raw
+        } else {
+            data = try? PropertyListSerialization.data(
+                fromPropertyList: value, format: .binary,
+                options: 0)
+        }
+        guard let data, !data.isEmpty,
+              backup(key: key, data: data) else {
+            block(key)
+            return false
+        }
+        return true
+    }
+
+    /// 带损坏备份的 [String] 读取（favSongs 等）：
+    /// 类型不对先备份原文再回空；数组内非字符串条目
+    /// 逐条剔除抢救其余，原文照样备份。
+    static func loadStringArray(key: String) -> [String] {
+        let defaults = UserDefaults.standard
+        guard let value = defaults.object(forKey: key) else {
+            return []
+        }
+        if let strings = value as? [String] { return strings }
+        backupValue(key: key)
+        if let mixed = value as? [Any] {
+            return mixed.compactMap { $0 as? String }
+        }
+        return []
+    }
+
+    /// 带损坏备份的 [String: String] 读取（别名等）：
+    /// 类型不对先备份原文，逐条抢救字符串值条目。
+    static func loadStringDict(key: String) -> [String: String] {
+        let defaults = UserDefaults.standard
+        guard let value = defaults.object(forKey: key) else {
+            return [:]
+        }
+        if let dict = value as? [String: String] { return dict }
+        backupValue(key: key)
+        guard let mixed = value as? [String: Any] else {
+            return [:]
+        }
+        var result: [String: String] = [:]
+        for (name, item) in mixed {
+            if let text = item as? String {
+                result[name] = text
+            }
+        }
+        return result
+    }
+
+    /// 带损坏备份的 [String: Double] 读取（最近/断点）：
+    /// 类型不对先备份原文，逐条抢救数值条目；非有限/
+    /// 负值/超上限条目剔除（与 CoreLibrary 旧过滤同口径）。
+    /// Bool 在 plist 里是 NSNumber 子类，必须排除，
+    /// 否则 true 会被抢救成 1.0 秒假数据。
+    static func loadSecondsDict(
+        key: String, maxValue: Double) -> [String: Double] {
+        let defaults = UserDefaults.standard
+        guard let value = defaults.object(forKey: key) else {
+            return [:]
+        }
+        func clean(_ dict: [String: Double]) -> [String: Double] {
+            dict.filter { $0.value.isFinite && $0.value >= 0
+                && $0.value <= maxValue }
+        }
+        // Bool 值会桥接成 1.0 混进 [String: Double]，
+        // 含 Bool 的字典一律走下方逐条抢救并备份原文。
+        let hasBool = (value as? [String: Any])?.values
+            .contains { Self.isBoolValue($0) } ?? false
+        if !hasBool, let dict = value as? [String: Double] {
+            return clean(dict)
+        }
+        backupValue(key: key)
+        guard let mixed = value as? [String: Any] else {
+            return [:]
+        }
+        var result: [String: Double] = [:]
+        for (name, item) in mixed {
+            if Self.isBoolValue(item) { continue }
+            if let number = item as? NSNumber {
+                result[name] = number.doubleValue
+            }
+        }
+        return clean(result)
+    }
+
+    /// plist Bool 精确判定：NSNumber(1.0) 用 `is Bool`
+    /// 也会桥接成功误判，必须比 CFBoolean 类型。
+    private static func isBoolValue(_ value: Any) -> Bool {
+        CFGetTypeID(value as CFTypeRef)
+            == CFBooleanGetTypeID()
+    }
+
+    /// 覆盖写守卫：封锁中的键跳过写入返回 false，
+    /// 其余正常写返回 true。自动保存一律走这里。
+    @discardableResult
+    static func setUnlessBlocked(
+        _ value: Any, forKey key: String) -> Bool {
+        guard !isBlocked(key) else { return false }
+        UserDefaults.standard.set(value, forKey: key)
+        return true
     }
 }
 

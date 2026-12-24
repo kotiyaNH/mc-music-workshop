@@ -7,12 +7,18 @@ import CryptoKit
 /// 01 协议模型：同步包 JSON，收藏 / 播放列表 / 每轨音色 /
 ///    播放记忆 / 显示名别名（aliases 为新增可选字段，旧包
 ///    缺字段按空处理、旧端忽略未知字段，version 仍为 1）。
-/// 02 本地状态：墓碑与播放列表只存本文件的状态键。
+/// 02 本地状态：墓碑只存本文件的状态键；歌单本体在
+///    UI 歌单存储 playlists.v1（UI2PlaylistStore）。
 /// 03 导出对账：把 CoreLibrary 同键的收藏/最近/断点/别名
-///    现状并入状态（直读 UserDefaults，格式见 CoreLibrary）。
-/// 04 导入合并：逐条「时间戳新者胜」，删除靠墓碑传播，不靠缺席推断。
-/// 05 落盘应用：合并结果写回 CoreLibrary 同键（匹配到本地
-///    曲目的部分），调用方随后 library.reload() 刷新内存。
+///    与 UI 歌单现状并入状态（歌单 trackID 转指纹键，
+///    本地删除靠已应用标记写墓碑，未回写远端歌单不误删）。
+/// 04 导入合并：先本地对账再逐条「时间戳新者胜」，
+///    删除靠墓碑传播，不靠缺席推断。
+/// 05 落盘应用：合并结果写回 CoreLibrary 同键与
+///    playlists.v1（歌单未匹配曲目留文件名条目，
+///    同名异曲冲突不串认），调用方随后
+///    library.reloadAfterSyncImport() 刷新内存；
+///    报告 summaryText 明示 warnings/未匹配。
 ///    每轨音色 Core 已无此功能：旧字段只透传/墓碑处理，
 ///    本机指定仍存 channelTimbresV1（内联读写，不依赖旧 Store）。
 /// 06 Supabase 骨架：可选 REST 同步，无配置（无密钥）绝不启用、不联网。
@@ -205,6 +211,10 @@ extension LibrarySyncPackage {
 struct LibrarySyncReport: Equatable {
     var favoritesApplied = 0
     var playlistsAlive = 0
+    /// 真正回写进本机歌单存储（playlists.v1）的歌单数；
+    /// playlistsAlive 是合并包内活歌单数，两者不等时
+    /// summaryText 必须明示差额，不报假成功（P1）。
+    var playlistsApplied = 0
     var timbresApplied = 0
     var playbackApplied = 0
     var aliasesApplied = 0
@@ -214,6 +224,55 @@ struct LibrarySyncReport: Equatable {
     /// 本机没有对应 sf2 文件的可移植音色 id（条目已保留）。
     var unmatchedTimbreIds: [String] = []
     var warnings: [String] = []
+
+    /// 三处导入提示共用回执（分享打开/设置页/根容器）：
+    /// warnings 与未匹配一律明示，有未自动应用项时
+    /// 不写「合并完成」假成功。列表过长截断并报总数。
+    var summaryText: String {
+        func capped(_ items: [String]) -> String {
+            let shown = items.prefix(10).joined(separator: "、")
+            return items.count > 10
+                ? shown + "…等 \(items.count) 项" : shown
+        }
+        let issues = warnings.count + unmatchedTrackKeys.count
+            + unmatchedTimbreIds.count
+            + max(playlistsAlive - playlistsApplied, 0)
+        var lines: [String] = []
+        lines.append(
+            (issues > 0
+                ? "同步包已合并，但有 \(issues) 项未自动应用"
+                    + "（条目已保留，未丢弃）："
+                : "同步包合并完成：")
+                + "收藏 \(favoritesApplied)、"
+                + "歌单 \(playlistsApplied)/\(playlistsAlive)、"
+                + "每轨音色 \(timbresApplied)、"
+                + "播放记忆 \(playbackApplied)、"
+                + "别名 \(aliasesApplied)")
+        if playlistsAlive > playlistsApplied {
+            lines.append("歌单有 \(playlistsAlive - playlistsApplied) 个"
+                + "未回写本机（超上限或落盘失败），"
+                + "条目保留在同步状态。")
+        }
+        if !unmatchedTrackKeys.isEmpty {
+            lines.append("未匹配曲目 \(unmatchedTrackKeys.count) 首"
+                + "（本机没有或同名无法消歧）："
+                + capped(unmatchedTrackKeys))
+        }
+        if !unmatchedTimbreIds.isEmpty {
+            lines.append("未匹配音色 \(unmatchedTimbreIds.count) 个"
+                + "（本机没有对应 sf2）："
+                + capped(unmatchedTimbreIds))
+        }
+        if !warnings.isEmpty {
+            lines.append("警告：\n"
+                + warnings.prefix(10)
+                    .joined(separator: "\n")
+                + (warnings.count > 10
+                    ? "\n…另有 \(warnings.count - 10) 条警告"
+                    : ""))
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 enum LibrarySyncError: LocalizedError {
@@ -894,7 +953,16 @@ enum LibrarySyncStore {
     }
 
     private static func loadApplied() -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: appliedKey) ?? [])
+        // SEC4：类型损坏先备份原文再回空/抢救。
+        Set(CorruptDataBackup.loadStringArray(key: appliedKey))
+    }
+
+    /// 变更时间戳：不小于 now 且严格大于旧戳，
+    /// 本地时钟回拨/同毫秒连改也不让新改动输给旧条目。
+    private static func nextStamp(existing: Int64,
+                                  now: Int64) -> Int64 {
+        existing >= Int64.max - 1
+            ? existing : max(now, existing + 1)
     }
 
     /// 落盘并按当前包条目修剪，标记不无限增长。
@@ -913,7 +981,14 @@ enum LibrarySyncStore {
             valid.insert(appliedMarker("alias", entry.songKey,
                                        entry.updatedAtMs))
         }
-        UserDefaults.standard.set(
+        // 歌单已回写标记（P1）：区分「远端歌单从未
+        // 回写本机」与「已回写后用户本地删除」，后者
+        // 导出对账才写墓碑传播删除。
+        for entry in pkg.playlists {
+            valid.insert(appliedMarker("pl", entry.id,
+                                       entry.updatedAtMs))
+        }
+        CorruptDataBackup.setUnlessBlocked(
             Array(markers.intersection(valid)).sorted(),
             forKey: appliedKey)
     }
@@ -1177,7 +1252,8 @@ enum LibrarySyncStore {
         return result
     }
 
-    // -- 播放列表 CRUD（现有模型无播放列表，列表只活在同步状态里） --
+    // -- 播放列表 CRUD（P1 接通：同步状态与 UI 歌单
+    //    playlists.v1 双向写穿，不再只活在同步状态里） --
 
     static func playlists() -> [SyncPlaylist] {
         loadState().playlists
@@ -1209,22 +1285,57 @@ enum LibrarySyncStore {
         state.playlists.removeAll { $0.id == entry.id }
         state.playlists.append(entry)
         try saveState(state)
+        // 回写 UI 歌单（指纹键 -> 文件名条目，未匹配
+        // 保留文件名，文件回来即恢复显示）。
+        let store = UI2PlaylistStore.shared
+        store.reload()
+        var trackSeen = Set<String>()
+        let core = UI2Playlist(
+            id: entry.id,
+            name: String(entry.name
+                .prefix(UI2PlaylistStore.maxName)),
+            trackIDs: entry.songKeys
+                .map {
+                    LibrarySyncKeys.parseTrackKey($0)?.fileName
+                        ?? $0
+                }
+                .filter { trackSeen.insert($0).inserted },
+            createdAt: Double(entry.createdAtMs) / 1000)
+        let next = store.playlists
+            .filter { $0.id != entry.id } + [core]
+        guard store.replaceAll(next) else {
+            throw LibrarySyncError.message(
+                "歌单回写本机歌单存储失败，请重试。")
+        }
+        var applied = loadApplied()
+        applied.insert(appliedMarker(
+            "pl", entry.id, entry.updatedAtMs))
+        saveApplied(applied, pkg: state)
         return entry
     }
 
     /// 删列表 = 写墓碑（不是抹掉），否则另一台设备会把它同步回来。
+    /// 本机不存在的 id 也写墓碑：远端副本之后同步进来
+    /// 时能被压住，不复活。UI 歌单同步删除，免导出
+    /// 对账以 UI 现状为准把歌单复活。
     static func deletePlaylist(id: String) throws {
         try requireNoCorruptGate()
         var state = loadState()
-        guard var entry = state.playlists.first(where: { $0.id == id })
-        else { return }
+        let now = LibrarySyncClock.nowMs()
+        var entry = state.playlists.first { $0.id == id }
+            ?? SyncPlaylist(
+                id: id, name: "已删除列表", songKeys: [],
+                createdAtMs: now, updatedAtMs: now,
+                deleted: true, originDeviceId: deviceId())
         entry.songKeys = []
-        entry.updatedAtMs = LibrarySyncClock.nowMs()
+        entry.updatedAtMs = nextStamp(
+            existing: entry.updatedAtMs, now: now)
         entry.deleted = true
         entry.originDeviceId = deviceId()
         state.playlists.removeAll { $0.id == id }
         state.playlists.append(entry)
         try saveState(state)
+        UI2PlaylistStore.shared.delete(id: id)
     }
 
     /// 显式记录收藏变化（UI 接线后调用，时间戳才准；未接线时靠导出对账）。
@@ -1256,22 +1367,22 @@ enum LibrarySyncStore {
     // -- CoreLibrary 同键直读直写（键/格式与 CoreLibrary 一致） --
 
     private static func loadFavoriteIDs() -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: "favSongs") ?? [])
+        // SEC4：损坏先备份原文再回空/逐条抢救。
+        Set(CorruptDataBackup.loadStringArray(key: "favSongs"))
     }
 
     /// [曲目 id: 秒] 字典；NaN/Inf/负值/超上限不入（同
     /// CoreLibrary init 过滤，防污染同步导出与换算 trap）。
+    /// SEC4：类型损坏先备份原文再逐条抢救。
     private static func loadSecondsDict(
         _ key: String, maxValue: Double) -> [String: Double] {
-        (UserDefaults.standard.dictionary(forKey: key)
-            as? [String: Double] ?? [:])
-            .filter { $0.value.isFinite && $0.value >= 0
-                && $0.value <= maxValue }
+        CorruptDataBackup.loadSecondsDict(
+            key: key, maxValue: maxValue)
     }
 
     private static func loadAliasesByID() -> [String: String] {
-        UserDefaults.standard.dictionary(
-            forKey: "librarySongAliases") as? [String: String] ?? [:]
+        CorruptDataBackup.loadStringDict(
+            key: "librarySongAliases")
     }
 
     // -- 每轨音色指定 channelTimbresV1 内联读写（透传存储层） --
@@ -1291,8 +1402,10 @@ enum LibrarySyncStore {
 
     private static func saveTimbreRoot(
         _ root: [String: [String: String]]) {
+        // SEC4：损坏原文备份失败被封锁时不覆盖。
         if let data = try? JSONEncoder().encode(root) {
-            UserDefaults.standard.set(data, forKey: timbreKey)
+            CorruptDataBackup.setUnlessBlocked(
+                data, forKey: timbreKey)
         }
     }
 
@@ -1517,11 +1630,132 @@ enum LibrarySyncStore {
             aliases[key] = tombstone
         }
 
+        // 歌单对账（P1）：UI 歌单 playlists.v1 转指纹键
+        // 并入状态。曲目本机有曲 -> 指纹键；本机缺曲
+        // （已删/未导入）-> 沿用状态条目同文件名既有键，
+        // 没有则退旧纯文件名键，条目保留不丢。
+        let playlistStore = UI2PlaylistStore.shared
+        playlistStore.reload()
+        let corePlaylists = playlistStore.playlists
+        var playlists = Dictionary(
+            state.playlists.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let corePlaylistIDs = Set(corePlaylists.map(\.id))
+        for core in corePlaylists {
+            let existing = playlists[core.id]
+            var convertedKeys: [String] = []
+            for trackID in core.trackIDs {
+                let trimmedID = trackID.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                guard !trimmedID.isEmpty else { continue }
+                let key = keyByLocalID[trimmedID]
+                    ?? existing?.songKeys.first { candidate in
+                        (LibrarySyncKeys.parseTrackKey(candidate)?
+                            .fileName ?? candidate) == trimmedID
+                    }
+                    ?? (LibrarySyncKeys.isValidTrackKey(trimmedID)
+                        ? trimmedID : nil)
+                guard let key,
+                      !convertedKeys.contains(key) else { continue }
+                convertedKeys.append(key)
+            }
+            // 保留无法在 UI 歌单表示的既有键：未匹配/
+            // 歧义/同名异曲（回写时未进 UI 或只剩文件
+            // 名），或超 UI 曲目上限被截断的部分。UI 里
+            // 没有它不等于用户删了它，导出绝不静默丢弃；
+            // 已匹配到本机曲却不在 UI 的键是用户真移除，
+            // 不保留、删除正常传播。
+            if let existing, !existing.deleted {
+                let overCoreCap = existing.songKeys.count
+                    > UI2PlaylistStore.maxTracks
+                for key in existing.songKeys
+                where !convertedKeys.contains(key) {
+                    let kind = index.resolve(key).kind
+                    if overCoreCap || kind == .ambiguous
+                        || kind == .nameConflict
+                        || kind == .unmatched {
+                        convertedKeys.append(key)
+                    }
+                }
+            }
+            let createdAtMs = core.createdAt.isFinite
+                ? Int64(min(max(core.createdAt * 1000, 0),
+                            9.0e15).rounded())
+                : 0
+            // UI 歌单名上限 60、协议 512：未改名时沿用
+            // 状态完整名，不因回写截断把长名改短扩散。
+            let name: String
+            if let existing, !existing.deleted,
+               existing.name.count > core.name.count,
+               String(existing.name
+                   .prefix(UI2PlaylistStore.maxName)) == core.name {
+                name = existing.name
+            } else {
+                name = core.name
+            }
+            let unchanged = existing != nil
+                && existing?.deleted == false
+                && existing?.name == name
+                && existing?.songKeys == convertedKeys
+                && existing?.createdAtMs == createdAtMs
+            if !unchanged {
+                playlists[core.id] = SyncPlaylist(
+                    id: core.id,
+                    name: name,
+                    songKeys: convertedKeys,
+                    createdAtMs: (existing?.createdAtMs ?? 0) > 0
+                        ? existing!.createdAtMs : createdAtMs,
+                    updatedAtMs: existing.map {
+                        nextStamp(existing: $0.updatedAtMs,
+                                  now: now)
+                    } ?? now,
+                    deleted: false,
+                    originDeviceId: device)
+            }
+            if let entry = playlists[core.id] {
+                applied.insert(appliedMarker(
+                    "pl", core.id, entry.updatedAtMs))
+            }
+        }
+        // 本地删歌单写墓碑：只有已回写/已对账过的歌单
+        // 在 UI 缺席才算删除；从未回写的远端歌单（旧
+        // 状态/超上限未回写）原样保留，绝不靠缺席误删。
+        for (id, entry) in playlists
+        where !entry.deleted && !corePlaylistIDs.contains(id)
+            && applied.contains(appliedMarker(
+                "pl", id, entry.updatedAtMs)) {
+            var tombstone = entry
+            tombstone.songKeys = []
+            tombstone.updatedAtMs = nextStamp(
+                existing: entry.updatedAtMs, now: now)
+            tombstone.deleted = true
+            tombstone.originDeviceId = device
+            playlists[id] = tombstone
+        }
+        // 歌单封顶优先保留本机 UI 歌单：被截掉的本机
+        // 歌单会在导入回写时被当已删抹掉。
+        let cappedPlaylists: [SyncPlaylist] = {
+            let all = Array(playlists.values)
+            guard all.count
+                > LibrarySyncProtocol.maxPlaylists else {
+                return all
+            }
+            let coreEntries = all.filter {
+                corePlaylistIDs.contains($0.id)
+            }
+            let others = all
+                .filter { !corePlaylistIDs.contains($0.id) }
+                .sorted { $0.updatedAtMs > $1.updatedAtMs }
+            return coreEntries + others.prefix(
+                max(LibrarySyncProtocol.maxPlaylists
+                    - coreEntries.count, 0))
+        }()
+
         let pkg = LibrarySyncPackage(
             exportedAtMs: now,
             deviceId: device,
             favorites: favorites.values.sorted { $0.songKey < $1.songKey },
-            playlists: state.playlists.sorted { $0.id < $1.id },
+            playlists: cappedPlaylists.sorted { $0.id < $1.id },
             channelTimbres: timbres.values.sorted { $0.songKey < $1.songKey },
             playback: playback.values.sorted { $0.songKey < $1.songKey },
             aliases: aliases.values.sorted { $0.songKey < $1.songKey })
@@ -1552,6 +1786,11 @@ enum LibrarySyncStore {
                               localFontIDs: Set<String>) throws
         -> LibrarySyncReport {
         try requireNoCorruptGate()
+        // 先本地导出式对账（P1）：本地歌单新建/改名/
+        // 删除、收藏取消等先并入状态并写墓碑，再与
+        // 远端合并。否则本地已删歌单会被旧远端包
+        // 复活、本地新改动会被旧时间戳压掉。
+        _ = try exportPackage(tracks: tracks)
         let index = TrackIndex(tracks: tracks)
         let mergedRaw = LibrarySyncMerge.merge(
             local: loadState(), remote: remote)
@@ -1672,8 +1911,12 @@ enum LibrarySyncStore {
                     "fav", entry.songKey, entry.updatedAtMs))
             }
         }
-        if favoritesDirty {
-            defaults.set(favoriteIDs.sorted(), forKey: "favSongs")
+        if favoritesDirty,
+           !CorruptDataBackup.setUnlessBlocked(
+               favoriteIDs.sorted(), forKey: "favSongs") {
+            report.warnings.append(
+                "收藏存储损坏且备份失败，未覆盖原文，"
+                    + "本次收藏变更未落盘。")
         }
 
         // 每轨音色（透传）：直写 channelTimbresV1；墓碑 =
@@ -1690,8 +1933,15 @@ enum LibrarySyncStore {
             if let root = loadTimbreRoot() {
                 timbreRoot = root
             } else {
-                if let data = defaults.data(forKey: timbreKey) {
-                    CorruptDataBackup.backup(key: timbreKey, data: data)
+                if let data = defaults.data(forKey: timbreKey),
+                   !CorruptDataBackup.backup(
+                       key: timbreKey, data: data) {
+                    // 备份失败封锁该键，后续保存不覆盖原文。
+                    _ = CorruptDataBackup.backupValue(
+                        key: timbreKey)
+                    report.warnings.append(
+                        "每轨音色存储损坏且备份失败，"
+                            + "未覆盖原文。")
                 }
                 timbreRoot = [:]
                 timbreDirty = true
@@ -1798,11 +2048,17 @@ enum LibrarySyncStore {
             }
             if changed { report.playbackApplied += 1 }
         }
-        if lastPlayedDirty {
-            defaults.set(lastPlayed, forKey: "lastPlayedSongs")
+        if lastPlayedDirty,
+           !CorruptDataBackup.setUnlessBlocked(
+               lastPlayed, forKey: "lastPlayedSongs") {
+            report.warnings.append(
+                "最近播放存储损坏且备份失败，未覆盖原文。")
         }
-        if resumeDirty {
-            defaults.set(resume, forKey: "resumeSongs")
+        if resumeDirty,
+           !CorruptDataBackup.setUnlessBlocked(
+               resume, forKey: "resumeSongs") {
+            report.warnings.append(
+                "断点存储损坏且备份失败，未覆盖原文。")
         }
 
         // 别名：直写 librarySongAliases；墓碑 = 清除别名。
@@ -1834,12 +2090,113 @@ enum LibrarySyncStore {
             applied.insert(appliedMarker(
                 "alias", entry.songKey, entry.updatedAtMs))
         }
-        if aliasesDirty {
-            defaults.set(aliasesByID, forKey: "librarySongAliases")
+        if aliasesDirty,
+           !CorruptDataBackup.setUnlessBlocked(
+               aliasesByID, forKey: "librarySongAliases") {
+            report.warnings.append(
+                "别名存储损坏且备份失败，未覆盖原文，"
+                    + "本次别名变更未落盘。")
+        }
+
+        // 歌单回写 UI 存储 playlists.v1（P1）：指纹键
+        // -> 本地文件名；未匹配/歧义保留文件名条目
+        // （文件回来即恢复，展示层明示缺失）；同名异曲
+        // 冲突不进 UI（文件名会串认到本地错曲），条目
+        // 保留在同步状态、导出对账时原样保留不丢。
+        // 墓碑歌单不回写 = 本地删除。
+        let playlistStore = UI2PlaylistStore.shared
+        playlistStore.reload()
+        let alivePlaylists = pkg.playlists
+            .filter { !$0.deleted }
+            .sorted {
+                $0.createdAtMs != $1.createdAtMs
+                    ? $0.createdAtMs < $1.createdAtMs
+                    : $0.id < $1.id
+            }
+        var syncedPlaylists: [UI2Playlist] = []
+        for entry in alivePlaylists {
+            var trackIDs: [String] = []
+            for key in entry.songKeys {
+                let resolution = index.resolve(key)
+                let localID: String?
+                switch resolution.kind {
+                case .matched, .fallback:
+                    localID = resolution.localIDs.first
+                case .ambiguous, .unmatched:
+                    if resolution.kind == .unmatched {
+                        unmatchedTracks.insert(
+                            LibrarySyncKeys.displayLabel(of: key))
+                    }
+                    localID = LibrarySyncKeys
+                        .parseTrackKey(key)?.fileName ?? key
+                case .nameConflict:
+                    unmatchedTracks.insert(
+                        LibrarySyncKeys.displayLabel(of: key))
+                    localID = nil
+                }
+                guard let localID,
+                      !localID.trimmingCharacters(
+                          in: .whitespacesAndNewlines).isEmpty,
+                      !trackIDs.contains(localID)
+                else { continue }
+                trackIDs.append(localID)
+            }
+            if trackIDs.count > UI2PlaylistStore.maxTracks {
+                report.warnings.append(
+                    "歌单「\(entry.name.prefix(30))」曲目超过"
+                        + "本机上限 \(UI2PlaylistStore.maxTracks) 首，"
+                        + "超出部分保留在同步状态、未回写本机")
+            }
+            let cleanName = String(entry.name
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(UI2PlaylistStore.maxName))
+            syncedPlaylists.append(UI2Playlist(
+                id: entry.id,
+                name: cleanName.isEmpty ? "未命名歌单" : cleanName,
+                trackIDs: Array(trackIDs
+                    .prefix(UI2PlaylistStore.maxTracks)),
+                createdAt: Double(entry.createdAtMs) / 1000))
+        }
+        // 本机现有但合并包里没有的歌单（封顶截断/
+        // 导入期间新建）保留不抹：下次导出对账会
+        // 重新并入同步。
+        let pkgPlaylistIDs = Set(pkg.playlists.map(\.id))
+        let preservedLocal = playlistStore.playlists
+            .filter { !pkgPlaylistIDs.contains($0.id) }
+        var seenPlaylistIDs = Set<String>()
+        let finalPlaylists = (preservedLocal + syncedPlaylists)
+            .filter { seenPlaylistIDs.insert($0.id).inserted }
+        let writtenPlaylists = Array(finalPlaylists
+            .prefix(UI2PlaylistStore.maxPlaylists))
+        let playlistOverflow = finalPlaylists.count
+            - writtenPlaylists.count
+        if playlistOverflow > 0 {
+            report.warnings.append(
+                "歌单数超过本机上限 "
+                    + "\(UI2PlaylistStore.maxPlaylists) 个，"
+                    + "\(playlistOverflow) 个未回写本机"
+                    + "（条目已保留在同步状态）")
+        }
+        let writtenIDs = Set(writtenPlaylists.map(\.id))
+        if playlistStore.replaceAll(writtenPlaylists) {
+            report.playlistsApplied = syncedPlaylists
+                .filter { writtenIDs.contains($0.id) }.count
+            // 只给真正回写进 UI 的歌单（及墓碑）记
+            // 已应用：超上限未回写的若记标记，导出
+            // 对账会误判本地删除写墓碑删掉远端歌单。
+            for entry in pkg.playlists
+            where entry.deleted || writtenIDs.contains(entry.id) {
+                applied.insert(appliedMarker(
+                    "pl", entry.id, entry.updatedAtMs))
+            }
+        } else {
+            report.warnings.append(
+                "歌单回写本机歌单存储失败，歌单未落盘"
+                    + "（条目已保留在同步状态，可重试导入）。")
         }
 
         saveApplied(applied, pkg: pkg)
-        report.playlistsAlive = pkg.playlists.filter { !$0.deleted }.count
+        report.playlistsAlive = alivePlaylists.count
         report.unmatchedTrackKeys = unmatchedTracks.sorted()
         report.unmatchedTimbreIds = unmatchedTimbres.sorted()
         return report
@@ -2100,10 +2457,16 @@ enum SupabaseLibrarySync {
                         row.package, tracks: tracks,
                         localFontIDs: localFontIDs)
                 } else {
-                    var empty = LibrarySyncReport()
-                    empty.playlistsAlive =
-                        local.playlists.filter { !$0.deleted }.count
-                    report = empty
+                    // 云端无行：仍走一遍本地合并应用，
+                    // 把状态里活歌单回写 UI 并产出诚实
+                    // 报告，不再只报 playlistsAlive 假数。
+                    _ = local
+                    report = try LibrarySyncStore.importPackage(
+                        LibrarySyncPackage(
+                            exportedAtMs: 0,
+                            deviceId: LibrarySyncStore.deviceId()),
+                        tracks: tracks,
+                        localFontIDs: localFontIDs)
                 }
                 try await push(
                     config: config,

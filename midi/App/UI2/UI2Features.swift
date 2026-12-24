@@ -29,19 +29,98 @@ final class UI2PlaylistStore: ObservableObject {
 
     @Published private(set) var playlists: [UI2Playlist] = []
     private let key = "playlists.v1"
+    /// 损坏原文备份失败时封锁落盘（SEC4）：内存照常
+    /// 可用，但未确认不覆盖损坏原文。
+    private(set) var saveBlocked = false
 
     private init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder()
-               .decode([UI2Playlist].self, from: data) {
-            playlists = Array(decoded.prefix(Self.maxPlaylists))
-        }
+        playlists = Self.loadFromDisk(key: key)
+        saveBlocked = CorruptDataBackup.isBlocked(key)
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(playlists) {
-            UserDefaults.standard.set(data, forKey: key)
+    /// SEC4：整表解码失败先备份损坏原文，再逐条抢救
+    /// 能解码的歌单（单条坏数据不整表陪葬）；全坏回空。
+    /// 原文在备份成功前绝不被覆盖——本函数只读不写，
+    /// 覆盖只发生在下一次显式 save() 且备份已落盘。
+    private static func loadFromDisk(key: String) -> [UI2Playlist] {
+        let defaults = UserDefaults.standard
+        guard let value = defaults.object(forKey: key) else {
+            return []
         }
+        guard let data = value as? Data else {
+            // 类型被写坏（非 Data）：备份 plist 原文回空。
+            CorruptDataBackup.backupValue(key: key)
+            return []
+        }
+        if let decoded = try? JSONDecoder()
+            .decode([UI2Playlist].self, from: data) {
+            return Array(decoded.prefix(maxPlaylists))
+        }
+        guard CorruptDataBackup.backup(key: key, data: data)
+        else {
+            // 备份失败：封锁后续覆盖，原文留在原键。
+            _ = CorruptDataBackup.backupValue(key: key)
+            return []
+        }
+        guard let array = try? JSONSerialization
+            .jsonObject(with: data) as? [Any] else {
+            return []
+        }
+        var salvaged: [UI2Playlist] = []
+        for element in array {
+            guard salvaged.count < maxPlaylists,
+                  let elementData = try? JSONSerialization
+                      .data(withJSONObject: element),
+                  let playlist = try? JSONDecoder()
+                      .decode(UI2Playlist.self,
+                              from: elementData)
+            else { continue }
+            salvaged.append(playlist)
+        }
+        return salvaged
+    }
+
+    /// 同步回写/外部改盘后重读（LibrarySync 导入落盘
+    /// playlists.v1 后调用，UI 立刻见新歌单不重启）。
+    func reload() {
+        playlists = Self.loadFromDisk(key: key)
+        saveBlocked = CorruptDataBackup.isBlocked(key)
+    }
+
+    /// 整表替换并落盘（同步导入回写）：封顶、去重 id
+    /// （首个胜）、曲目封顶；落盘失败返回 false，
+    /// 调用方必须明示、不报假成功。内存只在落盘
+    /// 成功后更新，失败不留「界面有、盘上没有」假象。
+    @discardableResult
+    func replaceAll(_ next: [UI2Playlist]) -> Bool {
+        var seen = Set<String>()
+        let cleaned = next
+            .filter { seen.insert($0.id).inserted }
+            .prefix(Self.maxPlaylists)
+            .map { playlist -> UI2Playlist in
+                var copy = playlist
+                var trackSeen = Set<String>()
+                copy.trackIDs = playlist.trackIDs
+                    .filter { trackSeen.insert($0).inserted }
+                    .prefix(Self.maxTracks).map { $0 }
+                return copy
+            }
+        guard !saveBlocked,
+              let data = try? JSONEncoder().encode(cleaned),
+              CorruptDataBackup.setUnlessBlocked(
+                  data, forKey: key)
+        else { return false }
+        playlists = cleaned
+        return true
+    }
+
+    @discardableResult
+    private func save() -> Bool {
+        guard !saveBlocked,
+              let data = try? JSONEncoder().encode(playlists)
+        else { return false }
+        return CorruptDataBackup.setUnlessBlocked(
+            data, forKey: key)
     }
 
     @discardableResult
@@ -100,6 +179,18 @@ final class UI2PlaylistStore: ObservableObject {
             playlists[index].trackIDs = playlists[index]
                 .trackIDs.map { $0 == oldID ? newID : $0 }
                 .filter { seen.insert($0).inserted }
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    /// 真删/同名新曲入库时清全部歌单引用：引用留着
+    /// 会在同名不同曲导入后串认到新曲（P5）。
+    func removeTrackIDEverywhere(_ trackID: String) {
+        var changed = false
+        for index in playlists.indices
+        where playlists[index].trackIDs.contains(trackID) {
+            playlists[index].trackIDs.removeAll { $0 == trackID }
             changed = true
         }
         if changed { save() }
@@ -480,6 +571,9 @@ struct UI2FeaturesView: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            // D2：顶栏必须有不透明背景，滚动内容滑到
+            // 栏下不与标题/chip 叠字（与页面画布同色）。
+            .background(DesignTokens.canvas)
         }
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -931,6 +1025,7 @@ struct UI2FeaturesView: View {
             .background(RoundedRectangle(cornerRadius: 16,
                                          style: .continuous)
                 .fill(DesignTokens.cardStrong))
+            .keyboardDoneBar()
     }
 }
 
@@ -1020,8 +1115,21 @@ struct UI2BatchExportView: View {
 
     // body 拆子视图：整段 VStack 一次推断在 CI 超时
     // （730 行 Text 拼接处报错），逐段独立推断
+    /// 存档加密状态跟随工坊选择器（S3）：结构文件不含
+    /// 数据库不适用，其余明示当前选择，绝不默认明文
+    /// 悄悄导出。选择器在工坊导出步，持久化同键。
+    private var saveEncryption: WCSaveEncryption {
+        WCWorkshopSession.shared.saveEncryption
+    }
+    private var encryptionNote: String {
+        kind == .structure
+            ? "结构文件不含存档数据库，加密设置不适用"
+            : "存档状态跟随工坊选择器：\(saveEncryption.label)"
+                + "（\(saveEncryption.detail)）"
+    }
+
     private var hintText: String {
-        "语法跟随工坊设置：\(syntax.label) · 已选 \(chosenCount) 首 · 逐首真导出打包一个 zip，超限单首失败不拖累整批"
+        "语法跟随工坊设置：\(syntax.label) · \(encryptionNote) · 已选 \(chosenCount) 首 · 逐首真导出打包一个 zip，超限单首失败不拖累整批"
     }
 
     private var kindPicker: some View {
@@ -1300,12 +1408,19 @@ struct UI2BatchExportView: View {
         receipts = []
         let exportKind = kind
         let exportSyntax = syntax
+        // 加密状态在开工时定格：导出中途改选择器
+        // 不让整批一半加密一半明文。
+        let exportEncryption = saveEncryption
+        let encryptionLabel = exportKind == .structure
+            ? "结构文件（无存档数据库）"
+            : exportEncryption.label
         let titles = Dictionary(
             chosen.map { ($0.id, library.displayTitle(for: $0)) },
             uniquingKeysWith: { first, _ in first })
         let batch = Task.detached(priority: .userInitiated) {
             Self.runBatch(chosen: chosen, titles: titles,
                           kind: exportKind, syntax: exportSyntax,
+                          saveEncryption: exportEncryption,
                           onProgress: { text in
                               Task { @MainActor in
                                   // 旧版批量全程无进度文案，
@@ -1325,7 +1440,7 @@ struct UI2BatchExportView: View {
                 progressText = "批量导出已取消（已完成 "
                     + "\(result.receipts.count) 首，未打包）。"
             } else if let url = result.zipURL {
-                progressText = "批量导出完成：成功 "
+                progressText = "批量导出完成（\(encryptionLabel)）：成功 "
                     + "\(result.receipts.filter(\.ok).count) 首，失败 "
                     + "\(result.receipts.filter { !$0.ok }.count) 首，"
                     + "已打包 zip。"
@@ -1345,6 +1460,7 @@ struct UI2BatchExportView: View {
     private nonisolated static func runBatch(
         chosen: [CoreTrack], titles: [String: String],
         kind: WCExportKind, syntax: WCCommandSyntax,
+        saveEncryption: WCSaveEncryption,
         onProgress: @escaping @Sendable (String) -> Void
     ) -> (zipURL: URL?, receipts: [UI2BatchReceipt],
           cancelled: Bool) {
@@ -1375,7 +1491,8 @@ struct UI2BatchExportView: View {
                                     parsed: parsed)
                 var options = WCOptions(
                     title: title, layout: .spiral, autoSide: true,
-                    syntax: syntax)
+                    syntax: syntax,
+                    saveEncryption: saveEncryption)
                 // 预检：超限先拦不建命令串；螺旋长曲体积
                 // 平方膨胀超限时自动切紧凑满铺，别整首必
                 // 失败（批量无布局选择器，与安卓一致）
@@ -1438,6 +1555,9 @@ struct UI2BatchExportView: View {
                     title: title, ok: true,
                     detail: "\(fileName) · \(receipt.blocks) 块 · "
                         + String(format: "%.1f KB", kb)
+                        + (kind == .structure
+                            ? ""
+                            : " · \(saveEncryption.label)")
                         + layoutNote
                         + (receipt.warning.map { " · \($0)" } ?? "")))
             } catch is CancellationError {
@@ -2187,10 +2307,11 @@ final class UI2OnlineImportModel: ObservableObject {
         progress = nil
         status = "下载完成，正在导入…"
         statusIsError = false
-        // importFile 同步解析，先让一帧把状态画出来
-        try? await Task.sleep(for: .milliseconds(60))
         let knownIDs = Set(library.tracks.map(\.id))
-        let track = library.importFile(at: fileURL)
+        // P3：导入流水线在后台（读文件/哈希/解析/落盘），
+        // 主线程只收结果，播放调度不被拖住。
+        let track = await library.importFilesAsync(
+            at: [fileURL]).first
         // 结果在此页状态里明说，清掉曲库的全局报错，
         // 免根容器再弹一次同样的 Alert。
         let libraryError = library.errorMessage
@@ -2353,8 +2474,15 @@ private final class UI2MIDIDownloader: NSObject,
     ) -> String {
         var name = suggested ?? url?.lastPathComponent ?? ""
         name = name.removingPercentEncoding ?? name
+        // SEC1：建议名来自服务器 Content-Disposition，
+        // 可含 ../../ 路径穿越直落曲库绕过校验。
+        // 只取最后一段并剥 / 与 \，落点恒在临时目录内。
+        name = name.components(separatedBy: "/").last ?? name
+        name = name.components(separatedBy: "\\").last ?? name
+        name = (name as NSString).lastPathComponent
         name = name.trimmingCharacters(
             in: .whitespacesAndNewlines)
+        if name == "." || name == ".." { name = "" }
         let ext = (name as NSString).pathExtension.lowercased()
         if ["mid", "midi"].contains(ext) { return name }
         let stem = (name as NSString).deletingPathExtension
@@ -2432,6 +2560,7 @@ struct UI2OnlineLibraryView: View {
                             cornerRadius: 16,
                             style: .continuous)
                             .fill(DesignTokens.cardStrong))
+                        .keyboardDoneBar()
                     actionButton
                 }
                 if model.phase == .downloading {

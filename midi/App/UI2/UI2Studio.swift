@@ -74,6 +74,17 @@ struct UI2StudioView: View {
         case editor
     }
     private enum RollSegment: Hashable { case roll, score }
+    /// 音轨/混音单段模式当前段（默认混音：横屏
+    /// 15 通道一屏看全诉求在混音段）。
+    private enum TracksMixerSegment: Hashable {
+        case tracks, mixer
+    }
+    @State private var tracksMixerSegment =
+        TracksMixerSegment.mixer
+    /// 当前是否单段模式（几何判定，见
+    /// tracksMixerIsSingleMode）；面板头据此显隐
+    /// 音轨/混音切换胶囊，分屏模式不留死开关。
+    @State private var tracksMixerIsSingle = false
 
     /// 当前曲；无播放曲兜底曲库首曲，并同步 load 到
     /// engine（见 ensureLoaded），面板数据与显示曲一致。
@@ -881,34 +892,38 @@ extension UI2StudioView {
         }
     }
 
-    /// 上/下首：走 Core 队列（随机模式下一首走
-    /// engine.next 的随机逻辑）；队列为空时先按曲库
-    /// 顺序建队列，按钮永不落空。暂停时切歌保持暂停。
+    /// 上/下首统一走 engine.next()/previous()（W5）：
+    /// 上一首 >3 秒回曲首、下一首尊重 loopMode
+    /// （随机/列表循环/播完停）、按 wantsPlayback
+    /// 播放意图续播，口径与锁屏远程命令一致，
+    /// 不再自算下标分叉。队列为空先按曲库顺序
+    /// setQueue 建队列（定位当前曲，无当前曲定位
+    /// 首曲），再交给 next/previous 步进。
     private func stepTrack(_ delta: Int) {
-        if delta > 0, engine.loopMode == .shuffle,
-           !engine.queue.isEmpty {
-            engine.next()
-            return
-        }
-        let list = engine.queue.isEmpty
-            ? library.tracks : engine.queue
-        guard !list.isEmpty else { return }
-        let next: Int
-        if let current = list.firstIndex(where: {
-            $0.id == engine.currentTrack?.id
-        }) {
-            next = (current + delta + list.count) % list.count
-        } else {
-            // 当前曲不在队列：下一首从头、上一首从尾，
-            // 不跳过首曲
-            next = delta >= 0 ? 0 : list.count - 1
-        }
         if engine.queue.isEmpty {
-            engine.setQueue(list, startAt: next,
-                            autoplay: engine.isPlaying)
+            guard !library.tracks.isEmpty else { return }
+            // 队列为空但有当前曲且已播 >3 秒：上一首
+            // 先回曲首（同 previous() 口径），不建
+            // 队列重载打断当前位置。
+            if delta < 0, engine.currentTrack != nil,
+               engine.position > 3 {
+                engine.seek(to: 0)
+                return
+            }
+            let hadCurrent = engine.currentTrack != nil
+            let start = engine.currentTrack.flatMap { current in
+                library.tracks.firstIndex { $0.id == current.id }
+            } ?? 0
+            engine.setQueue(library.tracks, startAt: start,
+                            autoplay: engine.wantsPlayback)
+            // 原本无当前曲：setQueue 已落首曲待播，
+            // 不再步进跳过首曲（上一首亦停首曲）。
+            guard hadCurrent else { return }
+        }
+        if delta > 0 {
+            engine.next()
         } else {
-            engine.load(track: list[next],
-                        autoplay: engine.isPlaying)
+            engine.previous()
         }
     }
 
@@ -1167,19 +1182,35 @@ extension UI2StudioView {
             panelContent
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
-                .background(
-                    DesignTokens.cardStrong,
-                    in: RoundedRectangle(
-                        cornerRadius: DesignTokens.cardRadius,
-                        style: .continuous))
-                .overlay(RoundedRectangle(
-                    cornerRadius: DesignTokens.cardRadius,
-                    style: .continuous)
-                    .stroke(DesignTokens.glassStroke,
-                            lineWidth: DesignTokens.glassStrokeWidth)
-                    .allowsHitTesting(false))
+                // D6 音轨段去圆角卡层：音轨/混音内容
+                // 自带面板底，外层再套 cardStrong 圆角
+                // 卡是卡套卡且吃掉四边空间（混音横屏
+                // 一屏看全更需要满宽）；其余面板保留。
+                .background {
+                    if panel != .tracksMixer {
+                        RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.cardRadius,
+                            style: .continuous)
+                            .fill(DesignTokens.cardStrong)
+                    }
+                }
+                .overlay {
+                    if panel != .tracksMixer {
+                        RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.cardRadius,
+                            style: .continuous)
+                            .stroke(
+                                DesignTokens.glassStroke,
+                                lineWidth: DesignTokens
+                                    .glassStrokeWidth)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .clipShape(RoundedRectangle(
-                    cornerRadius: DesignTokens.cardRadius,
+                    cornerRadius: panel == .tracksMixer
+                        ? 0 : DesignTokens.cardRadius,
                     style: .continuous))
                 .clipped()
         }
@@ -1227,6 +1258,17 @@ extension UI2StudioView {
                     .layoutPriority(-1)
             }
             Spacer(minLength: 4)
+            if panel == .tracksMixer, tracksMixerIsSingle,
+               !desktop.isHidden(.project),
+               !desktop.isHidden(.mixer) {
+                // 单段模式切换：音轨/混音二选一满幅
+                GlassSegmented(
+                    options: [(TracksMixerSegment.tracks,
+                               "音轨"),
+                              (TracksMixerSegment.mixer,
+                               "混音")],
+                    selection: $tracksMixerSegment)
+            }
             if panel == .rollScore,
                rollOptions.count > 1 {
                 GlassSegmented(
@@ -1323,79 +1365,69 @@ extension UI2StudioView {
     /// panel/横竖动画事务渗进分屏，拖动每帧尺寸
     /// 都被动画追赶，旧帧残影叠新帧成重影。隐藏
     /// 哪段只撤哪段，另一段占满。
+    /// 单段判定（D6 半屏默认单段不双截）：
+    /// - 竖屏：可用高-分屏条 < 轨道最小 170 +
+    ///   混音最小 270 = 440 时双段必双截（半屏
+    ///   内容约 402、avail 378，旧版轨道 lane
+    ///   只剩 46、混音条 173 两头截），改单段
+    ///   满高，面板头胶囊切换；拖高/展开到
+    ///   avail ≥440 自动回双段分屏。
+    /// - 横屏：混音段宽下条宽 fit <38（15 通道
+    ///   半宽约 374、fit 约 17）时单段满宽，
+    ///   混音条宽自适应约 44 一屏看全（见
+    ///   MixerView）；少通道 fit ≥38 保持左右
+    ///   分屏同屏。
+    private func tracksMixerIsSingleMode(
+        size: CGSize) -> Bool {
+        if isCompactHeight {
+            let avail = max(0, size.width - 24)
+            let bounds = trackMixerBounds(
+                avail: avail,
+                minFirst: 300, minSecond: 240,
+                hardFirst: 280, hardSecond: 220)
+            let leftW = (avail * CGFloat(clampedRatio(
+                trackMixerStoredRatio(horizontal: true),
+                bounds))).rounded()
+            let mixerW = max(0, avail - leftW)
+            let count = engine.parsed?.channels.count ?? 0
+            guard count > 0 else { return false }
+            let fit = (mixerW - 15 - CGFloat(count) * 6)
+                / CGFloat(count + 1)
+            return fit < 38
+        }
+        return size.height - 24 < 440
+    }
+
     @ViewBuilder
     private var tracksMixerSplit: some View {
         let showTracks = !desktop.isHidden(.project)
         let showMixer = !desktop.isHidden(.mixer)
-        if showTracks, showMixer, isCompactHeight {
+        if showTracks, showMixer {
             GeometryReader { geo in
-                let dividerW: CGFloat = 24
-                let avail = max(0, geo.size.width - dividerW)
-                // 真实最小宽：轨道工具栏固定件
-                // （轨数+A/B+跟随开关+缩放滑杆）≈330，
-                // 旧底线 240 下固定件溢出叠压；混音
-                // 200（双通道条+Master 余量）。avail
-                // 不足走比例兜底（见 trackMixerBounds），
-                // 布局与拖动共用同一区间无死区。
-                let bounds = trackMixerBounds(
-                    avail: avail,
-                    minFirst: 300, minSecond: 240,
-                    hardFirst: 280, hardSecond: 220)
-                let leftW = (avail * CGFloat(clampedRatio(
-                    trackMixerStoredRatio(horizontal: true),
-                    bounds))).rounded()
-                HStack(spacing: 0) {
-                    ProjectView(embedded: true)
-                        .frame(width: leftW,
-                               alignment: .topLeading)
-                        .clipped()
-                    trackMixerDivider(avail: avail,
-                                      bounds: bounds,
-                                      horizontal: true)
-                    MixerView(embedded: true)
-                        .frame(width: max(0, avail - leftW),
-                               alignment: .topLeading)
-                        .clipped()
-                }
-                .transaction { txn in
-                    if trackMixerDragging || splitDragging {
-                        txn.animation = nil
+                let single = tracksMixerIsSingleMode(
+                    size: geo.size)
+                Group {
+                    if single {
+                        // 单段满幅（默认混音），切换在
+                        // 面板头胶囊；不双截、不嵌套滚
+                        if tracksMixerSegment == .tracks {
+                            ProjectView(embedded: true)
+                        } else {
+                            MixerView(embedded: true)
+                        }
+                    } else if isCompactHeight {
+                        landscapeTracksMixerSplit(geo: geo)
+                    } else {
+                        portraitTracksMixerSplit(geo: geo)
                     }
                 }
-            }
-        } else if showTracks, showMixer {
-            GeometryReader { geo in
-                let dividerH: CGFloat = 24
-                let avail = max(0, geo.size.height - dividerH)
-                // 真实最小高：轨道工具栏 44+音轨头 54
-                // +标尺 22+lane 50≈170（旧底线 140 下
-                // lane 被压没、固定行溢出）；混音头 30
-                // +通道条最小 176≈206（旧底线 120 下
-                // 通道条大半裁切）。半屏 avail 常不足
-                // 376，走比例兜底守硬底线不叠压。
-                let bounds = trackMixerBounds(
-                    avail: avail,
-                    minFirst: 170, minSecond: 270,
-                    hardFirst: 150, hardSecond: 160)
-                let topH = (avail * CGFloat(clampedRatio(
-                    trackMixerStoredRatio(horizontal: false),
-                    bounds))).rounded()
-                VStack(spacing: 0) {
-                    ProjectView(embedded: true)
-                        .frame(height: topH,
-                               alignment: .topLeading)
-                        .clipped()
-                    trackMixerDivider(avail: avail,
-                                      bounds: bounds)
-                    MixerView(embedded: true)
-                        .frame(height: max(0, avail - topH),
-                               alignment: .topLeading)
-                        .clipped()
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .onAppear {
+                    tracksMixerIsSingle = single
                 }
-                .transaction { txn in
-                    if trackMixerDragging || splitDragging {
-                        txn.animation = nil
-                    }
+                .onChange(of: single) { _, value in
+                    tracksMixerIsSingle = value
                 }
             }
         } else if showTracks {
@@ -1404,6 +1436,72 @@ extension UI2StudioView {
             MixerView(embedded: true)
         } else {
             emptyPanelText("音轨与混音台已在设置中隐藏")
+        }
+    }
+
+    /// 横屏左右分屏（少通道 fit 足够时）：左轨道
+    /// 吃横向宽度看更多小节、右混音通道条整高
+    /// 横排，分屏条拖动自分配（比例独立持久化）。
+    private func landscapeTracksMixerSplit(
+        geo: GeometryProxy) -> some View {
+        let dividerW: CGFloat = 24
+        let avail = max(0, geo.size.width - dividerW)
+        let bounds = trackMixerBounds(
+            avail: avail,
+            minFirst: 300, minSecond: 240,
+            hardFirst: 280, hardSecond: 220)
+        let leftW = (avail * CGFloat(clampedRatio(
+            trackMixerStoredRatio(horizontal: true),
+            bounds))).rounded()
+        return HStack(spacing: 0) {
+            ProjectView(embedded: true)
+                .frame(width: leftW,
+                       alignment: .topLeading)
+                .clipped()
+            trackMixerDivider(avail: avail,
+                              bounds: bounds,
+                              horizontal: true)
+            MixerView(embedded: true)
+                .frame(width: max(0, avail - leftW),
+                       alignment: .topLeading)
+                .clipped()
+        }
+        .transaction { txn in
+            if trackMixerDragging || splitDragging {
+                txn.animation = nil
+            }
+        }
+    }
+
+    /// 竖屏上下分屏（可用高足够双段时）：上轨道
+    /// 下混音，分屏条拖动自分配。
+    private func portraitTracksMixerSplit(
+        geo: GeometryProxy) -> some View {
+        let dividerH: CGFloat = 24
+        let avail = max(0, geo.size.height - dividerH)
+        let bounds = trackMixerBounds(
+            avail: avail,
+            minFirst: 170, minSecond: 270,
+            hardFirst: 150, hardSecond: 160)
+        let topH = (avail * CGFloat(clampedRatio(
+            trackMixerStoredRatio(horizontal: false),
+            bounds))).rounded()
+        return VStack(spacing: 0) {
+            ProjectView(embedded: true)
+                .frame(height: topH,
+                       alignment: .topLeading)
+                .clipped()
+            trackMixerDivider(avail: avail,
+                              bounds: bounds)
+            MixerView(embedded: true)
+                .frame(height: max(0, avail - topH),
+                       alignment: .topLeading)
+                .clipped()
+        }
+        .transaction { txn in
+            if trackMixerDragging || splitDragging {
+                txn.animation = nil
+            }
         }
     }
 

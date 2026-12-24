@@ -332,6 +332,9 @@ struct UI2WorkshopView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaBar(edge: .top, spacing: 0) { topBar }
+        // D7：键盘完成条（Theme.keyboardDoneBar），
+        // 覆盖本页全部输入框（含 MC 存档输出名称）。
+        .keyboardDoneBar()
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.32)), value: tab)
@@ -552,6 +555,13 @@ struct UI2WorkshopView: View {
         .padding(.top, isCompactHeight ? 4 : 10)
         .padding(.bottom, isCompactHeight ? 6 : 12)
         .frame(maxWidth: .infinity)
+        // D2：顶栏背景材质，滚动内容滑到栏下不再与
+        // 标题叠字；材质延伸到状态栏区。
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .top)
+        }
     }
 
     // MARK: Wallet 层叠步骤卡
@@ -1907,7 +1917,7 @@ struct UI2WorkshopView: View {
                 ForEach(WCSaveEncryption.allCases) { choice in
                     let selected = session.saveEncryption == choice
                     Button {
-                        session.saveEncryption = choice
+                        session.userSetSaveEncryption(choice)
                     } label: {
                         Label(choice.label,
                               systemImage: choice.icon)
@@ -1932,7 +1942,9 @@ struct UI2WorkshopView: View {
                 Spacer()
             }
             Text(session.saveEncryption.detail
-                 + "结构文件不受此选择影响。")
+                 + "注入存档时默认跟随进来状态（加密进来"
+                 + "默认加密、明文默认明文），手动改过则按"
+                 + "手动选择。结构文件不受此选择影响。")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.leading)
@@ -2123,20 +2135,74 @@ struct UI2WorkshopView: View {
                                       .warning)
                     return
                 }
-                // DocumentPicker asCopy 已给沙盒副本，
-                // 无需安全作用域。落点文件名先按建议语法，
-                // 实际语法以回执为准、分享前对齐改名。
-                let syntax = session.commandStyle
-                    .resolve(suggested: WCExportKind.injectSave
-                        .suggestedSyntax)
-                let base = WCEngine.sanitizeFileBase(
-                    url.deletingPathExtension().lastPathComponent,
-                    fallback: "存档")
-                session.inject(
-                    saveURL: url,
-                    destination: exportDestination(
-                        fileName: WCExportKind.injectSave.fileName(
-                            base: base, syntax: syntax)))
+                // DocumentPicker asCopy 已给沙盒副本。
+                // 先 probe 探测进来加密状态回填默认选择
+                // （用户手动改过则不覆盖），再注入；
+                // 扩展名保持进来口径（.mcworld 进出同名）。
+                session.setStatus("正在识别存档加密状态…",
+                                  .info)
+                let pickedURL = url
+                Task.detached(priority: .userInitiated) {
+                    let result = Result {
+                        try WCInjector.probe(saveURL: pickedURL)
+                    }
+                    await MainActor.run {
+                        guard effectiveTrack?.id == pickedTrackID,
+                              session.song?.id == pickedTrackID
+                        else {
+                            session.setStatus(
+                                "识别期间曲目已变化，注入已取消，"
+                                    + "请重新点注入存档。",
+                                .warning)
+                            return
+                        }
+                        switch result {
+                        case .failure(let error):
+                            session.setStatus(
+                                "存档识别失败："
+                                    + error.localizedDescription,
+                                .error)
+                        case .success(let probe):
+                            let effective = session
+                                .applyProbedSaveEncryption(
+                                    probe.saveEncryption)
+                            session.setStatus(
+                                "存档进来是"
+                                    + "\(probe.saveEncryption.label)，"
+                                    + "注入副本将保持"
+                                    + "\(effective.label)"
+                                    + (probe.warning.map {
+                                        "（\($0)）"
+                                    } ?? ""),
+                                .info)
+                            let syntax = session.commandStyle
+                                .resolve(
+                                    suggested: WCExportKind
+                                        .injectSave.suggestedSyntax)
+                            let base = WCEngine
+                                .sanitizeFileBase(
+                                    pickedURL
+                                        .deletingPathExtension()
+                                        .lastPathComponent,
+                                    fallback: "存档")
+                            let ext = pickedURL.pathExtension
+                                .lowercased() == "mcworld"
+                                ? "mcworld" : "zip"
+                            let zipName = WCExportKind.injectSave
+                                .fileName(base: base,
+                                          syntax: syntax)
+                            let fileName = ext == "zip"
+                                ? zipName
+                                : String(zipName.dropLast(4))
+                                    + ".mcworld"
+                            session.inject(
+                                saveURL: pickedURL,
+                                destination: exportDestination(
+                                    fileName: fileName),
+                                outputExtension: ext)
+                        }
+                    }
+                }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
                     session.setStatus(

@@ -39,6 +39,83 @@ struct CoreSoundFontItem: Identifiable, Hashable {
     }
 }
 
+/// 系统因后台下载事件唤起 App 时的完成回调钩子：
+/// App 入口的 UIApplicationDelegate 在
+/// handleEventsForBackgroundURLSession 里把系统
+/// completionHandler 存到这里，目录在下载全部
+/// 落定（校验落盘/失败）后调用，系统才收回
+/// 后台时间。不挂载也能下载（重建 session 即
+/// 接回调），只是后台校验时间可能被系统收紧，
+/// 靠 staging 恢复兜底。
+enum CoreSoundFontBackgroundEvents {
+    nonisolated(unsafe) static var completionHandler:
+        (() -> Void)?
+}
+
+/// 后台下载 delegate：background URLSession 只支持
+/// delegate 回调（completion handler 任务切后台即断，
+/// 是 P6 根源）。didFinishDownloadingTo 里必须同步
+/// 把临时文件挪到 staging（回调返回系统即删临时
+/// 文件）；didComplete 再把 staging/状态码/错误合并
+/// 一次回调目录，避免两段回调跨 MainActor 乱序。
+/// taskDescription 编码 coreID/legacyID/代际/续传
+/// 标记，杀进程重开后靠它认领在途任务。
+private final class CoreSoundFontDownloadDelegate:
+    NSObject, URLSessionDownloadDelegate {
+    var stagingURLProvider:
+        ((URLSessionDownloadTask) -> URL?)?
+    var onProgress:
+        ((URLSessionDownloadTask, Int64, Int64) -> Void)?
+    var onComplete:
+        ((URLSessionDownloadTask, URL?, Int?, Error?) -> Void)?
+
+    private let lock = NSLock()
+    private var finishes: [Int: (stagedURL: URL?,
+                                  httpStatus: Int?)] = [:]
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        onProgress?(downloadTask, totalBytesWritten,
+                    totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let httpStatus = (downloadTask.response
+            as? HTTPURLResponse)?.statusCode
+        var stagedURL: URL?
+        if httpStatus.map({ (200..<300).contains($0) }) ?? true,
+           let staging = stagingURLProvider?(downloadTask) {
+            try? FileManager.default.removeItem(at: staging)
+            if (try? FileManager.default.moveItem(
+                at: location, to: staging)) != nil {
+                stagedURL = staging
+            }
+        }
+        lock.lock()
+        finishes[downloadTask.taskIdentifier] =
+            (stagedURL, httpStatus)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        guard let downloadTask = task
+            as? URLSessionDownloadTask else { return }
+        lock.lock()
+        let finish = finishes.removeValue(
+            forKey: downloadTask.taskIdentifier)
+        lock.unlock()
+        onComplete?(downloadTask, finish?.stagedURL,
+                    finish?.httpStatus, error)
+    }
+}
+
 @MainActor
 final class CoreSoundFontCatalog: ObservableObject {
     static let shared = CoreSoundFontCatalog()
@@ -69,19 +146,206 @@ final class CoreSoundFontCatalog: ObservableObject {
         CoreSoundFontLocator.directories[1]
     }
 
+    /// 导入进行中（后台哈希/拷贝）：UI 明示并锁导入
+    /// 入口，reload 也不清在途 .importing- staging。
+    @Published private(set) var isImporting = false
+
     private var downloadTasks: [String: URLSessionDownloadTask] = [:]
-    private var progressObservations: [String: [NSKeyValueObservation]] = [:]
     private var resumeDataByID: [String: Data] = [:]
     private var downloadGenerations: [String: Int] = [:]
-    private let downloadSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = false
+    private let downloadDelegate =
+        CoreSoundFontDownloadDelegate()
+    private let downloadSession: URLSession
+
+    init() {
+        // 后台传输：切后台/锁屏/系统回收进程后由
+        // 系统继续下载，进程被唤起后重建同 identifier
+        // session 即接回在途任务与完成回调。
+        // isDiscretionary=false 不等「最佳时机」拖延；
+        // waitsForConnectivity=true 断网等待恢复续传
+        // 而非直接失败。用户手动划掉 App 时系统会
+        // 取消后台传输（平台规则），靠 resume data
+        // 重开点「继续下载」续传，页面文案已明说。
+        let config = URLSessionConfiguration.background(
+            withIdentifier:
+                "ci.kz.kotiya.midiplayer.soundfont-downloads")
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 6 * 60 * 60
-        return URLSession(configuration: config)
-    }()
+        downloadSession = URLSession(
+            configuration: config, delegate: downloadDelegate,
+            delegateQueue: nil)
+        downloadDelegate.stagingURLProvider = { task in
+            guard let meta = Self.downloadMeta(from: task)
+            else { return nil }
+            // delegate 队列调用：路径静态算，不碰
+            // MainActor 隔离的 downloadedDirectory
+            return CoreSoundFontLocator.directories[1]
+                .appendingPathComponent(
+                    ".staging-\(meta.legacyID)"
+                    + "-\(meta.generation).sf2")
+        }
+        downloadDelegate.onProgress = {
+            [weak self] task, written, expected in
+            guard let self,
+                  let meta = Self.downloadMeta(from: task)
+            else { return }
+            let fraction = expected > 0
+                ? Double(written) / Double(expected) : 0
+            Task { @MainActor in
+                self.updateDownloadProgress(
+                    id: meta.coreID,
+                    generation: meta.generation,
+                    fraction: fraction)
+            }
+        }
+        downloadDelegate.onComplete = {
+            [weak self] task, stagedURL, httpStatus, error in
+            guard let self,
+                  let meta = Self.downloadMeta(from: task)
+            else {
+                if let stagedURL {
+                    try? FileManager.default
+                        .removeItem(at: stagedURL)
+                }
+                return
+            }
+            Task { @MainActor in
+                guard let item = self.item(
+                        forCoreID: meta.coreID)
+                else {
+                    if let stagedURL {
+                        try? FileManager.default
+                            .removeItem(at: stagedURL)
+                    }
+                    return
+                }
+                self.handleDownloadCompletion(
+                    item: item, generation: meta.generation,
+                    stagedURL: stagedURL,
+                    httpStatus: httpStatus, error: error,
+                    moveError: nil,
+                    usedResumeData: meta.usedResumeData,
+                    allowResumeRetry: meta.allowResumeRetry)
+                self.invokeBackgroundCompletionIfIdle()
+            }
+        }
+        reload()
+        recoverStagedDownloads()
+        reattachBackgroundDownloads()
+    }
 
-    init() { reload() }
+    /// taskDescription 元数据：coreID/legacyID/代际/
+    /// 是否用了续传数据/失败后是否允许弃续传重试。
+    private struct DownloadMeta {
+        let coreID: String
+        let legacyID: String
+        let generation: Int
+        let usedResumeData: Bool
+        let allowResumeRetry: Bool
+    }
+
+    private nonisolated static func downloadMeta(
+        from task: URLSessionTask) -> DownloadMeta? {
+        guard let raw = task.taskDescription else { return nil }
+        let parts = raw.split(separator: "|",
+                              omittingEmptySubsequences: false)
+        guard parts.count == 6, parts[0] == "sf2",
+              let generation = Int(parts[3]) else { return nil }
+        return DownloadMeta(
+            coreID: String(parts[1]),
+            legacyID: String(parts[2]),
+            generation: generation,
+            usedResumeData: parts[4] == "1",
+            allowResumeRetry: parts[5] == "1")
+    }
+
+    /// 重开认领在途后台任务：恢复下载中状态与进度，
+    /// 完成回调随后经 delegate 正常落盘校验。
+    /// 已完成待投递的任务（state=.completed）不认领，
+    /// 只等 delegate 回调，免完成后再被标回下载中。
+    private func reattachBackgroundDownloads() {
+        downloadSession.getAllTasks { [weak self] tasks in
+            guard let self else { return }
+            let downloads = tasks.compactMap {
+                $0 as? URLSessionDownloadTask
+            }
+            Task { @MainActor in
+                for task in downloads {
+                    guard task.state == .running
+                            || task.state == .suspended,
+                          let meta = Self.downloadMeta(
+                            from: task),
+                          let item = self.item(
+                            forCoreID: meta.coreID),
+                          item.isDownloadable,
+                          !item.isDownloaded else { continue }
+                    if self.downloadTasks[item.id] != nil {
+                        // 同库重复在途任务只留先认领的一条
+                        task.cancel()
+                        continue
+                    }
+                    self.downloadTasks[item.id] = task
+                    self.downloadGenerations[item.id] =
+                        meta.generation
+                    let expected = item.expectedBytes ?? 0
+                    let received = task.countOfBytesReceived
+                    self.downloadStates[item.id] =
+                        CoreSoundFontDownloadState(
+                            progress: expected > 0
+                                ? min(1, Double(received)
+                                      / Double(expected))
+                                : 0,
+                            isDownloading: true,
+                            errorMessage: nil)
+                }
+            }
+        }
+    }
+
+    /// 杀进程发生在「下载完挪入 staging、校验落盘
+    /// 前」时 staging 完整留在盘上：重开直接接
+    /// 校验落盘，不要求重下整库。
+    private func recoverStagedDownloads() {
+        for item in catalogLibraryItems()
+        where item.isDownloadable && !item.isDownloaded {
+            guard let expected = item.expectedBytes else {
+                continue
+            }
+            let prefix = ".staging-\(item.legacyID)-"
+            let files = (try? FileManager.default
+                .contentsOfDirectory(
+                    at: downloadedDirectory,
+                    includingPropertiesForKeys: [.fileSizeKey]))
+                ?? []
+            for file in files
+            where file.lastPathComponent.hasPrefix(prefix) {
+                let size = (try? file.resourceValues(
+                    forKeys: [.fileSizeKey]).fileSize)
+                    .map(Int64.init)
+                guard size == expected else { continue }
+                let generationText = file
+                    .deletingPathExtension().lastPathComponent
+                    .dropFirst(prefix.count)
+                let generation = Int(generationText)
+                    ?? ((downloadGenerations[item.id] ?? 0) + 1)
+                downloadGenerations[item.id] = generation
+                downloadStates[item.id] =
+                    CoreSoundFontDownloadState(
+                        progress: 1, isDownloading: true,
+                        errorMessage: nil)
+                handleDownloadCompletion(
+                    item: item, generation: generation,
+                    stagedURL: file, httpStatus: 200,
+                    error: nil, moveError: nil,
+                    usedResumeData: false,
+                    allowResumeRetry: false)
+                break
+            }
+        }
+    }
 
     /// 旧 id / 含扩展名文件名 → Core id；已是 Core id 时幂等。
     static func normalizedCoreID(_ id: String) -> String {
@@ -183,10 +447,16 @@ final class CoreSoundFontCatalog: ObservableObject {
                                 withIntermediateDirectories: true)
         try? fm.createDirectory(at: downloadedDirectory,
                                 withIntermediateDirectories: true)
-        for file in (try? fm.contentsOfDirectory(
-            at: importDirectory, includingPropertiesForKeys: nil)) ?? []
-        where file.lastPathComponent.hasPrefix(".importing-") {
-            try? fm.removeItem(at: file)
+        // 导入后台拷贝中不碰 staging（onAppear reload
+        // 会删掉正在写的半成品）；非导入期才清孤儿
+        if !isImporting {
+            for file in (try? fm.contentsOfDirectory(
+                at: importDirectory,
+                includingPropertiesForKeys: nil)) ?? []
+            where file.lastPathComponent
+                .hasPrefix(".importing-") {
+                try? fm.removeItem(at: file)
+            }
         }
         var result = catalogLibraryItems()
         let reserved = Set(result.map(\.id))
@@ -230,8 +500,20 @@ final class CoreSoundFontCatalog: ObservableObject {
                 let owner = catalog.first {
                     name.hasPrefix(".staging-\($0.legacyID)")
                 }
-                if owner == nil
-                    || downloadStates[owner!.id]?.isDownloading != true {
+                // 大小已完整的 staging 是「下载完、
+                // 校验前被杀」的恢复点，留给
+                // recoverStagedDownloads 接校验，
+                // 不当孤儿删掉逼用户重下整库
+                let size = (try? file.resourceValues(
+                    forKeys: [.fileSizeKey]).fileSize)
+                    .map(Int64.init)
+                let recoverable = owner != nil
+                    && owner!.expectedBytes != nil
+                    && size == owner!.expectedBytes
+                if !recoverable,
+                   owner == nil
+                    || downloadStates[owner!.id]?
+                        .isDownloading != true {
                     try? fm.removeItem(at: file)
                 }
             } else if name.hasPrefix(".resume-") {
@@ -255,13 +537,7 @@ final class CoreSoundFontCatalog: ObservableObject {
         }
     }
 
-    // MARK: 按需下载（断点续传 + SHA-256 校验）
-
-    private func stagingURL(for item: CoreSoundFontItem,
-                            generation: Int) -> URL {
-        downloadedDirectory.appendingPathComponent(
-            ".staging-\(item.legacyID)-\(generation).sf2")
-    }
+    // MARK: 按需下载（后台传输 + 断点续传 + SHA-256 校验）
 
     private func resumeDataURL(for item: CoreSoundFontItem) -> URL {
         downloadedDirectory.appendingPathComponent(
@@ -308,72 +584,25 @@ final class CoreSoundFontCatalog: ObservableObject {
             progress: downloadStates[item.id]?.progress ?? 0,
             isDownloading: true, errorMessage: nil)
         let resumeData = storedResumeData(for: item)
-        let staging = stagingURL(for: item, generation: generation)
-        let completion: @Sendable (URL?, URLResponse?, Error?) -> Void = {
-            [weak self] location, response, error in
-            var stagedURL: URL?
-            var moveError: Error?
-            let httpStatus = (response as? HTTPURLResponse)?.statusCode
-            if error == nil, let location,
-               httpStatus.map({ (200..<300).contains($0) }) ?? true {
-                do {
-                    try? FileManager.default.removeItem(at: staging)
-                    try FileManager.default.moveItem(at: location,
-                                                     to: staging)
-                    stagedURL = staging
-                } catch {
-                    moveError = error
-                }
-            }
-            guard let self else { return }
-            Task { @MainActor in
-                self.handleDownloadCompletion(
-                    item: item, generation: generation,
-                    stagedURL: stagedURL, httpStatus: httpStatus,
-                    error: error, moveError: moveError,
-                    usedResumeData: resumeData != nil,
-                    allowResumeRetry: allowResumeRetry)
-            }
-        }
+        // 后台 session 任务不带 completion handler，
+        // 进度/完成走 delegate；元数据编码进
+        // taskDescription，杀进程重开靠它认领。
         let task: URLSessionDownloadTask
         if let resumeData {
             task = downloadSession.downloadTask(
-                withResumeData: resumeData, completionHandler: completion)
+                withResumeData: resumeData)
         } else {
             var request = URLRequest(url: downloadURL)
             request.cachePolicy = .reloadIgnoringLocalCacheData
-            task = downloadSession.downloadTask(
-                with: request, completionHandler: completion)
+            task = downloadSession.downloadTask(with: request)
         }
+        task.taskDescription = [
+            "sf2", item.id, item.legacyID,
+            String(generation),
+            resumeData != nil ? "1" : "0",
+            allowResumeRetry ? "1" : "0",
+        ].joined(separator: "|")
         downloadTasks[item.id] = task
-        let expected = item.expectedBytes ?? 0
-        let observeProgress: (Progress) -> Void = {
-            [weak self] progress in
-            let fraction: Double
-            if expected > 0, progress.completedUnitCount > 0 {
-                fraction = max(progress.fractionCompleted,
-                               Double(progress.completedUnitCount)
-                                   / Double(expected))
-            } else {
-                fraction = progress.fractionCompleted
-            }
-            guard let self else { return }
-            Task { @MainActor in
-                self.updateDownloadProgress(
-                    id: item.id, generation: generation,
-                    fraction: fraction)
-            }
-        }
-        progressObservations[item.id] = [
-            task.progress.observe(\.fractionCompleted,
-                                  options: [.new]) { progress, _ in
-                observeProgress(progress)
-            },
-            task.progress.observe(\.completedUnitCount,
-                                  options: [.new]) { progress, _ in
-                observeProgress(progress)
-            },
-        ]
         task.resume()
     }
 
@@ -389,6 +618,19 @@ final class CoreSoundFontCatalog: ObservableObject {
         downloadStates[id] = state
     }
 
+    /// 无在途下载时调用系统后台唤起完成回调。
+    private func invokeBackgroundCompletionIfIdle() {
+        guard downloadTasks.isEmpty,
+              !downloadStates.values.contains(
+                where: { $0.isDownloading })
+        else { return }
+        let handler = CoreSoundFontBackgroundEvents
+            .completionHandler
+        CoreSoundFontBackgroundEvents
+            .completionHandler = nil
+        handler?()
+    }
+
     private func handleDownloadCompletion(
         item: CoreSoundFontItem, generation: Int, stagedURL: URL?,
         httpStatus: Int?, error: Error?, moveError: Error?,
@@ -401,7 +643,6 @@ final class CoreSoundFontCatalog: ObservableObject {
             return
         }
         downloadTasks.removeValue(forKey: item.id)
-        progressObservations.removeValue(forKey: item.id)
         let progress = downloadStates[item.id]?.progress ?? 0
 
         if let error {
@@ -481,9 +722,13 @@ final class CoreSoundFontCatalog: ObservableObject {
                         progress: 0, isDownloading: false,
                         errorMessage: "文件校验失败（大小或 SHA-256 不一致），"
                             + "已丢弃损坏文件，请重新下载。")
+                self.invokeBackgroundCompletionIfIdle()
                 return
             }
-            guard let downloadURL = item.downloadURL else { return }
+            guard let downloadURL = item.downloadURL else {
+                self.invokeBackgroundCompletionIfIdle()
+                return
+            }
             let dest = self.downloadedDirectory
                 .appendingPathComponent(downloadURL.lastPathComponent)
             do {
@@ -495,12 +740,14 @@ final class CoreSoundFontCatalog: ObservableObject {
                         progress: 1, isDownloading: false,
                         errorMessage: "下载完成但保存失败："
                             + error.localizedDescription + "，请点「重试」。")
+                self.invokeBackgroundCompletionIfIdle()
                 return
             }
             self.saveResumeData(nil, for: item)
             self.downloadStates.removeValue(forKey: item.id)
             self.reload()
             self.onDownloadFinished?(item.id)
+            self.invokeBackgroundCompletionIfIdle()
         }
     }
 
@@ -558,7 +805,6 @@ final class CoreSoundFontCatalog: ObservableObject {
             }
         })
         downloadTasks.removeValue(forKey: item.id)
-        progressObservations.removeValue(forKey: item.id)
         downloadStates[item.id] = CoreSoundFontDownloadState(
             progress: downloadStates[item.id]?.progress ?? 0,
             isDownloading: false, errorMessage: nil)
@@ -572,7 +818,6 @@ final class CoreSoundFontCatalog: ObservableObject {
             (downloadGenerations[item.id] ?? 0) + 1
         downloadTasks[item.id]?.cancel()
         downloadTasks.removeValue(forKey: item.id)
-        progressObservations.removeValue(forKey: item.id)
         downloadStates.removeValue(forKey: item.id)
         saveResumeData(nil, for: item)
         for file in (try? FileManager.default.contentsOfDirectory(
@@ -592,80 +837,230 @@ final class CoreSoundFontCatalog: ObservableObject {
 
     // MARK: 导入 / 删除自定义库
 
-    /// 导入自定义 sf2 并返回入库条目；失败 errorMessage 明说。
-    /// sf3/dls 明确不支持。选用与可加载校验由调用方接
-    /// CoreSoundFontLocator.canLoad + CorePlayer.setSoundFont。
+    /// 导入结果：入库条目 id + 去重命中说明/失败原因。
+    private struct ImportOutcome: Sendable {
+        var itemID: String?
+        var notice: String?
+    }
+
+    /// 导入自定义 sf2（后台版）：哈希去重 + 拷贝全在
+    /// 后台，512MB 大库不卡主线程、不拖播放调度。
+    /// 同哈希已入库（含目录库）不重复占空间，返回
+    /// 已有条目并明说。sf3/dls 明确不支持。选用与
+    /// 可加载校验由调用方接 canLoad + setSoundFont。
+    @discardableResult
+    func importFileAsync(at source: URL) async
+        -> CoreSoundFontItem? {
+        guard !isImporting else {
+            errorMessage = "正在导入音色库，稍等片刻再导入。"
+            return nil
+        }
+        isImporting = true
+        defer { isImporting = false }
+        let scoped = source
+            .startAccessingSecurityScopedResource()
+        defer {
+            if scoped {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+        let snapshot = items
+        let importDir = importDirectory
+        let downloadedDir = downloadedDirectory
+        let outcome = await Task.detached(priority: .utility) {
+            Self.performImport(
+                source: source, snapshot: snapshot,
+                importDirectory: importDir,
+                downloadedDirectory: downloadedDir)
+        }.value
+        return finishImport(outcome)
+    }
+
+    /// 同步版（兼容既有调用方签名）：去重口径与后台
+    /// 版一致，但哈希/拷贝在调用线程跑，大库会卡
+    /// UI——新调用一律走 importFileAsync。
     @discardableResult
     func importFile(at source: URL) -> CoreSoundFontItem? {
+        guard !isImporting else {
+            errorMessage = "正在导入音色库，稍等片刻再导入。"
+            return nil
+        }
+        isImporting = true
+        defer { isImporting = false }
+        let scoped = source
+            .startAccessingSecurityScopedResource()
+        defer {
+            if scoped {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+        let outcome = Self.performImport(
+            source: source, snapshot: items,
+            importDirectory: importDirectory,
+            downloadedDirectory: downloadedDirectory)
+        return finishImport(outcome)
+    }
+
+    private func finishImport(_ outcome: ImportOutcome)
+        -> CoreSoundFontItem? {
+        if let notice = outcome.notice {
+            errorMessage = notice
+        }
+        guard let itemID = outcome.itemID else { return nil }
+        reload()
+        return item(forCoreID: itemID)
+    }
+
+    /// 导入核心（任意线程）：校验 → 同大小候选哈希
+    /// 去重 → 拷贝入库。无同大小候选时不哈希整文件，
+    /// 常规导入零额外整读。
+    private nonisolated static func performImport(
+        source: URL, snapshot: [CoreSoundFontItem],
+        importDirectory: URL, downloadedDirectory: URL
+    ) -> ImportOutcome {
         let ext = source.pathExtension.lowercased()
         if ext == "sf3" {
-            errorMessage = "不支持 SF3 音色库（Ogg 压缩采样），请换 SF2 格式。"
-            return nil
+            return ImportOutcome(itemID: nil, notice:
+                "不支持 SF3 音色库（Ogg 压缩采样），请换 SF2 格式。")
         }
         if ext == "dls" {
-            errorMessage = "不支持 DLS 音色库，请换 SF2 格式。"
-            return nil
+            return ImportOutcome(itemID: nil, notice:
+                "不支持 DLS 音色库，请换 SF2 格式。")
         }
         guard ext == "sf2" else {
-            errorMessage = "请选择 .sf2 音色库文件（SF3 / DLS 不支持）。"
-            return nil
+            return ImportOutcome(itemID: nil, notice:
+                "请选择 .sf2 音色库文件（SF3 / DLS 不支持）。")
         }
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         do {
             let handle = try FileHandle(forReadingFrom: source)
-            defer { try? handle.close() }
             let head = handle.readData(ofLength: 12)
+            try? handle.close()
             guard head.count == 12,
                   Array(head[0..<4]) == Array("RIFF".utf8),
-                  Array(head[8..<12]) == Array("sfbk".utf8) else {
-                errorMessage = "这不是有效的 SF2 音色库（文件头校验失败）。"
-                return nil
+                  Array(head[8..<12]) == Array("sfbk".utf8)
+            else {
+                return ImportOutcome(itemID: nil, notice:
+                    "这不是有效的 SF2 音色库（文件头校验失败）。")
             }
             let sourceSize = (try? FileManager.default
                 .attributesOfItem(atPath: source.path))?[.size]
                 as? Int64 ?? -1
             guard sourceSize > 0,
                   sourceSize <= 512 * 1024 * 1024 else {
-                errorMessage = "音色库文件过大（上限 512MB），未导入。"
-                return nil
+                return ImportOutcome(itemID: nil, notice:
+                    "音色库文件过大（上限 512MB），未导入。")
             }
-            try? FileManager.default.createDirectory(
-                at: importDirectory, withIntermediateDirectories: true)
-            let free = (try? importDirectory.resourceValues(
-                forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-                .volumeAvailableCapacityForImportantUsage) ?? Int64.max
-            guard free > sourceSize + 16 * 1024 * 1024 else {
-                errorMessage = "存储空间不足，音色库未导入。"
-                return nil
+            // 去重候选：已入库文件同大小者 + 目录库
+            // 期望大小相同者；任一候选存在才哈希源文件
+            let existing = snapshot.filter { item in
+                guard let url = item.url,
+                      !item.isBundle else { return false }
+                let size = (try? url.resourceValues(
+                    forKeys: [.fileSizeKey]).fileSize)
+                    .map(Int64.init)
+                return size == sourceSize
             }
-            let reserved = Set(catalogLibraryItems().map(\.id))
-            let base = source.deletingPathExtension().lastPathComponent
-            var dest = importDirectory
-                .appendingPathComponent(source.lastPathComponent)
+            let catalogMatches = snapshot.filter {
+                $0.isDownloadable
+                    && $0.expectedBytes == sourceSize
+                    && $0.sha256 != nil
+            }
+            if !existing.isEmpty || !catalogMatches.isEmpty {
+                let sourceHash = try sha256Hex(ofFileAt: source)
+                for item in existing {
+                    guard let url = item.url,
+                          (try? sha256Hex(ofFileAt: url))
+                            == sourceHash else { continue }
+                    return ImportOutcome(
+                        itemID: item.id,
+                        notice: "已存在相同音色库"
+                            + "「\(item.shortName)」，"
+                            + "未重复导入，已选用已有库。")
+                }
+                for item in catalogMatches
+                where item.sha256?.lowercased() == sourceHash {
+                    if item.isDownloaded {
+                        return ImportOutcome(
+                            itemID: item.id,
+                            notice: "已存在相同音色库"
+                                + "「\(item.shortName)」，"
+                                + "未重复导入，已选用已有库。")
+                    }
+                    // 与目录库同哈希但未下载：直接落到
+                    // 下载目录入库，免再下载一份占双份
+                    guard let downloadURL = item.downloadURL
+                    else { continue }
+                    try copyIntoPlace(
+                        source: source,
+                        directory: downloadedDirectory,
+                        destName: downloadURL
+                            .lastPathComponent,
+                        sourceSize: sourceSize)
+                    return ImportOutcome(
+                        itemID: item.id,
+                        notice: "导入的正是目录库"
+                            + "「\(item.shortName)」，"
+                            + "已直接入库，无需再下载。")
+                }
+            }
+            let reserved = Set(snapshot.filter(\.isCatalog)
+                .map(\.id))
+            let base = source.deletingPathExtension()
+                .lastPathComponent
+            var destName = source.lastPathComponent
             var counter = 2
-            while FileManager.default.fileExists(atPath: dest.path)
+            while FileManager.default.fileExists(
+                    atPath: importDirectory
+                        .appendingPathComponent(destName).path)
                     || reserved.contains(
-                        dest.deletingPathExtension().lastPathComponent) {
-                dest = importDirectory
-                    .appendingPathComponent("\(base) \(counter).sf2")
+                        (destName as NSString)
+                            .deletingPathExtension) {
+                destName = "\(base) \(counter).sf2"
                 counter += 1
             }
-            let staging = importDirectory.appendingPathComponent(
-                ".importing-\(UUID().uuidString).sf2")
-            do {
-                try FileManager.default.copyItem(at: source, to: staging)
-                try FileManager.default.moveItem(at: staging, to: dest)
-            } catch {
-                try? FileManager.default.removeItem(at: staging)
-                throw error
-            }
-            reload()
-            return item(forCoreID:
-                dest.deletingPathExtension().lastPathComponent)
+            try copyIntoPlace(
+                source: source, directory: importDirectory,
+                destName: destName, sourceSize: sourceSize)
+            return ImportOutcome(
+                itemID: (destName as NSString)
+                    .deletingPathExtension,
+                notice: nil)
         } catch {
-            errorMessage = "音色库导入失败：\(error.localizedDescription)"
-            return nil
+            return ImportOutcome(itemID: nil, notice:
+                "音色库导入失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 空间检查 + staging 拷贝 + 原子落位（任意线程）。
+    private nonisolated static func copyIntoPlace(
+        source: URL, directory: URL, destName: String,
+        sourceSize: Int64
+    ) throws {
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        let free = (try? directory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage)
+            ?? Int64.max
+        guard free > sourceSize + 16 * 1024 * 1024 else {
+            throw NSError(
+                domain: "CoreSoundFontCatalog", code: 1,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "存储空间不足，音色库未导入。"])
+        }
+        let staging = directory.appendingPathComponent(
+            ".importing-\(UUID().uuidString).sf2")
+        do {
+            try FileManager.default.copyItem(
+                at: source, to: staging)
+            let dest = directory
+                .appendingPathComponent(destName)
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(
+                at: staging, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
     }
 
@@ -1059,10 +1454,13 @@ struct SoundFontView: View {
     private var importButton: some View {
         let busy = engine.isLoadingSoundFont
             || checkingItemID != nil
+            || catalog.isImporting
         return Button {
             importSoundFont()
         } label: {
-            Label("导入 SF2", systemImage: "plus")
+            Label(catalog.isImporting
+                    ? "导入中…" : "导入 SF2",
+                  systemImage: "plus")
                 .font(.footnote.weight(.bold))
                 .foregroundStyle(DesignTokens.primaryInk)
                 .padding(.horizontal, 14)
@@ -1078,7 +1476,7 @@ struct SoundFontView: View {
         .opacity(busy ? 0.45 : 1)
         .fixedSize()
         .accessibilityHint(busy
-            ? "音色库加载或校验中，稍后再导入" : "")
+            ? "音色库加载、校验或导入中，稍后再导入" : "")
     }
 
     private var librarySection: some View {
@@ -1101,7 +1499,10 @@ struct SoundFontView: View {
             ForEach(catalog.items) { item in
                 soundFontRow(item)
             }
-            caption("只支持 .sf2，切换音色库不改变播放位置。")
+            caption("只支持 .sf2，切换音色库不改变播放位置。"
+                + "下载走系统后台传输，切后台/锁屏继续；"
+                + "手动划掉 App 会被系统取消下载，"
+                + "重开点「继续下载」可续传。")
         }
     }
 
@@ -1178,6 +1579,10 @@ struct SoundFontView: View {
             pageNotice = "正在校验音色库，稍等片刻再导入。"
             return
         }
+        guard !catalog.isImporting else {
+            pageNotice = "正在导入音色库，稍等片刻再导入。"
+            return
+        }
         guard !engine.isLoadingSoundFont else {
             pageNotice = "音色库加载中，稍等片刻再导入。"
             return
@@ -1196,13 +1601,16 @@ struct SoundFontView: View {
                         + error.localizedDescription
                 }
             case .success(let urls):
-                guard let url = urls.first,
-                      let item = catalog.importFile(at: url)
-                else { return }
-                // 导入后同样后台校验再选用，
-                // 不在主线程同步整库探针
-                verifyAndSelect(item, failureMessage:
-                    "音色库已导入但无法加载，未选用。")
+                guard let url = urls.first else { return }
+                // 导入哈希去重+拷贝走后台，大库不卡
+                // 主线程；导入后同样后台校验再选用
+                Task { @MainActor in
+                    guard let item = await catalog
+                        .importFileAsync(at: url)
+                    else { return }
+                    verifyAndSelect(item, failureMessage:
+                        "音色库已导入但无法加载，未选用。")
+                }
             }
         }
     }
@@ -1483,7 +1891,7 @@ struct SoundFontView: View {
                             DesignTokens.inkSecondary)
                         .fixedSize()
                     Text(progress >= 1
-                         ? "校验中…" : "下载中")
+                         ? "校验中…" : "后台下载中")
                         .font(.caption2)
                         .foregroundStyle(
                             DesignTokens.inkSecondary)

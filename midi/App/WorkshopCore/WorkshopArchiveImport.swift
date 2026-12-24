@@ -1,11 +1,11 @@
 import Foundation
 
-// MARK: - 存档压缩包导入（文件夹授权的兜底全支持）
+// MARK: - 存档压缩包导入（唯一存档来源）
 //
-// 为什么必须有这条路：网易 MC 在 iOS 上不把
+// 为什么只有这条路：网易 MC 在 iOS 上不把
 // minecraftWorlds 暴露给「文件」App，文件夹选择器里
-// 根本找不到/点不开存档目录——不是按钮坏了，是系统
-// 不给。合法兜底 = 用户把存档压缩包（.zip/.mcworld）
+// 根本找不到/点不开存档目录。用户把存档压缩包
+// （.zip/.mcworld）
 // 分享/导入进来，工坊在沙盒里解压只读识别。
 // - 解压防 zip-slip（拒绝 .. / 绝对路径 / 符号链接条目
 //   落盘后校验仍在容器内）、条目数/单条目/总量封顶、
@@ -26,9 +26,13 @@ enum WCArchiveImport {
         var saves: [WCMcSaveEntry]
     }
 
-    private static let maxEntries = 200_000
-    private static let maxEntryBytes = 512 * 1024 * 1024
-    private static let maxTotalBytes = 2 * 1024 * 1024 * 1024
+    // 条目数按 zip32 中央目录真实上限（u16）封顶；
+    // 单条目与 inflate 上限同口径（entryData 全量驻内存，
+    // 超过必然解压失败，提前人话拒绝）；总量与注入
+    // 1GB 口径一致，防解压填满沙盒。
+    private static let maxEntries = 65_534
+    private static let maxEntryBytes = WCZip.maxInflatedBytes
+    private static let maxTotalBytes = 1024 * 1024 * 1024
 
     /// 导入存档压缩包：校验 zip 魔数 → 安全解压 →
     /// 定位全部世界存档。失败抛人话错误，绝不静默。
@@ -70,7 +74,7 @@ enum WCArchiveImport {
             }
             total += meta.rawSize
             guard total <= maxTotalBytes else {
-                throw WCError("存档解压后超过 2GB，已拒绝导入。")
+                throw WCError("存档解压后超过 1GB，已拒绝导入。")
             }
         }
 
@@ -82,14 +86,29 @@ enum WCArchiveImport {
         do {
             try fm.createDirectory(at: container,
                                    withIntermediateDirectories: true)
-            let containerPath = container.standardizedFileURL.path
+            // 路径口径统一解符号链接：iOS 临时目录
+            // /var 与 /private/var 异名，只标准化时
+            // 前缀比对必失败（真机压缩包导入全灭根因）。
+            // 落点也从解析后的容器拼，safeDestination
+            // 内标准化才与 containerPath 同口径。
+            let resolvedContainer = container
+                .resolvingSymlinksInPath().standardizedFileURL
+            let containerPath = resolvedContainer.path
             for meta in reader.entries {
                 // 跳过目录项与 macOS 资源叉垃圾。
                 if meta.name.hasSuffix("/")
                     || meta.name.hasPrefix("__MACOSX/")
                     || meta.name.contains("/__MACOSX/") { continue }
+                // 符号链接条目（unix 模式 0o120000）直接
+                // 拒绝：落盘成链接后后续条目可穿越容器。
+                if (meta.externalAttrs >> 16) & 0o170000
+                    == 0o120000 {
+                    throw WCError("压缩包里有符号链接条目"
+                        + "（\(meta.name)），已拒绝导入。")
+                }
                 guard let dest = safeDestination(
-                    entryName: meta.name, container: container,
+                    entryName: meta.name,
+                    container: resolvedContainer,
                     containerPath: containerPath) else {
                     throw WCError("压缩包里有不安全的路径"
                         + "（\(meta.name)），已拒绝导入。")
@@ -195,16 +214,36 @@ enum WCArchiveImport {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: save.url,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey,
+                                        .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]) else {
             throw WCError("读不到存档目录，无法打包导出。")
         }
         let rootPath = save.url.standardizedFileURL.path
+        let resolvedRootPath = save.url.resolvingSymlinksInPath()
+            .standardizedFileURL.path
         var entries: [WCZip.FileEntry] = []
         for case let file as URL in enumerator {
-            guard (try? file.resourceValues(
-                forKeys: [.isRegularFileKey]))?.isRegularFile == true
+            let values = try? file.resourceValues(
+                forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            // 符号链接不跟随：链接可指向存档外文件，
+            // 跟随打包会把外部文件塞进导出包。
+            if values?.isSymbolicLink == true {
+                throw WCError("存档里有符号链接"
+                    + "（\(file.lastPathComponent)），"
+                    + "已拒绝打包导出。")
+            }
+            guard values?.isRegularFile == true
             else { continue }
+            // 真实落点必须仍在存档内（防中间目录链接）。
+            let resolvedPath = file.resolvingSymlinksInPath()
+                .standardizedFileURL.path
+            guard resolvedPath.hasPrefix(resolvedRootPath + "/")
+            else {
+                throw WCError("存档里有指向存档外的路径"
+                    + "（\(file.lastPathComponent)），"
+                    + "已拒绝打包导出。")
+            }
             let path = file.standardizedFileURL.path
             guard path.hasPrefix(rootPath + "/") else { continue }
             let relative = String(path.dropFirst(rootPath.count + 1))

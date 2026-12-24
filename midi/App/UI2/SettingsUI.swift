@@ -46,9 +46,47 @@ private enum SettingsModuleKind: String, CaseIterable, Identifiable {
     }
 }
 
-private struct SettingsShareFile: Identifiable {
-    let url: URL
-    var id: String { url.path }
+/// B2：设置页全部呈现合并单枚举（旧版 1 alert +
+/// 4 confirmationDialog + 3 sheet 共 8 个修饰符挂
+/// 同一视图，SwiftUI 同视图多呈现互吞、有的点了
+/// 没反应）。现单 @State 互斥驱动 3 个修饰符
+/// （alert / confirmationDialog / sheet 各一），
+/// 任一时刻至多一种呈现，不存在互吞。
+private enum SettingsPresentation: Identifiable {
+    case rename(CoreTrack)
+    case delete(CoreTrack)
+    case emptyTrash
+    case clearRecords
+    case clearLogs
+    case help
+    case shareSync(URL)
+    case shareLog(URL)
+
+    var id: String {
+        switch self {
+        case .rename(let t): return "rename-\(t.id)"
+        case .delete(let t): return "delete-\(t.id)"
+        case .emptyTrash: return "emptyTrash"
+        case .clearRecords: return "clearRecords"
+        case .clearLogs: return "clearLogs"
+        case .help: return "help"
+        case .shareSync(let u): return "shareSync-\(u.path)"
+        case .shareLog(let u): return "shareLog-\(u.path)"
+        }
+    }
+    var isSheet: Bool {
+        switch self {
+        case .help, .shareSync, .shareLog: return true
+        default: return false
+        }
+    }
+    var isDialog: Bool {
+        switch self {
+        case .delete, .emptyTrash, .clearRecords,
+             .clearLogs: return true
+        default: return false
+        }
+    }
 }
 
 /// 设置 Sheet 入口锚点：中控台「回收站与同步 /
@@ -109,21 +147,15 @@ struct UI2SettingsSheet: View {
     /// 入口锚点（回收站/诊断直达对应分组）。
     var anchor: UI2SettingsAnchor = .top
 
-    @State private var renameTarget: CoreTrack?
+    /// B2 单枚举呈现（见 SettingsPresentation）。
+    @State private var presentation: SettingsPresentation?
     @State private var renameText = ""
-    @State private var deleteTarget: CoreTrack?
     @State private var statusText: String?
     @State private var trashTick = 0
-    @State private var emptyTrashConfirm = false
-    @State private var clearRecordsConfirm = false
     @State private var showLogs = false
     @State private var logTick = 0
-    @State private var clearLogsConfirm = false
-    @State private var showHelp = false
     @State private var syncStatus = ""
     @State private var cacheBytes: Int64?
-    @State private var syncShareURL: URL?
-    @State private var logShareURL: URL?
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.verticalSizeClass)
@@ -229,16 +261,40 @@ struct UI2SettingsSheet: View {
             .padding(.bottom, isLandscape ? 6 : 10)
             .frame(maxWidth: isLandscape ? 980 : 680)
             .frame(maxWidth: .infinity)
+            // D2：顶栏加背景材质（.bar 随深浅自适应），
+            // 设置内容滚到栏下只透模糊、不与标题叠字；
+            // 背景向上延伸进状态栏区不留透字缝。
+            .background {
+                Rectangle().fill(.bar)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(DesignTokens.glassStroke)
+                    .frame(height: 0.5)
+                    .allowsHitTesting(false)
+            }
         }
         .background(DesignTokens.canvas)
+        // D7：重命名输入框键盘上方「完成」条
+        .keyboardDoneBar()
         .tint(themeStore.accentColor)
+        // B2：单枚举互斥驱动——alert（重命名）/
+        // confirmationDialog（四种确认共用一个）/
+        // sheet（说明/同步包分享/日志分享共用一个），
+        // 不再 8 个呈现修饰符同视图互吞。
         .alert("重命名曲目", isPresented: Binding(
-            get: { renameTarget != nil },
-            set: { if !$0 { renameTarget = nil } })) {
+            get: {
+                if case .rename = presentation { return true }
+                return false
+            },
+            set: { if !$0 { presentation = nil } })) {
             TextField("新名称", text: $renameText)
-            Button("取消", role: .cancel) { renameTarget = nil }
+            Button("取消", role: .cancel) {
+                presentation = nil
+            }
             Button("保存") {
-                if let track = renameTarget {
+                if case .rename(let track) = presentation {
                     if renameText.trimmingCharacters(
                         in: .whitespaces).isEmpty {
                         statusText = "名称不能为空，未改动"
@@ -268,90 +324,34 @@ struct UI2SettingsSheet: View {
                         }
                     }
                 }
-                renameTarget = nil
+                presentation = nil
             }
         }
-        .confirmationDialog("移入回收站？", isPresented: Binding(
-            get: { deleteTarget != nil },
-            set: { if !$0 { deleteTarget = nil } }),
-                            titleVisibility: .visible) {
-            Button("移入回收站", role: .destructive) {
-                if let track = deleteTarget {
-                    let title = library.displayTitle(for: track)
-                    library.delete(track: track)
-                    trashTick += 1
-                    if library.tracks.contains(
-                        where: { $0.id == track.id }) {
-                        statusText = "删除「\(title)」失败，"
-                            + "文件保留在曲库"
-                    } else {
-                        engine.removeFromQueue(trackID: track.id)
-                        statusText = "已移入回收站，"
-                            + "可在曲库文件里恢复"
-                    }
-                }
-                deleteTarget = nil
-            }
-            Button("取消", role: .cancel) { deleteTarget = nil }
+        .confirmationDialog(
+            dialogTitle,
+            isPresented: Binding(
+                get: { presentation?.isDialog == true },
+                set: { if !$0 { presentation = nil } }),
+            titleVisibility: .visible) {
+            dialogActions
         } message: {
-            Text(deleteTarget.map {
-                "「\(library.displayTitle(for: $0))」将移入"
-                    + "回收站，可恢复或清空。"
-            } ?? "")
-        }
-        .confirmationDialog("清空回收站？",
-                            isPresented: $emptyTrashConfirm,
-                            titleVisibility: .visible) {
-            Button("清空", role: .destructive) {
-                let before = trashFiles.count
-                let removed = library.emptyTrash()
-                trashTick += 1
-                statusText = removed >= before
-                    ? "回收站已清空（\(removed) 首）"
-                    : "已删 \(removed) 首，"
-                        + "还有 \(before - removed) 首没删掉"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("回收站里 \(trashFiles.count) 首曲目将被真删，"
-                 + "不可恢复。")
-        }
-        .confirmationDialog("清空导出记录？",
-                            isPresented: $clearRecordsConfirm,
-                            titleVisibility: .visible) {
-            Button("清空", role: .destructive) {
-                workshop.clearExportRecords()
-                statusText = "导出记录已清空"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只清记录列表，已导出的文件不受影响。")
-        }
-        .confirmationDialog("清空诊断日志？",
-                            isPresented: $clearLogsConfirm,
-                            titleVisibility: .visible) {
-            Button("清空", role: .destructive) {
-                AppLog.clear()
-                AppLog.action("日志已清空")
-                logTick += 1
-                statusText = "日志已清空"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("内存与落盘日志都会删除，不可恢复。")
-        }
-        .sheet(isPresented: $showHelp) {
-            helpSheet.gradientBlurAppear()
+            Text(dialogMessage)
         }
         .sheet(item: Binding(
-            get: { syncShareURL.map { SettingsShareFile(url: $0) } },
-            set: { if $0 == nil { syncShareURL = nil } })) { file in
-            ShareSheet(items: [file.url])
-        }
-        .sheet(item: Binding(
-            get: { logShareURL.map { SettingsShareFile(url: $0) } },
-            set: { if $0 == nil { logShareURL = nil } })) { file in
-            ShareSheet(items: [file.url])
+            get: {
+                presentation?.isSheet == true
+                    ? presentation : nil
+            },
+            set: { if $0 == nil { presentation = nil } })
+        ) { item in
+            switch item {
+            case .help:
+                helpSheet.gradientBlurAppear()
+            case .shareSync(let url), .shareLog(let url):
+                ShareSheet(items: [url])
+            default:
+                EmptyView()
+            }
         }
         .onAppear {
             AppLog.install()
@@ -363,6 +363,98 @@ struct UI2SettingsSheet: View {
             if let previewMasterVolume {
                 engine.setMasterVolume(previewMasterVolume)
                 self.previewMasterVolume = nil
+            }
+        }
+    }
+
+    // MARK: B2 单枚举确认框（标题/动作/说明按 case 分发）
+
+    private var dialogTitle: String {
+        switch presentation {
+        case .delete: return "移入回收站？"
+        case .emptyTrash: return "清空回收站？"
+        case .clearRecords: return "清空导出记录？"
+        case .clearLogs: return "清空诊断日志？"
+        default: return ""
+        }
+    }
+
+    private var dialogMessage: String {
+        switch presentation {
+        case .delete(let track):
+            return "「\(library.displayTitle(for: track))」将移入"
+                + "回收站，可恢复或清空。"
+        case .emptyTrash:
+            return "回收站里 \(trashFiles.count) 首曲目将被真删，"
+                + "不可恢复。"
+        case .clearRecords:
+            return "只清记录列表，已导出的文件不受影响。"
+        case .clearLogs:
+            return "内存与落盘日志都会删除，不可恢复。"
+        default:
+            return ""
+        }
+    }
+
+    @ViewBuilder
+    private var dialogActions: some View {
+        switch presentation {
+        case .delete(let track):
+            Button("移入回收站", role: .destructive) {
+                let title = library.displayTitle(for: track)
+                library.delete(track: track)
+                trashTick += 1
+                if library.tracks.contains(
+                    where: { $0.id == track.id }) {
+                    statusText = "删除「\(title)」失败，"
+                        + "文件保留在曲库"
+                } else {
+                    engine.removeFromQueue(trackID: track.id)
+                    statusText = "已移入回收站，"
+                        + "可在曲库文件里恢复"
+                }
+                presentation = nil
+            }
+            Button("取消", role: .cancel) {
+                presentation = nil
+            }
+        case .emptyTrash:
+            Button("清空", role: .destructive) {
+                let before = trashFiles.count
+                let removed = library.emptyTrash()
+                trashTick += 1
+                statusText = removed >= before
+                    ? "回收站已清空（\(removed) 首）"
+                    : "已删 \(removed) 首，"
+                        + "还有 \(before - removed) 首没删掉"
+                presentation = nil
+            }
+            Button("取消", role: .cancel) {
+                presentation = nil
+            }
+        case .clearRecords:
+            Button("清空", role: .destructive) {
+                workshop.clearExportRecords()
+                statusText = "导出记录已清空"
+                presentation = nil
+            }
+            Button("取消", role: .cancel) {
+                presentation = nil
+            }
+        case .clearLogs:
+            Button("清空", role: .destructive) {
+                AppLog.clear()
+                AppLog.action("日志已清空")
+                logTick += 1
+                statusText = "日志已清空"
+                presentation = nil
+            }
+            Button("取消", role: .cancel) {
+                presentation = nil
+            }
+        default:
+            Button("取消", role: .cancel) {
+                presentation = nil
             }
         }
     }
@@ -888,8 +980,8 @@ struct UI2SettingsSheet: View {
                     }
                     Spacer()
                     Button {
-                        renameTarget = track
                         renameText = library.displayTitle(for: track)
+                        presentation = .rename(track)
                     } label: {
                         Text("重命名")
                             .font(.system(size: 13,
@@ -900,7 +992,7 @@ struct UI2SettingsSheet: View {
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     Button(role: .destructive) {
-                        deleteTarget = track
+                        presentation = .delete(track)
                     } label: {
                         Image(systemName: "trash")
                             .foregroundStyle(DesignTokens.themed(hex: 0xE5484D))
@@ -948,7 +1040,7 @@ struct UI2SettingsSheet: View {
                 }
                 actionRow("清空回收站", icon: "trash",
                           destructive: true) {
-                    emptyTrashConfirm = true
+                    presentation = .emptyTrash
                 }
             }
             Divider().overlay(DesignTokens.glassStroke)
@@ -965,7 +1057,7 @@ struct UI2SettingsSheet: View {
             }
             actionRow("清空导出记录", icon: "clock.arrow.circlepath",
                       destructive: true) {
-                clearRecordsConfirm = true
+                presentation = .clearRecords
             }
             Divider().overlay(DesignTokens.glassStroke)
             HStack(spacing: 10) {
@@ -1042,7 +1134,7 @@ struct UI2SettingsSheet: View {
             try json.write(to: url, atomically: true,
                            encoding: .utf8)
             syncStatus = "同步包已生成：\(url.lastPathComponent)"
-            syncShareURL = url
+            presentation = .shareSync(url)
         } catch {
             syncStatus = "同步包导出失败："
                 + error.localizedDescription
@@ -1068,11 +1160,7 @@ struct UI2SettingsSheet: View {
                         tracks: library.tracks,
                         localFontIDs: Set(catalog.items.map(\.id)))
                     library.reloadAfterSyncImport()
-                    syncStatus = "导入合并完成：收藏 "
-                        + "\(report.favoritesApplied)、播放列表 "
-                        + "\(report.playlistsAlive)、每轨音色 "
-                        + "\(report.timbresApplied)、播放记忆 "
-                        + "\(report.playbackApplied)"
+                    syncStatus = report.summaryText
                 } catch {
                     syncStatus = "同步包导入失败："
                         + error.localizedDescription
@@ -1109,7 +1197,7 @@ struct UI2SettingsSheet: View {
                     dismiss()
                     onOpenHelp()
                 } else {
-                    showHelp = true
+                    presentation = .help
                 }
             }
             Text("版权与许可证：本项目原创代码、界面、文档、图标与"
@@ -1171,7 +1259,7 @@ struct UI2SettingsSheet: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 Button(role: .destructive) {
-                    clearLogsConfirm = true
+                    presentation = .clearLogs
                 } label: {
                     Label("清空", systemImage: "trash")
                         .font(.system(size: 14, weight: .semibold))
@@ -1226,7 +1314,7 @@ struct UI2SettingsSheet: View {
     private func exportLogs() {
         AppLog.action("导出诊断日志")
         do {
-            logShareURL = try AppLog.exportURL()
+            presentation = .shareLog(try AppLog.exportURL())
             logTick += 1
         } catch {
             AppLog.error("Settings", "导出日志失败", error: error)
@@ -1244,7 +1332,7 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 WhiteCircleButton(systemImage: "checkmark", size: 44) {
-                    showHelp = false
+                    presentation = nil
                 }
                 .accessibilityLabel("关闭说明")
             }

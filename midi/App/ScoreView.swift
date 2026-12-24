@@ -79,13 +79,28 @@ struct ScoreView: View {
                 .frame(maxWidth: .infinity)
                 .background(pal.headerBG)
                 Divider()
-                ScoreCanvas(parsed: parsed,
+                // D6 矮面板/横屏不硬裁：谱面内容高下限
+                // 134（线距 7 时双谱 14×7=98 + 上下
+                // 各 18 呼吸）；可用高不足时纵滚够得着
+                // 低音谱，不再硬裁。可用高足够时内容高
+                // = 可用高、无滚动，行为与旧版一致。
+                GeometryReader { geo in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        ScoreCanvas(
+                            parsed: parsed,
                             songID: engine.currentTrack?.id ?? "",
-                            channel: selection.effectiveChannel(in: parsed),
-                            page: page, measuresPerPage: measuresPerPage,
+                            channel: selection
+                                .effectiveChannel(in: parsed),
+                            page: page,
+                            measuresPerPage: measuresPerPage,
                             zoom: zoom, position: clock.position,
                             pal: pal) { time in
-                    engine.seek(to: time)
+                            engine.seek(to: time)
+                        }
+                        .frame(width: geo.size.width,
+                               height: max(geo.size.height, 134))
+                    }
+                    .scrollDisabled(geo.size.height >= 134)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
@@ -233,7 +248,10 @@ struct ScoreCanvas: View {
             }
             .background(pal.staffBG)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+            // 点按选音用 SpatialTapGesture：旧
+            // DragGesture(0) 与外层纵滚抢手势，
+            // 矮面板滚不动；点按不拦拖动滚动。
+            .gesture(SpatialTapGesture().onEnded { value in
                 if let hit = layout.notes.min(by: {
                     hypot($0.point.x - value.location.x,
                           $0.point.y - value.location.y)
@@ -336,13 +354,26 @@ struct ScoreCanvas: View {
     }
 
     private func makeLayout(size: CGSize) -> Layout {
-        let lineGap = max(7, min(16, 10 * CGFloat(zoom)))
+        // D6 线距按高封顶：双谱总高 14×lineGap +
+        // 上下各 18 呼吸须 ≤ 可用高。旧版线距只看
+        // zoom、trebleTop 下限 28，矮面板/横屏
+        // （高 140 时低音谱底 168）硬裁 28+。
+        // 例：高 176→线距 10（zoom1 不变）；高 160
+        // →线距 8.9；高 134→线距 7；高 100→4.6 全谱
+        // 可见（下限 4.5 防线距塌没，此时靠外层
+        // 纵滚补足，见 ScoreView 内容高下限 134）。
+        let desiredGap = max(7, min(16, 10 * CGFloat(zoom)))
+        let gapByHeight = (size.height - 36) / 14
+        let lineGap = min(desiredGap, max(4.5, gapByHeight))
         let staffHeight = lineGap * 4
         let totalHeight = staffHeight * 2 + lineGap * 6
-        let trebleTop = max(28, (size.height - totalHeight) / 2)
+        let trebleTop = max(18, (size.height - totalHeight) / 2)
         let bassTop = trebleTop + staffHeight + lineGap * 6
         let leftMargin: CGFloat = 74
-        let measureWidth = max(60, (size.width - leftMargin - 14)
+        // 小节宽下限 24：旧下限 60 在竖屏 8 小节/页
+        // 时总宽 74+480=554 超屏宽硬裁右侧小节；
+        // 现按可用宽均分，挤但全页可见。
+        let measureWidth = max(24, (size.width - leftMargin - 14)
                                     / CGFloat(measuresPerPage))
         let firstMeasure = Int64(page * measuresPerPage)
         let startTick = firstMeasure * parsed.ticksPerBar

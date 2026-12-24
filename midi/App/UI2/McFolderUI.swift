@@ -2,41 +2,47 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - MC 文件夹合法授权（工坊导出步内嵌）
+// MARK: - MC 存档压缩包（工坊导出步内嵌）
 //
-// 只走系统文件夹授权 + security-scoped bookmark 持久化，
-// 绝不使用沙盒漏洞。默认只读扫描；写回前改名+确认，
-// 只写授权目录内新建导出子目录，备份/原子写/校验/
-// 恢复全在 WCMcFolder，存档本体永不触碰。
+// 只走压缩包导入：网易 MC 文件夹不暴露给「文件」，
+// 文件夹入口已删。解压副本在沙盒内只读扫描，加密
+// 状态按实况明示；加密回去/解密只改副本并整份备份，
+// 导出重新打包保持当前状态分享出去。
 
 @MainActor
 final class WCMcFolderStore: ObservableObject {
     static let shared = WCMcFolderStore()
 
-    @Published private(set) var rootURL: URL?
     @Published private(set) var saves: [WCMcSaveEntry] = []
     @Published private(set) var selectedSaveID: String?
     @Published private(set) var scanResult: WCMcScanResult?
     @Published private(set) var isBusy = false
     @Published private(set) var status: String?
     @Published private(set) var statusIsError = false
-    @Published private(set) var canRestore = false
-    /// 压缩包导入的解压容器（与文件夹授权二选一为
-    /// 当前存档来源）。网易 MC 文件夹不暴露给「文件」
-    /// 时靠这条路，状态跟随进来时原样。
+    /// 压缩包导入的解压容器（唯一存档来源），
+    /// 状态跟随进来时原样。
     @Published private(set) var archiveRoot: URL?
     @Published private(set) var archiveName: String?
     /// 输出前改名：文件名与函数名随它走。
-    @Published var outputName = "" {
-        didSet { refreshRestoreState() }
-    }
+    @Published var outputName = ""
 
-    private var isAccessing = false
+    /// 操作代际：单飞守卫（isBusy）防并发，代际防
+    /// 作废任务的迟到回调写回/泄漏容器。
     private var generation = 0
-    private let bookmarkKey = "ui2McFolderBookmarkV1"
 
-    private init() {
-        restoreBookmark()
+    private init() {}
+
+    /// 单飞入口：忙时拒绝新操作并明说，防并发导出
+    /// 读到变换一半的存档打包出混合状态 zip。
+    private func beginOperation() -> Int? {
+        guard !isBusy else {
+            setStatus("正在处理上一个操作，等它完成再试。",
+                      error: true)
+            return nil
+        }
+        generation += 1
+        isBusy = true
+        return generation
     }
 
     var selectedSave: WCMcSaveEntry? {
@@ -48,92 +54,19 @@ final class WCMcFolderStore: ObservableObject {
         statusIsError = error
     }
 
-    // MARK: 授权与 bookmark 持久化
-
-    private func restoreBookmark() {
-        guard let data = UserDefaults.standard
-            .data(forKey: bookmarkKey) else { return }
-        var stale = false
-        do {
-            let url = try URL(
-                resolvingBookmarkData: data,
-                options: [],
-                relativeTo: nil,
-                bookmarkDataIsStale: &stale)
-            guard url.startAccessingSecurityScopedResource() else {
-                throw WCError("授权已失效，请重新授权文件夹。")
-            }
-            isAccessing = true
-            rootURL = url
-            if stale { saveBookmark(for: url) }
-            refreshSaves()
-        } catch {
-            UserDefaults.standard.removeObject(forKey: bookmarkKey)
-            setStatus("上次授权已失效，请重新授权 MC 文件夹。",
-                      error: true)
-        }
-    }
-
-    private func saveBookmark(for url: URL) {
-        do {
-            let data = try url.bookmarkData(
-                options: [],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil)
-            UserDefaults.standard.set(data, forKey: bookmarkKey)
-        } catch {
-            setStatus("授权成功，但没能记住这个文件夹，"
-                + "下次打开需要重新授权。", error: true)
-        }
-    }
-
-    /// 文件夹选择器走 UIKit DocumentPicker 直接呈现
-    /// （与导入 MIDI 同一条已验证链路，带重试+看门狗，
-    /// 呈现失败明确报错不静默）。绝不走 SwiftUI sheet：
-    /// 本区 VStack 同时挂 sheet+多个 confirmationDialog，
-    /// 祖先工坊页又挂两个 sheet，SwiftUI 呈现修饰符
-    /// 互相吞，表现为授权按钮点 100 次没反应（真机实证
-    /// 两版）。UIKit present 不受 SwiftUI 呈现层影响。
-    func authorize() {
-        setStatus("正在打开文件夹选择器…"
-            + "进入目标文件夹后点右上角「打开」授权。")
-        DocumentPicker.shared.present(
-            types: [.folder], allowsMultiple: false,
-            asCopy: false
-        ) { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    self.adopt(url)
-                } else {
-                    self.setStatus("已取消授权。进入 "
-                        + "minecraftWorlds 后点右上角"
-                        + "「打开」即可授权当前文件夹。")
-                }
-            case .failure(let error):
-                if (error as NSError).code
-                    == NSUserCancelledError {
-                    self.setStatus("已取消授权。进入 "
-                        + "minecraftWorlds 后点右上角"
-                        + "「打开」即可授权当前文件夹。")
-                } else {
-                    self.setStatus(
-                        "文件夹选择器没能打开："
-                        + error.localizedDescription
-                        + "。请再点一次授权。",
-                        error: true)
-                }
-            }
-        }
-    }
-
     /// 导入存档压缩包（.zip/.mcworld/.mcpack）：
     /// 选择器类型用已声明的导入类型，文件不会灰掉
     /// 点不了；解压/定位/状态探测在核心层。
     func pickArchive() {
+        guard !isBusy else {
+            setStatus("正在处理上一个操作，等它完成再试。",
+                      error: true)
+            return
+        }
         setStatus("正在打开文件选择器…选存档 .zip 或 "
-            + ".mcworld 压缩包即可，加密/明文自动识别。")
+            + ".mcworld 压缩包即可，加密/明文自动识别。"
+            + ".mcpack/.mcaddon 是附加包不是存档，"
+            + "选了会明示无法当存档导入。")
         DocumentPicker.shared.present(
             types: [.zip,
                     UTType(importedAs: "ci.kz.kotiya.mcworld"),
@@ -164,9 +97,7 @@ final class WCMcFolderStore: ObservableObject {
 
     /// 外部分享打开 / 选择器共用入口。
     func importArchive(at url: URL) {
-        generation += 1
-        let gen = generation
-        isBusy = true
+        guard let gen = beginOperation() else { return }
         setStatus("正在解压「\(url.lastPathComponent)」"
             + "并识别存档状态…")
         Task.detached(priority: .userInitiated) {
@@ -174,7 +105,21 @@ final class WCMcFolderStore: ObservableObject {
                 try WCArchiveImport.importArchive(at: url)
             }
             await MainActor.run { [weak self] in
-                guard let self, gen == self.generation else { return }
+                guard let self else {
+                    if case .success(let imported) = result {
+                        try? FileManager.default
+                            .removeItem(at: imported.container)
+                    }
+                    return
+                }
+                guard gen == self.generation else {
+                    // 作废导入的解压容器必须清理，不泄漏临时目录。
+                    if case .success(let imported) = result {
+                        try? FileManager.default
+                            .removeItem(at: imported.container)
+                    }
+                    return
+                }
                 self.isBusy = false
                 switch result {
                 case .success(let imported):
@@ -187,7 +132,6 @@ final class WCMcFolderStore: ObservableObject {
                     self.saves = imported.saves
                     self.selectedSaveID = nil
                     self.scanResult = nil
-                    self.canRestore = false
                     let states = imported.saves.map {
                         "「\($0.name)」进来时\($0.encryptionState.label)"
                     }.joined(separator: "；")
@@ -211,13 +155,13 @@ final class WCMcFolderStore: ObservableObject {
     /// 除非已明确点加密/解密统一）。
     func exportArchive() {
         guard let save = selectedSave else { return }
+        guard let gen = beginOperation() else { return }
         let ext = (archiveName?.lowercased()
             .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
         let base = WCMcFolder.sanitizeOutputName(
             outputName, fallback: save.name)
         let state = WCMcFolder.detectEncryptionState(
             saveURL: save.url)
-        isBusy = true
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> URL in
                 let dest = FileManager.default.temporaryDirectory
@@ -231,7 +175,13 @@ final class WCMcFolderStore: ObservableObject {
                 return dest
             }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, gen == self.generation else {
+                    if case .success(let url) = result {
+                        try? FileManager.default.removeItem(
+                            at: url.deletingLastPathComponent())
+                    }
+                    return
+                }
                 self.isBusy = false
                 switch result {
                 case .success(let url):
@@ -246,56 +196,14 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
-    private func adopt(_ url: URL) {
-        if let old = rootURL, isAccessing {
-            old.stopAccessingSecurityScopedResource()
-            isAccessing = false
-        }
-        generation += 1
-        guard url.startAccessingSecurityScopedResource() else {
-            setStatus("没能取得这个文件夹的访问权限，请重试。",
-                      error: true)
-            return
-        }
-        isAccessing = true
-        rootURL = url
-        archiveRoot = nil
-        archiveName = nil
-        saves = []
-        selectedSaveID = nil
-        scanResult = nil
-        canRestore = false
-        saveBookmark(for: url)
-        setStatus("已授权「\(url.lastPathComponent)」。"
-            + "默认只读，不会改存档。")
-        refreshSaves()
-    }
-
-    func revoke() {
-        generation += 1
-        if let rootURL, isAccessing {
-            rootURL.stopAccessingSecurityScopedResource()
-        }
-        isAccessing = false
-        rootURL = nil
-        saves = []
-        selectedSaveID = nil
-        scanResult = nil
-        canRestore = false
-        UserDefaults.standard.removeObject(forKey: bookmarkKey)
-        setStatus("已解除授权，工坊不再访问这个文件夹。")
-    }
-
     // MARK: 列存档 / 只读扫描
 
     func refreshSaves(keepStatus: Bool = false) {
-        guard let rootURL = rootURL ?? archiveRoot else { return }
-        generation += 1
-        let gen = generation
-        isBusy = true
+        guard let container = archiveRoot else { return }
+        guard let gen = beginOperation() else { return }
         Task.detached(priority: .userInitiated) {
             let result = Result { try WCMcFolder.listSaves(
-                root: rootURL) }
+                root: container) }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else { return }
                 self.isBusy = false
@@ -304,9 +212,10 @@ final class WCMcFolderStore: ObservableObject {
                     self.saves = found
                     if found.isEmpty {
                         self.setStatus(
-                            "这个文件夹里没找到世界存档。"
-                            + "请授权 minecraftWorlds 文件夹"
-                            + "或某个存档文件夹本身。", error: true)
+                            "压缩包里没找到世界存档。"
+                            + "请确认压缩的是存档文件夹本身，"
+                            + "或包含 minecraftWorlds 的包。",
+                            error: true)
                     } else if !keepStatus {
                         // 进来时状态汇总提醒
                         let encrypted = found.filter {
@@ -344,13 +253,10 @@ final class WCMcFolderStore: ObservableObject {
     }
 
     func scan(_ save: WCMcSaveEntry) {
+        guard let gen = beginOperation() else { return }
         selectedSaveID = save.id
         scanResult = nil
-        canRestore = false
         outputName = save.name
-        generation += 1
-        let gen = generation
-        isBusy = true
         setStatus("「\(save.name)」进来时是"
             + "\(save.encryptionState.label)。"
             + (save.encryptionState == .encrypted
@@ -365,7 +271,6 @@ final class WCMcFolderStore: ObservableObject {
                 switch result {
                 case .success(let scanned):
                     self.scanResult = scanned
-                    self.refreshRestoreState()
                     if scanned.playsoundCount == 0 {
                         self.setStatus(
                             "识别完成：\(scanned.commandBlockCount) "
@@ -387,23 +292,13 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
-    private func refreshRestoreState() {
-        guard let rootURL, scanResult != nil else {
-            canRestore = false
-            return
-        }
-        let dir = WCMcFolder.exportDirectory(
-            root: rootURL, outputName: outputName)
-        canRestore = WCMcFolder.hasBackup(in: dir)
-    }
+    // MARK: 输出（改名后生成分享 / 状态统一）
 
-    // MARK: 输出（改名后生成 / 写回 / 恢复）
-
-    /// 生成到沙盒临时目录并分享，不写授权文件夹。
+    /// 生成到沙盒临时目录并分享。
     func generateAndShare() {
         guard let scanResult else { return }
+        guard let gen = beginOperation() else { return }
         let name = outputName
-        isBusy = true
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> [URL] in
                 let files = try WCMcFolder.makeExportFiles(
@@ -422,10 +317,19 @@ final class WCMcFolderStore: ObservableObject {
                 }
             }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, gen == self.generation else {
+                    if case .success(let urls) = result,
+                       let first = urls.first {
+                        try? FileManager.default.removeItem(
+                            at: first.deletingLastPathComponent())
+                    }
+                    return
+                }
                 self.isBusy = false
                 switch result {
                 case .success(let urls):
+                    self.setStatus("已生成节拍表与函数文件，"
+                        + "分享出去即可。")
                     self.presentShare(urls)
                 case .failure(let error):
                     self.setStatus(
@@ -436,84 +340,20 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
-    /// 写回授权文件夹（UI 已弹确认）：只写新建导出
-    /// 子目录，备份+原子写+校验在核心层。
-    func writeBack() {
-        guard let rootURL = rootURL ?? archiveRoot,
-              let scanResult else { return }
-        let name = outputName
-        generation += 1
-        let gen = generation
-        isBusy = true
-        Task.detached(priority: .userInitiated) {
-            let result = Result { () -> WCMcWriteReceipt in
-                let files = try WCMcFolder.makeExportFiles(
-                    result: scanResult, outputName: name)
-                return try WCMcFolder.writeExports(
-                    files: files, root: rootURL,
-                    outputName: name)
-            }
-            await MainActor.run { [weak self] in
-                guard let self, gen == self.generation else { return }
-                self.isBusy = false
-                switch result {
-                case .success(let receipt):
-                    self.setStatus(receipt.message
-                        + "文件：\(receipt.fileNames.joined(separator: "、"))")
-                    self.refreshRestoreState()
-                case .failure(let error):
-                    self.setStatus(
-                        "写回失败：\(error.localizedDescription)",
-                        error: true)
-                }
-            }
-        }
-    }
-
-    /// 恢复最新备份（UI 已弹确认）。
-    func restore() {
-        guard let rootURL else { return }
-        let dir = WCMcFolder.exportDirectory(
-            root: rootURL, outputName: outputName)
-        generation += 1
-        let gen = generation
-        isBusy = true
-        Task.detached(priority: .userInitiated) {
-            let result = Result {
-                try WCMcFolder.restoreLatestBackup(in: dir)
-            }
-            await MainActor.run { [weak self] in
-                guard let self, gen == self.generation else { return }
-                self.isBusy = false
-                switch result {
-                case .success(let receipt):
-                    self.setStatus(receipt.message)
-                    self.refreshRestoreState()
-                case .failure(let error):
-                    self.setStatus(
-                        "恢复失败：\(error.localizedDescription)",
-                        error: true)
-                }
-            }
-        }
-    }
-
     /// 加密回去 / 解密统一（UI 已弹确认，含进来时状态
     /// 提醒）。成功后刷新列表徽标，并同步扫描结果状态，
     /// 不丢已识别的节拍表。
     func transformEncryption(to target: WCSaveEncryption) {
-        guard let rootURL = rootURL ?? archiveRoot,
+        guard let container = archiveRoot,
               let save = selectedSave else { return }
-        generation += 1
-        let gen = generation
-        isBusy = true
+        guard let gen = beginOperation() else { return }
         setStatus(target == .encrypted
             ? "加密回存档中：先整份备份，再逐文件原子替换…"
             : "解密存档中：先整份备份，再逐文件原子替换…")
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try WCMcFolder.transformSaveEncryption(
-                    save: save, root: rootURL, to: target)
+                    save: save, root: container, to: target)
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else { return }
@@ -526,11 +366,11 @@ final class WCMcFolderStore: ObservableObject {
                             target == .encrypted
                             ? .encrypted : .plain
                         // 旧的「进来时」提醒已过期，换成
-                        // 现在状态，免得节拍表/界面自相矛盾。
+                        // 现在状态实况，免得界面自相矛盾。
                         if !scanned.warnings.isEmpty {
                             scanned.warnings[0] =
                                 scanned.encryptionState
-                                    .incomingNote
+                                    .currentNote
                         }
                         self.scanResult = scanned
                     }
@@ -573,26 +413,22 @@ struct WCMcFolderSection: View {
     @ObservedObject private var store = WCMcFolderStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
-    /// 四个确认合并为单个 confirmationDialog+枚举：
-    /// 同一视图挂多个呈现修饰符会互相吞（授权 sheet
-    /// 点 100 次没反应的同类坑），只留一个呈现入口。
+    /// 确认合并为单个 confirmationDialog+枚举：
+    /// 同一视图挂多个呈现修饰符会互相吞，
+    /// 只留一个呈现入口。
     private enum Confirm: Identifiable {
-        case writeBack, encrypt, decrypt, restore
+        case encrypt, decrypt
         var id: Self { self }
         var title: String {
             switch self {
-            case .writeBack: return "写回授权文件夹？"
             case .encrypt: return "加密回存档？"
             case .decrypt: return "解密存档？"
-            case .restore: return "恢复上一份导出？"
             }
         }
         var actionTitle: String {
             switch self {
-            case .writeBack: return "备份后写回"
             case .encrypt: return "备份后加密回去"
             case .decrypt: return "备份后解密"
-            case .restore: return "恢复最新备份"
             }
         }
     }
@@ -614,10 +450,10 @@ struct WCMcFolderSection: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("MC 文件夹")
+                    Text("MC 存档")
                         .font(DesignTokens.headingFont(17))
                         .foregroundStyle(.white)
-                    Text("合法授权 · 加密自动解密 · 状态明示")
+                    Text("压缩包导入 · 加密自动解密 · 状态明示")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -629,8 +465,8 @@ struct WCMcFolderSection: View {
 
             beginnerGuide
 
-            // 压缩包导入常驻：网易 MC 文件夹不暴露给
-            // 「文件」时文件夹授权根本选不到，这条路兜底。
+            // 压缩包导入是唯一入口：网易 MC 文件夹
+            // 不暴露给「文件」，选不到存档目录。
             Button {
                 store.pickArchive()
             } label: {
@@ -648,53 +484,26 @@ struct WCMcFolderSection: View {
             .disabled(store.isBusy)
             .opacity(store.isBusy ? 0.45 : 1)
             if let archiveName = store.archiveName {
-                Text("当前来源：压缩包「\(archiveName)」"
-                    + "（沙盒解压副本，原包不动）")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(1)
-                saveList
-            }
-
-            if let root = store.rootURL {
-                Text("已授权：\(root.lastPathComponent)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(1)
                 HStack(spacing: 8) {
-                    actionButton("刷新存档", icon: "arrow.clockwise") {
+                    Text("当前来源：压缩包「\(archiveName)」"
+                        + "（沙盒解压副本，原包不动）")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    actionButton("刷新存档",
+                                 icon: "arrow.clockwise") {
                         store.refreshSaves()
-                    }
-                    actionButton("更换文件夹", icon: "folder") {
-                        store.authorize()
-                    }
-                    actionButton("解除授权", icon: "xmark.circle") {
-                        store.revoke()
                     }
                 }
                 saveList
             } else {
-                Text("授权 minecraftWorlds 或某个存档文件夹，"
-                    + "工坊只读识别 playsound 序列。注意："
-                    + "网易版文件夹不暴露给「文件」，选择器里"
-                    + "找不到是正常的——改用上面的导入存档"
-                    + "压缩包，把存档 zip 分享进来即可。")
+                Text("把存档文件夹压缩成 zip，或直接用 "
+                    + ".mcworld 文件，点上面导入即可。"
+                    + "网易版文件夹不暴露给「文件」，"
+                    + "选择器里找不到存档目录是正常的。")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
-                Button {
-                    store.authorize()
-                } label: {
-                    Label("授权 MC 文件夹", systemImage: "folder")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
-                        .background(Color.white, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                .expandedTouchTarget(vertical: 3)
-                .opacity(store.isBusy ? 0.45 : 1)
             }
 
             if let result = store.scanResult {
@@ -729,12 +538,10 @@ struct WCMcFolderSection: View {
         ) { confirm in
             Button(confirm.actionTitle) {
                 switch confirm {
-                case .writeBack: store.writeBack()
                 case .encrypt:
                     store.transformEncryption(to: .encrypted)
                 case .decrypt:
                     store.transformEncryption(to: .decrypted)
-                case .restore: store.restore()
                 }
             }
             Button("取消", role: .cancel) {}
@@ -747,35 +554,27 @@ struct WCMcFolderSection: View {
         let state = store.scanResult?.encryptionState.label
             ?? "未知"
         switch confirm {
-        case .writeBack:
-            return "只写进授权目录新建的「"
-                + "\(WCMcFolder.exportFolderName)/"
-                + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound"))」"
-                + "子目录，覆盖导出文件前先备份，"
-                + "原子写入并校验。存档本体一字不改。"
         case .encrypt:
-            return "存档进来时是\(state)。"
-                + "将把 db 数据库文件统一加密为网易格式，"
-                + "改前整份备份、逐文件原子替换并校验，"
-                + "失败自动回滚。LOCK/.log/level.dat 不动。"
-                + "请先完全退出游戏再操作。"
+            return "存档现在是\(state)。"
+                + "将把解压副本的 db 数据库文件统一加密为"
+                + "网易格式，改前整份备份、逐文件原子替换"
+                + "并校验，失败自动回滚。LOCK/.log/level.dat "
+                + "不动，日志非空只提醒不拦截。"
+                + "导出压缩包将保持加密。"
         case .decrypt:
-            return "存档进来时是\(state)。"
-                + "将把 db 数据库文件统一解密为明文，"
-                + "改前整份备份、逐文件原子替换并校验，"
+            return "存档现在是\(state)。"
+                + "将把解压副本的 db 数据库文件统一解密为"
+                + "明文，改前整份备份、逐文件原子替换并校验，"
                 + "失败自动回滚。解密后网易版可能打不开，"
-                + "国际版可直接打开。请先完全退出游戏。"
-        case .restore:
-            return "把导出文件恢复到最新备份，恢复前的版本"
-                + "也会先备份。存档本体不受影响。"
+                + "国际版可直接打开。导出压缩包将保持明文。"
         }
     }
 
     @ViewBuilder
     private var saveList: some View {
         if store.saves.isEmpty, !store.isBusy {
-            Text("没找到存档。确认授权的是 minecraftWorlds "
-                + "或存档文件夹本身。")
+            Text("没找到存档。确认压缩的是存档文件夹本身，"
+                + "或包含 minecraftWorlds 的包。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
         }
@@ -793,7 +592,7 @@ struct WCMcFolderSection: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Text(save.hasDb
-                             ? "进来时：\(save.encryptionState.label)"
+                             ? "当前：\(save.encryptionState.label)"
                                 + " · 点按自动解密只读识别"
                              : "缺少数据库，无法识别")
                             .font(.system(size: 11))
@@ -821,10 +620,10 @@ struct WCMcFolderSection: View {
         }
     }
 
-    /// 新手三步：授权 → 识别改名 → 复制指令播放。
+    /// 新手三步：导入压缩包 → 识别改名 → 复制指令播放。
     private var beginnerGuide: some View {
         VStack(alignment: .leading, spacing: 5) {
-            guideStep(1, "导入存档压缩包，或授权文件夹（进 minecraftWorlds 点右上角「打开」）")
+            guideStep(1, "导入存档压缩包（.zip / .mcworld），加密/明文自动识别")
             guideStep(2, "点存档自动解密只读识别，输出前可以改名")
             guideStep(3, "生成后复制播放指令；需要时一键加密回去")
         }
@@ -887,11 +686,11 @@ struct WCMcFolderSection: View {
                 + "命令方块 \(result.commandBlockCount) 个")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-            // 进来时状态明示 + 加密回去/解密入口
+            // 当前状态实况明示 + 加密回去/解密入口
             HStack(spacing: 8) {
                 Image(systemName: result.encryptionState.icon)
                     .foregroundStyle(.white)
-                Text("进来时：\(result.encryptionState.label)")
+                Text("当前：\(result.encryptionState.label)")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.white)
                 Spacer(minLength: 4)
@@ -992,23 +791,9 @@ struct WCMcFolderSection: View {
                              disabled: result.playsoundCount == 0) {
                     store.generateAndShare()
                 }
-                if store.archiveRoot != nil {
-                    actionButton("导出存档压缩包",
-                                 icon: "archivebox") {
-                        store.exportArchive()
-                    }
-                } else {
-                    actionButton("写回文件夹",
-                                 icon: "folder.badge.plus",
-                                 disabled: result.playsoundCount == 0) {
-                        confirm = .writeBack
-                    }
-                }
-                if store.canRestore {
-                    actionButton("恢复备份",
-                                 icon: "arrow.uturn.backward") {
-                        confirm = .restore
-                    }
+                actionButton("导出存档压缩包",
+                             icon: "archivebox") {
+                    store.exportArchive()
                 }
             }
             .disabled(store.isBusy)

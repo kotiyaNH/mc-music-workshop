@@ -209,7 +209,8 @@ struct MSButton: View {
     var body: some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 10, weight: .bold))
+                .scaledFont(size: 10, weight: .bold,
+                            relativeTo: .caption)
                 // S 选中浅灰底配主文字（同安卓），绿字对比度不足
                 .foregroundStyle(active
                     ? (label == "M" ? Color.white : pal.text)
@@ -332,7 +333,9 @@ struct CompactSwitch: View {
         } label: {
             HStack(spacing: 5) {
                 // 标签单行不换行（跟随曾被挤竖排）
-                Text(label).font(.system(size: 11))
+                Text(label)
+                    .scaledFont(size: 11,
+                                relativeTo: .caption)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 ZStack(alignment: isOn ? .trailing : .leading) {

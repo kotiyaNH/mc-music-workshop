@@ -38,14 +38,25 @@ struct McSimulator3DModule: View {
     var entranceIndex = 8
 
     @State private var showFull = false
+    /// B1：打开全屏时快照塔，全屏期间 preview 变
+    /// nil 也不空白被困（同 09 模拟器）。
+    @State private var fullPreview: WCPreview?
 
     var body: some View {
-        ModuleCard(number: "10", title: "工坊 3D 漫游", pal: pal,
-                   entranceIndex: entranceIndex) {
+        // D6 拍平：去编号 ModuleCard 卡层，只留
+        // 小标题 + 内容直接铺。
+        VStack(alignment: .leading, spacing: 10) {
+            Text("工坊 3D 漫游")
+                .font(.system(size: 13, weight: .bold))
+                .tracking(1)
+                .foregroundStyle(pal.secondary)
             if let sim = preview {
                 McSimulator3DContent(sim: sim, resetKey: resetKey,
                                      pal: pal,
-                                     onToggleFull: { showFull = true })
+                                     onToggleFull: {
+                                         fullPreview = preview
+                                         showFull = true
+                                     })
             } else {
                 Text("选曲解析后，这里第一人称走进命令方块塔，"
                      + "点选任意方块看它的命令。")
@@ -53,8 +64,11 @@ struct McSimulator3DModule: View {
                     .foregroundStyle(pal.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .moduleEntrance(entranceIndex)
         .fullScreenCover(isPresented: $showFull) {
-            if let sim = preview {
+            // B1：优先打开时快照；都 nil 时占位+退出。
+            if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("工坊 3D 漫游 · 全屏")
@@ -76,7 +90,25 @@ struct McSimulator3DModule: View {
                        alignment: .topLeading)
                 .background(pal.isDark ? Color(white: 0.05)
                             : Color(white: 0.96))
+            } else {
+                VStack(spacing: 14) {
+                    Text("模拟塔已失效（换曲或清曲）")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(pal.secondary)
+                    Button("退出全屏") { showFull = false }
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(pal.text)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(pal.barGlass, in: Capsule())
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(pal.isDark ? Color(white: 0.05)
+                            : Color(white: 0.96))
             }
+        }
+        .onChange(of: showFull) { _, shown in
+            if !shown { fullPreview = nil }
         }
     }
 }

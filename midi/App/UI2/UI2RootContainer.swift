@@ -132,7 +132,10 @@ struct UI2RootContainer: View {
     private func editorSheet(_ track: CoreTrack) -> some View {
         Group {
             if let parsed = editorParsed {
-                UI2EditorView(
+                // 编辑器合并（E1）：中控台与工作室
+                // 共用 MidiEditorView 一套（撤销/选中/
+                // 草稿/力度/试听全共享），.id 防串曲
+                MidiEditorView(
                     parsed: parsed,
                     title: library.displayTitle(for: track),
                     songID: track.id,
@@ -140,6 +143,7 @@ struct UI2RootContainer: View {
                         exportEdited(data: data, name: name)
                     },
                     onClose: { editorTrack = nil })
+                    .id(track.id)
             } else {
                 VStack(spacing: 16) {
                     Text(editorLoadFailed
@@ -228,7 +232,7 @@ struct UI2RootContainer: View {
         case .success(let urls):
             Task { @MainActor in
                 await Task.yield()
-                let imported = library.importFiles(at: urls)
+                let imported = await library.importFilesAsync(at: urls)
                 if let first = imported.first {
                     engine.playFromLibrary(
                         first, queue: library.tracks,
@@ -258,16 +262,19 @@ struct UI2RootContainer: View {
             case .success(let urls):
                 // catalog 导入不改选中；导入失败由
                 // catalog.errorMessage 经统一 Alert 明说。
-                guard let url = urls.first,
-                      let item = catalog.importFile(at: url)
-                else { return }
+                guard let url = urls.first else { return }
+                Task { @MainActor in
+                    guard let item = await catalog
+                        .importFileAsync(at: url)
+                    else { return }
                 if let bankURL = catalog.url(for: item),
                    CoreSoundFontLocator.canLoad(url: bankURL) {
                     engine.setSoundFont(id: item.id)
                     engine.setSoundMode(.soundFont)
                     tab = .searchSound
-                } else {
-                    notice = "音色库已导入但无法加载，未选用"
+                    } else {
+                        notice = "音色库已导入但无法加载，未选用"
+                    }
                 }
             }
         }
@@ -297,11 +304,7 @@ struct UI2RootContainer: View {
                             catalog.items.map(\.legacyID)))
                     // 同步落盘的收藏/别名/记忆刷新进 CoreLibrary
                     library.reloadAfterSyncImport()
-                    notice = "同步包合并完成：收藏 "
-                        + "\(report.favoritesApplied)、播放列表 "
-                        + "\(report.playlistsAlive)、每轨音色 "
-                        + "\(report.timbresApplied)、播放记忆 "
-                        + "\(report.playbackApplied)"
+                    notice = report.summaryText
                 } catch {
                     notice = "同步包导入失败："
                         + error.localizedDescription
@@ -318,7 +321,13 @@ struct UI2RootContainer: View {
     }
 
     private var errorPresented: Binding<Bool> {
-        Binding(get: { currentError != nil },
+        // B3 根 alert 排队：设置/编辑 sheet 打开时
+        // 不呈现 alert（会被 sheet 压住吞掉），
+        // 错误保留不清，sheet 关闭后自动弹出。
+        Binding(get: {
+                    currentError != nil && !showSettings
+                        && editorTrack == nil
+                },
                 set: { if !$0 { clearErrors() } })
     }
 

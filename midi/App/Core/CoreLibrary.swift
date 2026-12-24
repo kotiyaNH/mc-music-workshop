@@ -1,6 +1,18 @@
 import CryptoKit
 import Foundation
 
+extension Notification.Name {
+    /// 曲目文件重命名成功（userInfo: oldID/newTrack）。
+    /// 两处重命名 UI 共用收尾：歌单迁移在 renameFile
+    /// 内完成，队列清理由 App 层观察此通知统一处理，
+    /// 不再一处迁一处漏（P5）。
+    static let coreLibraryTrackRenamed =
+        Notification.Name("coreLibraryTrackRenamed")
+    /// 曲目移入回收站成功（userInfo: trackID）。
+    static let coreLibraryTrackDeleted =
+        Notification.Name("coreLibraryTrackDeleted")
+}
+
 // MARK: - Core 曲库存储（全重写路1）
 // 数据兼容旧版：Documents/MIDIPlayer（trash 子目录）、
 // UserDefaults 键 favSongs/lastPlayedSongs/resumeSongs/
@@ -451,18 +463,99 @@ final class CoreLibrary: ObservableObject {
     }
 
     init() {
-        favorites = Set(defaults.stringArray(forKey: "favSongs") ?? [])
-        aliases = defaults.dictionary(forKey: "librarySongAliases")
-            as? [String: String] ?? [:]
-        lastPlayed = (defaults.dictionary(forKey: "lastPlayedSongs")
-            as? [String: Double] ?? [:])
-            .filter { $0.value.isFinite && $0.value >= 0
-                && $0.value <= 4_102_444_800 }
-        resume = (defaults.dictionary(forKey: "resumeSongs")
-            as? [String: Double] ?? [:])
-            .filter { $0.value.isFinite && $0.value >= 0
-                && $0.value <= 30 * 24 * 3600 }
+        // SEC4：损坏先备份原文再回空/逐条抢救，
+        // 不再类型一错整表静默变空被下次保存覆盖。
+        favorites = Set(CorruptDataBackup
+            .loadStringArray(key: "favSongs"))
+        aliases = CorruptDataBackup
+            .loadStringDict(key: "librarySongAliases")
+        lastPlayed = CorruptDataBackup.loadSecondsDict(
+            key: "lastPlayedSongs", maxValue: 4_102_444_800)
+        resume = CorruptDataBackup.loadSecondsDict(
+            key: "resumeSongs", maxValue: 30 * 24 * 3600)
+        // P4：元数据索引冷启先出列表（只验文件存在，
+        // 不逐首解析）；后台 reload 随后逐项核对
+        // mtime/大小，过期条目重解析修正。
+        let indexed = Self.loadMetadataIndex()
+            .filter {
+                FileManager.default.fileExists(
+                    atPath: Self.directory
+                        .appendingPathComponent($0.id).path)
+            }
+            .sorted { $0.mtime > $1.mtime }
+        if !indexed.isEmpty {
+            tracks = indexed.map { entry in
+                CoreTrack(
+                    id: entry.id,
+                    title: (entry.id as NSString)
+                        .deletingPathExtension,
+                    url: Self.directory
+                        .appendingPathComponent(entry.id),
+                    duration: entry.duration,
+                    channelCount: entry.channelCount,
+                    noteCount: entry.noteCount,
+                    fileSizeBytes: entry.fileSizeBytes,
+                    addedAt: entry.addedAt)
+            }
+            cachedUnnamed = CoreTitleFormatter
+                .unnamedNumbers(tracks: tracks)
+            // init 内 didSet 不触发，索引手动对齐。
+            trackIndex = Dictionary(
+                tracks.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first })
+        }
         reload()
+    }
+
+    // MARK: 元数据索引（P4 持久化，冷启免逐首全解析）
+
+    /// 索引条目：mtime+大小双校验，任一变化即失效
+    /// 重解析。索引是派生缓存，损坏直接丢弃重建，
+    /// 不备份（原文 MIDI 文件本身才是数据源）。
+    struct MetadataIndexEntry: Codable, Equatable {
+        var id: String
+        var mtime: Double
+        var size: Int
+        var duration: Double
+        var channelCount: Int
+        var noteCount: Int
+        var fileSizeBytes: Int64
+        var addedAt: Double?
+    }
+
+    private struct MetadataIndexFile: Codable {
+        var version: Int
+        var entries: [MetadataIndexEntry]
+    }
+
+    nonisolated static var metadataIndexURL: URL {
+        directory.appendingPathComponent(
+            ".library-metadata-index.json")
+    }
+
+    nonisolated static func loadMetadataIndex()
+        -> [MetadataIndexEntry] {
+        guard let data = try? Data(
+                contentsOf: metadataIndexURL),
+              let file = try? JSONDecoder().decode(
+                  MetadataIndexFile.self, from: data),
+              file.version == 1
+        else { return [] }
+        return file.entries.filter {
+            !$0.id.isEmpty && !$0.id.contains("/")
+                && !$0.id.contains("\\")
+                && $0.duration.isFinite && $0.duration >= 0
+        }
+    }
+
+    nonisolated static func saveMetadataIndex(
+        _ entries: [MetadataIndexEntry]) {
+        let file = MetadataIndexFile(
+            version: 1,
+            entries: entries.sorted { $0.id < $1.id })
+        guard let data = try? JSONEncoder().encode(file)
+        else { return }
+        try? data.write(to: metadataIndexURL, options: .atomic)
     }
 
     // MARK: 显示名 / 筛选
@@ -503,7 +596,7 @@ final class CoreLibrary: ObservableObject {
 
     // MARK: 扫描
 
-    func reload() {
+    func reload(completion: (() -> Void)? = nil) {
         generation += 1
         let current = generation
         isLoading = true
@@ -512,14 +605,19 @@ final class CoreLibrary: ObservableObject {
             let scanned = Self.scan(cache: snapshot)
             await MainActor.run {
                 guard let self, current == self.generation
-                else { return }
+                else {
+                    completion?()
+                    return
+                }
                 guard let scanned else {
                     // 扫描失败不清库，但加载态必须落下，
                     // 免空态永久转圈/误报。
                     self.isLoading = false
+                    completion?()
                     return
                 }
                 self.apply(scanned)
+                completion?()
             }
         }
     }
@@ -573,6 +671,12 @@ final class CoreLibrary: ObservableObject {
         var result: [CoreTrack] = []
         var newCache: [String: (mtime: Date, size: Int,
                                  track: CoreTrack)] = [:]
+        // P4：持久化元数据索引，mtime+大小命中免全解析
+        // （冷启大曲库不再逐首读文件解析才出列表）。
+        let loadedIndex = loadMetadataIndex()
+        let indexByID = Dictionary(
+            loadedIndex.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
         for url in sorted {
             let mtime = mtimes[url.path] ?? .distantPast
             let size = sizes[url.path] ?? -1
@@ -580,10 +684,44 @@ final class CoreLibrary: ObservableObject {
                cached.mtime == mtime, cached.size == size {
                 result.append(cached.track)
                 newCache[url.lastPathComponent] = cached
+            } else if let entry = indexByID[url.lastPathComponent],
+                      entry.size == size,
+                      abs(entry.mtime
+                          - mtime.timeIntervalSince1970) < 0.001 {
+                let track = CoreTrack(
+                    id: entry.id,
+                    title: (entry.id as NSString)
+                        .deletingPathExtension,
+                    url: url, duration: entry.duration,
+                    channelCount: entry.channelCount,
+                    noteCount: entry.noteCount,
+                    fileSizeBytes: entry.fileSizeBytes,
+                    addedAt: entry.addedAt.map {
+                        Date(timeIntervalSince1970: $0)
+                    })
+                newCache[entry.id] = (mtime, size, track)
+                result.append(track)
             } else if let track = makeTrack(url: url) {
                 newCache[url.lastPathComponent] = (mtime, size, track)
                 result.append(track)
             }
+        }
+        // 索引回写：只记成功解析/命中的曲目；内容
+        // 未变不写盘，免每次重扫都落一次文件。
+        let nextIndex = newCache.values.map { cached in
+            MetadataIndexEntry(
+                id: cached.track.id,
+                mtime: cached.mtime.timeIntervalSince1970,
+                size: cached.size,
+                duration: cached.track.duration,
+                channelCount: cached.track.channelCount,
+                noteCount: cached.track.noteCount,
+                fileSizeBytes: cached.track.fileSizeBytes,
+                addedAt: cached.track.addedAt?
+                    .timeIntervalSince1970)
+        }.sorted { $0.id < $1.id }
+        if nextIndex != loadedIndex.sorted(by: { $0.id < $1.id }) {
+            saveMetadataIndex(nextIndex)
         }
         // 不可解析/超限的 MIDI 文件虽不入 tracks，
         // 其收藏/别名/断点仍算已知，不被 prune 误删
@@ -726,19 +864,141 @@ final class CoreLibrary: ObservableObject {
 
     // MARK: 导入（去重 + 原子落盘）
 
+    /// 导入结果（后台 worker 产出，主线程只应用）：
+    /// 新入库曲目/失败/重复 id/同名改名回执/需清旧
+    /// 记忆的 id/扫描缓存种子。
+    struct ImportOutcome {
+        var imported: [CoreTrack] = []
+        var failures: [String] = []
+        var duplicateIDs: [String] = []
+        var renames: [(from: String, to: String)] = []
+        var staleClearIDs: [String] = []
+        var cacheSeeds: [(id: String, mtime: Date,
+                          size: Int, track: CoreTrack)] = []
+    }
+
+    /// 同步入口（旧调用方兼容）：流水线本体已拆到
+    /// 后台 worker，本入口仍在调用线程执行 worker；
+    /// 新调用方一律走 importFilesAsync（P3）。
     @discardableResult
     func importFiles(at sources: [URL]) -> [CoreTrack] {
         errorMessage = nil
-        var imported: [CoreTrack] = []
-        var failures: [String] = []
-        var duplicates: [String] = []
+        let outcome = Self.importWorker(
+            sources: sources, existingTracks: tracks,
+            trashURLs: trashTracks, progress: nil)
+        applyImportOutcome(outcome)
+        reloadSync()
+        finishImportMessage(outcome)
+        let ids = Set(outcome.imported.map(\.id))
+        return tracks.filter { ids.contains($0.id) }
+    }
+
+    /// P3：导入全流水线（协调读/哈希去重/解析/原子
+    /// 落盘）挪后台，主线程只收进度与结果并应用
+    /// 记忆清理+重扫；大文件/批量不再卡界面与
+    /// 播放调度。progress 在主线程回调（已完成数,
+    /// 总数, 当前文件名）。
+    @discardableResult
+    func importFilesAsync(
+        at sources: [URL],
+        progress: ((Int, Int, String) -> Void)? = nil
+    ) async -> [CoreTrack] {
+        errorMessage = nil
+        let existing = tracks
+        let trash = trashTracks
+        let outcome = await Task.detached(
+            priority: .userInitiated) {
+            Self.importWorker(
+                sources: sources, existingTracks: existing,
+                trashURLs: trash,
+                progress: progress.map { callback in
+                    { done, total, name in
+                        Task { @MainActor in
+                            callback(done, total, name)
+                        }
+                    }
+                })
+        }.value
+        applyImportOutcome(outcome)
+        await withCheckedContinuation { continuation in
+            reload { continuation.resume() }
+        }
+        finishImportMessage(outcome)
+        let ids = Set(outcome.imported.map(\.id))
+        let inLibrary = tracks.filter { ids.contains($0.id) }
+        // 重扫被更新一代扫描取代时 tracks 可能未含
+        // 新曲：回执以 worker 真落盘结果为准不报假空。
+        return inLibrary.isEmpty && !outcome.imported.isEmpty
+            ? outcome.imported : inLibrary
+    }
+
+    /// 主线程应用 worker 结果：清同名旧曲记忆与歌单
+    /// 引用（P5，新曲不顶旧曲收藏/别名/歌单位）、
+    /// 种扫描缓存免重扫重解析新曲。
+    private func applyImportOutcome(_ outcome: ImportOutcome) {
+        var memoryDirty = false
+        for id in outcome.staleClearIDs {
+            if favorites.remove(id) != nil { memoryDirty = true }
+            if aliases.removeValue(forKey: id) != nil {
+                memoryDirty = true
+            }
+            if lastPlayed.removeValue(forKey: id) != nil {
+                memoryDirty = true
+            }
+            if resume.removeValue(forKey: id) != nil {
+                memoryDirty = true
+            }
+            UI2PlaylistStore.shared.removeTrackIDEverywhere(id)
+        }
+        if memoryDirty { saveMemory(immediate: true) }
+        for seed in outcome.cacheSeeds {
+            cache[seed.id] = (seed.mtime, seed.size, seed.track)
+        }
+    }
+
+    /// 导入回执统一出口：失败/重复/同名改名全明示
+    /// （P7 同名静默改名不再无声），多类并存全列。
+    private func finishImportMessage(_ outcome: ImportOutcome) {
+        var sections: [String] = []
+        if !outcome.failures.isEmpty {
+            sections.append(
+                "导入失败 \(outcome.failures.count) 个：\n"
+                    + outcome.failures.joined(separator: "\n"))
+        }
+        if !outcome.duplicateIDs.isEmpty {
+            let titles = outcome.duplicateIDs.map { id in
+                track(id: id).map { displayTitle(for: $0) } ?? id
+            }
+            sections.append("已在曲库中，未重复导入：\n"
+                + titles.joined(separator: "\n"))
+        }
+        if !outcome.renames.isEmpty {
+            sections.append("同名不同曲，已改名导入：\n"
+                + outcome.renames.map {
+                    "「\($0.from)」→「\($0.to)」"
+                }.joined(separator: "\n"))
+        }
+        errorMessage = sections.isEmpty
+            ? nil : sections.joined(separator: "\n")
+    }
+
+    /// 后台导入 worker（nonisolated，可 detached）：
+    /// 只读快照入参、只写曲库目录新文件，不碰任何
+    /// @MainActor 状态。压缩包在此明示去向（P2：
+    /// 曲库选择器选到 zip 不再报「不是 MIDI」误导）。
+    nonisolated static func importWorker(
+        sources: [URL], existingTracks: [CoreTrack],
+        trashURLs: [URL],
+        progress: (@Sendable (Int, Int, String) -> Void)?
+    ) -> ImportOutcome {
+        var outcome = ImportOutcome()
         // 内容哈希去重（先按大小过滤，免全库读）
         let sourceSizes = Set(sources.compactMap {
             (try? FileManager.default.attributesOfItem(
                 atPath: $0.path))?[.size] as? Int
         })
         var hashToTrack: [String: CoreTrack] = [:]
-        for track in tracks {
+        for track in existingTracks {
             if !sourceSizes.isEmpty {
                 let size = (try? track.url.resourceValues(
                     forKeys: [.fileSizeKey]))?.fileSize
@@ -748,7 +1008,9 @@ final class CoreLibrary: ObservableObject {
                 hashToTrack[hash] = track
             }
         }
-        for source in sources {
+        for (offset, source) in sources.enumerated() {
+            progress?(offset, sources.count,
+                      source.lastPathComponent)
             let scoped = source.startAccessingSecurityScopedResource()
             defer {
                 if scoped {
@@ -756,12 +1018,24 @@ final class CoreLibrary: ObservableObject {
                 }
             }
             do {
+                let ext = source.pathExtension.lowercased()
+                if ["zip", "mcworld", "mcpack", "mcaddon",
+                    "7z", "rar"].contains(ext) {
+                    outcome.failures.append(
+                        "\(source.lastPathComponent)：这是压缩包，"
+                            + "曲库导入不直接解包。请用「打开方式/"
+                            + "分享」把压缩包发给本 App，会自动"
+                            + "识别存档/MIDI/音色/同步包；存档包"
+                            + "也可去工坊导出步「MC 存档」区"
+                            + "导入。")
+                    continue
+                }
                 let sourceSize = (try? FileManager.default
                     .attributesOfItem(atPath: source.path))?[.size]
                     as? Int ?? -1
                 guard sourceSize >= 0,
                       sourceSize <= CoreParsedMIDI.maxFileBytes else {
-                    failures.append(
+                    outcome.failures.append(
                         "\(source.lastPathComponent)：文件过大（上限 64MB）")
                     continue
                 }
@@ -778,29 +1052,44 @@ final class CoreLibrary: ObservableObject {
                 }
                 if let coordError { throw coordError }
                 guard let data = coordinated else {
-                    failures.append(
+                    outcome.failures.append(
                         "\(source.lastPathComponent)：文件读取失败")
+                    continue
+                }
+                // 扩展名伪装的压缩包同样明示去向。
+                if data.count >= 4,
+                   (data.prefix(2) == Data([0x50, 0x4B])
+                       && [0x03, 0x05, 0x07].contains(data[2]))
+                       || data.prefix(6) == Data(
+                           [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
+                       || data.prefix(4) == Data(
+                           [0x52, 0x61, 0x72, 0x21]) {
+                    outcome.failures.append(
+                        "\(source.lastPathComponent)：这是压缩包"
+                            + "（扩展名不符），请用「打开方式/"
+                            + "分享」发给本 App 自动识别，"
+                            + "或改回 .zip 后分享导入。")
                     continue
                 }
                 let hash = SHA256.hash(data: data)
                     .map { String(format: "%02x", $0) }.joined()
                 if let existing = hashToTrack[hash] {
-                    duplicates.append(displayTitle(for: existing))
-                    if !imported.contains(where: {
+                    outcome.duplicateIDs.append(existing.id)
+                    if !outcome.imported.contains(where: {
                         $0.id == existing.id
                     }) {
-                        imported.append(existing)
+                        outcome.imported.append(existing)
                     }
                     continue
                 }
                 guard data.count >= 14,
                       data.prefix(4) == Data("MThd".utf8) else {
-                    failures.append(
+                    outcome.failures.append(
                         "\(source.lastPathComponent)：不是 MIDI 文件")
                     continue
                 }
                 let parsed = try CoreParsedMIDI.parse(data)
-                var name = Self.sanitizedFileName(
+                var name = sanitizedFileName(
                     source.lastPathComponent)
                 if !["mid", "midi"].contains(
                     (name as NSString).pathExtension.lowercased()) {
@@ -811,10 +1100,14 @@ final class CoreLibrary: ObservableObject {
                         in: .whitespacesAndNewlines).isEmpty {
                     name = "未命名.mid"
                 }
-                let dest = Self.uniqueDestination(
-                    in: Self.directory, name: name)
+                let dest = uniqueDestination(
+                    in: directory, name: name)
+                if dest.lastPathComponent != name {
+                    outcome.renames.append(
+                        (from: name, to: dest.lastPathComponent))
+                }
                 try data.write(to: dest, options: .atomic)
-                // 导入校验已解析，入缓存免点播重解析
+                // 导入校验已解析，入缓存免点播/重扫重解析
                 let destValues = try? dest.resourceValues(
                     forKeys: [.fileSizeKey,
                               .contentModificationDateKey])
@@ -833,50 +1126,32 @@ final class CoreLibrary: ObservableObject {
                     noteCount: parsed.notes.count,
                     fileSizeBytes: Int64(data.count),
                     addedAt: Date())
+                outcome.cacheSeeds.append(
+                    (id: track.id,
+                     mtime: destValues?.contentModificationDate
+                         ?? .distantPast,
+                     size: destValues?.fileSize ?? data.count,
+                     track: track))
                 // 新入库文件占了旧 id（旧曲在回收站/已真删）：
-                // 旧曲的收藏/别名/最近/断点一律不串到新曲，
-                // 免新歌顶着旧歌的名字与收藏出现。
-                // 与回收站同名同内容（删后重导入同一首）：
-                // 身份未变，保留其收藏/别名/最近/断点。
-                let sameAsTrashed = trashTracks.contains {
-                    Self.trashOriginalName($0) == track.id
+                // 旧曲的收藏/别名/最近/断点/歌单引用一律
+                // 不串到新曲。与回收站同名同内容（删后
+                // 重导入同一首）：身份未变，保留其记忆。
+                let sameAsTrashed = trashURLs.contains {
+                    trashOriginalName($0) == track.id
                         && CoreSyncKeys.contentHash(of: $0) == hash
                 }
                 if !sameAsTrashed {
-                    var staleCleared = false
-                    if favorites.remove(track.id) != nil {
-                        staleCleared = true
-                    }
-                    if aliases.removeValue(forKey: track.id) != nil {
-                        staleCleared = true
-                    }
-                    if lastPlayed.removeValue(
-                        forKey: track.id) != nil {
-                        staleCleared = true
-                    }
-                    if resume.removeValue(forKey: track.id) != nil {
-                        staleCleared = true
-                    }
-                    if staleCleared { saveMemory(immediate: true) }
+                    outcome.staleClearIDs.append(track.id)
                 }
-                imported.append(track)
+                outcome.imported.append(track)
                 hashToTrack[hash] = track
             } catch {
-                failures.append(
+                outcome.failures.append(
                     "\(source.lastPathComponent)：\(error.localizedDescription)")
             }
         }
-        reloadSync()
-        let ids = Set(imported.map(\.id))
-        let result = tracks.filter { ids.contains($0.id) }
-        if !failures.isEmpty {
-            errorMessage = "导入失败 \(failures.count) 个：\n"
-                + failures.joined(separator: "\n")
-        } else if !duplicates.isEmpty {
-            errorMessage = "已在曲库中，未重复导入：\n"
-                + duplicates.joined(separator: "\n")
-        }
-        return result
+        progress?(sources.count, sources.count, "")
+        return outcome
     }
 
     @discardableResult
@@ -941,6 +1216,9 @@ final class CoreLibrary: ObservableObject {
                 saveMemory(immediate: true)
             }
             reloadSync()
+            NotificationCenter.default.post(
+                name: .coreLibraryTrackDeleted, object: nil,
+                userInfo: ["trackID": track.id])
             return
         }
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
@@ -968,6 +1246,11 @@ final class CoreLibrary: ObservableObject {
         }
         errorMessage = nil
         reloadSync()
+        // P5：队列清理统一走通知（App 层观察），
+        // 调用方漏 removeFromQueue 也不留已删曲在队列。
+        NotificationCenter.default.post(
+            name: .coreLibraryTrackDeleted, object: nil,
+            userInfo: ["trackID": track.id])
     }
 
     @discardableResult
@@ -991,7 +1274,12 @@ final class CoreLibrary: ObservableObject {
         }
         errorMessage = nil
         if dest.lastPathComponent != original {
+            // P5：原名已被别的曲占用、恢复成「名 2」时，
+            // 记忆与歌单引用一并迁到新 id；只迁记忆会让
+            // 歌单条目串认到占名的那首错曲。
             migrateMemory(from: original, to: dest.lastPathComponent)
+            UI2PlaylistStore.shared.migrateTrackID(
+                from: original, to: dest.lastPathComponent)
         }
         reloadSync()
         return true
@@ -1009,11 +1297,16 @@ final class CoreLibrary: ObservableObject {
                 continue
             }
             removed += 1
-            // 真删后同名曲不在库内：断点一并清，防重导入串曲
+            // 真删后同名曲不在库内：断点与歌单引用一并
+            // 清（P5），防同名不同曲重导入串认旧引用。
+            // 收藏/别名保留：同内容同名重导入仍认得。
             let original = Self.trashOriginalName(file)
-            if track(id: original) == nil,
-               resume.removeValue(forKey: original) != nil {
-                resumeDirty = true
+            if track(id: original) == nil {
+                UI2PlaylistStore.shared
+                    .removeTrackIDEverywhere(original)
+                if resume.removeValue(forKey: original) != nil {
+                    resumeDirty = true
+                }
             }
         }
         if resumeDirty { saveMemory(immediate: true) }
@@ -1036,17 +1329,16 @@ final class CoreLibrary: ObservableObject {
     func reloadAfterSyncImport() {
         saveWork?.cancel()
         saveWork = nil
-        favorites = Set(defaults.stringArray(forKey: "favSongs") ?? [])
-        aliases = defaults.dictionary(forKey: "librarySongAliases")
-            as? [String: String] ?? [:]
-        lastPlayed = (defaults.dictionary(forKey: "lastPlayedSongs")
-            as? [String: Double] ?? [:])
-            .filter { $0.value.isFinite && $0.value >= 0
-                && $0.value <= 4_102_444_800 }
-        resume = (defaults.dictionary(forKey: "resumeSongs")
-            as? [String: Double] ?? [:])
-            .filter { $0.value.isFinite && $0.value >= 0
-                && $0.value <= 30 * 24 * 3600 }
+        favorites = Set(CorruptDataBackup
+            .loadStringArray(key: "favSongs"))
+        aliases = CorruptDataBackup
+            .loadStringDict(key: "librarySongAliases")
+        lastPlayed = CorruptDataBackup.loadSecondsDict(
+            key: "lastPlayedSongs", maxValue: 4_102_444_800)
+        resume = CorruptDataBackup.loadSecondsDict(
+            key: "resumeSongs", maxValue: 30 * 24 * 3600)
+        // 歌单同步回写落盘后刷新 UI 存储（P1）。
+        UI2PlaylistStore.shared.reload()
         reload()
     }
 
@@ -1119,9 +1411,21 @@ final class CoreLibrary: ObservableObject {
         }
         errorMessage = nil
         migrateMemory(from: track.id, to: dest.lastPathComponent)
+        // P5 共用收尾：歌单引用迁移收进 renameFile，
+        // 两处重命名 UI（一处迁一处漏）从此同口径；
+        // 已迁的调用方再调 migrateTrackID 是空操作。
+        UI2PlaylistStore.shared.migrateTrackID(
+            from: track.id, to: dest.lastPathComponent)
         cache.removeValue(forKey: track.id)
         reloadSync()
-        return self.track(id: dest.lastPathComponent)
+        let renamed = self.track(id: dest.lastPathComponent)
+        if let renamed, renamed.id != track.id {
+            NotificationCenter.default.post(
+                name: .coreLibraryTrackRenamed, object: nil,
+                userInfo: ["oldID": track.id,
+                           "newTrack": renamed])
+        }
+        return renamed
     }
 
     // MARK: 收藏 / 最近 / 断点
@@ -1202,8 +1506,8 @@ final class CoreLibrary: ObservableObject {
     /// 未知 id 7 天宽限后 prune，删前备份。
     private func pruneUnknown(validIDs: Set<String>) {
         let graceKey = "playbackMemoryPruneGrace"
-        var grace = defaults.dictionary(forKey: graceKey)
-            as? [String: Double] ?? [:]
+        var grace = CorruptDataBackup.loadSecondsDict(
+            key: graceKey, maxValue: 4_102_444_800)
         let now = Date().timeIntervalSince1970
         let unknown = Set(favorites)
             .union(lastPlayed.keys).union(resume.keys)
@@ -1220,7 +1524,7 @@ final class CoreLibrary: ObservableObject {
         grace = grace.filter {
             unknown.contains($0.key) && !expired.contains($0.key)
         }
-        defaults.set(grace, forKey: graceKey)
+        CorruptDataBackup.setUnlessBlocked(grace, forKey: graceKey)
         guard !expired.isEmpty else { return }
         defaults.set(
             ["favorites": Array(favorites),
@@ -1240,13 +1544,16 @@ final class CoreLibrary: ObservableObject {
         saveWork?.cancel()
         let write = { [weak self] in
             guard let self else { return }
-            self.defaults.set(Array(self.favorites),
-                              forKey: "favSongs")
-            self.defaults.set(self.aliases,
-                              forKey: "librarySongAliases")
-            self.defaults.set(self.lastPlayed,
-                              forKey: "lastPlayedSongs")
-            self.defaults.set(self.resume, forKey: "resumeSongs")
+            // SEC4：损坏原文备份失败被封锁的键跳过
+            // 写入，未确认不覆盖；其余键照常落盘。
+            CorruptDataBackup.setUnlessBlocked(
+                Array(self.favorites), forKey: "favSongs")
+            CorruptDataBackup.setUnlessBlocked(
+                self.aliases, forKey: "librarySongAliases")
+            CorruptDataBackup.setUnlessBlocked(
+                self.lastPlayed, forKey: "lastPlayedSongs")
+            CorruptDataBackup.setUnlessBlocked(
+                self.resume, forKey: "resumeSongs")
         }
         if immediate {
             write()

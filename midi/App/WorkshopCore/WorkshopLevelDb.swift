@@ -5,10 +5,15 @@ import Foundation
 /// 外部存档表/MANIFEST 一律先验界再切片/分配。
 enum WCLevelDb {
 
-    static let maxTableBytes = 512 * 1024 * 1024
+    // 与注入单表 256MB 口径对齐：整表全量驻内存，
+    // 512MB 上限在手机上等于被系统杀。
+    static let maxTableBytes = 256 * 1024 * 1024
     static let maxManifestBytes = 64 * 1024 * 1024
-    static let maxTableEntries = 4_000_000
-    static let maxDecodedBytes = 512 * 1024 * 1024
+    static let maxTableEntries = 2_000_000
+    static let maxDecodedBytes = 256 * 1024 * 1024
+    /// 文件号真实上限（注入同口径）：超限视为异常，
+    /// 防 Int64 极值 +1 溢出崩溃。
+    static let maxFileNumber: Int64 = 1_000_000_000
     static let maxIndexEntries = 100_000
     static let maxLiveTables = 100_000
     static let maxLogRecords = 1_000_000
@@ -136,16 +141,20 @@ enum WCLevelDb {
             .map(String.init) ?? name
         if base.hasPrefix("MANIFEST-") {
             let stem = base.dropFirst("MANIFEST-".count)
-            guard !stem.isEmpty,
-                  stem.allSatisfy({ $0.isASCII && $0.isNumber })
+            guard !stem.isEmpty, stem.count <= 10,
+                  stem.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let number = Int64(stem),
+                  number <= maxFileNumber
             else { return nil }
-            return Int64(stem)
+            return number
         }
         for ext in [".ldb", ".sst", ".log"] where base.hasSuffix(ext) {
             let stem = String(base.dropLast(ext.count))
-            if !stem.isEmpty,
-               stem.allSatisfy({ $0.isASCII && $0.isNumber }) {
-                return Int64(stem)
+            if !stem.isEmpty, stem.count <= 10,
+               stem.allSatisfy({ $0.isASCII && $0.isNumber }),
+               let number = Int64(stem),
+               number <= maxFileNumber {
+                return number
             }
             return nil
         }
@@ -600,14 +609,18 @@ enum WCLevelDb {
                     }
                 case 3:
                     let v = try cursor.varint()
-                    guard v > 0, v >= nextFile else {
+                    guard v > 0, v >= nextFile,
+                          v <= maxFileNumber + 1 else {
                         throw WCError("MANIFEST next_file 异常")
                     }
                     nextFile = v
                     sawNextFile = true
                 case 4:
                     let v = try cursor.varint()
-                    guard v >= 0, v >= lastSequence else {
+                    // sequence 占内部键高 56 位，超限后续
+                    // +1/移位溢出，解析期直接拦。
+                    guard v >= 0, v >= lastSequence,
+                          v < (Int64(1) << 56) - 1024 else {
                         throw WCError("MANIFEST last_sequence 异常")
                     }
                     lastSequence = v
@@ -623,7 +636,7 @@ enum WCLevelDb {
                         throw WCError("MANIFEST level 异常")
                     }
                     let num = try cursor.varint()
-                    guard num > 0 else {
+                    guard num > 0, num <= maxFileNumber else {
                         throw WCError("MANIFEST 文件号异常")
                     }
                     live.remove(num)
@@ -633,7 +646,7 @@ enum WCLevelDb {
                         throw WCError("MANIFEST level 异常")
                     }
                     let num = try cursor.varint()
-                    guard num > 0 else {
+                    guard num > 0, num <= maxFileNumber else {
                         throw WCError("MANIFEST 文件号异常")
                     }
                     let fileSize = try cursor.varint()
