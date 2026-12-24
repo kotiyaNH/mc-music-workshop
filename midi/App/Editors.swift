@@ -698,7 +698,7 @@ struct ProjectView: View {
             : (width >= 560 ? 6 : (extreme ? 4 : 5))
         let sliderCap: CGFloat = full ? 110
             : (width >= 400 ? 96 : (extreme ? 64 : 72))
-        Group {
+        return Group {
             if threeRow {
                 VStack(spacing: 6) {
                     HStack(spacing: 4) {

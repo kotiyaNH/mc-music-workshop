@@ -177,8 +177,8 @@ struct MixerView: View {
                 // 向不参与手势，不与推子/Pan 抢拖动；
                 // 全放得下时给横轴占位并 scrollDisabled。
                 var axes: Axis.Set = []
-                if !fitsW { axes.insert(.horizontal) }
-                if !fitsH { axes.insert(.vertical) }
+                if !fitsW { _ = axes.insert(.horizontal) }
+                if !fitsH { _ = axes.insert(.vertical) }
                 ScrollView(axes.isEmpty ? [.horizontal] : axes,
                            showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {

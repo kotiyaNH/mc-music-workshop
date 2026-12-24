@@ -584,7 +584,7 @@ final class CorePlayer: ObservableObject {
                 pendingPlayAfterPrep = false
                 restoreSoundFontStatusAfterCancel()
             }
-            player.pause()
+            player.stop()
             timer?.invalidate()
             timer = nil
             synth.stopAll()
@@ -662,7 +662,7 @@ final class CorePlayer: ObservableObject {
                 anchorDate = Date()
                 if timer == nil { startTimer() }
             } else {
-                player.pause()
+                player.stop()
             }
             updateNowPlaying()
             return
