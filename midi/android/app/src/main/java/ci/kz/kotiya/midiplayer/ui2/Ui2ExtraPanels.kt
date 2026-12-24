@@ -317,7 +317,8 @@ private fun SearchField(
     }
 }
 
-/** 曲目行图标钮：外层触控区 48dp，内层视觉圆 36dp 不撑行高观感。 */
+/** 曲目行图标钮：触控区 40x48，内层视觉圆 36dp。
+ *  宽不拉满 48：两颗并排会多吃 16dp 把标题挤截断。 */
 @Composable
 private fun TrackRowIconButton(
     glyph: String,
@@ -326,7 +327,7 @@ private fun TrackRowIconButton(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(48.dp)
+        Modifier.size(width = 40.dp, height = 48.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 stateDescription = if (selected) "已选中" else "未选中"

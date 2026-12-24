@@ -1064,8 +1064,8 @@ internal fun TitleBarButton(
     closeStyle: Boolean = false,
     onClick: () -> Unit,
 ) {
-    // 窗口按钮统一：热区 48x48，内芯圆角矩形 30x24 不变；
-    // 最小化/最大化灰底，关闭红底红字（深浅走 Win 调色板）。
+    // 窗口按钮统一：热区 44x42（文件框标题栏高 42），
+    // 内芯圆角矩形 30x24；三颗成簇，宽拉到 48 会散开。
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val shape = WinRadius.Small
@@ -1081,7 +1081,7 @@ internal fun TitleBarButton(
         label = "captionScale",
     )
     Box(
-        Modifier.width(48.dp).height(48.dp)
+        Modifier.width(44.dp).height(42.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
             }

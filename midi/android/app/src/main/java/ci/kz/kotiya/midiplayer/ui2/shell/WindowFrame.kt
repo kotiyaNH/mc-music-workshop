@@ -466,12 +466,13 @@ private fun TrafficLight(
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
         label = "trafficScale",
     )
-    // 触控区 36x48（标题栏高 48 满高），可见圆点 13dp。
-    // 宽不拉满 48：三颗各 48 会把 Mac 红绿灯簇撑散成 144dp，
-    // 与定版形态冲突；36 宽为本批明示保留的唯一例外。
+    // 触控区 20x48（标题栏高 48 满高），可见圆点 13dp、
+    // 中心距 22dp、点间隙 9dp，Mac 式成簇。严禁为凑
+    // 48dp 触控宽把布局宽拉大：夜间批曾拉到 36，三颗
+    // 中心距变 38dp 直接散开（用户真机指出），已回退定版。
     Box(
         Modifier
-            .size(width = 36.dp, height = 48.dp)
+            .size(width = 20.dp, height = 48.dp)
             .hoverable(interaction)
             .semantics(mergeDescendants = true) {
                 contentDescription = description

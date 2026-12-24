@@ -823,7 +823,7 @@ private fun StartSearchField(
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.08f))
-            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -859,7 +859,7 @@ private fun StartSearchField(
             val interaction = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .size(48.dp)
+                    .size(width = 40.dp, height = 48.dp)
                     .pressScale(interaction)
                     .clip(CircleShape)
                     .semantics(mergeDescendants = true) {
@@ -1094,7 +1094,7 @@ private fun ImportChip(
         modifier
             .heightIn(min = 48.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))
             .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
             .semantics(mergeDescendants = true) {
