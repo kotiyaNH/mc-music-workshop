@@ -406,6 +406,16 @@ final class WCNbtReader {
         return try readTypedCompound(depth: 0)
     }
 
+    /// 连续 compound 流（方块实体值）逐个读：EOF 返回
+    /// nil，尾部全零 padding 也视为结束。
+    func readNextTypedRootFields()
+        throws -> [(String, WCNbtValue)]? {
+        try checkInputSize()
+        while pos < data.count, data[pos] == 0 { pos += 1 }
+        guard pos < data.count else { return nil }
+        return try readTypedRootFields()
+    }
+
     private func readTypedCompound(
         depth: Int
     ) throws -> [(String, WCNbtValue)] {

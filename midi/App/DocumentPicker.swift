@@ -17,6 +17,7 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     private var requestGeneration = 0
 
     func present(types: [UTType], allowsMultiple: Bool,
+                 asCopy: Bool = true,
                  completion: @escaping (Result<[URL], Error>) -> Void) {
         // 上一次还没结束就又请求：先以取消收尾旧的，防回调丢失/串话
         if let old = self.completion {
@@ -27,18 +28,39 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         attempts = 0
         requestGeneration += 1
         tryPresent(types: types, allowsMultiple: allowsMultiple,
-                   generation: requestGeneration)
+                   asCopy: asCopy, generation: requestGeneration)
+    }
+
+    /// 合法文件夹授权：asCopy=false 拿 security-scoped
+    /// 原目录 URL，调用方负责 startAccessing + bookmark
+    /// 持久化。绝不走任何沙盒漏洞。
+    func presentFolder(
+        completion: @escaping (Result<URL, Error>) -> Void
+    ) {
+        present(types: [.folder], allowsMultiple: false,
+                asCopy: false) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    completion(.success(url))
+                } else {
+                    completion(.failure(CocoaError(.userCancelled)))
+                }
+            case .failure(let error):
+                completion(.failure(error))
+            }
+        }
     }
 
     private func tryPresent(types: [UTType], allowsMultiple: Bool,
-                            generation: Int) {
+                            asCopy: Bool, generation: Int) {
         guard completion != nil, generation == requestGeneration
         else { return }
         attempts += 1
         guard let top = Self.topViewController() else {
             if attempts < 20 {
                 retry(types: types, allowsMultiple: allowsMultiple,
-                      generation: generation)
+                      asCopy: asCopy, generation: generation)
             } else {
                 finish(.failure(NSError(
                     domain: "DocumentPicker", code: 1,
@@ -53,12 +75,12 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
             || top.transitionCoordinator != nil {
             if attempts < 40 {
                 retry(types: types, allowsMultiple: allowsMultiple,
-                      generation: generation)
+                      asCopy: asCopy, generation: generation)
                 return
             }
         }
         let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: types, asCopy: true)
+            forOpeningContentTypes: types, asCopy: asCopy)
         picker.allowsMultipleSelection = allowsMultiple
         picker.shouldShowFileExtensions = true
         picker.delegate = self
@@ -79,10 +101,11 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     }
 
     private func retry(types: [UTType], allowsMultiple: Bool,
-                       generation: Int) {
+                       asCopy: Bool, generation: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.tryPresent(types: types,
                              allowsMultiple: allowsMultiple,
+                             asCopy: asCopy,
                              generation: generation)
         }
     }

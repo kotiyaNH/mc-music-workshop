@@ -452,14 +452,22 @@ enum WCLevelDb {
         case 0:
             decoded = raw
         case 4:
-            decoded = try WCZip.inflateRaw(raw)
+            decoded = try WCZip.inflateRaw(raw,
+                                           allowHighRatio: true)
         case 1:
-            guard raw.count > 6 else {
-                throw WCError("SSTable zlib 块损坏")
+            // Bedrock type1 = Snappy；个别网易变体是 zlib
+            // 包裹。先 Snappy，失败再试 zlib 去头尾，
+            // 两条都失败才报错（幻想市存档实测为 Snappy）。
+            do {
+                decoded = try WCZip.snappyDecompress(
+                    raw, maxBytes: maxDecodedBytes)
+            } catch {
+                guard raw.count > 6 else { throw error }
+                let stripped = raw.subdata(
+                    in: (raw.startIndex + 2)..<(raw.endIndex - 4))
+                decoded = try WCZip.inflateRaw(
+                    stripped, allowHighRatio: true)
             }
-            let stripped = raw.subdata(
-                in: (raw.startIndex + 2)..<(raw.endIndex - 4))
-            decoded = try WCZip.inflateRaw(stripped)
         default:
             throw WCError("未知 SSTable 压缩类型 \(type)")
         }
@@ -646,6 +654,10 @@ enum WCLevelDb {
                     guard try cursor.varint() >= 0 else {
                         throw WCError("MANIFEST prev_log_number 为负")
                     }
+                case 100:
+                    // Mojang fork 自定义标签：长度前缀字节串，
+                    // 内容与存活表无关，跳过不报错
+                    _ = try cursor.lengthPrefixed()
                 default:
                     throw WCError("MANIFEST 含未知 VersionEdit 标签")
                 }

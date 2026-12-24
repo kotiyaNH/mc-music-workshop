@@ -62,8 +62,12 @@ enum WCZip {
 
     /// 解压：expectedSize 已知时精确分配并验长；
     /// 未知时倍增试探，全程封顶，压缩比异常拒绝（防 zip 炸弹）。
+    /// allowHighRatio：LevelDB 块专用——块已有 CRC 校验
+    /// 与解压上限封顶，大片零数据块压缩比 legitimately
+    /// 超 200（幻想市存档实测），不能按 zip 炸弹拒绝。
     static func inflateRaw(_ data: Data,
-                           expectedSize: Int? = nil) throws -> Data {
+                           expectedSize: Int? = nil,
+                           allowHighRatio: Bool = false) throws -> Data {
         if data.isEmpty {
             if let expectedSize, expectedSize != 0 {
                 throw WCError("deflate 解压长度不一致")
@@ -105,7 +109,8 @@ enum WCZip {
                 return dst
             }
             if written < capacity {
-                if written > 1024 * 1024, written > data.count * 200 {
+                if !allowHighRatio, written > 1024 * 1024,
+                   written > data.count * 200 {
                     throw WCError("deflate 压缩比异常，疑似解压炸弹")
                 }
                 dst.count = written
@@ -116,6 +121,106 @@ enum WCZip {
             }
             capacity = min(maxInflatedBytes, capacity * 2)
         }
+    }
+
+    /// Snappy raw 解压（Bedrock LevelDB type1 块）。
+    /// 纯 Swift 实现，全程验界：声明长度封顶、offset
+    /// 不越界、输出不超声明长度，损坏数据明确抛错。
+    static func snappyDecompress(
+        _ data: Data, maxBytes: Int
+    ) throws -> Data {
+        let bytes = [UInt8](data)
+        var pos = 0
+        var expected = 0
+        var shift = 0
+        while true {
+            guard pos < bytes.count, shift < 35 else {
+                throw WCError("Snappy 块损坏（长度前缀）")
+            }
+            let byte = bytes[pos]
+            pos += 1
+            expected |= Int(byte & 0x7F) << shift
+            if byte & 0x80 == 0 { break }
+            shift += 7
+        }
+        guard expected >= 0, expected <= maxBytes else {
+            throw WCError("Snappy 解压数据过大")
+        }
+        var out = Data()
+        out.reserveCapacity(expected)
+        while pos < bytes.count {
+            let tag = bytes[pos]
+            pos += 1
+            switch tag & 0x03 {
+            case 0:
+                var length = Int(tag >> 2)
+                if length < 60 {
+                    length += 1
+                } else {
+                    let extra = length - 59
+                    guard pos + extra <= bytes.count else {
+                        throw WCError("Snappy 块损坏（literal 长度）")
+                    }
+                    var value = 0
+                    for i in 0..<extra {
+                        value |= Int(bytes[pos + i]) << (8 * i)
+                    }
+                    pos += extra
+                    length = value + 1
+                }
+                guard length > 0,
+                      pos + length <= bytes.count,
+                      out.count + length <= expected else {
+                    throw WCError("Snappy 块损坏（literal 越界）")
+                }
+                out.append(contentsOf: bytes[pos..<(pos + length)])
+                pos += length
+            case 1, 2, 3:
+                let length: Int
+                let offset: Int
+                switch tag & 0x03 {
+                case 1:
+                    length = Int((tag >> 2) & 0x07) + 4
+                    guard pos < bytes.count else {
+                        throw WCError("Snappy 块损坏（copy 截断）")
+                    }
+                    offset = (Int(tag >> 5) << 8) | Int(bytes[pos])
+                    pos += 1
+                case 2:
+                    length = Int(tag >> 2) + 1
+                    guard pos + 2 <= bytes.count else {
+                        throw WCError("Snappy 块损坏（copy 截断）")
+                    }
+                    offset = Int(bytes[pos])
+                        | (Int(bytes[pos + 1]) << 8)
+                    pos += 2
+                default:
+                    length = Int(tag >> 2) + 1
+                    guard pos + 4 <= bytes.count else {
+                        throw WCError("Snappy 块损坏（copy 截断）")
+                    }
+                    var value = 0
+                    for i in 0..<4 {
+                        value |= Int(bytes[pos + i]) << (8 * i)
+                    }
+                    offset = value
+                    pos += 4
+                }
+                guard offset > 0, offset <= out.count,
+                      out.count + length <= expected else {
+                    throw WCError("Snappy 块损坏（copy 越界）")
+                }
+                for _ in 0..<length {
+                    out.append(out[out.endIndex - offset])
+                }
+            default:
+                throw WCError("Snappy 块损坏（未知 tag）")
+            }
+        }
+        guard out.count == expected else {
+            throw WCError("Snappy 解压长度不一致")
+        }
+        return out
     }
 
     // MARK: 写 zip（DOS 时间固定 1980-01-01，可复现）

@@ -1,0 +1,576 @@
+import SwiftUI
+import UIKit
+
+// MARK: - MC 文件夹合法授权（工坊导出步内嵌）
+//
+// 只走系统文件夹授权 + security-scoped bookmark 持久化，
+// 绝不使用沙盒漏洞。默认只读扫描；写回前改名+确认，
+// 只写授权目录内新建导出子目录，备份/原子写/校验/
+// 恢复全在 WCMcFolder，存档本体永不触碰。
+
+@MainActor
+final class WCMcFolderStore: ObservableObject {
+    static let shared = WCMcFolderStore()
+
+    @Published private(set) var rootURL: URL?
+    @Published private(set) var saves: [WCMcSaveEntry] = []
+    @Published private(set) var selectedSaveID: String?
+    @Published private(set) var scanResult: WCMcScanResult?
+    @Published private(set) var isBusy = false
+    @Published private(set) var status: String?
+    @Published private(set) var statusIsError = false
+    @Published private(set) var canRestore = false
+    /// 输出前改名：文件名与函数名随它走。
+    @Published var outputName = "" {
+        didSet { refreshRestoreState() }
+    }
+
+    private var isAccessing = false
+    private var generation = 0
+    private let bookmarkKey = "ui2McFolderBookmarkV1"
+
+    private init() {
+        restoreBookmark()
+    }
+
+    var selectedSave: WCMcSaveEntry? {
+        saves.first { $0.id == selectedSaveID }
+    }
+
+    private func setStatus(_ text: String?, error: Bool = false) {
+        status = text
+        statusIsError = error
+    }
+
+    // MARK: 授权与 bookmark 持久化
+
+    private func restoreBookmark() {
+        guard let data = UserDefaults.standard
+            .data(forKey: bookmarkKey) else { return }
+        var stale = false
+        do {
+            let url = try URL(
+                resolvingBookmarkData: data,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &stale)
+            guard url.startAccessingSecurityScopedResource() else {
+                throw WCError("授权已失效，请重新授权文件夹。")
+            }
+            isAccessing = true
+            rootURL = url
+            if stale { saveBookmark(for: url) }
+            refreshSaves()
+        } catch {
+            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+            setStatus("上次授权已失效，请重新授权 MC 文件夹。",
+                      error: true)
+        }
+    }
+
+    private func saveBookmark(for url: URL) {
+        do {
+            let data = try url.bookmarkData(
+                options: [],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil)
+            UserDefaults.standard.set(data, forKey: bookmarkKey)
+        } catch {
+            setStatus("授权成功，但没能记住这个文件夹，"
+                + "下次打开需要重新授权。", error: true)
+        }
+    }
+
+    func authorize() {
+        DocumentPicker.shared.presentFolder { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let url):
+                self.adopt(url)
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError {
+                    self.setStatus(
+                        "授权失败：\(error.localizedDescription)",
+                        error: true)
+                }
+            }
+        }
+    }
+
+    private func adopt(_ url: URL) {
+        if let old = rootURL, isAccessing {
+            old.stopAccessingSecurityScopedResource()
+            isAccessing = false
+        }
+        generation += 1
+        guard url.startAccessingSecurityScopedResource() else {
+            setStatus("没能取得这个文件夹的访问权限，请重试。",
+                      error: true)
+            return
+        }
+        isAccessing = true
+        rootURL = url
+        saves = []
+        selectedSaveID = nil
+        scanResult = nil
+        canRestore = false
+        saveBookmark(for: url)
+        setStatus("已授权「\(url.lastPathComponent)」。"
+            + "默认只读，不会改存档。")
+        refreshSaves()
+    }
+
+    func revoke() {
+        generation += 1
+        if let rootURL, isAccessing {
+            rootURL.stopAccessingSecurityScopedResource()
+        }
+        isAccessing = false
+        rootURL = nil
+        saves = []
+        selectedSaveID = nil
+        scanResult = nil
+        canRestore = false
+        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        setStatus("已解除授权，工坊不再访问这个文件夹。")
+    }
+
+    // MARK: 列存档 / 只读扫描
+
+    func refreshSaves() {
+        guard let rootURL else { return }
+        generation += 1
+        let gen = generation
+        isBusy = true
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try WCMcFolder.listSaves(
+                root: rootURL) }
+            await MainActor.run { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let found):
+                    self.saves = found
+                    if found.isEmpty {
+                        self.setStatus(
+                            "这个文件夹里没找到世界存档。"
+                            + "请授权 minecraftWorlds 文件夹"
+                            + "或某个存档文件夹本身。", error: true)
+                    }
+                case .failure(let error):
+                    self.setStatus(
+                        "读取存档列表失败："
+                            + error.localizedDescription,
+                        error: true)
+                }
+            }
+        }
+    }
+
+    func scan(_ save: WCMcSaveEntry) {
+        selectedSaveID = save.id
+        scanResult = nil
+        canRestore = false
+        outputName = save.name
+        generation += 1
+        let gen = generation
+        isBusy = true
+        setStatus("只读识别「\(save.name)」的 playsound 序列…")
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try WCMcFolder.scan(save: save) }
+            await MainActor.run { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let scanned):
+                    self.scanResult = scanned
+                    self.refreshRestoreState()
+                    if scanned.playsoundCount == 0 {
+                        self.setStatus(
+                            "识别完成：\(scanned.commandBlockCount) "
+                            + "个命令方块里没有 playsound。",
+                            error: true)
+                    } else {
+                        self.setStatus(
+                            "识别完成：\(scanned.playsoundCount) 音 · "
+                            + "\(scanned.sequenceCount) 条序列 · "
+                            + "\(scanned.durationTicks) tick。"
+                            + "输出前可改名。")
+                    }
+                case .failure(let error):
+                    self.setStatus(
+                        "识别失败：\(error.localizedDescription)",
+                        error: true)
+                }
+            }
+        }
+    }
+
+    private func refreshRestoreState() {
+        guard let rootURL, scanResult != nil else {
+            canRestore = false
+            return
+        }
+        let dir = WCMcFolder.exportDirectory(
+            root: rootURL, outputName: outputName)
+        canRestore = WCMcFolder.hasBackup(in: dir)
+    }
+
+    // MARK: 输出（改名后生成 / 写回 / 恢复）
+
+    /// 生成到沙盒临时目录并分享，不写授权文件夹。
+    func generateAndShare() {
+        guard let scanResult else { return }
+        let name = outputName
+        isBusy = true
+        Task.detached(priority: .userInitiated) {
+            let result = Result { () -> [URL] in
+                let files = try WCMcFolder.makeExportFiles(
+                    result: scanResult, outputName: name)
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(
+                        "McFolderExports", isDirectory: true)
+                    .appendingPathComponent(
+                        UUID().uuidString, isDirectory: true)
+                return try files.map { file in
+                    let dest = dir.appendingPathComponent(
+                        file.fileName)
+                    try WCMcFolder.atomicWriteWithBackup(
+                        file.data, to: dest)
+                    return dest
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let urls):
+                    self.presentShare(urls)
+                case .failure(let error):
+                    self.setStatus(
+                        "生成失败：\(error.localizedDescription)",
+                        error: true)
+                }
+            }
+        }
+    }
+
+    /// 写回授权文件夹（UI 已弹确认）：只写新建导出
+    /// 子目录，备份+原子写+校验在核心层。
+    func writeBack() {
+        guard let rootURL, let scanResult else { return }
+        let name = outputName
+        generation += 1
+        let gen = generation
+        isBusy = true
+        Task.detached(priority: .userInitiated) {
+            let result = Result { () -> WCMcWriteReceipt in
+                let files = try WCMcFolder.makeExportFiles(
+                    result: scanResult, outputName: name)
+                return try WCMcFolder.writeExports(
+                    files: files, root: rootURL,
+                    outputName: name)
+            }
+            await MainActor.run { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let receipt):
+                    self.setStatus(receipt.message
+                        + "文件：\(receipt.fileNames.joined(separator: "、"))")
+                    self.refreshRestoreState()
+                case .failure(let error):
+                    self.setStatus(
+                        "写回失败：\(error.localizedDescription)",
+                        error: true)
+                }
+            }
+        }
+    }
+
+    /// 恢复最新备份（UI 已弹确认）。
+    func restore() {
+        guard let rootURL else { return }
+        let dir = WCMcFolder.exportDirectory(
+            root: rootURL, outputName: outputName)
+        generation += 1
+        let gen = generation
+        isBusy = true
+        Task.detached(priority: .userInitiated) {
+            let result = Result {
+                try WCMcFolder.restoreLatestBackup(in: dir)
+            }
+            await MainActor.run { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let receipt):
+                    self.setStatus(receipt.message)
+                    self.refreshRestoreState()
+                case .failure(let error):
+                    self.setStatus(
+                        "恢复失败：\(error.localizedDescription)",
+                        error: true)
+                }
+            }
+        }
+    }
+
+    private func presentShare(_ urls: [URL]) {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first {
+            $0.activationState == .foregroundActive
+        } ?? scenes.first
+        var top = scene?.windows.first { $0.isKeyWindow }?
+            .rootViewController
+            ?? scene?.windows.first?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        guard let top else {
+            setStatus("分享面板没能打开，请重试。", error: true)
+            return
+        }
+        top.present(
+            UIActivityViewController(
+                activityItems: urls, applicationActivities: nil),
+            animated: true)
+    }
+}
+
+// MARK: - 界面（导出步深色卡内，白字）
+
+struct WCMcFolderSection: View {
+    @ObservedObject private var store = WCMcFolderStore.shared
+    @State private var confirmWriteBack = false
+    @State private var confirmRestore = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider().overlay(Color.white.opacity(0.18))
+            HStack(spacing: 8) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("MC 文件夹")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("合法授权 · 默认只读 · 不改存档")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                Spacer()
+                if store.isBusy {
+                    ProgressView().tint(.white)
+                }
+            }
+
+            if let root = store.rootURL {
+                Text("已授权：\(root.lastPathComponent)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    actionButton("刷新存档", icon: "arrow.clockwise") {
+                        store.refreshSaves()
+                    }
+                    actionButton("更换文件夹", icon: "folder") {
+                        store.authorize()
+                    }
+                    actionButton("解除授权", icon: "xmark.circle") {
+                        store.revoke()
+                    }
+                }
+                saveList
+            } else {
+                Text("授权 minecraftWorlds 或某个存档文件夹，"
+                    + "工坊只读识别里面的 playsound 命令方块"
+                    + "序列，转成节拍表和函数文件。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.7))
+                Button {
+                    store.authorize()
+                } label: {
+                    Label("授权 MC 文件夹", systemImage: "folder")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(Color.white, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(store.isBusy)
+            }
+
+            if let result = store.scanResult {
+                scanSummary(result)
+            }
+
+            if let status = store.status {
+                Text(status)
+                    .font(.system(size: 12))
+                    .foregroundStyle(store.statusIsError
+                        ? DesignTokens.themed(hex: 0xFF9D94)
+                        : .white.opacity(0.8))
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .confirmationDialog(
+            "写回授权文件夹？",
+            isPresented: $confirmWriteBack,
+            titleVisibility: .visible
+        ) {
+            Button("备份后写回") { store.writeBack() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只写进授权目录新建的「"
+                + "\(WCMcFolder.exportFolderName)/"
+                + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound"))」"
+                + "子目录，覆盖导出文件前先备份，"
+                + "原子写入并校验。存档本体一字不改。")
+        }
+        .confirmationDialog(
+            "恢复上一份导出？",
+            isPresented: $confirmRestore,
+            titleVisibility: .visible
+        ) {
+            Button("恢复最新备份") { store.restore() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("把导出文件恢复到最新备份，恢复前的版本"
+                + "也会先备份。存档本体不受影响。")
+        }
+    }
+
+    @ViewBuilder
+    private var saveList: some View {
+        if store.saves.isEmpty, !store.isBusy {
+            Text("没找到存档。确认授权的是 minecraftWorlds "
+                + "或存档文件夹本身。")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.7))
+        }
+        ForEach(store.saves) { save in
+            Button {
+                store.scan(save)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: save.hasDb
+                          ? "archivebox.fill" : "archivebox")
+                        .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(save.name)
+                            .font(.system(size: 14,
+                                          weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(save.hasDb
+                             ? "点按只读识别 playsound"
+                             : "缺少数据库，无法识别")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    Spacer()
+                    if store.selectedSaveID == save.id {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.12),
+                            in: RoundedRectangle(
+                                cornerRadius: 16,
+                                style: .continuous))
+                .contentShape(RoundedRectangle(
+                    cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .disabled(store.isBusy || !save.hasDb)
+            .opacity(save.hasDb ? 1 : 0.45)
+        }
+    }
+
+    private func scanSummary(
+        _ result: WCMcScanResult
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(result.playsoundCount) 音 · "
+                + "\(result.sequenceCount) 条序列 · "
+                + "\(result.durationTicks) tick · "
+                + "命令方块 \(result.commandBlockCount) 个")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+            ForEach(result.warnings, id: \.self) { warning in
+                Text(warning)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .multilineTextAlignment(.leading)
+            }
+            // 输出前改名：文件名与函数名随改
+            VStack(alignment: .leading, spacing: 5) {
+                Text("输出名称（文件名与函数名）")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                TextField("输出名称", text: $store.outputName)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.14),
+                                in: RoundedRectangle(
+                                    cornerRadius: 12,
+                                    style: .continuous))
+                    .autocorrectionDisabled()
+                Text("将生成 "
+                    + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound"))-节拍表.json 与 "
+                    + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound")).mcfunction")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                actionButton("生成并分享",
+                             icon: "square.and.arrow.up") {
+                    store.generateAndShare()
+                }
+                actionButton("写回文件夹",
+                             icon: "folder.badge.plus") {
+                    confirmWriteBack = true
+                }
+                if store.canRestore {
+                    actionButton("恢复备份",
+                                 icon: "arrow.uturn.backward") {
+                        confirmRestore = true
+                    }
+                }
+            }
+            .disabled(store.isBusy
+                      || result.playsoundCount == 0)
+            .opacity(result.playsoundCount == 0 ? 0.45 : 1)
+        }
+    }
+
+    private func actionButton(
+        _ title: String, icon: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.14),
+                            in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .disabled(store.isBusy)
+    }
+}

@@ -1891,6 +1891,7 @@ struct UI2WorkshopView: View {
                 }
                 exportHint
             }
+            WCMcFolderSection()
         }
     }
 
