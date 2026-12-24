@@ -105,7 +105,16 @@ struct MIDIPlayerApp: App {
                     // 扩展名/kar/rmi，靠 MThd 头判定）、SF2、
                     // 同步包 JSON；成败都明说，不静默吞。
                     let ext = url.pathExtension.lowercased()
-                    if ["sf2", "sf3", "dls"].contains(ext) {
+                    if ["zip", "mcworld", "mcpack",
+                        "mcaddon"].contains(ext) {
+                        // 存档压缩包分享进来：解压只读识别，
+                        // 结果在工坊导出步 MC 文件夹区。
+                        WCMcFolderStore.shared
+                            .importArchive(at: url)
+                        library.errorMessage =
+                            "存档压缩包导入中，去工坊导出步"
+                            + "「MC 文件夹」区看识别结果"
+                    } else if ["sf2", "sf3", "dls"].contains(ext) {
                         importSoundFont(at: url)
                     } else if ext == "json" {
                         importSyncPack(at: url)

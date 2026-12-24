@@ -2102,8 +2102,10 @@ struct UI2WorkshopView: View {
             return
         }
         let pickedTrackID = effectiveTrack?.id
-        let types = [UTType.zip]
-            + [UTType(filenameExtension: "mcworld")].compactMap { $0 }
+        // mcworld 必须用已声明导入类型：filenameExtension
+        // 未声明时返回 nil，文件在选择器里灰掉点不了。
+        let types = [UTType.zip,
+                     UTType(importedAs: "ci.kz.kotiya.mcworld")]
         DocumentPicker.shared.present(
             types: types, allowsMultiple: false
         ) { result in

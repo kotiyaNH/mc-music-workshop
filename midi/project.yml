@@ -74,6 +74,13 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - ci.kz.kotiya.sf2
+          - CFBundleTypeName: MC 存档压缩包
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.zip-archive
+              - ci.kz.kotiya.mcworld
+              - ci.kz.kotiya.mcpack
           - CFBundleTypeName: 同步包
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
@@ -104,12 +111,29 @@ targets:
                 - sf2
                 - sf3
                 - dls
+          - UTTypeIdentifier: ci.kz.kotiya.mcworld
+            UTTypeDescription: Minecraft 世界存档
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mcworld
+          - UTTypeIdentifier: ci.kz.kotiya.mcpack
+            UTTypeDescription: Minecraft 资源/行为包
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mcpack
+                - mcaddon
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer
         PRODUCT_NAME: MIDIPlayer
-        MARKETING_VERSION: "27.4.7"
-        CURRENT_PROJECT_VERSION: "81"
+        MARKETING_VERSION: "27.4.8"
+        CURRENT_PROJECT_VERSION: "82"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

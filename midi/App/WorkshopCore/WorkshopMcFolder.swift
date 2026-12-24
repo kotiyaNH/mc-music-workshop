@@ -240,9 +240,17 @@ enum WCMcFolder {
         guard !files.isEmpty, files.count <= 10_000 else {
             return .unreadable
         }
+        // 只数活文件：CURRENT + 其指向的 MANIFEST +
+        // MANIFEST 引用的存活表。孤儿旧表/旧 MANIFEST
+        // 残留不参与判定（与注入按 CURRENT+存活表读
+        // 同口径），否则解密干净的存档会被残留误报混合。
+        let counted = liveDbFiles(dbDir: dbDir) ?? files
         var encrypted = 0
         var plain = 0
-        for file in files {
+        for file in counted {
+            let size = (try? file.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if size == 0 { continue }
             guard let header = readHeader(file) else {
                 return .unreadable
             }
@@ -257,6 +265,59 @@ enum WCMcFolder {
         }
         if encrypted > 0, plain > 0 { return .mixed }
         return encrypted > 0 ? .encrypted : .plain
+    }
+
+    /// 活文件清单：CURRENT + 指向的 MANIFEST + 存活表。
+    /// 任一步读不出返回 nil，调用方回退全文件判定。
+    private static func liveDbFiles(dbDir: URL) -> [URL]? {
+        let fm = FileManager.default
+        let currentURL = dbDir.appendingPathComponent("CURRENT")
+        guard let currentRaw = try? readBounded(
+            currentURL, maxBytes: WCSaveCrypto.maxCurrentSize),
+              !WCSaveCrypto.isOldEncrypted(currentRaw)
+        else { return nil }
+        let key: [UInt8]?
+        let currentPlain: Data
+        if WCSaveCrypto.isEncrypted(currentRaw) {
+            guard let resolved = try? WCSaveCrypto.resolveKey(
+                encryptedCurrent: currentRaw) else { return nil }
+            key = resolved
+            currentPlain = WCSaveCrypto.decrypt(
+                currentRaw, key: resolved) ?? Data()
+        } else {
+            key = nil
+            currentPlain = currentRaw
+        }
+        let manifestName = String(
+            decoding: currentPlain, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard WCSaveCrypto.isManifestName(manifestName)
+        else { return nil }
+        let manifestURL = dbDir.appendingPathComponent(manifestName)
+        guard let manifestRaw = try? readBounded(
+            manifestURL, maxBytes: 16 * 1024 * 1024),
+              let manifestPlain = try? WCSaveCrypto.plainData(
+                manifestRaw, entryLabel: manifestName, key: key,
+                validate: {
+                    (try? WCLevelDb.parseManifest($0)) != nil
+                }),
+              let info = try? WCLevelDb.parseManifest(manifestPlain)
+        else { return nil }
+        var live: [URL] = [currentURL, manifestURL]
+        for number in info.liveTables.sorted() {
+            let padded = String(
+                format: "%06lld",
+                locale: Locale(identifier: "en_US_POSIX"), number)
+            for ext in ["ldb", "sst"] {
+                let url = dbDir.appendingPathComponent(
+                    "\(padded).\(ext)")
+                if fm.fileExists(atPath: url.path) {
+                    live.append(url)
+                    break
+                }
+            }
+        }
+        return live
     }
 
     // MARK: 只读扫描 playsound 序列
@@ -321,7 +382,10 @@ enum WCMcFolder {
         let manifestPlain = try WCSaveCrypto.plainData(
             try readBounded(manifestURL,
                             maxBytes: 16 * 1024 * 1024),
-            entryLabel: "db/\(manifestName)", key: key)
+            entryLabel: "db/\(manifestName)", key: key,
+            validate: {
+                (try? WCLevelDb.parseManifest($0)) != nil
+            })
         let info = try WCLevelDb.parseManifest(manifestPlain)
 
         // db 目录文件清单（只读列举）
@@ -360,7 +424,8 @@ enum WCMcFolder {
             let plain = try WCSaveCrypto.plainData(
                 try readBounded(tableURL,
                                 maxBytes: WCLevelDb.maxTableBytes),
-                entryLabel: tableURL.lastPathComponent, key: key)
+                entryLabel: tableURL.lastPathComponent, key: key,
+                validate: WCSaveCrypto.isLevelDbTablePlain)
             for (internalKey, value) in try WCLevelDb.readTable(plain) {
                 entryCount += 1
                 guard entryCount <= maxEntries else {
@@ -856,15 +921,56 @@ enum WCMcFolder {
             key = try WCSaveCrypto.resolveKey(
                 encryptedCurrent: currentRaw)
         } else if incoming == .mixed {
-            // CURRENT 明文但有表已加密：密钥无从可靠反推，
-            // 拒绝乱改（与 plainData 口径一致）。
-            throw WCError("存档加密状态不一致：db/CURRENT 是明文"
-                + "但部分数据库文件已加密，无法可靠统一，"
-                + "请先用解密工具处理后再试。")
+            // CURRENT 明文但有文件已加密：先用默认密钥
+            // 试解一个已加密文件并校验（MANIFEST 可解析
+            // 或表尾魔数），验过才统一，验不过拒绝乱改。
+            let probe = transformableDbFiles(dbDir: dbDir)
+                .first { file in
+                    guard let header = readHeader(file)
+                    else { return false }
+                    return WCSaveCrypto.isEncrypted(header)
+                }
+            var verified = false
+            if let probe,
+               let raw = try? readBounded(
+                   probe, maxBytes: WCLevelDb.maxTableBytes),
+               let trial = WCSaveCrypto.decrypt(
+                   raw, key: WCSaveCrypto.defaultKey) {
+                verified = WCSaveCrypto.isManifestName(
+                    probe.lastPathComponent)
+                    ? (try? WCLevelDb.parseManifest(trial)) != nil
+                    : WCSaveCrypto.isLevelDbTablePlain(trial)
+            }
+            guard verified else {
+                throw WCError("存档加密状态不一致：db/CURRENT "
+                    + "是明文但部分数据库文件已加密，且默认"
+                    + "密钥试解未通过校验，无法可靠统一，"
+                    + "请先用解密工具处理后再试。")
+            }
+            key = WCSaveCrypto.defaultKey
         } else {
             key = WCSaveCrypto.defaultKey
         }
 
+        // WAL 非空 = 有未落盘记录：此时统一加密/解密会
+        // 让日志与表状态对不上（注入侧同样拒绝），先拦。
+        let walBytes = ((try? fm.contentsOfDirectory(
+            at: dbDir, includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles])) ?? [])
+            .filter {
+                $0.lastPathComponent.lowercased()
+                    .hasSuffix(".log")
+            }
+            .reduce(0) {
+                $0 + ((try? $1.resourceValues(
+                    forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            }
+        guard walBytes == 0 else {
+            throw WCError("存档数据库还有未落盘的日志"
+                + "（\(walBytes) 字节），现在统一加密/解密"
+                + "会让日志与数据库对不上，已拒绝。请先进"
+                + "游戏正常保存退出后再试。")
+        }
         var files = transformableDbFiles(dbDir: dbDir)
         guard !files.isEmpty, files.count <= 10_000 else {
             throw WCError("数据库文件数量异常，已拒绝改动。")

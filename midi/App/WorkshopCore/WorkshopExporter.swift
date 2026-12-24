@@ -774,6 +774,10 @@ enum WCExporter {
             stateNote += "；⚠ .mcworld 为国际版格式，"
                 + "加密后国际版无法直接打开"
         }
+        if !international, opt.saveEncryption == .decrypted {
+            stateNote += "；⚠ 网易版存档为明文，网易版可能"
+                + "无法直接打开，需要时选「网易加密」重导出"
+        }
         warning = warning.map { "\($0)；\(stateNote)" }
             ?? stateNote
         let zip = try WCZip.write(entries: entries)

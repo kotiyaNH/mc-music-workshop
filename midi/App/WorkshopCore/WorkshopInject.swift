@@ -93,6 +93,20 @@ enum WCInjector {
         else {
             throw WCError("存档 CURRENT 指向的 MANIFEST 名不合法")
         }
+        // CURRENT 与 MANIFEST/新表同验：三者状态一致
+        // 才算输出状态属实。
+        if let currentMeta = reader.meta(
+            named: dbPrefix + "CURRENT") {
+            let currentPlain = try plainChecked(
+                currentMeta, maxBytes: WCSaveCrypto.maxCurrentSize)
+            guard String(decoding: currentPlain, as: UTF8.self)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                == manifestName else {
+                throw WCError("注入回校验失败：CURRENT "
+                    + "指向与 MANIFEST 不一致")
+            }
+        }
         guard let manifestMeta = reader.meta(
             named: dbPrefix + manifestName) else {
             throw WCError("存档缺少 MANIFEST 文件")
@@ -100,7 +114,10 @@ enum WCInjector {
         let manifestPlain = try WCSaveCrypto.plainData(
             try reader.entryData(
                 manifestMeta, maxBytes: 16 * 1024 * 1024),
-            entryLabel: "db/\(manifestName)", key: detection.key)
+            entryLabel: "db/\(manifestName)", key: detection.key,
+            validate: {
+                (try? WCLevelDb.parseManifest($0)) != nil
+            })
         return (manifestName,
                 try WCLevelDb.parseManifest(manifestPlain),
                 manifestPlain)
@@ -357,7 +374,8 @@ enum WCInjector {
                 try reader.entryData(
                     tableMeta, maxBytes: 256 * 1024 * 1024),
                 entryLabel: "db/\(padded) 表文件",
-                key: detection.key)
+                key: detection.key,
+                validate: WCSaveCrypto.isLevelDbTablePlain)
             for (ikey, value) in try WCLevelDb.readTable(tableBytes)
             where ikey.count >= 8 {
                 var tag: UInt64 = 0
@@ -514,7 +532,26 @@ enum WCInjector {
         // 输入/输出状态一致时未改条目原样流式拷贝（加密
         // 保持加密、明文保持明文，字节不变）；状态变化时
         // db 范围内条目逐个解压变换，范围外仍流式拷贝。
-        let needsTransform = detection.state != outputEncryption
+        // 状态一致也不能整包原样拷贝：混合存档（CURRENT
+        // 与个别表状态不同）逐文件对齐到目标状态，
+        // 否则回执说加密、包里还躺着明文表。stored 条目
+        // 读 4 字节头便宜判定；deflate 条目直接对齐。
+        let stateMismatch = detection.state != outputEncryption
+        func entryNeedsTransform(
+            _ entry: WCZipReader.Meta
+        ) -> Bool {
+            guard WCSaveCrypto.isTransformableEntry(
+                entry.name, dbPrefix: dbPrefix)
+            else { return false }
+            if stateMismatch || entry.method != 0 { return true }
+            guard entry.rawSize >= 4,
+                  let head = try? reader.readExact(
+                      at: entry.dataOffset, count: 4)
+            else { return entry.rawSize > 0 }
+            return WCSaveCrypto.isEncrypted(head)
+                != (outputEncryption == .encrypted)
+                || WCSaveCrypto.isOldEncrypted(head)
+        }
         let totalRaw = max(1, reader.entries.reduce(0) {
             $0 + $1.rawSize
         })
@@ -531,9 +568,7 @@ enum WCInjector {
                     data: WCSaveCrypto.applyToPlain(
                         newManifest, target: outputEncryption,
                         key: outputKey))
-            } else if needsTransform,
-                      WCSaveCrypto.isTransformableEntry(
-                        entry.name, dbPrefix: dbPrefix) {
+            } else if entryNeedsTransform(entry) {
                 let raw = try reader.entryData(
                     entry, maxBytes: max(entry.rawSize, 1))
                 try writeGenerated(

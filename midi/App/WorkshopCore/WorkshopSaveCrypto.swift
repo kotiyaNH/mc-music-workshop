@@ -227,17 +227,38 @@ enum WCSaveCrypto {
     /// 读范围内条目并解密到明文（MANIFEST/表文件用）：
     /// 加密则用 key 解（key 为 nil 说明与 CURRENT 状态
     /// 不一致，明确报错），明文原样，旧魔数报错。
+    /// LevelDB 表文件明文校验：尾部 8 字节魔数
+    /// 0xDB4775248B80FB57（小端）。隔壁幻想市
+    /// extract_commands.py 同口径断言此魔数。
+    static func isLevelDbTablePlain(_ data: Data) -> Bool {
+        let footer: [UInt8] = [0x57, 0xFB, 0x80, 0x8B,
+                               0x24, 0x75, 0x47, 0xDB]
+        return data.count >= 48
+            && Array(data.suffix(8)) == footer
+    }
+
+    /// 读范围内条目并解密到明文。混合状态（CURRENT
+    /// 明文、表/MANIFEST 已加密）不再直接判死：先用
+    /// 网易默认密钥试解，调用方 validate 验过（MANIFEST
+    /// 可解析 / 表尾魔数）才采信，验不过仍明确报错，
+    /// 绝不拿猜的明文继续。无 validate 时不猜。
     static func plainData(
-        _ data: Data, entryLabel: String, key: [UInt8]?
+        _ data: Data, entryLabel: String, key: [UInt8]?,
+        validate: ((Data) -> Bool)? = nil
     ) throws -> Data {
         if isOldEncrypted(data) { throw oldEncryptionError }
         guard isEncrypted(data) else { return data }
-        guard let key else {
-            throw WCError("存档加密状态不一致：\(entryLabel) 已加密"
-                + "但 db/CURRENT 是明文，无法可靠注入，"
-                + "请先用解密工具统一处理后再试。")
+        if let key {
+            return decrypt(data, key: key) ?? data
         }
-        return decrypt(data, key: key) ?? data
+        if let validate,
+           let trial = decrypt(data, key: defaultKey),
+           validate(trial) {
+            return trial
+        }
+        throw WCError("存档加密状态不一致：\(entryLabel) 已加密"
+            + "但 db/CURRENT 是明文，且默认密钥试解未通过"
+            + "校验，无法可靠处理，请先用解密工具统一后再试。")
     }
 
     /// 回执/探测的加密状态明示文案。
