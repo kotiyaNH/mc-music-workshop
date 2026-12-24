@@ -1290,33 +1290,7 @@ struct MidiEditorView: View {
                         .foregroundStyle(pal.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Text("\(state.notes.count) 音符")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(pal.secondary)
-                            .fixedSize()
-                        chip(pal, "全部通道",
-                             filled: channelFilter == nil,
-                             compact: layout.shortHeight) {
-                            channelFilter = nil
-                        }
-                        ForEach(state.channels, id: \.self) { channel in
-                            chip(pal, channelLabel(channel),
-                                 filled: channelFilter == channel,
-                                 compact: layout.shortHeight) {
-                                channelFilter = channelFilter == channel
-                                    ? nil : channel
-                            }
-                        }
-                        if exportedOnce && !state.isDirty {
-                            Text("已生成新 MIDI")
-                                .font(.system(size: 11))
-                                .foregroundStyle(pal.secondary)
-                                .fixedSize()
-                        }
-                    }
-                }
+                channelFilterRow(pal, layout)
             }
 
             // 卷帘拍平直达：无编号头、无套卡边框
@@ -1883,6 +1857,45 @@ struct MidiEditorView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(
             "音符 \(index + 1)，\(MidiPitchNames.name(note.pitch))，通道 \(note.channel + 1)，\(barBeat(document, note.startTick))，时值 \(duration(document, note.durationTicks))，力度 \(note.velocity)")
+    }
+
+    /// 通道筛选行（独立函数拆表达式，防 body
+    /// 类型检查超时，27.5.0 首跑实证）。
+    @ViewBuilder
+    private func channelFilterRow(
+        _ pal: Palette, _ layout: LayoutMetrics
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("\(state.notes.count) 音符")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+                    .fixedSize()
+                chip(pal, "全部通道",
+                     filled: channelFilter == nil,
+                     compact: layout.shortHeight) {
+                    channelFilter = nil
+                }
+                ForEach(state.channels, id: \.self) {
+                    (channel: Int) in
+                    let isCurrent: Bool =
+                        channelFilter == channel
+                    chip(pal, channelLabel(channel),
+                         filled: isCurrent,
+                         compact: layout.shortHeight) {
+                        let next: Int? =
+                            isCurrent ? nil : channel
+                        channelFilter = next
+                    }
+                }
+                if exportedOnce && !state.isDirty {
+                    Text("已生成新 MIDI")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                        .fixedSize()
+                }
+            }
+        }
     }
 
     /// 玻璃胶囊小按钮（filled = accent 主操作，同安卓 EditorChip）。

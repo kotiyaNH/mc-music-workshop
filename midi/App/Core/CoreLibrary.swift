@@ -495,7 +495,9 @@ final class CoreLibrary: ObservableObject {
                     channelCount: entry.channelCount,
                     noteCount: entry.noteCount,
                     fileSizeBytes: entry.fileSizeBytes,
-                    addedAt: entry.addedAt)
+                    addedAt: entry.addedAt.map {
+                        Date(timeIntervalSince1970: $0)
+                    })
             }
             cachedUnnamed = CoreTitleFormatter
                 .unnamedNumbers(tracks: tracks)
