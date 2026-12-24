@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -159,8 +161,12 @@ private fun PanelHeader(
     title: String,
     summary: String? = null,
     metrics: PanelMetrics = NarrowMetrics,
+    modifier: Modifier = Modifier,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    // modifier 必须由调用方在 Row 里给 weight：内部 summary
+    // 的 weight 只在 PanelHeader 自己的 Row 内生效，若外部
+    // 按无 weight 子项先测它，会占满整行把后面按钮挤出
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(if (metrics.isTablet) 8.dp else 7.dp)
                 .background(Color(0xFF2FBF8F), CircleShape),
@@ -182,6 +188,7 @@ private fun PanelHeader(
             Text(
                 summary, color = Win.TextDim, fontSize = metrics.subSp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -282,6 +289,7 @@ private fun SearchField(
     val fieldSp = (metrics.bodySp.value + 1f).sp
     Row(
         Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
@@ -559,8 +567,8 @@ internal fun Ui2LibraryPanel(
                 "01", "曲库",
                 if (isLoading) "正在扫描…" else "${tracks.size} 首",
                 metrics = m,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
             if (panelWidth >= 560.dp) {
                 headerActions()
                 Spacer(Modifier.width(8.dp))
@@ -570,7 +578,11 @@ internal fun Ui2LibraryPanel(
             Ui2PrimaryButton("导入 MIDI") { onImportMidi() }
         }
         val filterChips: @Composable () -> Unit = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 窄窗横滑不裁：入口+三 chip+回收站超宽时可滑到
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (panelWidth < 560.dp) headerActions()
                 Ui2Chip("全部 ${tracks.size}", filter == "all") { filter = "all" }
                 Ui2Chip("收藏 ${favorites.size}", filter == "fav") { filter = "fav" }
@@ -686,7 +698,7 @@ internal fun Ui2LibraryPanel(
                 LazyVerticalGrid(
                     // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
-                    columns = GridCells.Adaptive(330.dp),
+                    columns = GridCells.Adaptive(300.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(m.gap),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
@@ -1288,7 +1300,7 @@ internal fun Ui2SearchPanel(
                     LazyVerticalGrid(
                         // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
-                    columns = GridCells.Adaptive(330.dp),
+                    columns = GridCells.Adaptive(300.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         horizontalArrangement =
                             Arrangement.spacedBy(m.gap),

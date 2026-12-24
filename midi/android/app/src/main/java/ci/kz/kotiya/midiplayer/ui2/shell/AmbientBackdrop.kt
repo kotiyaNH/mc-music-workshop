@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +51,9 @@ class AmbientLayer {
     var layer: GraphicsLayer? = null
     var rootLeftPx: Float = 0f
     var rootTopPx: Float = 0f
+    // 底布版本：glow/壁纸/明暗变化时递增，窗口模糊缓存
+    // 以此失效；静止时每窗不再每 draw 全量重录模糊层
+    @Volatile var version: Int = 0
 }
 
 @Composable
@@ -77,6 +81,15 @@ fun AmbientBackdrop(
     val wallpaperImage = remember(wallpaperBitmap) {
         wallpaperBitmap?.asImageBitmap()
     }
+    // 底布内容变化递增版本（不在 draw 内写状态）
+    LaunchedEffect(
+        glow, wallpaperState, wallpaperBitmap, Win.isDark,
+    ) {
+        ambient.version += 1
+    }
+    // 底布录制缓存键：静止时 Canvas 重绘只 drawLayer，
+    // 不全屏重录（glow 过渡/换壁纸/改尺寸才重录）
+    val recordCache = remember { AmbientRecordCache() }
     Box(
         modifier
             .fillMaxSize()
@@ -88,6 +101,14 @@ fun AmbientBackdrop(
             },
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            val recordKey = listOf<Any?>(
+                glow, wallpaperState.version,
+                wallpaperState.hasImage, wallpaperState.dimPercent,
+                System.identityHashCode(wallpaperBitmap),
+                Win.isDark, size.width, size.height,
+            )
+            if (recordCache.key != recordKey) {
+                recordCache.key = recordKey
             // 录制底布：窗口模糊采样源。录制内容与屏幕所见一致。
             layer.record(size = IntSize(size.width.roundToInt(), size.height.roundToInt())) {
                 drawRect(ShellTokens.OledBase)
@@ -165,9 +186,18 @@ fun AmbientBackdrop(
                     ),
                 )
             }
+            }
             drawLayer(layer)
         }
     }
+}
+
+private class AmbientRecordCache {
+    var key: List<Any?>? = null
+}
+
+private class BlurRecordCache {
+    var key: List<Any?>? = null
 }
 
 /**
@@ -188,6 +218,7 @@ fun Modifier.windowGlassBlur(
     // remember 无条件建：模糊开关跨 0% 时槽位结构不变化。
     var posPx by remember { mutableStateOf(Offset.Zero) }
     val clip = remember { Path() }
+    val blurCache = remember { BlurRecordCache() }
     // 模糊强度真随设置滑杆（percent*1.2dp，25% = 定版 30dp）；
     // 0% 不模糊只留 tint，不假装有效果
     val blurPercent = DesktopStore.config.blurPercent
@@ -209,6 +240,16 @@ fun Modifier.windowGlassBlur(
                 RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx, cornerPx)),
             )
             clipPath(clip) {
+                // 缓存：位置（4px 量化）/尺寸/半径/采样/底布
+                // 版本全同则复用已录模糊层，只 drawLayer。
+                // 播放进度/滚动失效窗口时不再每 draw 全窗重录
+                val cacheKey = listOf<Any?>(
+                    (ox / 4f).roundToInt(), (oy / 4f).roundToInt(),
+                    size.width, size.height, radiusPx,
+                    recordScale, ambient.version,
+                )
+                if (blurCache.key != cacheKey) {
+                    blurCache.key = cacheKey
                 val scaledRadius = radiusPx * recordScale
                 blurLayer.renderEffect = BlurEffect(scaledRadius, scaledRadius, TileMode.Clamp)
                 blurLayer.record(
@@ -225,6 +266,7 @@ fun Modifier.windowGlassBlur(
                     }) {
                         drawLayer(source)
                     }
+                }
                 }
                 withTransform({ scale(1f / recordScale, 1f / recordScale, Offset.Zero) }) {
                     drawLayer(blurLayer)

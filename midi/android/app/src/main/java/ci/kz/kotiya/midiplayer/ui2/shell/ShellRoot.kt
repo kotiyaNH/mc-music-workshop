@@ -1,5 +1,6 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.content.SharedPreferences
@@ -125,6 +126,16 @@ fun ShellRoot(
     // 设置页切换即时重组生效）
     val desktopConfig = DesktopStore.config
 
+    // 返回键：先关开始菜单，其次最小化聚焦窗，不直接退 App
+    BackHandler(
+        enabled = startMenuOpen || manager.focused != null,
+    ) {
+        if (startMenuOpen) {
+            startMenuOpen = false
+        } else {
+            manager.focused?.let { manager.minimize(it) }
+        }
+    }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val desktopW = maxWidth.value
         val desktopH = maxHeight.value
@@ -274,7 +285,7 @@ fun ShellRoot(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .zIndex(9_999f)
+                    .zIndex(1_000_000f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -294,7 +305,7 @@ fun ShellRoot(
                     end = if (desktopW >= ShellTokens.TabletMinWidthDp) 24.dp else 12.dp,
                     bottom = ShellTokens.BottomSafeInset + 10.dp,
                 )
-                .zIndex(10_000f),
+                .zIndex(1_000_001f),
             contentAlignment = Alignment.BottomCenter,
         ) {
             StartMenu(
@@ -324,7 +335,7 @@ fun ShellRoot(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 8.dp)
-                .zIndex(10_001f),
+                .zIndex(1_000_002f),
         ) {
             ShellDock(
                 manager = manager,
@@ -333,6 +344,7 @@ fun ShellRoot(
                 startMenuOpen = startMenuOpen,
                 onToggleStartMenu = { startMenuOpen = !startMenuOpen },
                 onCoverClick = onCoverClick,
+                onDismissStartMenu = { startMenuOpen = false },
                 desktopWidthDp = desktopW,
             )
         }

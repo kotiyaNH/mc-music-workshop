@@ -20,9 +20,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -70,6 +74,7 @@ import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
 import ci.kz.kotiya.midiplayer.workshop.LayoutKind
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
+import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -114,6 +119,7 @@ internal fun Ui2FeaturesEntryButton(
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
             .clickable { open = true }
+            .heightIn(min = 48.dp)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
@@ -251,6 +257,7 @@ private fun FeatureTextField(
             .clip(Ui2.InnerRadius)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         if (value.isEmpty()) {
@@ -280,6 +287,7 @@ private fun TrackRow(
             .clip(Ui2.InnerRadius)
             .background(Ui2.CardFillSoft)
             .clickable { onClick() }
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -600,10 +608,15 @@ private fun SmartTab(
                 },
             )
         }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+        // 懒加载：大曲库只组合可见行，旧版 verticalScroll+
+        // chunked 全量组合，几百首打开智能列表就卡/吃内存
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(cols.coerceAtLeast(1)),
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FeatureGrid(list, cols) { track ->
+            gridItems(list, key = { it.id }) { track ->
                 val fav = track.id in favorites
                 TrackRow(
                     track, titleOf(track),
@@ -661,6 +674,25 @@ private fun BatchTab(
     }
     val syntaxLabel =
         if (syntax == CommandSyntax.INTERNATIONAL) "国际新语法" else "网易旧语法"
+    // 存档加密跟随工坊选择器（同一 prefs 键）：旧版批量
+    // 平坦/mcworld 恒明文，用户在工坊选了加密批量却悄悄
+    // 出明文。结构包无 db 不受影响，文案明说。
+    val saveEncryption = remember {
+        val name = context.applicationContext
+            .getSharedPreferences(
+                "midi_player", android.content.Context.MODE_PRIVATE,
+            )
+            .getString("workshop_save_encryption", null)
+        SaveEncryption.entries.firstOrNull { it.name == name }
+            ?: SaveEncryption.DECRYPTED
+    }
+    val encryptionLabel = if (
+        saveEncryption == SaveEncryption.ENCRYPTED
+    ) {
+        "存档加密"
+    } else {
+        "存档明文"
+    }
     val mismatch = style != CommandStyle.FOLLOW && (
         (kind == BatchKind.MCWORLD &&
             syntax == CommandSyntax.NETEASE) ||
@@ -689,6 +721,25 @@ private fun BatchTab(
     }
 
     fun startExport() {
+        // 导出当刻重读工坊语法/加密：批量页已组合时在工坊
+        // 窗改了选择，remember 的旧值不许悄悄沿用
+        val freshStyle = CommandStyle.entries.firstOrNull {
+            it.name == WorkshopPrefs.styleName(context)
+        } ?: CommandStyle.NETEASE
+        val freshSyntax = when (freshStyle) {
+            CommandStyle.FOLLOW ->
+                freshStyle.resolve(kind == BatchKind.MCWORLD)
+            CommandStyle.NETEASE -> CommandSyntax.NETEASE
+            CommandStyle.INTERNATIONAL -> CommandSyntax.INTERNATIONAL
+        }
+        val freshEncryption = SaveEncryption.entries.firstOrNull {
+            it.name == context.applicationContext
+                .getSharedPreferences(
+                    "midi_player",
+                    android.content.Context.MODE_PRIVATE,
+                )
+                .getString("workshop_save_encryption", null)
+        } ?: SaveEncryption.DECRYPTED
         val chosen = tracks.filter { it.id in effectiveSelected }
         if (chosen.isEmpty() || exporting) return
         if (mismatch && !confirmMismatch) {
@@ -706,7 +757,8 @@ private fun BatchTab(
                         context = context,
                         chosen = chosen,
                         kind = kind,
-                        syntax = syntax,
+                        syntax = freshSyntax,
+                        saveEncryption = freshEncryption,
                         titleOf = titleOf,
                         // 直接写状态：旧版逐条 launch 排队，取消后
                         // 积压的进度还会覆盖「已取消」
@@ -752,7 +804,7 @@ private fun BatchTab(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "语法跟随工坊设置：$syntaxLabel · 已选 ${effectiveSelected.size} 首 · " +
+            "语法跟随工坊设置：$syntaxLabel · $encryptionLabel（结构包无 db 不受影响）· 已选 ${effectiveSelected.size} 首 · " +
                 "逐首真导出打包成一个 zip，超 150k 块的单首失败不拖累整批",
             color = Win.TextDim,
             fontSize = 12.sp,
@@ -801,10 +853,13 @@ private fun BatchTab(
         if (tracks.isEmpty()) {
             Ui2EmptyState("曲库是空的", "先导入 MIDI，再回来批量导出。")
         }
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(cols.coerceAtLeast(1)),
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FeatureGrid(tracks, cols) { track ->
+            gridItems(tracks, key = { it.id }) { track ->
                 val checked = track.id in effectiveSelected
                 TrackRow(
                     track, titleOf(track),
@@ -848,6 +903,7 @@ private suspend fun runBatchExport(
     chosen: List<CoreTrack>,
     kind: BatchKind,
     syntax: CommandSyntax,
+    saveEncryption: SaveEncryption,
     titleOf: (CoreTrack) -> String,
     onProgress: (String) -> Unit,
 ): Pair<File?, List<BatchReceipt>> {
@@ -907,6 +963,7 @@ private suspend fun runBatchExport(
                         mutedChannels = emptySet(),
                         soundOverrides = emptyMap(),
                         syntax = syntax,
+                        saveEncryption = saveEncryption,
                     )
                     // 螺旋长曲结构体积平方膨胀（约 44k 块起超限），
                     // 批量无布局选择器：estimate 超限标记触发

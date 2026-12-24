@@ -141,9 +141,17 @@ object CorePlayer {
     // 进度锚点三元组整体快照发布，避免 UI 读到新位置+旧时间戳瞬跳。
     private data class Anchor(
         val position: Double, val nanos: Long, val playing: Boolean,
+        // 锚点建立时的倍率快照：变速/练习提速改 rate 后，
+        // 旧锚点不许按新倍率外推（播放头假跳一个缓冲量）
+        val rate: Float = 1.0f,
     )
 
     @Volatile private var anchor = Anchor(0.0, 0L, false)
+    // 派发前沿：渲染已派发事件到的位置，领先可听位置约
+    // 一个 AudioTrack 缓冲。补触发长音必须按前沿取活跃音：
+    // 按可听位置补的音，其 noteOff 可能已派发完，补后永不
+    // 释放 = 粘音；前沿前开始的音按可听取又会漏补丢音。
+    @Volatile private var dispatchPosition: Double = 0.0
     @Volatile private var lastPosition: Double = 0.0
 
     /** 当前播放进度（秒），UI 帧时钟调用，不走 StateFlow。 */
@@ -155,7 +163,11 @@ object CorePlayer {
         }
         val elapsed = (System.nanoTime() - snap.nanos) / 1_000_000_000.0
         val duration = _state.value.duration
-        val safeRate = if (rate.isFinite()) rate.toDouble() else 1.0
+        val safeRate = if (snap.rate.isFinite()) {
+            snap.rate.toDouble().coerceIn(0.5, 1.5)
+        } else {
+            1.0
+        }
         val pos = snap.position + elapsed * safeRate
         if (!pos.isFinite()) return maxOf(0.0, snap.position)
         return if (duration > 0 && duration.isFinite()) {
@@ -168,7 +180,10 @@ object CorePlayer {
     private fun setAnchor(position: Double, playing: Boolean) {
         // NaN/Inf 绝不入锚点：一旦写入后续进度全部被污染。
         val safe = if (position.isFinite()) maxOf(0.0, position) else 0.0
-        anchor = Anchor(safe, System.nanoTime(), playing)
+        anchor = Anchor(
+            safe, System.nanoTime(), playing,
+            if (rate.isFinite()) rate else 1.0f,
+        )
         lastPosition = safe
         _positionFlow.value = safe
     }
@@ -1306,11 +1321,14 @@ object CorePlayer {
                         0.0, maxOf(0.0, current.duration - 0.05),
                     )
                     val wasPlaying = current.isPlaying
+                    // 停渲染 join 期间先冻结锚点，播放头不假走
+                    setAnchor(positionNow(), playing = false)
                     if (!stopRenderOrReport()) {
                         pendingSeek.set(null)
                         break
                     }
                     setAnchor(target, playing = false)
+                    dispatchPosition = target
                     persistResume(
                         current.currentTrack, target, current.duration,
                     )
@@ -1407,7 +1425,7 @@ object CorePlayer {
                 }
                 val parsed = _state.value.parsed
                 if (_state.value.isPlaying && parsed != null) {
-                    retriggerActiveNotes(parsed, positionNow())
+                    retriggerActiveNotes(parsed, dispatchPosition)
                 }
             }
         }
@@ -1567,15 +1585,18 @@ object CorePlayer {
     /** M 静音开关（与 solo 统一走 isAudible，不两套状态）。 */
     fun setChannelMuted(channel: Int, muted: Boolean) {
         if (channel !in 0..15) return
+        // 掩码与 state 同步更新（同移调/主音量口径）：control
+        // 队列被 load/停渲染堵住时，静音也立即过滤新派发，
+        // 不等排队；只有补声/停声 op 入队
+        val wasAudible = isAudible(channel)
+        mutedChannels = if (muted) {
+            mutedChannels + channel
+        } else {
+            mutedChannels - channel
+        }
+        refreshAudibleMask()
+        _state.update { it.copy(mutedChannels = mutedChannels) }
         controlExecutor.execute {
-            val wasAudible = isAudible(channel)
-            mutedChannels = if (muted) {
-                mutedChannels + channel
-            } else {
-                mutedChannels - channel
-            }
-            refreshAudibleMask()
-            _state.update { it.copy(mutedChannels = mutedChannels) }
             refreshChannelAudibility(channel, wasAudible)
         }
     }
@@ -1587,15 +1608,15 @@ object CorePlayer {
     /** S 独奏开关：有 solo 时只有 solo 通道出声。 */
     fun setSolo(channel: Int, solo: Boolean) {
         if (channel !in 0..15) return
+        val before = (0 until 16).map { isAudible(it) }
+        soloChannels = if (solo) {
+            soloChannels + channel
+        } else {
+            soloChannels - channel
+        }
+        refreshAudibleMask()
+        _state.update { it.copy(soloChannels = soloChannels) }
         controlExecutor.execute {
-            val before = (0 until 16).map { isAudible(it) }
-            soloChannels = if (solo) {
-                soloChannels + channel
-            } else {
-                soloChannels - channel
-            }
-            refreshAudibleMask()
-            _state.update { it.copy(soloChannels = soloChannels) }
             for (ch in 0 until 16) {
                 refreshChannelAudibility(ch, before[ch])
             }
@@ -1604,14 +1625,14 @@ object CorePlayer {
 
     /** 全部取消静音与独奏，恢复出声的通道补状态+补触发长音。 */
     fun clearMuteSolo() {
+        val before = (0 until 16).map { isAudible(it) }
+        mutedChannels = emptySet()
+        soloChannels = emptySet()
+        refreshAudibleMask()
+        _state.update {
+            it.copy(mutedChannels = emptySet(), soloChannels = emptySet())
+        }
         controlExecutor.execute {
-            val before = (0 until 16).map { isAudible(it) }
-            mutedChannels = emptySet()
-            soloChannels = emptySet()
-            refreshAudibleMask()
-            _state.update {
-                it.copy(mutedChannels = emptySet(), soloChannels = emptySet())
-            }
             for (ch in 0 until 16) {
                 refreshChannelAudibility(ch, before[ch])
             }
@@ -1724,8 +1745,11 @@ object CorePlayer {
     private fun refreshChannelAudibility(channel: Int, wasAudible: Boolean) {
         val nowAudible = isAudible(channel)
         if (wasAudible == nowAudible) return
-        val position = positionNow()
         postSynthOp {
+            // op 在渲染线程执行时取派发前沿，不用捕获时
+            // 的可听位置（旧位置 chase 会覆盖已派发的
+            // 抬踏板、补触发已结束的音 -> 延音粘连）
+            val position = dispatchPosition
             if (!nowAudible) {
                 soundsOffRouted(channel)
                 return@postSynthOp
@@ -2427,7 +2451,10 @@ object CorePlayer {
         val from = fromPosition.coerceIn(
             0.0, maxOf(0.0, _state.value.duration),
         )
-        setAnchor(from, playing = true)
+        // 锚点先冻结：渲染建轨+chase 期间播放头不假走，
+        // 首块写出后渲染线程把锚点翻为 playing
+        setAnchor(from, playing = false)
+        dispatchPosition = from
         _state.update { it.copy(isPreparing = false, isPlaying = true) }
         startForegroundService()
         val thread = Thread(
@@ -2443,6 +2470,8 @@ object CorePlayer {
         if (!_state.value.isPlaying) return
         val settled = positionNow()
         val current = _state.value
+        // join 最长数秒：先冻结，UI 不冲过头再 snap 回
+        setAnchor(settled, playing = false)
         stopRenderOrReport()
         setAnchor(settled, playing = false)
         persistResume(current.currentTrack, settled, current.duration)
@@ -2685,6 +2714,7 @@ object CorePlayer {
                 }
                 framesWrittenTotal += written / 4
                 position = chunkEnd
+                dispatchPosition = chunkEnd
                 // 锚点对齐可听位置：已写帧数 - 已播帧数 = 缓冲里
                 // 还没播的量，旧口径锚点=块尾会让播放头恒超前声音。
                 val headFrames = track.playbackHeadPosition.toLong() and
@@ -2699,6 +2729,7 @@ object CorePlayer {
                 ).let { if (it.isFinite()) maxOf(0.0, it) else position }
                 anchor = Anchor(
                     audiblePosition, System.nanoTime(), playing = true,
+                    currentRate.toFloat(),
                 )
                 lastPosition = audiblePosition
                 if (position - lastReported >= 0.25) {
@@ -2741,7 +2772,18 @@ object CorePlayer {
                         _state.update { it.copy(rate = rate) }
                     }
                     position = abStartAt
+                    dispatchPosition = abStartAt
                     audibleFloor = abStartAt
+                    // 锚点立即跳回：缓冲排空时外推正好到 A 点，
+                    // 播放头不再冲过 B 点等下一块才跳
+                    val queuedSec = queuedFrames.toDouble() / sr *
+                        currentRate
+                    anchor = Anchor(
+                        maxOf(0.0, abStartAt - queuedSec),
+                        System.nanoTime(), playing = true,
+                        currentRate.toFloat(),
+                    )
+                    lastPosition = maxOf(0.0, abStartAt - queuedSec)
                     eventIndex = applyStateAt(parsed, abStartAt)
                     lastReported = -1.0
                 } else if (position >= parsedDuration + TAIL_SECONDS) {
@@ -2750,7 +2792,16 @@ object CorePlayer {
                     ) {
                         // 单曲循环在渲染线程内无缝重播，不停 AudioTrack。
                         position = 0.0
+                        dispatchPosition = 0.0
                         audibleFloor = 0.0
+                        val queuedSec = queuedFrames.toDouble() / sr *
+                            currentRate
+                        anchor = Anchor(
+                            maxOf(0.0, -queuedSec),
+                            System.nanoTime(), playing = true,
+                            currentRate.toFloat(),
+                        )
+                        lastPosition = 0.0
                         eventIndex = applyStateAt(parsed, 0.0)
                         lastReported = -1.0
                     } else {
@@ -2849,7 +2900,7 @@ object CorePlayer {
                     noteBlockHandle, channel, channelPedals[channel],
                 )
             }
-            for (note in activeNotesAt(parsed, lastPosition)) {
+            for (note in activeNotesAt(parsed, dispatchPosition)) {
                 if (isAudible(note.channel)) {
                     noteBlockNoteOn(
                         note.channel, note.pitch, note.velocity,

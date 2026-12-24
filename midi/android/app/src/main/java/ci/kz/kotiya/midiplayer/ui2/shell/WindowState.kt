@@ -18,7 +18,7 @@ enum class Win2Kind(val title: String, val minWidthDp: Float, val minHeightDp: F
     WORKSHOP("MC 工坊", 360f, 400f),
     SEARCH("搜索与音色", 320f, 360f),
     CONTROL("中控台", 320f, 360f),
-    TRANSPORT("走带", 340f, 180f),
+    TRANSPORT("走带", 340f, 320f),
     PROJECT("音轨", 340f, 300f),
     ROLL("钢琴卷帘", 360f, 300f),
     MIXER("混音台", 340f, 300f),
@@ -155,6 +155,12 @@ class Win2Manager(context: Context) {
         val s = state(kind)
         windows[kind] = s.copy(open = false, minimized = false, maximized = false)
         if (focused == kind) {
+            // z 归一化到 0..n：旧存档累计的大 z 不带进新会话
+            val ordered = windows.entries.sortedBy { it.value.z }
+            ordered.forEachIndexed { index, entry ->
+                windows[entry.key] = entry.value.copy(z = index)
+            }
+            zTop = ordered.size
             focused = windows.entries
                 .filter { it.value.open && !it.value.minimized }
                 .maxByOrNull { it.value.z }?.key
@@ -190,6 +196,10 @@ class Win2Manager(context: Context) {
             open(kind)
             return
         }
+        // 已聚焦不涨 z 不写盘：整窗 onPress 每次点按都调
+        // focus，旧版 z 无限涨+全量 JSON 写盘，累计够多
+        // 窗口盖过 Dock/开始菜单的固定 z
+        if (focused == kind && !s.minimized) return
         windows[kind] = s.copy(minimized = false, z = ++zTop)
         focused = kind
         persist()
@@ -349,8 +359,10 @@ class Win2Manager(context: Context) {
             }
 
             if (kind == Win2Kind.TRANSPORT) {
+                // 默认高 520：旧 196 扣标题栏只剩 147，封面卡
+                // 190 就占满，播放/进度全在首屏外
                 val w = minOf(640f, availW)
-                val h = minOf(196f, availH)
+                val h = minOf(520f, availH)
                 return rect((wDp - w) / 2f, bottomY - h, w, h)
             }
 
@@ -388,7 +400,7 @@ class Win2Manager(context: Context) {
                 Win2Kind.SETTINGS -> centered(620f, minOf(availH, 840f))
                 Win2Kind.ABOUT, Win2Kind.LICENSE, Win2Kind.HELP ->
                     centered(480f, minOf(availH, 640f))
-                Win2Kind.TRANSPORT -> centered(640f, 196f) // 上已处理，保 when 穷尽
+                Win2Kind.TRANSPORT -> centered(640f, 520f) // 上已处理，保 when 穷尽
             }
         }
     }

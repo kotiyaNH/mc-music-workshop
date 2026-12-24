@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -566,10 +567,20 @@ internal fun WinFilePickerDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        Box(
+        BoxWithConstraints(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeContent)
-                .padding(if (maximized) 0.dp else 28.dp),
+                // 窄屏边距 12：360dp 屏旧 28x2 只剩 304 内宽，
+                // 导航行三钮+200 搜索框必然溢出裁切
+                .padding(
+                    if (maximized) {
+                        0.dp
+                    } else if (maxWidth < 560.dp) {
+                        12.dp
+                    } else {
+                        28.dp
+                    },
+                ),
         ) {
             Surface(
                 // 透底修复（26.4.5 P0）：Win.Panel 深色仅 6%
@@ -745,7 +756,7 @@ internal fun WinFilePickerDialog(
                                 focusedTextColor = Win.TextMain,
                                 unfocusedTextColor = Win.TextMain,
                             ),
-                            modifier = Modifier.width(200.dp),
+                            modifier = Modifier.widthIn(min = 72.dp, max = 200.dp),
                         )
                     }
                     HorizontalDivider(color = Win.Border)

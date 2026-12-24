@@ -94,6 +94,13 @@ object McDirectImport {
         val tmp = File(root, ".mcws-import-${System.nanoTime()}")
         return try {
             require(tmp.mkdirs()) { "建临时目录失败" }
+            // 解压总量上限：2GB 与剩余空间取小，边写边查，
+            // 膨胀包不填满公共存储才失败
+            val maxBytes = minOf(
+                2L * 1024 * 1024 * 1024,
+                root.usableSpace.takeIf { it > 0 } ?: Long.MAX_VALUE,
+            )
+            var totalBytes = 0L
             ZipFile(zip).use { zf ->
                 val entries = zf.entries()
                 var count = 0
@@ -111,7 +118,18 @@ object McDirectImport {
                     } else {
                         out.parentFile?.mkdirs()
                         zf.getInputStream(e).use { input ->
-                            out.outputStream().use { input.copyTo(it) }
+                            out.outputStream().buffered().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    totalBytes += read
+                                    require(totalBytes <= maxBytes) {
+                                        "世界包解压后过大或存储空间不足"
+                                    }
+                                    output.write(buffer, 0, read)
+                                }
+                            }
                         }
                     }
                 }

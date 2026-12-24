@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -145,13 +146,18 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return null
         return when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val single = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(
+                        Intent.EXTRA_STREAM, Uri::class.java,
+                    )
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
                 }
+                // 多选分享/只带 clipData 的分享兜底取第一个
+                single ?: intent.clipData?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.uri
             }
             else -> null
         }
@@ -310,6 +316,101 @@ private fun McApp(
         }
     }
 
+    // 外部 App 分享/打开分发（与 iOS 同口径）：MIDI/kar/rmi
+    // 及无扩展名靠解析验证导入播放，SF2/SF3/DLS 导入并启用，
+    // JSON 同步包合并；成败都明说，不再只认 MIDI 静默失败。
+    fun importExternalUri(uri: Uri) {
+        scope.launch {
+            try {
+                val (name, mime) = withContext(Dispatchers.IO) {
+                    var display: String? = null
+                    runCatching {
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null, null, null,
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val i = cursor.getColumnIndex(
+                                    OpenableColumns.DISPLAY_NAME,
+                                )
+                                if (i >= 0) display = cursor.getString(i)
+                            }
+                        }
+                    }
+                    (display ?: uri.lastPathSegment ?: "未命名") to
+                        (context.contentResolver.getType(uri) ?: "")
+                }
+                val ext = name.substringAfterLast('.', "")
+                    .lowercase()
+                when {
+                    ext in listOf("sf2", "sf3", "dls") -> {
+                        // 走音色库自带 importFromUri：大小申报
+                        // 校验+硬顶+校验落盘，不无上限拷 cache
+                        val entry = withContext(Dispatchers.IO) {
+                            soundFontStore.importFromUri(uri)
+                        }
+                        CorePlayer.selectSoundFont(entry)
+                        snackbar.showSnackbar(
+                            "音色库「${entry.name}」已导入，正在启用",
+                        )
+                    }
+                    ext == "json" || mime == "application/json" -> {
+                        // 流式限读 2MB：超限边读边拒，不先全量
+                        // 落盘再查（大文件填满存储）
+                        val text = withContext(Dispatchers.IO) {
+                            val input = context.contentResolver
+                                .openInputStream(uri)
+                                ?: throw java.io.IOException(
+                                    "读不到这个同步包文件",
+                                )
+                            val bytes = input.use { src ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(32 * 1024)
+                                var total = 0
+                                while (true) {
+                                    val read = src.read(buffer)
+                                    if (read < 0) break
+                                    total += read
+                                    require(total <= 2 * 1024 * 1024) {
+                                        "同步包超过 2 MB 上限，已拒绝导入。"
+                                    }
+                                    out.write(buffer, 0, read)
+                                }
+                                out.toByteArray()
+                            }
+                            try {
+                                Charsets.UTF_8.newDecoder()
+                                    .onMalformedInput(
+                                        java.nio.charset.CodingErrorAction
+                                            .REPORT,
+                                    )
+                                    .onUnmappableCharacter(
+                                        java.nio.charset.CodingErrorAction
+                                            .REPORT,
+                                    )
+                                    .decode(
+                                        java.nio.ByteBuffer.wrap(bytes),
+                                    )
+                                    .toString()
+                            } catch (_: Exception) {
+                                throw java.io.IOException(
+                                    "同步包不是有效的 UTF-8 文本。",
+                                )
+                            }
+                        }
+                        importSyncText(text)
+                    }
+                    else -> importMidiUri(uri)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMessage = "导入失败：${e.message ?: "未知错误"}"
+            }
+        }
+    }
+
     fun importMidiUri(uri: Uri) {
         scope.launch {
             try {
@@ -344,10 +445,14 @@ private fun McApp(
             var duplicates = 0
             // 逐个回执：新增/重复跳过/失败各一行，不只报总数
             val receipts = mutableListOf<String>()
+            // 批量：清临时只一次、逐首不全量 reload，批末统一刷
+            withContext(Dispatchers.IO) { library.prepareBatchImport() }
             for (file in files) {
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        library.importFromFileWithResult(file)
+                        library.importFromFileWithResult(
+                            file, deferReload = true,
+                        )
                     }
                     if (first == null) first = result.track
                     if (result.duplicate) {
@@ -368,6 +473,7 @@ private fun McApp(
                     )
                 }
             }
+            withContext(Dispatchers.IO) { library.reload() }
             if (first != null) playTrack(first)
             val failed = files.size - imported - duplicates
             if (failed == 0 && duplicates == 0) {
@@ -437,11 +543,27 @@ private fun McApp(
     fun importSyncFile(file: File) {
         scope.launch {
             try {
+                importSyncText(
+                    withContext(Dispatchers.IO) {
+                        readLibrarySyncFile(file)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                syncStatus = "同步包导入失败：${e.message ?: "未知错误"}"
+                errorMessage = syncStatus
+            }
+        }
+    }
+
+    suspend fun importSyncText(text: String) {
+            try {
                 val report = withContext(Dispatchers.IO) {
                     // 用导入当刻的曲库/音色快照，不用组合期捕获的旧值
                     val merged = LibrarySyncStore.importJson(
                         context.applicationContext,
-                        readLibrarySyncFile(file),
+                        text,
                         library.tracks.value.map { it.toSong() },
                         soundFontStore.entries.value.map { it.id }.toSet(),
                     )
@@ -480,7 +602,6 @@ private fun McApp(
                 syncStatus = "同步包导入失败：${e.message ?: "未知错误"}"
                 errorMessage = syncStatus
             }
-        }
     }
 
     fun shareFile(file: File, name: String) {
@@ -522,8 +643,8 @@ private fun McApp(
         CorePlayer.refreshQueueFromLibrary(tracks)
     }
     LaunchedEffect(Unit) {
-        registerExternalUriHandler { uri -> importMidiUri(uri) }
-        if (initialExternalUri != null) importMidiUri(initialExternalUri)
+        registerExternalUriHandler { uri -> importExternalUri(uri) }
+        if (initialExternalUri != null) importExternalUri(initialExternalUri)
     }
     LaunchedEffect(state.errorMessage) {
         val message = state.errorMessage
@@ -789,13 +910,17 @@ private fun McApp(
                         val request = pendingSave
                         val target = files.firstOrNull()
                         if (request != null && target != null) {
+                            // 先取走：拷贝期间新导出写入的 pending
+                            // 不被旧拷贝完成时无条件清掉
+                            if (pendingSave === request) {
+                                pendingSave = null
+                            }
                             scope.launch {
                                 try {
                                     withContext(Dispatchers.IO) {
                                         copyFileAtomically(request.source, target)
                                     }
                                     request.source.delete()
-                                    pendingSave = null
                                     ExportHistoryStore.record(
                                         context, request.kind, target.name,
                                     )

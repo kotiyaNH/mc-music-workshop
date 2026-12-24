@@ -573,7 +573,9 @@ class SoundFontStore(private val appContext: Context) {
                 val range = connection.getHeaderField("Content-Range")
                 val start = range?.substringAfter("bytes ")
                     ?.substringBefore('-')?.toLongOrNull()
-                if (start != null && start != resumeFrom) return true
+                // 206 必须带可解析 Content-Range 且起点吻合，
+                // 缺失时盲 append 会拼出坏包
+                if (start == null || start != resumeFrom) return true
             }
             val base = if (append) resumeFrom else 0L
             connection.inputStream.use { input ->
@@ -585,8 +587,17 @@ class SoundFontStore(private val appContext: Context) {
                     while (true) {
                         val read = input.read(buffer)
                         if (read < 0) break
-                        output.write(buffer, 0, read)
                         downloaded += read
+                        // 超申报大小立即中止：服务端/重定向返回
+                        // 超大流不无限填盘（SHA 校验在写完后太晚）
+                        if (entry.expectedBytes > 0 &&
+                            downloaded > entry.expectedBytes
+                        ) {
+                            throw SoundFontException(
+                                "下载内容超过预期大小，已中止",
+                            )
+                        }
+                        output.write(buffer, 0, read)
                         if (entry.expectedBytes > 0) {
                             val fraction = (downloaded.toFloat() /
                                 entry.expectedBytes).coerceIn(0f, 1f)

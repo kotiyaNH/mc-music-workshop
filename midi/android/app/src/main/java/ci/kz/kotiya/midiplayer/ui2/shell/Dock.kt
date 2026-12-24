@@ -166,6 +166,7 @@ fun ShellDock(
     startMenuOpen: Boolean,
     onToggleStartMenu: () -> Unit,
     onCoverClick: () -> Unit,
+    onDismissStartMenu: () -> Unit = {},
     modifier: Modifier = Modifier,
     desktopWidthDp: Float = 1280f,
 ) {
@@ -235,7 +236,11 @@ fun ShellDock(
                     running = manager.state(kind).open,
                     focused = manager.focused == kind &&
                         !manager.state(kind).minimized,
-                    onClick = { manager.dockTap(kind) },
+                    onClick = {
+                        // 菜单开着点 Dock 先关菜单，不盖新窗
+                        onDismissStartMenu()
+                        manager.dockTap(kind)
+                    },
                 )
             }
         }
@@ -258,6 +263,7 @@ fun ShellDock(
                     indication = null,
                     role = Role.Button,
                 ) {
+                    onDismissStartMenu()
                     onCoverClick()
                 },
             contentAlignment = Alignment.Center,

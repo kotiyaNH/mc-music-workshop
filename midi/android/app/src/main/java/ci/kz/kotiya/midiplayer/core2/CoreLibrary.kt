@@ -460,7 +460,14 @@ class CoreLibrary(context: Context) {
                         compareByDescending<File> { it.lastModified() }
                             .thenBy { it.name }
                     )
-                val result = files.mapNotNull { makeTrack(it) }
+                // 持久元数据索引：冷启动先查索引（名+大小+mtime），
+                // 命中免全量解析；未命中才解析，扫完原子写回。
+                // 索引损坏/版本不符直接忽略走全解析，不拖垮扫描
+                val metaIndex = loadMetaIndex()
+                val result = files.mapNotNull {
+                    makeTrack(it, metaIndex[it.name])
+                }
+                saveMetaIndex(result)
                 val alivePaths = files.mapTo(mutableSetOf()) {
                     it.absolutePath
                 }
@@ -486,7 +493,89 @@ class CoreLibrary(context: Context) {
         }
     }
 
-    private fun makeTrack(file: File): CoreTrack? {
+    private data class MetaEntry(
+        val length: Long, val modified: Long,
+        val duration: Double, val channels: Int, val notes: Int,
+    )
+
+    private fun metaIndexFile(): File =
+        File(appContext.filesDir, "core-library-meta-v1.tsv")
+
+    private fun loadMetaIndex(): Map<String, MetaEntry> {
+        return try {
+            val file = metaIndexFile()
+            if (!file.isFile || file.length() > 4L * 1024 * 1024) {
+                return emptyMap()
+            }
+            val lines = file.readLines(Charsets.UTF_8)
+            if (lines.firstOrNull() != "v1") return emptyMap()
+            val out = HashMap<String, MetaEntry>()
+            for (line in lines.drop(1)) {
+                val parts = line.split('\t')
+                if (parts.size != 6) continue
+                val name = java.net.URLDecoder.decode(
+                    parts[0], Charsets.UTF_8.name(),
+                )
+                val length = parts[1].toLongOrNull() ?: continue
+                val modified = parts[2].toLongOrNull() ?: continue
+                val duration = parts[3].toDoubleOrNull() ?: continue
+                val channels = parts[4].toIntOrNull() ?: continue
+                val notes = parts[5].toIntOrNull() ?: continue
+                if (!duration.isFinite() || duration < 0 ||
+                    channels !in 0..1024 || notes < 0
+                ) {
+                    continue
+                }
+                out[name] = MetaEntry(
+                    length, modified, duration, channels, notes,
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun saveMetaIndex(tracks: List<CoreTrack>) {
+        try {
+            val file = metaIndexFile()
+            val text = buildString {
+                append("v1\n")
+                for (track in tracks) {
+                    append(
+                        java.net.URLEncoder.encode(
+                            track.id, Charsets.UTF_8.name(),
+                        ),
+                    )
+                    append('\t').append(track.fileSizeBytes)
+                    append('\t').append(track.file.lastModified())
+                    append('\t').append(track.duration)
+                    append('\t').append(track.channelCount)
+                    append('\t').append(track.noteCount)
+                    append('\n')
+                }
+            }
+            // 内容没变不写盘：每次 reload 都写是纯 IO 浪费
+            if (file.isFile &&
+                file.readText(Charsets.UTF_8) == text
+            ) {
+                return
+            }
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+            // 索引只是加速缓存，写失败下次全解析，不报错
+        }
+    }
+
+    private fun makeTrack(
+        file: File,
+        meta: MetaEntry? = null,
+    ): CoreTrack? {
         return try {
             val length = file.length()
             if (length > CoreMidi.MAX_INPUT_BYTES) return null
@@ -497,6 +586,25 @@ class CoreLibrary(context: Context) {
                 ) {
                     return cached.track
                 }
+            }
+            // 索引命中：元数据未变免解析（冷启动不再全库
+            // 全量解析成 notes/events 对象图）
+            if (meta != null && meta.length == length &&
+                meta.modified == modified
+            ) {
+                val track = CoreTrack(
+                    id = file.name,
+                    title = file.nameWithoutExtension,
+                    file = file,
+                    duration = meta.duration,
+                    channelCount = meta.channels,
+                    noteCount = meta.notes,
+                    fileSizeBytes = length,
+                    addedAtMillis = coreFileAddedAtMillis(file),
+                )
+                trackCache[file.absolutePath] =
+                    CachedTrack(length, modified, track)
+                return track
             }
             // 解析缓存：扫描的全量解析结果留给点播命中，
             // 不再扫一遍丢弃、点播再读盘重解析。
@@ -549,7 +657,15 @@ class CoreLibrary(context: Context) {
         importFromFileWithResult(file).track
 
     /** 同 [importFromFile]，另回执是否内容重复（未重复落盘）。 */
-    fun importFromFileWithResult(file: File): CoreImportResult {
+    /** 批量导入前清一次残留临时文件（逐首清是重复扫目录）。 */
+    fun prepareBatchImport() {
+        synchronized(fileOpLock) { cleanupStaleImportTemps(directory) }
+    }
+
+    fun importFromFileWithResult(
+        file: File,
+        deferReload: Boolean = false,
+    ): CoreImportResult {
         if (!file.isFile) {
             throw CoreMidiParseException("文件不存在：${file.name}")
         }
@@ -557,7 +673,7 @@ class CoreLibrary(context: Context) {
             throw CoreMidiParseException("文件太大了（超过 64MB），不是正常的 MIDI")
         }
         val data = file.inputStream().use { readLimited(it) }
-        return importBytesWithResult(data, file.name)
+        return importBytesWithResult(data, file.name, deferReload)
     }
 
     /**
@@ -573,12 +689,15 @@ class CoreLibrary(context: Context) {
     fun importBytesWithResult(
         data: ByteArray,
         rawName: String,
-    ): CoreImportResult =
-        synchronized(fileOpLock) { importBytesLocked(data, rawName) }
+        deferReload: Boolean = false,
+    ): CoreImportResult = synchronized(fileOpLock) {
+        importBytesLocked(data, rawName, deferReload)
+    }
 
     private fun importBytesLocked(
         data: ByteArray,
         rawName: String,
+        deferReload: Boolean = false,
     ): CoreImportResult {
         if (data.size > CoreMidi.MAX_INPUT_BYTES) {
             throw CoreMidiParseException("文件太大了（超过 64MB），不是正常的 MIDI")
@@ -590,7 +709,8 @@ class CoreLibrary(context: Context) {
         val dir = directory
         // 持 fileOpLock 时不可能有本进程导入正在写临时文件，
         // 此刻残留的 .importing-* 必是上次被杀进程留下的，清掉。
-        cleanupStaleImportTemps(dir)
+        // 批量模式由 prepareBatchImport 只清一次
+        if (!deferReload) cleanupStaleImportTemps(dir)
         // 内容去重：先比大小再算哈希，避免每次导入读遍全库；
         // 直接扫目录而非 tracks，启动扫描未完成时也不漏
         val existing = dir.listFiles()
@@ -604,7 +724,7 @@ class CoreLibrary(context: Context) {
             if (runCatching { sha256Hex(file) }.getOrNull() == hash) {
                 // 登记文件键：reload 扫描与点播命中免重解析。
                 CoreMidi.cacheParsed(file, parsed, data, hash)
-                reload()
+                if (!deferReload) reload()
                 val existingTrack = trackById(file.name) ?: CoreTrack(
                     id = file.name,
                     title = file.nameWithoutExtension,
@@ -633,7 +753,8 @@ class CoreLibrary(context: Context) {
         // 登记文件键：紧随的 reload 扫描与点播命中免重解析
         // （此前导入解析完 reload 必再全量解析一遍）。
         CoreMidi.cacheParsed(dest, parsed, data, hash)
-        reload()
+        // 批量导入跳过逐首全量 reload（O(m·n)），批末统一刷
+        if (!deferReload) reload()
         val importedTrack = trackById(dest.name) ?: CoreTrack(
             id = dest.name,
             title = dest.nameWithoutExtension,
@@ -882,7 +1003,15 @@ class CoreLibrary(context: Context) {
         migrateAlias(fromId, toId)
         CorePlaylistStore.getInstance(appContext)
             .migrateTrackId(fromId, toId)
+        // 每轨音色落盘键是绝对路径（同步导入口径），文件名
+        // 键是旧口径：两份都迁，只迁文件名恒 no-op，改名后
+        // 同步对账找不到音色会写墓碑扩散删除
         ChannelTimbreStore.migrate(appContext, fromId, toId)
+        ChannelTimbreStore.migrate(
+            appContext,
+            File(directory, fromId).absolutePath,
+            File(directory, toId).absolutePath,
+        )
     }
 
     /**
@@ -937,6 +1066,10 @@ class CoreLibrary(context: Context) {
                 if (File(directory, original).exists()) continue
                 removeAlias(original)
                 ChannelTimbreStore.removeSong(appContext, original)
+                ChannelTimbreStore.removeSong(
+                    appContext,
+                    File(directory, original).absolutePath,
+                )
                 CorePlaylistStore.getInstance(appContext)
                     .removeTrackIdAll(original)
             }
@@ -1504,8 +1637,12 @@ class CoreLibrary(context: Context) {
             val name = rawName.substringAfterLast('/')
                 .substringAfterLast('\\').trim()
             val rawExt = name.substringAfterLast('.', "").lowercase()
+            // kar/rmi 同为 SMF：落盘统一 .mid 且剥掉原扩展，
+            // 不再生成「曲名.kar.mid」这种双扩展标题
             val ext = if (rawExt in listOf("mid", "midi")) rawExt else "mid"
-            val baseRaw = if (rawExt in listOf("mid", "midi")) {
+            val baseRaw = if (
+                rawExt in listOf("mid", "midi", "kar", "rmi")
+            ) {
                 name.dropLast(rawExt.length + 1)
             } else {
                 name

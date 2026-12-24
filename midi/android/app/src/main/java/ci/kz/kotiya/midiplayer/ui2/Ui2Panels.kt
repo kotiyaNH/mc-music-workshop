@@ -185,7 +185,7 @@ private fun Ui2ToolButton(
         else -> Ui2.CardFillSoft
     }
     Box(
-        Modifier.height(30.dp)
+        Modifier.height(40.dp)
             .clip(Ui2.SmallRadius)
             .background(bg)
             .border(
@@ -221,7 +221,7 @@ private fun Ui2MsButton(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(width = 26.dp, height = 22.dp)
+        Modifier.size(width = 36.dp, height = 36.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(if (selected) selectedBg else Ui2.CardFillSoft)
             .border(
@@ -258,7 +258,7 @@ private fun Ui2MiniSlider(
     val fraction = ((value - range.start) / (range.endInclusive - range.start))
         .coerceIn(0f, 1f)
     Row(
-        Modifier.fillMaxWidth().height(18.dp),
+        Modifier.fillMaxWidth().height(28.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -611,16 +611,23 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
     }
 
     // 跟随播放头：越出视口右缘/左缘时翻页（播放头落到视口 28% 处）
-    LaunchedEffect(position, follow, effectivePx, viewportW) {
-        if (!follow || !state.isPlaying || viewportW <= 0) {
-            return@LaunchedEffect
-        }
-        val px = (position * effectivePx * densityPx).roundToInt()
-        if (px < hScroll.value + 4 || px > hScroll.value + viewportW * 0.92f) {
-            val target = (px - viewportW * 0.28f).roundToInt()
-                .coerceAtLeast(0)
-            programmaticTarget = target
-            hScroll.scrollTo(target)
+    // position 逐帧变化：用 snapshotFlow 收集，不以 position
+    // 为 LaunchedEffect key 逐帧取消+重启协程
+    val positionNowState by rememberUpdatedState(position)
+    val playingNowState by rememberUpdatedState(state.isPlaying)
+    LaunchedEffect(follow, effectivePx, viewportW) {
+        if (!follow || viewportW <= 0) return@LaunchedEffect
+        snapshotFlow { positionNowState }.collect { pos ->
+            if (!playingNowState) return@collect
+            val px = (pos * effectivePx * densityPx).roundToInt()
+            if (px < hScroll.value + 4 ||
+                px > hScroll.value + viewportW * 0.92f
+            ) {
+                val target = (px - viewportW * 0.28f).roundToInt()
+                    .coerceAtLeast(0)
+                programmaticTarget = target
+                hScroll.scrollTo(target)
+            }
         }
     }
     // 用户手动横滚即关跟随（程序化翻页/缩放不误关）
@@ -1574,6 +1581,10 @@ internal fun Ui2ScorePanel(
             }
         }
     }
+    // viewStart 逐帧变：不作 pointerInput key（每帧重启手势
+    // 协程，播放中点按跳转失效），手势内读最新值
+    val viewStartNow by rememberUpdatedState(viewStart)
+    val scaleNow by rememberUpdatedState(scale)
     val scoreBox: @Composable (Modifier) -> Unit = { mod ->
         Box(
             mod.clip(Ui2.CardRadius)
@@ -1585,13 +1596,13 @@ internal fun Ui2ScorePanel(
                     },
                 )
                 .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                .pointerInput(score, channel, viewStart, scale) {
+                .pointerInput(score, channel) {
                     if (score == null) return@pointerInput
                     detectTapGestures { offset ->
                         val hit = ScoreRenderer.noteTimeAt(
-                            score, channel, viewStart, windowSec,
+                            score, channel, viewStartNow, windowSec,
                             size.width.toFloat(), size.height.toFloat(),
-                            scale, offset.x, offset.y,
+                            scaleNow, offset.x, offset.y,
                         )
                         if (hit != null) CorePlayer.seekTo(hit)
                     }

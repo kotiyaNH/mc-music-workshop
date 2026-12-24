@@ -519,32 +519,33 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
 ) {
     val modifier = when (edge) {
         // 手柄宽 22dp，其中 14dp 在玻璃外的抓取环、仅 8dp 压窗边；
-        // 边手柄让开四角 34dp，角手柄 30dp 只压玻璃角 16dp，
-        // 不再盖住红绿灯与内容区边缘控件。
+        // 角手柄同为 22dp（旧 30dp 压进玻璃 16dp，左上角正盖
+        // 红绿灯关闭钮左半、底角盖内容边缘钮），只压玻璃角 8dp，
+        // 可见圆点与边缘控件都不再被缩放手势抢命中。
         ResizeEdge.LEFT -> Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
             .width(22.dp)
-            .padding(vertical = 34.dp)
+            .padding(vertical = 24.dp)
         ResizeEdge.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
             .width(22.dp)
-            .padding(vertical = 34.dp)
+            .padding(vertical = 24.dp)
         ResizeEdge.TOP -> Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
             .height(22.dp)
-            .padding(horizontal = 34.dp)
+            .padding(horizontal = 24.dp)
         ResizeEdge.BOTTOM -> Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .height(22.dp)
-            .padding(horizontal = 34.dp)
-        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(30.dp)
-        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(30.dp)
-        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(30.dp)
-        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(30.dp)
+            .padding(horizontal = 24.dp)
+        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(22.dp)
+        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(22.dp)
+        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(22.dp)
+        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(22.dp)
     }
     val edgeName = when (edge) {
         ResizeEdge.LEFT -> "左边缘"

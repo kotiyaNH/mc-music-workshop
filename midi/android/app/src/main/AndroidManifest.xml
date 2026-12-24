@@ -13,6 +13,13 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- 直导 MC 探测包名/解析 Intent 需声明包可见性，
+         否则 Android 11+ getPackageInfo/resolveActivity 恒失败 -->
+    <queries>
+        <package android:name="com.mojang.minecraftpe" />
+        <package android:name="com.netease.x19" />
+    </queries>
+
     <application android:label="MC音乐工坊" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:allowBackup="false"
@@ -37,6 +44,8 @@
                 <data android:mimeType="audio/midi" />
                 <data android:mimeType="audio/x-midi" />
                 <data android:mimeType="application/x-midi" />
+                <data android:mimeType="audio/mid" />
+                <data android:mimeType="application/json" />
             </intent-filter>
             <intent-filter android:label="用 MC音乐工坊打开">
                 <action android:name="android.intent.action.VIEW" />
@@ -45,15 +54,43 @@
                 <data android:scheme="file" />
                 <data android:mimeType="*/*" />
                 <data android:pathPattern=".*\\.mid" />
+                <data android:pathPattern=".*\\.MID" />
                 <data android:pathPattern=".*\\.midi" />
+                <data android:pathPattern=".*\\.MIDI" />
                 <data android:pathPattern=".*\\..*\\.mid" />
+                <data android:pathPattern=".*\\..*\\.MID" />
                 <data android:pathPattern=".*\\..*\\.midi" />
+                <data android:pathPattern=".*\\..*\\.MIDI" />
+                <data android:pathPattern=".*\\.kar" />
+                <data android:pathPattern=".*\\.KAR" />
+                <data android:pathPattern=".*\\..*\\.kar" />
+                <data android:pathPattern=".*\\..*\\.KAR" />
+                <data android:pathPattern=".*\\.rmi" />
+                <data android:pathPattern=".*\\.RMI" />
+                <data android:pathPattern=".*\\..*\\.rmi" />
+                <data android:pathPattern=".*\\..*\\.RMI" />
+                <data android:pathPattern=".*\\.sf2" />
+                <data android:pathPattern=".*\\..*\\.sf2" />
+                <data android:pathPattern=".*\\.sf3" />
+                <data android:pathPattern=".*\\..*\\.sf3" />
+                <data android:pathPattern=".*\\.dls" />
+                <data android:pathPattern=".*\\.DLS" />
+                <data android:pathPattern=".*\\..*\\.dls" />
+                <data android:pathPattern=".*\\..*\\.DLS" />
+                <data android:pathPattern=".*\\.json" />
+                <data android:pathPattern=".*\\.JSON" />
+                <data android:pathPattern=".*\\..*\\.json" />
+                <data android:pathPattern=".*\\..*\\.JSON" />
             </intent-filter>
             <intent-filter android:label="用 MC音乐工坊打开">
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/midi" />
                 <data android:mimeType="audio/x-midi" />
+                <data android:mimeType="application/x-midi" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
 

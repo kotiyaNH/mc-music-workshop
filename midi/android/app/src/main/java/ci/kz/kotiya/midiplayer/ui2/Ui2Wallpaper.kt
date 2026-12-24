@@ -487,17 +487,29 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
                 Modifier.weight(1f),
                 enabled = !importing,
             ) {
-                if (ActivityResultContracts.PickVisualMedia
-                        .isPhotoPickerAvailable(context)
-                ) {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(
-                            ActivityResultContracts.PickVisualMedia
-                                .ImageOnly,
-                        ),
-                    )
-                } else {
-                    getContent.launch("image/*")
+                // 个别 OEM 报 Photo Picker 可用但启动抛
+                // ActivityNotFound：兜底另一路，不崩
+                val launched = runCatching {
+                    if (ActivityResultContracts.PickVisualMedia
+                            .isPhotoPickerAvailable(context)
+                    ) {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(
+                                ActivityResultContracts.PickVisualMedia
+                                    .ImageOnly,
+                            ),
+                        )
+                    } else {
+                        getContent.launch("image/*")
+                    }
+                }.isSuccess
+                if (!launched) {
+                    val fallback = runCatching {
+                        getContent.launch("image/*")
+                    }.isSuccess
+                    if (!fallback) {
+                        status = "打不开相册选择器，请换个文件管理器选图"
+                    }
                 }
             }
             Ui2GhostButton(
