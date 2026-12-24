@@ -171,6 +171,34 @@ struct PlayheadOverlay: View {
 
 // MARK: - 音轨区（左侧音轨头 + 右侧片段 lane）
 
+/// ProjectView 工具栏胶囊：与 ChipButtonStyle 同视觉，
+/// 仅横向内距可调——极窄档收内距给 A/B 留固定宽，
+/// 标签 fixedSize 防被 HStack 压缩成空椭圆裁字
+/// （真机横屏左栏窄时 A/B 文字被裁没）。
+/// 改 ChipButtonStyle 视觉时同步这里。
+private struct ProjectChipButtonStyle: ButtonStyle {
+    let pal: Palette
+    var horizontalPadding: CGFloat = 10
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(pal.text)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, horizontalPadding)
+            .frame(minHeight: Layout.chipHeight)
+            .background(pal.glassFill, in: Capsule())
+            .overlay(Capsule().stroke(
+                LinearGradient(colors: [pal.glassHighlight, .clear],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 1))
+            .contentShape(Capsule())
+            // chip 视觉 32 高，命中扩到 44（同 ChipButtonStyle）
+            .expandedTouchTarget(vertical: 6)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 struct ProjectView: View {
     /// 播放页内嵌：面板头已有标题，跳过曲名大头防重复挤轨道区
     var embedded = false
@@ -184,6 +212,7 @@ struct ProjectView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var pxPerSecond: Double = 30
     @State private var follow = true
     @State private var manualStart: Double = 0
@@ -225,125 +254,148 @@ struct ProjectView: View {
         let pal = Palette(isDark: scheme == .dark)
         if let parsed = engine.parsed {
             let channels = orderedChannels(parsed)
-            VStack(spacing: 0) {
-                if sizeClass == .compact, !embedded {
-                    songHeader(pal: pal, parsed: parsed)
-                }
-                toolbar(pal: pal, parsed: parsed)
-                Divider()
-                GeometryReader { geo in
-                    // 音轨头横放上面、轨道下面铺满
-                    // （用户确认）：头不再占左侧整列，
-                    // lane 吃满全宽；头条横向滚动一排
-                    let headStripHeight: CGFloat = 54
-                    // 少轨行高适度拉伸但封顶 140：旧封顶
-                    // 340 时 1 轨 lane 撑满整屏大片空
-                    let baseRow: CGFloat = geo.size.width < 560 ? 50 : 56
-                    let avail = max(baseRow, geo.size.height
-                                    - 22 - headStripHeight - 8)
-                    let rowHeight: CGFloat = channels.isEmpty
-                        ? baseRow
-                        : min(140, max(baseRow,
-                                       avail / CGFloat(channels.count)))
-                    let laneWidth = max(80, geo.size.width - 8)
-                    let visibleSeconds = Double(laneWidth) / pxPerSecond
-                    let rawStart = viewportStart(position: clock.position,
-                                                 duration: engine.duration,
-                                                 visibleSeconds: visibleSeconds,
-                                                 follow: follow,
-                                                 manualStart: manualStart)
-                    // 画布起点量化到拍免每帧重绘，但显示
-                    // 起点用原始值、画布靠 offset 平滑补齐：
-                    // 旧版播放头每拍跳一格不跟手（真机）
-                    let start = follow ? quantized(rawStart, parsed: parsed)
-                                       : rawStart
-                    let displayStart = rawStart
-                    let canvasShift = CGFloat(
-                        (start - displayStart) * pxPerSecond)
-                    let beatPad = CGFloat(
-                        max(0.05, parsed.seconds(
-                            atTick: parsed.ticksPerBeat)
-                            - parsed.seconds(atTick: 0))
-                        * pxPerSecond) + 2
-                    VStack(spacing: 0) {
-                        headers(pal: pal, channels: channels,
-                                height: headStripHeight)
-                        ruler(pal: pal, parsed: parsed,
-                              laneWidth: laneWidth, start: start,
-                              displayStart: displayStart,
-                              canvasShift: canvasShift,
-                              beatPad: beatPad)
-                        ScrollView(.vertical) {
-                                ZStack(alignment: .topLeading) {
-                                    LanesCanvas(
-                                        parsed: parsed,
-                                        channels: channels,
-                                        songKey: songKey(parsed),
-                                        fragments: fragments,
-                                        start: start,
-                                        pxPerSecond: pxPerSecond,
-                                        rowHeight: rowHeight,
-                                        selectedChannel: selection.effectiveChannel(in: parsed),
-                                        dimmed: coreEffectiveMuted(engine),
-                                        abA: engine.abA, abB: engine.abB,
-                                        duration: engine.duration,
-                                        pal: pal)
-                                    .equatable()
-                                    .frame(width: laneWidth + beatPad,
-                                           height: rowHeight
-                                               * CGFloat(channels.count))
-                                    .offset(x: canvasShift)
-                                    if let dragChannel,
-                                       let row = channels.firstIndex(
-                                           where: { $0.channel == dragChannel }) {
-                                        Rectangle()
-                                            .fill(pal.accent.opacity(0.08))
-                                            .overlay(Rectangle().stroke(
-                                                pal.borderStrong, lineWidth: 1))
-                                            .frame(width: laneWidth,
-                                                   height: rowHeight)
-                                            .offset(y: rowHeight * CGFloat(row))
-                                            .allowsHitTesting(false)
-                                    }
-                                    PlayheadOverlay(
-                                        start: displayStart,
-                                        pxPerSecond: pxPerSecond,
-                                        overrideTime: scrubTime)
-                                        .frame(width: laneWidth,
+            GeometryReader { outer in
+                // 矮高判定用容器实高（竖屏上下分屏
+                // 拖矮也算），横屏 verticalSizeClass
+                // 必紧凑；工具栏宽分级、头条与行高
+                // 共用这一档，尺寸只此一处来源。
+                let compactHeight =
+                    vSizeClass == .compact
+                    || outer.size.height < 360
+                VStack(spacing: 0) {
+                    if sizeClass == .compact, !embedded {
+                        songHeader(pal: pal, parsed: parsed,
+                                   compact: compactHeight)
+                    }
+                    toolbar(pal: pal, parsed: parsed,
+                            width: outer.size.width,
+                            compact: compactHeight)
+                    Divider()
+                    GeometryReader { geo in
+                        // 音轨头横放上面、轨道下面铺满
+                        // （用户确认）：头不再占左侧整列，
+                        // lane 吃满全宽；头条横向滚动一排
+                        // 矮高/横屏紧凑档：头条 54→44、lane
+                        // 行高下限 50/56→28，且优先按可用高
+                        // 均分恰好铺满（均分在下限…140 间
+                        // 直接取均分），不再被下限顶出裁切/
+                        // 被迫滚动；轨多到均分 <28 才下限滚动。
+                        // 常规档公式与旧版等价（下限 50/56）。
+                        let headStripHeight: CGFloat =
+                            compactHeight ? 44 : 54
+                        // 少轨行高适度拉伸但封顶 140：旧封顶
+                        // 340 时 1 轨 lane 撑满整屏大片空
+                        let baseRow: CGFloat = compactHeight ? 28
+                            : (geo.size.width < 560 ? 50 : 56)
+                        let avail = max(0, geo.size.height
+                                        - 22 - headStripHeight - 8)
+                        let fitRow = channels.isEmpty ? baseRow
+                            : avail / CGFloat(channels.count)
+                        let rowHeight = min(140, max(baseRow, fitRow))
+                        // 下限只防除零/负宽：旧下限 80 在
+                        // 容器 <88 宽时反把 lane 顶出卡外
+                        let laneWidth = max(24, geo.size.width - 8)
+                        let visibleSeconds = Double(laneWidth) / pxPerSecond
+                        let rawStart = viewportStart(position: clock.position,
+                                                     duration: engine.duration,
+                                                     visibleSeconds: visibleSeconds,
+                                                     follow: follow,
+                                                     manualStart: manualStart)
+                        // 画布起点量化到拍免每帧重绘，但显示
+                        // 起点用原始值、画布靠 offset 平滑补齐：
+                        // 旧版播放头每拍跳一格不跟手（真机）
+                        let start = follow ? quantized(rawStart, parsed: parsed)
+                                           : rawStart
+                        let displayStart = rawStart
+                        let canvasShift = CGFloat(
+                            (start - displayStart) * pxPerSecond)
+                        let beatPad = CGFloat(
+                            max(0.05, parsed.seconds(
+                                atTick: parsed.ticksPerBeat)
+                                - parsed.seconds(atTick: 0))
+                            * pxPerSecond) + 2
+                        VStack(spacing: 0) {
+                            headers(pal: pal, channels: channels,
+                                    height: headStripHeight)
+                            ruler(pal: pal, parsed: parsed,
+                                  laneWidth: laneWidth, start: start,
+                                  displayStart: displayStart,
+                                  canvasShift: canvasShift,
+                                  beatPad: beatPad)
+                            ScrollView(.vertical) {
+                                    ZStack(alignment: .topLeading) {
+                                        LanesCanvas(
+                                            parsed: parsed,
+                                            channels: channels,
+                                            songKey: songKey(parsed),
+                                            fragments: fragments,
+                                            start: start,
+                                            pxPerSecond: pxPerSecond,
+                                            rowHeight: rowHeight,
+                                            selectedChannel: selection.effectiveChannel(in: parsed),
+                                            dimmed: coreEffectiveMuted(engine),
+                                            abA: engine.abA, abB: engine.abB,
+                                            duration: engine.duration,
+                                            pal: pal)
+                                        .equatable()
+                                        .frame(width: laneWidth + beatPad,
                                                height: rowHeight
                                                    * CGFloat(channels.count))
-                                }
-                                .frame(width: laneWidth,
-                                       alignment: .topLeading)
-                                .clipped()
-                                .contentShape(Rectangle())
-                                // simultaneous：纵向滚动仍交给 ScrollView，
-                                // 横向预览/长按移轨时再 scrollDisabled 锁定
-                                .simultaneousGesture(laneDrag(
-                                    start: displayStart,
-                                    laneWidth: laneWidth,
-                                    rowHeight: rowHeight, channels: channels))
-                                .simultaneousGesture(pinchGesture(
-                                    start: displayStart,
-                                    laneWidth: laneWidth))
+                                        .offset(x: canvasShift)
+                                        if let dragChannel,
+                                           let row = channels.firstIndex(
+                                               where: { $0.channel == dragChannel }) {
+                                            Rectangle()
+                                                .fill(pal.accent.opacity(0.08))
+                                                .overlay(Rectangle().stroke(
+                                                    pal.borderStrong, lineWidth: 1))
+                                                .frame(width: laneWidth,
+                                                       height: rowHeight)
+                                                .offset(y: rowHeight * CGFloat(row))
+                                                .allowsHitTesting(false)
+                                        }
+                                        PlayheadOverlay(
+                                            start: displayStart,
+                                            pxPerSecond: pxPerSecond,
+                                            overrideTime: scrubTime)
+                                            .frame(width: laneWidth,
+                                                   height: rowHeight
+                                                       * CGFloat(channels.count))
+                                    }
+                                    .frame(width: laneWidth,
+                                           alignment: .topLeading)
+                                    .clipped()
+                                    .contentShape(Rectangle())
+                                    // simultaneous：纵向滚动仍交给 ScrollView，
+                                    // 横向预览/长按移轨时再 scrollDisabled 锁定
+                                    .simultaneousGesture(laneDrag(
+                                        start: displayStart,
+                                        laneWidth: laneWidth,
+                                        rowHeight: rowHeight, channels: channels))
+                                    .simultaneousGesture(pinchGesture(
+                                        start: displayStart,
+                                        laneWidth: laneWidth))
+                            }
+                            .scrollDisabled(gesture.armed
+                                            || gesture.axis == .horizontal
+                                            || pinchBase != nil)
                         }
-                        .scrollDisabled(gesture.armed
-                                        || gesture.axis == .horizontal
-                                        || pinchBase != nil)
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity,
+                               alignment: .top)
+                        // 音轨收进一张圆角卡：明暗层级区分窗口底
+                        .background(pal.panel)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14)
+                            .stroke(pal.border, lineWidth: 1))
+                        .padding(4)
+                        .moduleEntrance(1)
                     }
-                    .frame(maxWidth: .infinity,
-                           maxHeight: .infinity,
-                           alignment: .top)
-                    // 音轨收进一张圆角卡：明暗层级区分窗口底
-                    .background(pal.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14)
-                        .stroke(pal.border, lineWidth: 1))
-                    .padding(4)
-                    .moduleEntrance(1)
                 }
+                .frame(width: outer.size.width,
+                       height: outer.size.height)
             }
-                .sheet(isPresented: Binding(
+            .sheet(isPresented: Binding(
                 get: { contextChannel != nil },
                 set: { if !$0 { contextChannel = nil } })) {
                 if let channel = contextChannel,
@@ -568,91 +620,211 @@ struct ProjectView: View {
     }
 
     /// 播放页大标题（手机竖屏）：字距小标签 + 曲名大字（≤2 行）
-    /// + 元信息灰字；桌面窗口不占高。
-    private func songHeader(pal: Palette, parsed: CoreParsedMIDI) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ModuleHeader(number: "01", title: "音轨", pal: pal)
-                .fixedSize()
-                .moduleEntrance(0)
-            Text(engine.currentTrack.map {
-                    library.displayTitle(for: $0)
-                } ?? "未命名曲目")
-                .font(.system(size: 26, weight: .bold))
-                .foregroundStyle(pal.text)
-                .lineLimit(2)
-                .minimumScaleFactor(0.75)
-                .allowsTightening(true)
-            Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(CoreTimeFormat.string(engine.duration))")
-                .font(.system(size: 12))
-                .foregroundStyle(pal.secondary)
-                .keyText()
+    /// + 元信息灰字；桌面窗口不占高。矮高/横屏紧凑档
+    /// 压成单行小头（曲名截断、元信息只留轨数+时长），
+    /// 不再用大标题把音轨区顶到叠压。
+    @ViewBuilder
+    private func songHeader(pal: Palette, parsed: CoreParsedMIDI,
+                            compact: Bool) -> some View {
+        let title = engine.currentTrack.map {
+            library.displayTitle(for: $0)
+        } ?? "未命名曲目"
+        if compact {
+            HStack(spacing: 8) {
+                ModuleHeader(number: "01", title: "音轨", pal: pal)
+                    .fixedSize()
+                Text(title)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
+                Spacer(minLength: 4)
+                Text("\(parsed.channels.count) 轨 · \(CoreTimeFormat.string(engine.duration))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .padding(.horizontal, Layout.page + 4)
+            .padding(.vertical, 8)
+            .background(pal.cardFill)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ModuleHeader(number: "01", title: "音轨", pal: pal)
+                    .fixedSize()
+                    .moduleEntrance(0)
+                Text(title)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
+                Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(CoreTimeFormat.string(engine.duration))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.secondary)
+                    .keyText()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Layout.page + 4)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+            .background(pal.cardFill)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Layout.page + 4)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
-        .background(pal.cardFill)
     }
 
-    private func toolbar(pal: Palette, parsed: CoreParsedMIDI) -> some View {
-        GeometryReader { geo in
-            let narrow = geo.size.width < 560
-            HStack(spacing: narrow ? 5 : 8) {
-                if !narrow {
-                    ModuleHeader(number: "01", title: "音轨", pal: pal)
-                        .fixedSize()
-                }
-                if narrow {
-                    Text("\(parsed.channels.count) 轨")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(pal.secondary)
-                        .lineLimit(1).fixedSize()
-                } else {
-                    Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符")
-                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
-                        .lineLimit(1).fixedSize()
-                }
-                Spacer(minLength: 2)
-                Button("A") { engine.setABPointA() }
-                    .buttonStyle(ChipButtonStyle(pal: pal))
-                    .help("设 AB 循环 A 点")
-                Button("B") { engine.setABPointB() }
-                    .buttonStyle(ChipButtonStyle(pal: pal))
-                if engine.abA != nil {
-                    Button { engine.clearAB() } label: {
-                        if narrow {
-                            Image(systemName: "xmark.circle")
-                        } else {
-                            Label("清除 AB", systemImage: "xmark.circle")
-                        }
+    /// 工具栏按容器宽分级（横屏左栏可窄到 240）：
+    /// ≥680 全量（模块头+全轨数+清除 AB 标签+缩放图标）；
+    /// 560…679 短轨数+清除图标；400…559 去模块头/缩放
+    /// 图标；320…399 再去轨数；<320 极窄收胶囊内距/
+    /// 边距/间距。A/B/清除/跟随全档 fixedSize 不压缩，
+    /// 唯一弹性件是缩放滑杆（min 48、layoutPriority
+    /// 高于 Spacer 先伸长），窄宽只缩滑杆与间距，
+    /// 不再把 A/B 压成空椭圆裁字、跟随与缩放互挤。
+    /// 宽到连固定件+48 滑杆都放不下（有 AB 清除键
+    /// <230、无 <198）改双行；再窄到双行首行也放不
+    /// 下（<176）改三行。功能全保留、不溢出。
+    /// 矮高/横屏紧凑档高 36（常规 44、双行 68、三行 100）。
+    private func toolbar(pal: Palette, parsed: CoreParsedMIDI,
+                         width: CGFloat, compact: Bool) -> some View {
+        let twoRow = width < (engine.abA != nil ? 230 : 198)
+        let threeRow = width < 176
+        let full = width >= 680
+        let extreme = width < 320
+        let chipPadding: CGFloat = extreme ? 7 : 10
+        let hPadding: CGFloat = extreme ? 6
+            : (width < 400 ? 8 : Layout.page)
+        let spacing: CGFloat = full ? 8
+            : (width >= 560 ? 6 : (extreme ? 4 : 5))
+        let sliderCap: CGFloat = full ? 110
+            : (width >= 400 ? 96 : (extreme ? 64 : 72))
+        Group {
+            if threeRow {
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        abControls(pal: pal, clearLabel: false,
+                                   chipPadding: 7)
+                        Spacer(minLength: 4)
                     }
-                    .buttonStyle(ChipButtonStyle(pal: pal))
-                    .accessibilityLabel("清除 AB")
+                    HStack(spacing: 4) {
+                        followControl(pal: pal)
+                        Spacer(minLength: 4)
+                    }
+                    HStack(spacing: 6) {
+                        zoomIcon("minus.magnifyingglass", pal: pal)
+                        zoomSlider(pal: pal, cap: .infinity)
+                        zoomIcon("plus.magnifyingglass", pal: pal)
+                    }
                 }
-                // 跟随开关固定尺寸：旧版窄屏被挤压成竖排两字+大开关
-                CompactSwitch(label: "跟随", isOn: $follow,
-                              tint: pal.controlTint)
-                    .fixedSize()
-                if !narrow {
-                    Image(systemName: "minus.magnifyingglass")
-                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .padding(.horizontal, 6)
+                .frame(height: 100)
+            } else if twoRow {
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        abControls(pal: pal, clearLabel: false,
+                                   chipPadding: 7)
+                        Spacer(minLength: 4)
+                        followControl(pal: pal)
+                    }
+                    HStack(spacing: 6) {
+                        zoomIcon("minus.magnifyingglass", pal: pal)
+                        zoomSlider(pal: pal, cap: .infinity)
+                        zoomIcon("plus.magnifyingglass", pal: pal)
+                    }
                 }
-                CompactSlider(value: $pxPerSecond, range: 6...110,
-                              tint: pal.controlTint)
-                    .frame(width: narrow
-                           ? max(64, geo.size.width * 0.20) : 84)
-                if !narrow {
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .padding(.horizontal, 6)
+                .frame(height: 68)
+            } else {
+                HStack(spacing: spacing) {
+                    if width >= 560 {
+                        ModuleHeader(number: "01", title: "音轨",
+                                     pal: pal)
+                            .fixedSize()
+                    }
+                    if width >= 400 {
+                        Text(full
+                             ? "\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符"
+                             : "\(parsed.channels.count) 轨")
+                            .font(.system(size: 11,
+                                          weight: .medium))
+                            .foregroundStyle(pal.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 2)
+                    abControls(pal: pal, clearLabel: full,
+                               chipPadding: chipPadding)
+                    followControl(pal: pal)
+                    if width >= 560 {
+                        zoomIcon("minus.magnifyingglass", pal: pal)
+                    }
+                    zoomSlider(pal: pal, cap: sliderCap)
+                    if width >= 560 {
+                        zoomIcon("plus.magnifyingglass", pal: pal)
+                    }
+                }
+                .padding(.horizontal, hPadding)
+                .frame(height: compact ? 36 : 44)
+            }
+        }
+        .background(pal.headerBG)
+    }
+
+    /// A/B 设点 + 清除 AB：全档 fixedSize，文字永不裁。
+    @ViewBuilder
+    private func abControls(pal: Palette, clearLabel: Bool,
+                            chipPadding: CGFloat) -> some View {
+        Button("A") { engine.setABPointA() }
+            .buttonStyle(ProjectChipButtonStyle(
+                pal: pal, horizontalPadding: chipPadding))
+            .fixedSize(horizontal: true, vertical: false)
+            .help("设 AB 循环 A 点")
+            .accessibilityLabel("设 AB 循环 A 点")
+        Button("B") { engine.setABPointB() }
+            .buttonStyle(ProjectChipButtonStyle(
+                pal: pal, horizontalPadding: chipPadding))
+            .fixedSize(horizontal: true, vertical: false)
+            .help("设 AB 循环 B 点")
+            .accessibilityLabel("设 AB 循环 B 点")
+        if engine.abA != nil {
+            Button { engine.clearAB() } label: {
+                if clearLabel {
+                    Label("清除 AB", systemImage: "xmark.circle")
+                } else {
+                    Image(systemName: "xmark.circle")
                 }
             }
-            .padding(.horizontal, Layout.page)
-            .frame(minHeight: 36)
+            .buttonStyle(ProjectChipButtonStyle(
+                pal: pal, horizontalPadding: chipPadding))
+            .fixedSize(horizontal: true, vertical: false)
+            .help("清除 AB 循环")
+            .accessibilityLabel("清除 AB")
         }
-        // 固定高：GeometryReader 贪高，minHeight 时
-        // 工具栏吃掉面板一半成大片空白（真机实证）
-        .frame(height: 44)
-        .background(pal.headerBG)
+    }
+
+    /// 跟随开关固定尺寸：窄屏不被挤压成竖排两字+大开关。
+    private func followControl(pal: Palette) -> some View {
+        CompactSwitch(label: "跟随", isOn: $follow,
+                      tint: pal.controlTint)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// 缩放滑杆：工具栏唯一弹性件，min 48 不再写死宽
+    /// 把挤压转嫁给 A/B；优先级高于 Spacer 先伸长。
+    private func zoomSlider(pal: Palette, cap: CGFloat) -> some View {
+        CompactSlider(value: $pxPerSecond, range: 6...110,
+                      tint: pal.controlTint)
+            .frame(minWidth: 48, maxWidth: cap)
+            .layoutPriority(1)
+            .accessibilityLabel("轨道缩放")
+    }
+
+    private func zoomIcon(_ name: String, pal: Palette) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 11))
+            .foregroundStyle(pal.secondary)
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 
     private func ruler(pal: Palette, parsed: CoreParsedMIDI,
@@ -710,6 +882,8 @@ struct ProjectView: View {
 
     /// 音轨头横排条：每轨一张紧凑头卡横向滚动，
     /// 选中/静音/独奏/音量全保留；轨道在下方铺满。
+    /// 紧凑档头条高 44（卡 36）改单行排布，卡加宽
+    /// 到 208 给乐器名留截断空间（横向滚动不受影响）。
     private func headers(pal: Palette, channels: [CoreChannelInfo],
                          height: CGFloat) -> some View {
         ScrollView(.horizontal) {
@@ -717,7 +891,8 @@ struct ProjectView: View {
             ForEach(channels) { info in
                 TrackHeaderRow(
                     info: info,
-                    width: 176, rowHeight: height - 8,
+                    width: height <= 44 ? 208 : 176,
+                    rowHeight: height - 8,
                     volume: previewVolumes[info.channel]
                         ?? engine.channelVolume(info.channel),
                     muted: engine.mutedChannels.contains(info.channel),
@@ -957,67 +1132,15 @@ struct TrackHeaderRow: View, Equatable {
         HStack(spacing: 0) {
             Rectangle().fill(selected ? pal.green : color)
                 .frame(width: 4)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    // 编号固定宽单行：旧版被乐器名挤成
-                    // 0/1 竖排换行；乐器名单行尾截断
-                    Text(String(format: "%02d", info.channel + 1))
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(selected ? pal.green : pal.faint)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Text(coreInstrumentName(info))
-                        .font(.system(size: 13,
-                                      weight: selected ? .semibold : .medium))
-                        .foregroundStyle(dimmed ? pal.faint : pal.text)
-                        .keyText(minScale: 0.75)
-                    if width >= 170 {
-                        TimbreTag(text: timbreLabel, pal: pal,
-                                  assigned: timbreAssigned)
-                            .frame(maxWidth: width >= 260
-                                   ? 110 : 76)
-                    }
-                    Spacer(minLength: 2)
-                    if width >= 150 {
-                        MSButton(label: "M", active: muted,
-                                 activeColor: pal.muteRed, pal: pal, action: onMute)
-                            .fixedSize()
-                        MSButton(label: "S", active: solo,
-                                 activeColor: pal.soloYellow, pal: pal, action: onSolo)
-                            .fixedSize()
-                    }
-                }
-                HStack(spacing: 5) {
-                    CompactSlider(
-                        value: Binding(
-                            get: { Double(volume) },
-                            set: { onVolume(Float($0), false) }),
-                        range: 0...1, tint: pal.controlTint,
-                        onEditingChanged: { editing in
-                            if !editing { onVolume(volume, true) }
-                        })
-                    if width < 150 {
-                        MSButton(label: "M", active: muted,
-                                 activeColor: pal.muteRed, pal: pal, action: onMute)
-                            .fixedSize()
-                        MSButton(label: "S", active: solo,
-                                 activeColor: pal.soloYellow, pal: pal, action: onSolo)
-                            .fixedSize()
-                    }
-                    if width >= 150 {
-                        Text(dbText(volume))
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(pal.faint)
-                            .frame(width: 44, alignment: .leading)
-                            .lineLimit(1)
-                        TrackLevelMeterH(channel: info.channel)
-                            .frame(width: 40, height: 8)
-                    }
-                }
+            // 头条紧凑档卡高 36：两行排布（M/S 20 +
+            // 间距 + 滑杆 24 + 内距）必溢出被裁，改
+            // 单行——编号/乐器名/M/S/音量全保留，
+            // 只去 dB/电平/音色标签三个纯显示件。
+            if rowHeight <= 38 {
+                compactContent
+            } else {
+                regularContent
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .frame(maxHeight: .infinity, alignment: .center)
         }
         .frame(width: width, height: rowHeight)
         .background(dragHighlighted ? pal.accent.opacity(0.14)
@@ -1030,6 +1153,100 @@ struct TrackHeaderRow: View, Equatable {
         }
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
+    }
+
+    /// 紧凑单行：乐器名弹性截断，M/S 与音量滑杆
+    /// 固定宽不压缩；总高 24（滑杆布局高）居中于
+    /// 36 卡内，不溢出不裁切。
+    private var compactContent: some View {
+        HStack(spacing: 5) {
+            channelNumber
+            instrumentName
+                .frame(maxWidth: .infinity, alignment: .leading)
+            msButtons
+            volumeSlider.frame(width: 48)
+        }
+        .padding(.horizontal, 7)
+        .frame(maxHeight: .infinity, alignment: .center)
+    }
+
+    private var regularContent: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                channelNumber
+                instrumentName
+                if width >= 170 {
+                    TimbreTag(text: timbreLabel, pal: pal,
+                              assigned: timbreAssigned)
+                        .frame(maxWidth: width >= 260
+                               ? 110 : 76)
+                }
+                Spacer(minLength: 2)
+                if width >= 150 {
+                    msButtons
+                }
+            }
+            HStack(spacing: 5) {
+                // 滑杆布局高钳 20（钮 16 仍完整）：
+                // 20+2+20+上下内距 4 = 卡高 46 恰好；
+                // 旧版 20+3+24+8=55 溢出 46 卡被裁。
+                volumeSlider.frame(height: 20)
+                if width < 150 {
+                    msButtons
+                }
+                if width >= 150 {
+                    Text(dbText(volume))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(pal.faint)
+                        .frame(width: 44, alignment: .leading)
+                        .lineLimit(1)
+                    TrackLevelMeterH(channel: info.channel)
+                        .frame(width: 40, height: 8)
+                }
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .frame(maxHeight: .infinity, alignment: .center)
+    }
+
+    /// 编号固定宽单行：旧版被乐器名挤成 0/1 竖排换行
+    private var channelNumber: some View {
+        Text(String(format: "%02d", info.channel + 1))
+            .font(.system(size: 9, design: .monospaced))
+            .foregroundStyle(selected ? pal.green : pal.faint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// 乐器名单行尾截断/缩字，不挤压两侧固定件
+    private var instrumentName: some View {
+        Text(coreInstrumentName(info))
+            .font(.system(size: 13,
+                          weight: selected ? .semibold : .medium))
+            .foregroundStyle(dimmed ? pal.faint : pal.text)
+            .keyText(minScale: 0.75)
+    }
+
+    @ViewBuilder
+    private var msButtons: some View {
+        MSButton(label: "M", active: muted,
+                 activeColor: pal.muteRed, pal: pal, action: onMute)
+            .fixedSize()
+        MSButton(label: "S", active: solo,
+                 activeColor: pal.soloYellow, pal: pal, action: onSolo)
+            .fixedSize()
+    }
+
+    private var volumeSlider: some View {
+        CompactSlider(
+            value: Binding(
+                get: { Double(volume) },
+                set: { onVolume(Float($0), false) }),
+            range: 0...1, tint: pal.controlTint,
+            onEditingChanged: { editing in
+                if !editing { onVolume(volume, true) }
+            })
     }
 }
 

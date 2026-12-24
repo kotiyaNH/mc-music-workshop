@@ -10,35 +10,87 @@ import SwiftUI
 /// 缺 Timbre/Pan/M·S 三行、推子起点与长度都和
 /// 通道条对不齐，Pan 系统 Slider 的固有最小宽
 /// 还会把通道条内容顶出定宽框，看起来大小不一。
-/// 紧凑档（条高 < 260，横屏/分屏小窗）撤副标题
-/// 与 Stereo Out 行、收紧行距，推子仍有可用行程；
-/// Master 在缺行位置留等高占位槽，逐行对齐。
+/// 按条高分四档逐级撤非核心行，核心行（名称 /
+/// Pan 滑杆 / M·S / dB / 推子+电平）任何档都保留：
+/// - full（≥260）：全行；
+/// - compact（188..<260）：撤副标题与 Stereo Out；
+/// - short（152..<188）：再撤 Timbre 标签；
+/// - mini（<152，下限 132）：再撤 Pan 标签、收紧
+///   行距与上下内边距。
+/// 每档下限处推子行高仍 ≥46（mini@132 为 51），
+/// 不靠推子下限硬撑溢出。Master 在缺行位置留
+/// 等高占位槽，撤掉的行不留槽，逐行对齐。
 struct MixerStripMetrics {
     let stripWidth: CGFloat
     let stripHeight: CGFloat
 
-    var compact: Bool { stripHeight < 260 }
+    enum Tier { case full, compact, short, mini }
+    var tier: Tier {
+        switch stripHeight {
+        case 260...: return .full
+        case 188..<260: return .compact
+        case 152..<188: return .short
+        default: return .mini
+        }
+    }
+    var showSub: Bool { tier == .full }
+    var showStereo: Bool { tier == .full }
+    var showTimbre: Bool { tier == .full || tier == .compact }
+    var showPanLabel: Bool { tier != .mini }
+
     var innerWidth: CGFloat { stripWidth - 12 }
-    var gap: CGFloat { compact ? 3 : 4 }
-    var nameH: CGFloat { compact ? 15 : 17 }
-    var subH: CGFloat { compact ? 0 : 13 }
-    var timbreH: CGFloat { 16 }
-    var panSliderH: CGFloat { compact ? 16 : 20 }
-    var panLabelH: CGFloat { compact ? 11 : 13 }
-    var panH: CGFloat { panSliderH + 1 + panLabelH }
+    /// 上下内边距（左右恒 6，innerWidth 已扣）。
+    var vPad: CGFloat { tier == .mini ? 4 : 6 }
+    var gap: CGFloat {
+        switch tier {
+        case .full: return 4
+        case .compact, .short: return 3
+        case .mini: return 2
+        }
+    }
+    var nameH: CGFloat {
+        switch tier {
+        case .full: return 17
+        case .compact, .short: return 15
+        case .mini: return 14
+        }
+    }
+    var subH: CGFloat { showSub ? 13 : 0 }
+    var timbreH: CGFloat { showTimbre ? 16 : 0 }
+    var panSliderH: CGFloat {
+        switch tier {
+        case .full: return 20
+        case .compact, .short: return 16
+        case .mini: return 14
+        }
+    }
+    var panLabelH: CGFloat {
+        showPanLabel ? (tier == .full ? 13 : 11) : 0
+    }
+    var panH: CGFloat {
+        panSliderH + (showPanLabel ? 1 + panLabelH : 0)
+    }
+    /// MSButton 固有高 20，任何档不压。
     var msH: CGFloat { 20 }
-    var dbH: CGFloat { compact ? 12 : 13 }
-    var stereoH: CGFloat { compact ? 0 : 13 }
-    /// 推子行高 = 条高减全部固定行/行距/内边距，
-    /// 每条完全一致；条高下限保证推子行程 ≥ 51。
+    var dbH: CGFloat {
+        switch tier {
+        case .full: return 13
+        case .compact, .short: return 12
+        case .mini: return 11
+        }
+    }
+    var stereoH: CGFloat { showStereo ? 13 : 0 }
+    /// 推子行高精确 = 条高 − 可见固定行 − 行距 −
+    /// 上下内边距，不设下限硬撑：总高恒等于条高，
+    /// 矮条不溢出被裁。分档保证下限 132 时仍 ≥46。
     var faderH: CGFloat {
         let rows: [CGFloat] = [4, nameH, subH, timbreH,
                                panH, msH, dbH, stereoH]
             .filter { $0 > 0 }
         let fixed = rows.reduce(0, +)
             + gap * CGFloat(rows.count) // 含推子行共 rows+1 行
-            + 12 // 上下内边距
-        return max(36, stripHeight - fixed)
+            + vPad * 2
+        return stripHeight - fixed
     }
     var faderW: CGFloat {
         min(84, max(36, innerWidth * 0.45))
@@ -88,27 +140,46 @@ struct MixerView: View {
                 .background(pal.headerBG)
                 Divider()
                 GeometryReader { geo in
-                // 少通道时通道条拉宽填满整行（上限 196，
-                // 再宽居中不贴左留大片空白）；多通道放
-                // 不下才横滚，条宽下限 88。条高吃满可用
-                // 高（下限 176 保证紧凑档推子行程、上限
-                // 600 防 iPad 全屏推子过长），所有条同
-                // 宽同高定值下发，横竖屏/分屏都对齐。
+                // 少通道时通道条拉宽填满整行（竖屏上限
+                // 196、横屏 168，再宽居中不贴左）；多通
+                // 道放不下才横滚，条宽下限 88。条高吃满
+                // 可用高，下限降到 132（mini 档撤非核心
+                // 行后仍完整、推子 51）；上限按朝向/通道
+                // 数收：横屏 360、少通道（条宽已顶上限
+                // 或 ≤2 通道）竖屏 420/横屏 300，防撑出空白
+                // 大条；竖屏多通道保留 600。所有条同宽
+                // 同高定值下发，横竖屏/分屏都对齐。
                 let stripCount = parsed.channels.count + 1
+                let landscape = geo.size.width > geo.size.height
+                let widthCap: CGFloat = landscape ? 168 : 196
                 let fitWidth = (geo.size.width - 8
                     - CGFloat(max(0, stripCount - 1)) * 6)
                     / CGFloat(max(1, stripCount))
+                let fewChannels = fitWidth >= widthCap
+                    || stripCount <= 3
+                let heightCap: CGFloat = landscape
+                    ? (fewChannels ? 300 : 360)
+                    : (fewChannels ? 420 : 600)
                 let metrics = MixerStripMetrics(
-                    stripWidth: min(196, max(88, fitWidth)),
-                    stripHeight: min(600,
-                                     max(176, geo.size.height - 8)))
+                    stripWidth: min(widthCap, max(88, fitWidth)),
+                    stripHeight: min(heightCap,
+                                     max(132, geo.size.height - 8)))
+                // 内容尺寸含四周 padding 4，与下方实际
+                // 布局逐项一致，fits 判定不估算。
                 let contentW = CGFloat(stripCount)
                     * metrics.stripWidth
                     + CGFloat(max(0, stripCount - 1)) * 6 + 8
                 let contentH = metrics.stripHeight + 8
-                let fits = contentW <= geo.size.width + 0.5
-                    && contentH <= geo.size.height + 0.5
-                ScrollView([.horizontal, .vertical],
+                let fitsW = contentW <= geo.size.width + 0.5
+                let fitsH = contentH <= geo.size.height + 0.5
+                let fits = fitsW && fitsH
+                // 只开溢出方向的滚动轴：单向溢出时另一
+                // 向不参与手势，不与推子/Pan 抢拖动；
+                // 全放得下时给横轴占位并 scrollDisabled。
+                var axes: Axis.Set = []
+                if !fitsW { axes.insert(.horizontal) }
+                if !fitsH { axes.insert(.vertical) }
+                ScrollView(axes.isEmpty ? [.horizontal] : axes,
                            showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {
                         ForEach(Array(parsed.channels.enumerated()),
@@ -164,11 +235,17 @@ struct MixerView: View {
                             .moduleEntrance(parsed.channels.count)
                     }
                     .padding(4)
-                    // 内容比视口小（少通道/矮条）时居中，
-                    // 不贴左上；比视口大时按实际尺寸滚动
-                    .frame(minWidth: geo.size.width,
-                           minHeight: geo.size.height,
-                           alignment: .center)
+                    // 定尺寸 frame：放得下的方向居中
+                    // （少通道/矮条不贴左上），溢出的方向
+                    // 贴左/贴顶按实际尺寸滚动。旧版双向
+                    // minWidth/minHeight + .center 在 geo
+                    // 矮于条高时把条上下居中裁掉、顶与
+                    // 头部叠压感，纵滚也够不到被裁部分。
+                    .frame(width: max(contentW, geo.size.width),
+                           height: max(contentH, geo.size.height),
+                           alignment: Alignment(
+                               horizontal: fitsW ? .center : .leading,
+                               vertical: fitsH ? .center : .top))
                 }
                 // 全部放得下时禁滚：滚动手势不再和推子/
                 // Pan 抢拖动，拖动实时跟手指
@@ -195,7 +272,7 @@ struct MixerView: View {
                 .frame(maxWidth: .infinity,
                        minHeight: metrics.nameH,
                        maxHeight: metrics.nameH)
-            if !metrics.compact {
+            if metrics.showSub {
                 Text("主输出")
                     .font(.system(size: 9))
                     .foregroundStyle(pal.faint)
@@ -204,17 +281,21 @@ struct MixerView: View {
                            minHeight: metrics.subH,
                            maxHeight: metrics.subH)
             }
-            placeholderSlot(pal: pal, height: metrics.timbreH)
+            if metrics.showTimbre {
+                placeholderSlot(pal: pal, height: metrics.timbreH)
+            }
             VStack(spacing: 1) {
                 Capsule().fill(pal.faderTrack)
                     .frame(width: metrics.innerWidth * 0.72,
                            height: 4)
                     .frame(height: metrics.panSliderH)
-                Text("Pan —")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(pal.faint)
-                    .lineLimit(1)
-                    .frame(height: metrics.panLabelH)
+                if metrics.showPanLabel {
+                    Text("Pan —")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(pal.faint)
+                        .lineLimit(1)
+                        .frame(height: metrics.panLabelH)
+                }
             }
             .frame(width: metrics.innerWidth,
                    height: metrics.panH)
@@ -247,7 +328,7 @@ struct MixerView: View {
             }
             .frame(width: metrics.innerWidth,
                    height: metrics.faderH)
-            if !metrics.compact {
+            if metrics.showStereo {
                 Text("Stereo Out")
                     .font(.system(size: 9))
                     .foregroundStyle(pal.faint)
@@ -258,9 +339,10 @@ struct MixerView: View {
             }
         }
         .frame(width: metrics.innerWidth,
-               height: metrics.stripHeight - 12,
+               height: metrics.stripHeight - metrics.vPad * 2,
                alignment: .top)
-        .padding(6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, metrics.vPad)
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
         .background(pal.panel)
@@ -327,7 +409,7 @@ struct ChannelStrip: View, Equatable {
                 .frame(maxWidth: .infinity,
                        minHeight: metrics.nameH,
                        maxHeight: metrics.nameH)
-            if !metrics.compact {
+            if metrics.showSub {
                 Text("CH \(info.channel + 1) · \(info.noteCount) 音")
                     .font(.system(size: 9)).foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
@@ -336,22 +418,26 @@ struct ChannelStrip: View, Equatable {
                            minHeight: metrics.subH,
                            maxHeight: metrics.subH)
             }
-            TimbreTag(text: timbreLabel, pal: pal,
-                      assigned: timbreAssigned)
-                .frame(maxWidth: metrics.innerWidth,
-                       minHeight: metrics.timbreH,
-                       maxHeight: metrics.timbreH)
+            if metrics.showTimbre {
+                TimbreTag(text: timbreLabel, pal: pal,
+                          assigned: timbreAssigned)
+                    .frame(maxWidth: metrics.innerWidth,
+                           minHeight: metrics.timbreH,
+                           maxHeight: metrics.timbreH)
+            }
             // Pan：自绘滑杆定宽，不再被系统 Slider
             // 固有最小宽顶出条宽；相对拖动无跳变
             VStack(spacing: 1) {
                 PanSlider(value: pan, pal: pal, onChange: onPan)
                     .frame(width: metrics.innerWidth,
                            height: metrics.panSliderH)
-                Text(panLabel)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(pal.secondary)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(height: metrics.panLabelH)
+                if metrics.showPanLabel {
+                    Text(panLabel)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(pal.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(height: metrics.panLabelH)
+                }
             }
             .frame(width: metrics.innerWidth,
                    height: metrics.panH)
@@ -381,7 +467,7 @@ struct ChannelStrip: View, Equatable {
             }
             .frame(width: metrics.innerWidth,
                    height: metrics.faderH)
-            if !metrics.compact {
+            if metrics.showStereo {
                 Text("Stereo Out")
                     .font(.system(size: 9)).foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
@@ -391,9 +477,10 @@ struct ChannelStrip: View, Equatable {
             }
         }
         .frame(width: metrics.innerWidth,
-               height: metrics.stripHeight - 12,
+               height: metrics.stripHeight - metrics.vPad * 2,
                alignment: .top)
-        .padding(6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, metrics.vPad)
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
         .background(selected ? pal.greenSoft : pal.panel)

@@ -550,6 +550,11 @@ final class CoreSoundFontCatalog: ObservableObject {
                 guard self.downloadGenerations[item.id]
                         == cancelGeneration else { return }
                 self.saveResumeData(data, for: item)
+                // 续传数据落盘后重发状态，页面按钮
+                // 才从「重新下载」翻成「继续下载」
+                if let state = self.downloadStates[item.id] {
+                    self.downloadStates[item.id] = state
+                }
             }
         })
         downloadTasks.removeValue(forKey: item.id)
@@ -695,14 +700,30 @@ struct SoundFontView: View {
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
+    /// 底部避让只算一份：竖屏搜索页外层已加
+    /// contentMargins 58、Studio 面板内无 Dock，
+    /// 内层再加 58 会双叠/白占矮高，竖屏只留
+    /// 12 呼吸距；横屏外层归零，内层担 46。
     private var dockClearance: CGFloat {
-        isLandscape ? UI2Landscape.dockClearance
-            : DesignTokens.dockClearance
+        isLandscape ? UI2Landscape.dockClearance : 12
     }
     @ObservedObject private var catalog = CoreSoundFontCatalog.shared
+    /// paused = 只清续传进度（未下完），与删已
+    /// 下载文件文案不同，确认框须分开说。
     @State private var pendingDelete: (item: CoreSoundFontItem,
                                        downloaded: Bool,
-                                       wasSelected: Bool)?
+                                       wasSelected: Bool,
+                                       paused: Bool)?
+    /// 页内非模态提示：选用/校验/加载类反馈走
+    /// 这里置顶横幅，不写 catalog.errorMessage
+    /// ——后者会被根容器统一 Alert 弹出，与页内
+    /// 提示重复且打断操作（加载中连点也弹窗）。
+    /// catalog 自身导入/删除错误仍走根 Alert。
+    @State private var pageNotice: String?
+    /// 正在后台校验可加载性的库 id（自定义库
+    /// 真探针整库实例化，同步跑会卡主线程，
+    /// 点了像没反应/搭不上去）。
+    @State private var checkingItemID: String?
 
     private var selectedCoreID: String {
         CoreSoundFontCatalog.normalizedCoreID(engine.soundFontID)
@@ -710,7 +731,16 @@ struct SoundFontView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            Group {
+            VStack(alignment: .leading,
+                   spacing: isLandscape ? 12 : 16) {
+                // 页内提示置顶通栏：预设/模式操作失败
+                // 时不在音色库卡内找（横屏右列操作、
+                // 提示在左列卡内常不在视口）
+                if let message = pageNotice {
+                    noticeBanner(message)
+                        .transition(.gradientBlurPop)
+                }
+                Group {
                 if isLandscape {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading,
@@ -736,10 +766,10 @@ struct SoundFontView: View {
                         channelSection
                     }
                 }
+                }
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, isLandscape ? 4 : 6)
-            // 末行滚出 Dock 之上：横屏避让 46
             .padding(.bottom, dockClearance)
             .frame(maxWidth: isLandscape ? 980 : 680,
                    alignment: .leading)
@@ -752,25 +782,61 @@ struct SoundFontView: View {
                 reduceMotion: reduceMotion,
                 .easeInOut(duration: 0.2)),
                 value: selectedCoreID)
+            // 错误/加载横幅出现退场同闸门动画，
+            // 不硬切；减弱动态时 resolve 给 nil
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3)),
+                value: pageNotice)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .easeInOut(duration: 0.2)),
+                value: engine.isLoadingSoundFont)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onChange(of: pageNotice) { _, message in
+            // VoiceOver 主动播报，不靠用户滑到横幅
+            if let message {
+                AccessibilityNotification
+                    .Announcement(message).post()
+            }
+        }
         .foregroundStyle(DesignTokens.ink)
         .onAppear {
             catalog.reload()
-            if selectedCoreID != engine.soundFontID {
+            if catalog.item(forCoreID: selectedCoreID) == nil {
+                // 已选库文件已被删/丢失：locator 会
+                // 静默回退内置播，页面却无任何选中
+                // 行，用户以为声音搭不上去。明说回退
+                engine.setSoundFont(
+                    id: CoreSoundFontLocator.builtinID)
+                pageNotice = "已选音色库不存在，"
+                    + "已回退 TimGM6mb。"
+            } else if selectedCoreID != engine.soundFontID {
                 engine.setSoundFont(id: selectedCoreID)
             }
             let engine = engine
+            let notice = $pageNotice
             catalog.onDownloadFinished = { [weak engine] coreID in
-                guard let engine,
-                      CoreSoundFontCatalog.normalizedCoreID(
-                          engine.soundFontID) == coreID else { return }
-                if let item = CoreSoundFontCatalog.shared
-                    .item(forCoreID: coreID),
+                guard let engine else { return }
+                let item = CoreSoundFontCatalog.shared
+                    .item(forCoreID: coreID)
+                guard CoreSoundFontCatalog.normalizedCoreID(
+                    engine.soundFontID) == coreID else {
+                    // 下载的是非已选库：也给完成反馈，
+                    // 不只靠行状态悄悄变化
+                    if let item {
+                        notice.wrappedValue =
+                            "音色库「\(item.shortName)」"
+                            + "下载完成，可点「选用」。"
+                    }
+                    return
+                }
+                if let item,
                    !CoreSoundFontCatalog.shared.canLoad(item) {
                     engine.setSoundFont(
                         id: CoreSoundFontLocator.builtinID)
-                    CoreSoundFontCatalog.shared.errorMessage =
+                    notice.wrappedValue =
                         "音色库「\(item.shortName)」下载后"
                         + "无法加载，已回退 TimGM6mb，"
                         + "可删除后重新下载。"
@@ -780,13 +846,15 @@ struct SoundFontView: View {
             }
         }
         .confirmationDialog(
-            "删除音色库「\(pendingDelete?.item.shortName ?? "")」？",
+            deleteDialogTitle,
             isPresented: Binding(
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } }),
             titleVisibility: .visible
         ) {
-            Button("删除", role: .destructive) {
+            Button(pendingDelete?.paused == true
+                   ? "清除进度" : "删除",
+                   role: .destructive) {
                 guard let pending = pendingDelete else { return }
                 pendingDelete = nil
                 if pending.downloaded {
@@ -801,10 +869,67 @@ struct SoundFontView: View {
             }
             Button("取消", role: .cancel) { pendingDelete = nil }
         } message: {
-            Text(pendingDelete?.downloaded == true
-                 ? "将删除已下载文件释放空间，之后可重新下载。"
-                 : "自定义音色库删除后不可恢复。")
+            Text(deleteDialogMessage)
         }
+    }
+
+    private var deleteDialogTitle: String {
+        guard let pending = pendingDelete else { return "" }
+        return pending.paused
+            ? "清除「\(pending.item.shortName)」的下载进度？"
+            : "删除音色库「\(pending.item.shortName)」？"
+    }
+
+    private var deleteDialogMessage: String {
+        guard let pending = pendingDelete else { return "" }
+        let base = pending.paused
+            ? "将丢弃已下载的部分，之后需重新下载。"
+            : pending.downloaded
+                ? "将删除已下载文件释放空间，之后可重新下载。"
+                : "自定义音色库删除后不可恢复。"
+        // 删的正是已选库时明说回退，不静默换音色
+        return pending.wasSelected
+            ? base + "当前正选用它，删除后回退 TimGM6mb。"
+            : base
+    }
+
+    private func noticeBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            // 中性提示样式：下载完成等成功反馈
+            // 与选用失败共用横幅，不一律标红
+            Image(systemName: "info.circle.fill")
+                .font(.footnote)
+                .foregroundStyle(DesignTokens.accent)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(DesignTokens.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                pageNotice = nil
+            } label: {
+                Text("知道了")
+                    .font(.footnote.weight(.semibold))
+                    // 命中高 ≥44（旧 vertical 13 只有约 42）
+                    .expandedTouchTarget(
+                        horizontal: 8, vertical: 14)
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .fixedSize()
+        }
+        .padding(isLandscape ? 12 : 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.card,
+                    in: RoundedRectangle(
+                        cornerRadius:
+                            DesignTokens.smallCardRadius,
+                        style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.smallCardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth))
     }
 
     // MARK: 分组卡
@@ -816,9 +941,14 @@ struct SoundFontView: View {
         VStack(alignment: .leading,
                spacing: isLandscape ? 8 : 10) {
             Text(title)
-                .font(DesignTokens.headingFont(
-                    isLandscape ? 15 : 17))
+                // 文本样式随 Dynamic Type 缩放，
+                // 不再固定 pt；header trait 供
+                // VoiceOver 按标题跳转
+                .font(isLandscape
+                      ? Font.subheadline.weight(.bold)
+                      : Font.headline.weight(.bold))
                 .foregroundStyle(DesignTokens.ink)
+                .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading,
                    spacing: isLandscape ? 8 : 10) {
                 content()
@@ -841,9 +971,49 @@ struct SoundFontView: View {
 
     private func caption(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 12))
+            .font(.caption)
             .foregroundStyle(DesignTokens.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// 当前生效状态一行说清：选用≠已加载——
+    /// 无曲目时引擎不真加载（rebuild 无 parsed
+    /// 直接返回），下载未完播的是回退库，校验/
+    /// 加载中也各有状态。不说清用户只看到对勾
+    /// 却听不到对应音色，以为声音搭不上去。
+    private var statusText: String {
+        if let checkingItemID,
+           let item = catalog.item(forCoreID: checkingItemID) {
+            return "正在校验「\(item.shortName)」能否加载…"
+        }
+        let selected = catalog.item(forCoreID: selectedCoreID)
+        let name = selected?.shortName ?? selectedCoreID
+        if engine.soundMode == .noteBlock {
+            return "当前用音符盒；已选库「\(name)」"
+                + "切到真实乐器后生效。"
+        }
+        if let selected, selected.isDownloadable,
+           !selected.isDownloaded {
+            let downloading = catalog
+                .downloadStates[selected.id]?
+                .isDownloading == true
+            return downloading
+                ? "「\(name)」下载中，下载前播放回退 TimGM6mb。"
+                : "「\(name)」未下载，播放回退 TimGM6mb，"
+                    + "下载完成后自动生效。"
+        }
+        if engine.isLoadingSoundFont {
+            return "正在加载「\(name)」…"
+        }
+        if engine.isPreparing {
+            return "正在加载曲目，"
+                + "「\(name)」随曲目一起准备…"
+        }
+        if engine.parsed == nil {
+            return "已选「\(name)」；还没有打开曲目，"
+                + "播放时才真正加载。"
+        }
+        return "当前音色：「\(name)」。"
     }
 
     private var modeSection: some View {
@@ -867,50 +1037,65 @@ struct SoundFontView: View {
                             engine.setSoundMode(.soundFont)
                         }
                     }))
+                // 校验中切模式会被校验完成后的选用
+                // 覆盖，先锁住；加载中仍可切音符盒
+                // 取消加载，不锁
+                .disabled(checkingItemID != nil)
+                .opacity(checkingItemID != nil ? 0.45 : 1)
+            HStack(alignment: .top, spacing: 6) {
+                if engine.isLoadingSoundFont
+                    || checkingItemID != nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(DesignTokens.accent)
+                }
+                caption(statusText)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(statusText)
         }
+    }
+
+    private var importButton: some View {
+        let busy = engine.isLoadingSoundFont
+            || checkingItemID != nil
+        return Button {
+            importSoundFont()
+        } label: {
+            Label("导入 SF2", systemImage: "plus")
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(DesignTokens.primaryInk)
+                .padding(.horizontal, 14)
+                // minHeight：大字号不裁切
+                .frame(minHeight: 34)
+                .background(DesignTokens.primaryFill,
+                            in: Capsule())
+                .contentShape(Capsule())
+                .expandedTouchTarget(vertical: 5)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .disabled(busy)
+        .opacity(busy ? 0.45 : 1)
+        .fixedSize()
+        .accessibilityHint(busy
+            ? "音色库加载或校验中，稍后再导入" : "")
     }
 
     private var librarySection: some View {
         section("SF2 音色库") {
-            HStack(alignment: .top, spacing: 10) {
-                caption("TimGM6mb 已内置；其余下载后离线可用。")
-                Spacer(minLength: 0)
-                Button {
-                    importSoundFont()
-                } label: {
-                    Label("导入 sf2", systemImage: "plus")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(DesignTokens.primaryInk)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .background(DesignTokens.primaryFill,
-                                    in: Capsule())
-                        .contentShape(Capsule())
-                        .expandedTouchTarget(vertical: 5)
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                .fixedSize()
-            }
-            if let message = catalog.errorMessage {
-                HStack(spacing: 8) {
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(
-                            DesignTokens.themed(hex: 0xE5484D))
-                        .fixedSize(horizontal: false,
-                                   vertical: true)
+            // 窄宽/大字号时说明与导入钮上下排，
+            // 不横向挤压截断
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 10) {
+                    caption("TimGM6mb 已内置；其余下载后离线可用。")
+                        .frame(minWidth: 150,
+                               alignment: .leading)
                     Spacer(minLength: 0)
-                    Button {
-                        catalog.errorMessage = nil
-                    } label: {
-                        Text("知道了")
-                            .font(.system(size: 12,
-                                          weight: .semibold))
-                            .expandedTouchTarget(
-                                horizontal: 6, vertical: 13)
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .fixedSize()
+                    importButton
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    caption("TimGM6mb 已内置；其余下载后离线可用。")
+                    importButton
                 }
             }
             ForEach(catalog.items) { item in
@@ -922,18 +1107,21 @@ struct SoundFontView: View {
 
     /// 选用整曲音色库统一口径：
     /// - 已选中且真实乐器模式：直接确认，不重复
-    ///   校验、不误报「未选用」（旧版已选再点预设
-    ///   整库探针失败就弹未选用，与对勾矛盾）。
+    ///   校验、不误报「未选用」。
     /// - 未下载目录库：先落选中+切模式再下载，
-    ///   下载前回退 TimGM6mb，下载完自动生效；
-    ///   旧版只下载不落选中，下载完仍显示没选。
-    /// - 已下载/自定义：校验失败不切换并明说。
+    ///   下载前回退 TimGM6mb，下载完自动生效。
+    /// - 已下载/自定义：后台校验（自定义真探针
+    ///   整库实例化，同步跑卡主线程像没反应），
+    ///   校验中明示并锁选用，失败不切换并明说。
     private func apply(_ item: CoreSoundFontItem) {
+        if checkingItemID != nil {
+            pageNotice = "正在校验音色库，稍等片刻再切换。"
+            return
+        }
         // 上一库还在后台加载时连点选用会叠加载、
         // 选中态与实际生效库脱节；明说并拦下
         guard !engine.isLoadingSoundFont else {
-            catalog.errorMessage =
-                "音色库加载中，稍等片刻再切换。"
+            pageNotice = "音色库加载中，稍等片刻再切换。"
             return
         }
         if selectedCoreID == item.id,
@@ -947,21 +1135,51 @@ struct SoundFontView: View {
             catalog.download(item)
             return
         }
-        if catalog.url(for: item) == nil || !catalog.canLoad(item) {
-            catalog.errorMessage =
-                "音色库「\(item.shortName)」无法加载，未选用。"
-                + (item.isDownloadable
-                   ? "文件可能损坏，可删除后重新下载。" : "")
+        verifyAndSelect(item, failureMessage:
+            "音色库「\(item.shortName)」无法加载，未选用。"
+            + (item.isBundle
+               ? "内置库文件缺失，请重装 App。"
+               : item.isDownloadable
+                   ? "文件可能损坏，可删除后重新下载。"
+                   : ""))
+    }
+
+    /// 后台校验可加载性后才落选中；校验期间
+    /// checkingItemID 锁选用/预设/导入/模式。
+    private func verifyAndSelect(
+        _ item: CoreSoundFontItem, failureMessage: String
+    ) {
+        guard let url = catalog.url(for: item) else {
+            pageNotice = failureMessage
             return
         }
-        engine.setSoundFont(id: item.id)
-        engine.setSoundMode(.soundFont)
+        checkingItemID = item.id
+        let isCatalog = item.isCatalog
+        Task { @MainActor in
+            let ok = await Task.detached(
+                priority: .userInitiated) {
+                isCatalog
+                    ? CoreSoundFontLocator
+                        .isStructurallyValidSF2(url: url)
+                    : CoreSoundFontLocator.canLoad(url: url)
+            }.value
+            checkingItemID = nil
+            guard ok else {
+                pageNotice = failureMessage
+                return
+            }
+            engine.setSoundFont(id: item.id)
+            engine.setSoundMode(.soundFont)
+        }
     }
 
     private func importSoundFont() {
+        guard checkingItemID == nil else {
+            pageNotice = "正在校验音色库，稍等片刻再导入。"
+            return
+        }
         guard !engine.isLoadingSoundFont else {
-            catalog.errorMessage =
-                "音色库加载中，稍等片刻再导入。"
+            pageNotice = "音色库加载中，稍等片刻再导入。"
             return
         }
         let types = ["sf2", "sf3", "dls"].compactMap {
@@ -981,14 +1199,10 @@ struct SoundFontView: View {
                 guard let url = urls.first,
                       let item = catalog.importFile(at: url)
                 else { return }
-                if let bankURL = catalog.url(for: item),
-                   CoreSoundFontLocator.canLoad(url: bankURL) {
-                    engine.setSoundFont(id: item.id)
-                    engine.setSoundMode(.soundFont)
-                } else {
-                    catalog.errorMessage =
-                        "音色库已导入但无法加载，未选用。"
-                }
+                // 导入后同样后台校验再选用，
+                // 不在主线程同步整库探针
+                verifyAndSelect(item, failureMessage:
+                    "音色库已导入但无法加载，未选用。")
             }
         }
     }
@@ -997,18 +1211,18 @@ struct SoundFontView: View {
 
     private func pillButton(
         _ title: String, primary: Bool = false,
-        disabled: Bool = false,
+        disabled: Bool = false, a11yLabel: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(primary
                     ? DesignTokens.primaryInk
                     : DesignTokens.ink)
                 .lineLimit(1)
                 .padding(.horizontal, 14)
-                .frame(height: 34)
+                .frame(minHeight: 34)
                 .background(primary
                     ? DesignTokens.primaryFill
                     : DesignTokens.cardStrong,
@@ -1021,17 +1235,26 @@ struct SoundFontView: View {
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
         .fixedSize()
+        // 同名按钮带库名，VoiceOver 不靠上下文猜
+        .accessibilityLabel(a11yLabel ?? title)
     }
 
     private func trashButton(
         _ item: CoreSoundFontItem, downloaded: Bool,
-        isSelected: Bool, label: String
+        isSelected: Bool, paused: Bool = false,
+        label: String
     ) -> some View {
-        Button(role: .destructive) {
-            pendingDelete = (item, downloaded, isSelected)
+        // 加载/校验中的已选库不许删：删文件与
+        // 后台加载竞态，选中态与生效库脱节
+        let busy = isSelected
+            && (engine.isLoadingSoundFont
+                || checkingItemID != nil)
+        return Button(role: .destructive) {
+            pendingDelete = (item, downloaded,
+                             isSelected, paused)
         } label: {
             Image(systemName: "trash")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(
                     DesignTokens.themed(hex: 0xE5484D))
                 .frame(width: 34, height: 34)
@@ -1042,8 +1265,168 @@ struct SoundFontView: View {
                                      vertical: 5)
         }
         .buttonStyle(PressScaleButtonStyle())
+        .disabled(busy)
+        .opacity(busy ? 0.45 : 1)
         .fixedSize()
         .accessibilityLabel(label)
+    }
+
+    /// 行主体（图标+文字）：整块可点选用，不只
+    /// 靠右侧小胶囊；选中语义分生效/未生效——
+    /// 音符盒模式下已选库用空心勾+明说未生效，
+    /// 不与真实乐器已生效的实心勾混同。
+    private func soundFontRowMain(
+        _ item: CoreSoundFontItem,
+        state: CoreSoundFontDownloadState?,
+        needsDownload: Bool, isSelected: Bool
+    ) -> some View {
+        let isActive = isSelected
+            && engine.soundMode == .soundFont
+        let note: String? = if isSelected, needsDownload,
+            engine.soundMode == .soundFont {
+            "已选为全局，下载前播放回退 TimGM6mb"
+        } else if isSelected,
+                  engine.soundMode == .noteBlock {
+            needsDownload
+                ? "已选音色库未下载，切到真实乐器后下载"
+                : "已选音色库，切到真实乐器后生效"
+        } else { nil }
+        let a11y = item.shortName + "，"
+            + soundFontSubtitle(item, state: state)
+            + (isActive ? "，已选中并生效"
+               : isSelected ? "，已选音色库，当前未生效"
+               : "，未选中")
+            + (note.map { "。\($0)" } ?? "")
+            + (state?.errorMessage.map { "。\($0)" } ?? "")
+        return HStack(spacing: 10) {
+            Image(systemName: isActive
+                    ? "checkmark.circle.fill"
+                    : isSelected
+                        ? "checkmark.circle" : "circle")
+                .font(.title3)
+                .foregroundStyle(isSelected
+                    ? DesignTokens.accent
+                    : DesignTokens.inkTertiary)
+                .contentTransition(reduceMotion
+                    ? ContentTransition.identity
+                    : .symbolEffect(.replace))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                // shortName：状态由副标题说，不再
+                // 「（下载）」与「未下载」互相打架
+                Text(item.shortName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .lineLimit(2)
+                    // 长自定义名中截断保首尾可辨
+                    .truncationMode(.middle)
+                Text(soundFontSubtitle(item, state: state))
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .lineLimit(2)
+                if let note {
+                    Text(note)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(2)
+                }
+                if let message = state?.errorMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(
+                            DesignTokens.themed(hex: 0xE5484D))
+                        .fixedSize(horizontal: false,
+                                   vertical: true)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { apply(item) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(a11y)
+        .accessibilityAddTraits(
+            isActive
+                ? [.isButton, .isSelected]
+                    as AccessibilityTraits
+                : .isButton)
+        .accessibilityAction { apply(item) }
+    }
+
+    @ViewBuilder
+    private func soundFontRowActions(
+        _ item: CoreSoundFontItem,
+        state: CoreSoundFontDownloadState?,
+        needsDownload: Bool, isSelected: Bool
+    ) -> some View {
+        if checkingItemID == item.id {
+            ProgressView()
+                .controlSize(.small)
+                .tint(DesignTokens.accent)
+                .accessibilityLabel(
+                    "正在校验「\(item.shortName)」")
+        } else if needsDownload {
+            if state?.isDownloading == true {
+                // 校验阶段（进度满）取消会留下
+                // 「已暂停 100%」假状态，锁住等校验完
+                pillButton("取消",
+                           disabled:
+                               (state?.progress ?? 0) >= 1,
+                           a11yLabel:
+                               "取消下载「\(item.shortName)」") {
+                    catalog.cancelDownload(item)
+                }
+            } else {
+                let title = downloadButtonTitle(
+                    item: item, state: state)
+                pillButton(
+                    title, primary: true,
+                    // 未选库下载即选用，加载/校验中
+                    // 同选用口径锁住；已选库补下载放行
+                    disabled: !isSelected
+                        && (engine.isLoadingSoundFont
+                            || checkingItemID != nil),
+                    a11yLabel: "\(title)「\(item.shortName)」") {
+                    if isSelected {
+                        catalog.download(item)
+                    } else {
+                        apply(item)
+                    }
+                }
+                // 有续传数据就给清除入口（重启后
+                // progress=0 旧版无从清除）
+                if (state?.progress ?? 0) > 0
+                    || catalog.hasResumeData(for: item) {
+                    trashButton(
+                        item, downloaded: true,
+                        isSelected: isSelected, paused: true,
+                        label: "清除「\(item.shortName)」"
+                            + "下载进度")
+                }
+            }
+        } else {
+            if !isSelected
+                || engine.soundMode != .soundFont {
+                pillButton("选用", primary: true,
+                           disabled:
+                               engine.isLoadingSoundFont
+                               || checkingItemID != nil,
+                           a11yLabel:
+                               "选用「\(item.shortName)」") {
+                    apply(item)
+                }
+            }
+            if item.isDownloaded {
+                trashButton(
+                    item, downloaded: true,
+                    isSelected: isSelected,
+                    label: "删除下载的「\(item.shortName)」")
+            } else if !item.isCatalog {
+                trashButton(
+                    item, downloaded: false,
+                    isSelected: isSelected,
+                    label: "删除「\(item.shortName)」")
+            }
+        }
     }
 
     private func soundFontRow(_ item: CoreSoundFontItem)
@@ -1051,113 +1434,80 @@ struct SoundFontView: View {
         let state = catalog.downloadStates[item.id]
         let needsDownload = item.isDownloadable && !item.isDownloaded
         let isSelected = selectedCoreID == item.id
-        return HStack(spacing: 10) {
-            Image(systemName: isSelected
-                    ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 20))
-                .foregroundStyle(isSelected
-                    ? DesignTokens.accent
-                    : DesignTokens.inkTertiary)
-                .contentTransition(.symbolEffect(.replace))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                Text(soundFontSubtitle(item, state: state))
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if isSelected, needsDownload {
-                    Text("已选为全局，下载前播放回退 TimGM6mb")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.accent)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+        let isActive = isSelected
+            && engine.soundMode == .soundFont
+        return VStack(alignment: .leading, spacing: 8) {
+            // 窄宽/横屏列内双按钮挤压文字时按钮
+            // 下排右对齐，文字保底 132 不被压成
+            // 一字一行/副标题截没
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    soundFontRowMain(
+                        item, state: state,
+                        needsDownload: needsDownload,
+                        isSelected: isSelected)
+                        .frame(minWidth: 132,
+                               alignment: .leading)
+                    Spacer(minLength: 4)
+                    soundFontRowActions(
+                        item, state: state,
+                        needsDownload: needsDownload,
+                        isSelected: isSelected)
                 }
-                if let message = state?.errorMessage {
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(
-                            DesignTokens.themed(hex: 0xE5484D))
-                        .fixedSize(horizontal: false,
-                                   vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    soundFontRowMain(
+                        item, state: state,
+                        needsDownload: needsDownload,
+                        isSelected: isSelected)
+                    HStack(spacing: 10) {
+                        Spacer(minLength: 0)
+                        soundFontRowActions(
+                            item, state: state,
+                            needsDownload: needsDownload,
+                            isSelected: isSelected)
+                    }
                 }
             }
-            Spacer(minLength: 4)
-            if needsDownload {
-                if state?.isDownloading == true {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        HStack(spacing: 6) {
-                            ProgressView(
-                                value: state?.progress ?? 0)
-                                .frame(width: 64)
-                                .tint(DesignTokens.accent)
-                            Text("\(Int((state?.progress ?? 0) * 100))%")
-                                .font(.system(
-                                    size: 11,
-                                    design: .monospaced))
-                                .foregroundStyle(
-                                    DesignTokens.inkSecondary)
-                                .fixedSize()
-                        }
-                        Text((state?.progress ?? 0) >= 1
-                             ? "校验中…" : "下载中")
-                            .font(.system(size: 10))
-                            .foregroundStyle(
-                                DesignTokens.inkSecondary)
-                    }
-                    pillButton("取消") {
-                        catalog.cancelDownload(item)
-                    }
-                } else {
-                    pillButton(
-                        downloadButtonTitle(
-                            item: item, state: state),
-                        primary: true) {
-                        if isSelected {
-                            catalog.download(item)
-                        } else {
-                            apply(item)
-                        }
-                    }
-                    if (state?.progress ?? 0) > 0 {
-                        trashButton(item, downloaded: true,
-                                    isSelected: isSelected,
-                                    label: "清除下载进度")
-                    }
+            // 下载进度全宽第二行：旧版进度条+百分比
+            // +取消钮与文字同行，竖屏文字只剩约
+            // 85pt 被挤压截断
+            if needsDownload,
+               state?.isDownloading == true {
+                let progress = state?.progress ?? 0
+                HStack(spacing: 8) {
+                    ProgressView(value: progress)
+                        .tint(DesignTokens.accent)
+                    Text("\(Int(progress * 100))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
+                        .fixedSize()
+                    Text(progress >= 1
+                         ? "校验中…" : "下载中")
+                        .font(.caption2)
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
+                        .fixedSize()
                 }
-            } else {
-                if !isSelected
-                    || engine.soundMode != .soundFont {
-                    pillButton("选用", primary: true,
-                               disabled:
-                                   engine.isLoadingSoundFont) {
-                        apply(item)
-                    }
-                }
-                if item.isDownloaded {
-                    trashButton(item, downloaded: true,
-                                isSelected: isSelected,
-                                label: "删除下载的音色库")
-                } else if !item.isCatalog {
-                    trashButton(item, downloaded: false,
-                                isSelected: isSelected,
-                                label: "删除音色库")
-                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                    "正在下载「\(item.shortName)」")
+                .accessibilityValue(progress >= 1
+                    ? "校验中"
+                    : "\(Int(progress * 100))%")
             }
         }
         .padding(isLandscape ? 10 : 12)
-        .background(isSelected
+        .background(isActive
             ? DesignTokens.accent.opacity(0.14)
-            : DesignTokens.cardStrong.opacity(0.55),
+            : isSelected
+                ? DesignTokens.accent.opacity(0.07)
+                : DesignTokens.cardStrong.opacity(0.55),
             in: RoundedRectangle(cornerRadius: 18,
                                  style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18,
                                   style: .continuous)
-            .stroke(isSelected
+            .stroke(isActive
                 ? DesignTokens.accent.opacity(0.55)
                 : DesignTokens.glassStroke,
                 lineWidth: DesignTokens.glassStrokeWidth))
@@ -1176,14 +1526,23 @@ struct SoundFontView: View {
                 return "已下载 · \(item.sizeText)"
             }
             if state?.isDownloading == true {
-                return "按需下载 · \(item.sizeText)"
+                return (state?.progress ?? 0) >= 1
+                    ? "校验中 · \(item.sizeText)"
+                    : "下载中 · \(item.sizeText)"
+            }
+            if state?.errorMessage != nil {
+                return "下载失败 · \(item.sizeText)"
+            }
+            // 有续传才叫已暂停/可继续；无续传的
+            // 残留进度是已取消，点下载从头来
+            if catalog.hasResumeData(for: item) {
+                return (state?.progress ?? 0) > 0
+                    ? "已暂停 \(Int((state?.progress ?? 0) * 100))%"
+                        + " · \(item.sizeText)"
+                    : "已暂停 · \(item.sizeText)"
             }
             if (state?.progress ?? 0) > 0 {
-                return "已暂停 \(Int((state?.progress ?? 0) * 100))%"
-                    + " · \(item.sizeText)"
-            }
-            if catalog.hasResumeData(for: item) {
-                return "已暂停 · \(item.sizeText)"
+                return "已取消 · \(item.sizeText)"
             }
             return "未下载 · \(item.sizeText)"
         }
@@ -1194,10 +1553,10 @@ struct SoundFontView: View {
         item: CoreSoundFontItem, state: CoreSoundFontDownloadState?
     ) -> String {
         if state?.errorMessage != nil { return "重试" }
-        if (state?.progress ?? 0) > 0
-            || catalog.hasResumeData(for: item) {
+        if catalog.hasResumeData(for: item) {
             return "继续下载"
         }
+        if (state?.progress ?? 0) > 0 { return "重新下载" }
         return "下载"
     }
 
@@ -1232,17 +1591,25 @@ struct SoundFontView: View {
             ? engine.soundMode == .noteBlock
             : engine.soundMode == .soundFont
                 && selectedCoreID == id
+        let item = id.flatMap { catalog.item(forCoreID: $0) }
+        let needsDownload = item.map {
+            $0.isDownloadable && !$0.isDownloaded
+        } ?? false
+        // 加载/校验中与选用同口径锁定（音符盒
+        // 胶囊是取消加载的退路，不锁）
+        let busy = id != nil
+            && (engine.isLoadingSoundFont
+                || checkingItemID != nil)
         return Button {
-            if let id, let item = catalog.item(forCoreID: id) {
+            if let item {
                 apply(item)
             } else {
                 engine.setSoundMode(.noteBlock)
             }
         } label: {
             Text(label)
-                .font(.system(size: 13,
-                              weight: selected
-                                  ? .bold : .medium))
+                .font(.footnote.weight(
+                    selected ? .bold : .medium))
                 .foregroundStyle(selected
                     ? DesignTokens.primaryInk
                     : DesignTokens.ink)
@@ -1259,18 +1626,45 @@ struct SoundFontView: View {
                     DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth))
                 .contentShape(Capsule())
+                // 视觉 36 高，命中扩到 44
+                //（网格行距 8，上下各扩 4 不重叠）
+                .expandedTouchTarget(vertical: 4)
         }
         .buttonStyle(PressScaleButtonStyle())
+        .disabled(busy)
+        .opacity(busy ? 0.45 : 1)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        // ↓ 只靠视觉符号，朗读补全未下载语义
+        .accessibilityLabel(item.map {
+            $0.shortName
+                + (needsDownload ? "，未下载" : "")
+        } ?? label)
+        .accessibilityHint(selected
+            ? "当前已选用"
+            : needsDownload
+                ? "点按下载并选用"
+                : "点按选用")
     }
 
     // MARK: 通道音色
 
     private var channelSection: some View {
         section("通道音色") {
-            if let parsed = engine.parsed {
+            if engine.isPreparing {
+                // 解析中 parsed 为空，别误报没开曲目
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(DesignTokens.accent)
+                    caption("正在加载曲目…")
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("正在加载曲目")
+            } else if let parsed = engine.parsed {
                 caption("全部通道用「\(coreGlobalTimbreLabel(engine))」。")
-                if isLandscape {
+                if parsed.channels.isEmpty {
+                    caption("这首曲目没有可显示的通道音色。")
+                } else if isLandscape {
                     // 横屏右栏内通道双列，少纵向滚动
                     LazyVGrid(columns: [
                         GridItem(.flexible(), spacing: 12,
@@ -1295,18 +1689,22 @@ struct SoundFontView: View {
 
     private func channelRow(
         _ info: CoreChannelInfo) -> some View {
-        HStack(spacing: 8) {
+        // 音符盒模式实际发声是映射音色，只显 GM
+        // 乐器名会误以为在用真实乐器；显映射关系
+        let instrument = engine.soundMode == .noteBlock
+            ? coreNBMappingLabel(info)
+            : coreInstrumentName(info)
+        return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("通道 \(info.channel + 1)")
-                    .font(.system(size: 13,
-                                  weight: .medium))
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(DesignTokens.ink)
-                Text(coreInstrumentName(info))
-                    .font(.system(size: 12))
+                Text(instrument)
+                    .font(.caption)
                     .foregroundStyle(
                         DesignTokens.inkSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
             }
             .frame(minWidth: 76, alignment: .leading)
             Spacer(minLength: 2)
@@ -1314,5 +1712,8 @@ struct SoundFontView: View {
         // 行不再自带卡底：已在分组卡内，
         // 靠文字层级区分，不套容器
         .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            "通道 \(info.channel + 1)，\(instrument)")
     }
 }

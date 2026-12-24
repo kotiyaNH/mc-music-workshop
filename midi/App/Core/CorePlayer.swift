@@ -29,6 +29,21 @@ enum CoreLoopMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// SF2 加载状态（明示，UI 直接观察）：旧版只有
+/// isLoadingSoundFont 布尔，文件缺失静默回退、加载
+/// 失败/卡死与「已生效」无从区分，表现为声音搭不
+/// 上去还查不到原因。
+enum CoreSoundFontStatus: Equatable {
+    case idle
+    case loading(requestedID: String)
+    case ready(effectiveID: String)
+    /// 选中库不可用、实际播 effectiveID（选中态保留，
+    /// 下载/文件恢复后 setSoundFont 同 id 即重试生效）
+    case fallback(requestedID: String, effectiveID: String,
+                  reason: String)
+    case failed(requestedID: String, reason: String)
+}
+
 /// SF2 文件定位（兼容旧目录与 selectedSoundFont 键）。
 enum CoreSoundFontLocator {
     static let builtinID = "timgm6mb"
@@ -50,14 +65,25 @@ enum CoreSoundFontLocator {
 
     /// id 为文件名（去扩展名）或 builtinID；找不到退内置库。
     static func url(forID id: String) -> URL? {
-        if id == builtinID { return builtinURL() }
+        resolvedURL(forID: id).url
+    }
+
+    /// 定位结果区分「真选中」与「文件缺失回退内置」：
+    /// 旧版 url() 静默回退，选中库文件被删/未下载时
+    /// 实际播 TimGM6mb 而 UI 仍显选中该库，无任何
+    /// 状态可查。isFallback=true 时调用方必须明示。
+    /// 内置库本身缺失时 url=nil（不传 nil 给
+    /// AVMIDIPlayer 冒充默认音色静默出声）。
+    static func resolvedURL(forID id: String)
+        -> (url: URL?, isFallback: Bool) {
+        if id == builtinID { return (builtinURL(), false) }
         for dir in directories {
             let candidate = dir.appendingPathComponent("\(id).sf2")
             if FileManager.default.fileExists(atPath: candidate.path) {
-                return candidate
+                return (candidate, false)
             }
         }
-        return builtinURL()
+        return (builtinURL(), true)
     }
 
     static func availableIDs() -> [String] {
@@ -167,6 +193,22 @@ final class PlaybackClock: ObservableObject {
     }
 }
 
+/// SF2 后台准备代际闸门（跨线程读，主线程写）。
+private final class SoundPrepGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = 0
+    func update(_ value: Int) {
+        lock.lock()
+        generation = value
+        lock.unlock()
+    }
+    func isCurrent(_ value: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == value
+    }
+}
+
 @MainActor
 final class CorePlayer: ObservableObject {
     /// 高频进度时钟（叶子视图单独观察，见 PlaybackClock）
@@ -229,13 +271,15 @@ final class CorePlayer: ObservableObject {
     private var anchorPosition: Double = 0
     private var eventIndex = 0
     private var scheduledUntil: Double = 0
-    private var pedalDown: [Int: Bool] = [:]
-    private var pedalHeld: [Int: Set<Int>] = [:]  // channel -> pitches
-    private var liveControllers: [Int: [Int: Int]] = [:]
-    private var livePrograms: [Int: Int] = [:]
-    private var bendRanges: [Int: Double] = [:]
-    private var rpnMSB: [Int: Int] = [:]
-    private var rpnLSB: [Int: Int] = [:]
+    // 实时演奏状态定长数组（40Hz 调度热路径免字典
+    // 哈希/可选链）：CC 平铺 [channel*128+cc]，-1=未设
+    private var pedalDown = [Bool](repeating: false, count: 16)
+    private var pedalHeld = [Set<Int>](repeating: [], count: 16)
+    private var liveCC = [Int](repeating: -1, count: 16 * 128)
+    private var livePrograms = [Int](repeating: -1, count: 16)
+    private var bendRanges = [Double](repeating: 2, count: 16)
+    private var rpnMSB = [Int](repeating: -1, count: 16)
+    private var rpnLSB = [Int](repeating: -1, count: 16)
     private var lastTickCallback: Double = 0
     /// position 发布节流：调度仍 40Hz 保发声时机，
     /// 但 @Published 只 ~15fps 发——全 App 观察者
@@ -267,6 +311,31 @@ final class CorePlayer: ObservableObject {
     /// 已备好 SF2 播放器的参数指纹：beginPlayback
     /// 指纹一致直接起播，不重复后台加载。
     private var preparedSoundKey: String?
+    /// 已备好播放器数据的起始位置（renderSMF 切点）：
+    /// 暂停续播/seek 前跳只需设 currentPosition，
+    /// 旧版暂停即销毁播放器，每次续播整库重载无声等。
+    private var preparedStartPosition: Double?
+    /// SF2 加载状态与实际生效库（明示，见枚举注释）
+    @Published private(set) var soundFontStatus:
+        CoreSoundFontStatus = .idle
+    @Published private(set) var effectiveSoundFontID: String?
+    /// 缺失回退只弹一次错误（seek/重建反复触发不刷屏），
+    /// 状态本身常驻 soundFontStatus 可查
+    private var lastFallbackNotifiedID: String?
+    /// 加载看门狗：AVMIDIPlayer 整库加载卡死时旧版
+    /// isLoadingSoundFont 永真、播放键被吞、选用被
+    /// 禁用，无任何出口。20s 超时作废并切音符盒明说。
+    private var soundPrepWatchdog: DispatchWorkItem?
+    /// 在途准备指纹/切点：同参数重复触发（加载中点
+    /// 播放、滑杆连发重建）只登记意图不重复整库加载
+    private var inFlightSoundKey: String?
+    private var inFlightStartPosition: Double?
+    /// 后台准备串行队列+代际闸门：旧版 global 并发，
+    /// 连点 seek/滑杆叠多个整库加载抢内存 CPU，最新
+    /// 一次反而最慢。串行且过期任务开工前自弃。
+    private static let soundPrepQueue = DispatchQueue(
+        label: "core.soundfont-prep", qos: .userInitiated)
+    private let soundPrepGate = SoundPrepGate()
 
     init() {
         installObservers()
@@ -491,17 +560,38 @@ final class CorePlayer: ObservableObject {
             pendingAutoplay = false
             return
         }
-        // SF2 加载中取消起播意图：准备落定为暂停态，
-        // 之后点播放指纹一致直接起播不重载。
-        if pendingPlayAfterPrep {
+        guard isPlaying else {
+            // SF2 初次加载中（尚无声）取消起播意图：
+            // 准备落定为备好暂停态，之后点播放直接起播。
             pendingPlayAfterPrep = false
             return
         }
-        guard isPlaying else { return }
         position = currentPositionNow()
         anchorPosition = position
         isPlaying = false
-        stopSound(keepPosition: true)
+        if soundMode == .soundFont, let player = midiPlayer {
+            // SF2 暂停保留已备好播放器（旧版 stopSound
+            // 销毁，续播整库重载数秒无声=声音搭不上
+            // 去主因之一）。双缓冲重建中暂停：作废在途
+            // 准备、停旧播放器，其备好态仍可续播。
+            if isLoadingSoundFont {
+                soundPrepGeneration += 1
+                soundPrepGate.update(soundPrepGeneration)
+                cancelSoundPrepWatchdog()
+                isLoadingSoundFont = false
+                inFlightSoundKey = nil
+                inFlightStartPosition = nil
+                pendingPlayAfterPrep = false
+                restoreSoundFontStatusAfterCancel()
+            }
+            player.pause()
+            timer?.invalidate()
+            timer = nil
+            synth.stopAll()
+            anchorDate = nil
+        } else {
+            stopSound(keepPosition: true)
+        }
         // 暂停即落断点（近尾/开头由曲库侧清除），
         // 不等 5 秒节流、杀进程不丢。
         if let track = currentTrack {
@@ -514,12 +604,15 @@ final class CorePlayer: ObservableObject {
     }
 
     func togglePlay() {
-        if pendingPlayAfterPrep {
-            pendingPlayAfterPrep = false
-        } else if isPreparing {
+        if isPreparing {
             pendingAutoplay.toggle()
+        } else if isPlaying {
+            // 双缓冲重建中旧播放器仍在响，暂停必须真停
+            pause()
+        } else if pendingPlayAfterPrep {
+            pendingPlayAfterPrep = false
         } else {
-            isPlaying ? pause() : play()
+            play()
         }
     }
 
@@ -542,6 +635,38 @@ final class CorePlayer: ObservableObject {
         guard let parsed else { return }
         let target = min(max(0, time), parsed.duration)
         let wasPlaying = isPlaying
+        // SF2 前跳快路：已备好数据覆盖目标位置时只设
+        // currentPosition，免整库重载无声间隙（后跳到
+        // 切点前需 chase/长音补触发，仍走重建）。
+        if soundMode == .soundFont, !isLoadingSoundFont,
+           let player = midiPlayer,
+           preparedSoundKey == soundPrepKey(),
+           let preparedStart = preparedStartPosition,
+           target >= preparedStart - 0.001 {
+            cancelPendingRebuild()
+            anchorPosition = target
+            position = target
+            lastTickCallback = target
+            if let track = currentTrack {
+                onPositionTick?(track, target)
+            }
+            // 通道音色显示与落点 chase 对齐
+            let chase = parsed.chaseState(atSeconds: target)
+            for info in parsed.channels {
+                channelPrograms[info.channel] =
+                    chase.programs[info.channel] ?? info.program
+            }
+            player.currentPosition = max(0, target - preparedStart)
+            if wasPlaying {
+                if !player.isPlaying { player.play() }
+                anchorDate = Date()
+                if timer == nil { startTimer() }
+            } else {
+                player.pause()
+            }
+            updateNowPlaying()
+            return
+        }
         cancelPendingRebuild()
         stopSound(keepPosition: true)
         anchorPosition = target
@@ -658,11 +783,25 @@ final class CorePlayer: ObservableObject {
     }
 
     func setSoundFont(id: String) {
+        let previous = soundFontID
         soundFontID = id
         UserDefaults.standard.set(id, forKey: "selectedSoundFont")
-        if soundMode == .soundFont {
-            rebuildAtCurrentPosition()
+        guard soundMode == .soundFont else { return }
+        // 同 id 且已实际生效：不重载（旧版无条件重建，
+        // 音色页 onAppear/下载回调重复 set 即整库重载
+        // 无声间隙）。同 id 但此前回退内置（未下载/
+        // 文件缺失）则必须重试——下载完成正是靠同 id
+        // set 触发真生效，不能在此拦掉。
+        if id == previous, midiPlayer != nil,
+           effectiveSoundFontID == id {
+            return
         }
+        if id == previous, isLoadingSoundFont,
+           case .loading(let requested) = soundFontStatus,
+           requested == id {
+            return
+        }
+        rebuildAtCurrentPosition()
     }
 
     func setMasterVolume(_ value: Float) {
@@ -798,6 +937,20 @@ final class CorePlayer: ObservableObject {
         guard parsed != nil else { return }
         let now = currentPositionNow()
         let wasPlaying = isPlaying
+        // SF2 播放中改参数（音量/声像/移调/换库/静音）：
+        // 双缓冲——旧播放器继续响，后台备新，备好按
+        // 实际进度无缝切换。旧版先停声再整库重载，
+        // 每次滑杆松手数秒无声。
+        if soundMode == .soundFont, wasPlaying,
+           midiPlayer != nil {
+            anchorPosition = now
+            position = now
+            anchorDate = Date()
+            prepareSound(at: now, retrigger: true,
+                         autoplayAfterPrep: true,
+                         keepCurrentPlayer: true)
+            return
+        }
         stopSound(keepPosition: true)
         anchorPosition = now
         position = now
@@ -827,10 +980,12 @@ final class CorePlayer: ObservableObject {
             return
         }
         if soundMode == .soundFont {
-            // 已备好且参数指纹一致：直接起播不重载
+            // 已备好、参数指纹一致且数据覆盖落点：直接
+            // 起播不重载（暂停续播走此路，零无声间隙）
             if midiPlayer != nil,
-               preparedSoundKey
-                   == soundPrepKey(at: anchorPosition) {
+               preparedSoundKey == soundPrepKey(),
+               let preparedStart = preparedStartPosition,
+               anchorPosition >= preparedStart - 0.001 {
                 startPreparedSoundFont()
                 return
             }
@@ -867,6 +1022,12 @@ final class CorePlayer: ObservableObject {
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
         player.rate = rate
+        // 数据切点与落点差：续播/双缓冲切换时对齐
+        // 实际进度，不回跳到准备开始位置
+        if let preparedStart = preparedStartPosition {
+            player.currentPosition = max(
+                0, anchorPosition - preparedStart)
+        }
         player.play()
         isPlaying = true
         anchorDate = Date()
@@ -876,9 +1037,10 @@ final class CorePlayer: ObservableObject {
     }
 
     /// SF2 准备参数指纹：任一参数变化指纹即变，
-    /// 防拿旧参数备好的播放器冒充新参数起播。
-    private func soundPrepKey(at startPosition: Double)
-        -> String {
+    /// 防拿旧参数备好的播放器冒充新参数起播。不含
+    /// 起始位置（另存 preparedStartPosition）：含
+    /// 位置时暂停续播落点一变指纹即变、必重载。
+    private func soundPrepKey() -> String {
         let vols = channelVolumes.sorted { $0.key < $1.key }
             .map { "\($0.key):\($0.value)" }.joined(separator: ",")
         let pans = channelPans.sorted { $0.key < $1.key }
@@ -886,7 +1048,6 @@ final class CorePlayer: ObservableObject {
         let muted = effectiveMuted.sorted()
             .map(String.init).joined(separator: ",")
         return [currentTrack?.id ?? "",
-                String(format: "%.3f", startPosition),
                 soundFontID, String(transpose), muted,
                 vols, pans, String(masterVolume)]
             .joined(separator: "|")
@@ -906,26 +1067,52 @@ final class CorePlayer: ObservableObject {
     /// （音符盒）或重建 SF2 数据。播放与暂停 seek 共用。
     private func prepareSound(at startPosition: Double,
                               retrigger: Bool = false,
-                              autoplayAfterPrep: Bool = false) {
+                              autoplayAfterPrep: Bool = false,
+                              keepCurrentPlayer: Bool = false) {
         guard let parsed else { return }
+        if soundMode == .soundFont, isLoadingSoundFont,
+           inFlightSoundKey == soundPrepKey(),
+           let inFlightStart = inFlightStartPosition,
+           keepCurrentPlayer
+               || abs(startPosition - inFlightStart) < 0.01 {
+            if autoplayAfterPrep {
+                pendingPlayAfterPrep = true
+            }
+            return
+        }
         let chase = parsed.chaseState(atSeconds: startPosition)
-        liveControllers = chase.controllers
-        livePrograms = chase.programs
-        bendRanges = chase.bendRanges
-        pedalDown = [:]
-        pedalHeld = [:]
+        // chase 落定长数组（热路径免字典）
+        liveCC = [Int](repeating: -1, count: 16 * 128)
+        for (channel, cc) in chase.controllers
+        where (0...15).contains(channel) {
+            for (controller, value) in cc
+            where (0...127).contains(controller) {
+                liveCC[channel * 128 + controller] = value
+            }
+        }
+        livePrograms = [Int](repeating: -1, count: 16)
+        for (channel, program) in chase.programs
+        where (0...15).contains(channel) {
+            livePrograms[channel] = program
+        }
+        bendRanges = [Double](repeating: 2, count: 16)
+        for (channel, range) in chase.bendRanges
+        where (0...15).contains(channel) {
+            bendRanges[channel] = range
+        }
+        pedalDown = [Bool](repeating: false, count: 16)
+        pedalHeld = [Set<Int>](repeating: [], count: 16)
         // RPN 选择寄存器不跨 seek 残留，免 seek 后
         // CC6/38 被误当弯音范围写入。
-        rpnMSB = [:]
-        rpnLSB = [:]
+        rpnMSB = [Int](repeating: -1, count: 16)
+        rpnLSB = [Int](repeating: -1, count: 16)
         // 通道音色显示与 chase 对齐：seek 回去后不留
         // 未来 program 的假状态（试听音色亦随之正确）。
         for info in parsed.channels {
             channelPrograms[info.channel] =
                 chase.programs[info.channel] ?? info.program
-        }
-        for (channel, cc) in chase.controllers {
-            pedalDown[channel] = (cc[64] ?? 0) >= 64
+            pedalDown[info.channel] =
+                (chase.controllers[info.channel]?[64] ?? 0) >= 64
         }
         synth.resetChannelState()
         synth.setMasterGain(Double(masterVolume))
@@ -954,60 +1141,105 @@ final class CorePlayer: ObservableObject {
                 transpose: transpose,
                 channelVolumes: channelVolumes,
                 channelPans: channelPans,
-                masterVolume: masterVolume,
+                // AVMIDIPlayer 无 limiter 可挂，多通道
+                // CC7/力度拉满在 AUSampler 内硬削波刺音；
+                // 烘焙预留 -1.9dB 余量（音符盒侧靠软膝
+                // 限幅，SF2 侧只能靠增益归一）
+                masterVolume: masterVolume * 0.8,
                 startSeconds: startPosition,
                 // 与上面同一份 chase，render 内不重扫
                 precomputedChase: chase)
-            let bankURL = CoreSoundFontLocator.url(forID: soundFontID)
+            let resolved = CoreSoundFontLocator
+                .resolvedURL(forID: soundFontID)
+            let bankURL = resolved.url
             let builtinURL = CoreSoundFontLocator.builtinURL()
             let requestedID = soundFontID
-            let key = soundPrepKey(at: startPosition)
+            // 文件缺失回退内置：选中态保留（未下载目录
+            // 库下载完靠同 id set 生效），但状态明示，
+            // 不再静默播 TimGM6mb 冒充选中库
+            let missingFallback = resolved.isFallback
+            let key = soundPrepKey()
             // 异步准备：renderSMF 烘焙 + AVMIDIPlayer
-            // 整库加载 + prepareToPlay 全在后台，主线程
-            // 只接管成品。代际防过期结果接管（切歌/
-            // seek/换参数后旧准备完成直接丢弃）。
+            // 整库加载 + prepareToPlay 全在后台串行队列，
+            // 主线程只接管成品。代际闸门让过期任务开工
+            // 前自弃，不叠多个整库加载。
             soundPrepGeneration += 1
             let generation = soundPrepGeneration
+            soundPrepGate.update(generation)
             pendingPlayAfterPrep = autoplayAfterPrep
             isLoadingSoundFont = true
-            midiPlayer = nil
-            preparedSoundKey = nil
+            inFlightSoundKey = key
+            inFlightStartPosition = startPosition
+            soundFontStatus = .loading(requestedID: requestedID)
+            if !keepCurrentPlayer {
+                midiPlayer = nil
+                preparedSoundKey = nil
+                preparedStartPosition = nil
+            }
+            scheduleSoundPrepWatchdog(generation: generation,
+                                      requestedID: requestedID)
             let parsedCopy = parsed
-            DispatchQueue.global(qos: .userInitiated).async {
+            let gate = soundPrepGate
+            Self.soundPrepQueue.async {
+                guard gate.isCurrent(generation) else { return }
                 let data = parsedCopy.renderSMF(options: options)
-                var player = try? AVMIDIPlayer(
-                    data: data, soundBankURL: bankURL)
-                var usedFallback = false
-                if player == nil, bankURL != builtinURL {
-                    // 选中库真加载失败：回退内置库出声，
-                    // 主线程回退选中并明说，不留「显示
-                    // 已选却无声/未选用」矛盾状态。未下载
-                    // 目录库 locator 本就回退内置，不进此路。
+                guard gate.isCurrent(generation) else { return }
+                var player: AVMIDIPlayer?
+                var loadFailedFallback = false
+                var failureReason: String?
+                if let bankURL {
                     player = try? AVMIDIPlayer(
-                        data: data, soundBankURL: builtinURL)
-                    usedFallback = player != nil
+                        data: data, soundBankURL: bankURL)
+                    if player == nil, !missingFallback,
+                       bankURL != builtinURL {
+                        // 选中库文件在但真加载失败：回退
+                        // 内置库出声，主线程回退选中明说
+                        player = try? AVMIDIPlayer(
+                            data: data, soundBankURL: builtinURL)
+                        loadFailedFallback = player != nil
+                    }
+                    if player == nil {
+                        failureReason = missingFallback
+                            ? "选中音色库文件缺失，内置库也无法加载"
+                            : "音色库无法加载"
+                    }
+                } else {
+                    // 内置库缺失：不传 nil 冒充默认音色
+                    failureReason = "内置音色库 TimGM6mb 缺失"
                 }
                 player?.prepareToPlay()
                 let ready = player
+                let fallback = loadFailedFallback
+                let reason = failureReason
                 DispatchQueue.main.async { [weak self] in
                     Task { @MainActor [weak self] in
                         self?.finishSoundFontPrep(
                             generation: generation,
                             player: ready,
-                            usedFallback: usedFallback,
+                            missingFallback: missingFallback,
+                            loadFailedFallback: fallback,
+                            failureReason: reason,
                             requestedID: requestedID,
                             key: key,
-                            startPosition: startPosition)
+                            startPosition: startPosition,
+                            keepCurrentPlayer: keepCurrentPlayer)
                     }
                 }
             }
         } else {
             // 切音符盒：作废在途 SF2 准备
             soundPrepGeneration += 1
+            soundPrepGate.update(soundPrepGeneration)
+            cancelSoundPrepWatchdog()
             pendingPlayAfterPrep = false
             isLoadingSoundFont = false
+            inFlightSoundKey = nil
+            inFlightStartPosition = nil
             preparedSoundKey = nil
+            preparedStartPosition = nil
             midiPlayer = nil
+            effectiveSoundFontID = nil
+            soundFontStatus = .idle
             // 长音补触发（暂停 seek 时不发声，play 时由
             // beginPlayback 再次 prepare 触发）
             if retrigger {
@@ -1016,26 +1248,109 @@ final class CorePlayer: ObservableObject {
         }
     }
 
+    /// 加载看门狗：20s 未完成视为卡死，作废在途准备
+    /// 并明示；旧播放器还在响（双缓冲）则保留其声，
+    /// 否则切音符盒续播，不留永真加载态吞播放键。
+    private func scheduleSoundPrepWatchdog(
+        generation: Int, requestedID: String) {
+        cancelSoundPrepWatchdog()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      generation == self.soundPrepGeneration,
+                      self.isLoadingSoundFont else { return }
+                self.soundPrepGeneration += 1
+                self.soundPrepGate.update(
+                    self.soundPrepGeneration)
+                self.isLoadingSoundFont = false
+                self.inFlightSoundKey = nil
+                self.inFlightStartPosition = nil
+                let wasPendingPlay = self.pendingPlayAfterPrep
+                self.pendingPlayAfterPrep = false
+                self.soundFontStatus = .failed(
+                    requestedID: requestedID,
+                    reason: "音色库加载超时")
+                if self.isPlaying, self.midiPlayer != nil {
+                    self.errorMessage = "音色库「\(requestedID)」"
+                        + "加载超时，继续以原音色播放。"
+                    return
+                }
+                self.errorMessage = "音色库「\(requestedID)」"
+                    + "加载超时，已切回音符盒。"
+                self.soundMode = .noteBlock
+                self.midiPlayer = nil
+                self.preparedSoundKey = nil
+                self.preparedStartPosition = nil
+                self.effectiveSoundFontID = nil
+                if wasPendingPlay {
+                    self.prepareSound(at: self.anchorPosition,
+                                      retrigger: true)
+                    if let parsed = self.parsed,
+                       let track = self.currentTrack {
+                        self.beginPlaybackNoteBlock(
+                            parsed: parsed, track: track)
+                    }
+                }
+            }
+        }
+        soundPrepWatchdog = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 20, execute: work)
+    }
+
+    private func cancelSoundPrepWatchdog() {
+        soundPrepWatchdog?.cancel()
+        soundPrepWatchdog = nil
+    }
+
+    /// 取消在途准备后按已备好播放器恢复状态明示。
+    private func restoreSoundFontStatusAfterCancel() {
+        guard midiPlayer != nil,
+              let effective = effectiveSoundFontID else {
+            soundFontStatus = .idle
+            return
+        }
+        if effective == soundFontID {
+            soundFontStatus = .ready(effectiveID: effective)
+        } else {
+            soundFontStatus = .fallback(
+                requestedID: soundFontID,
+                effectiveID: effective,
+                reason: "选中音色库未生效")
+        }
+    }
+
     /// SF2 后台准备完成（主线程接管）：过期丢弃；
-    /// 双库皆失败切回音符盒明说；登记起播意图则
-    /// 立即起播，否则落备好暂停态。
+    /// 缺失回退保留选中态+状态明示（错误只弹一次）；
+    /// 加载失败回退选中内置；双库皆失败：双缓冲旧
+    /// 声保留，否则切音符盒明说。登记起播意图立即
+    /// 起播（双缓冲按实际进度对齐），否则落备好态。
     private func finishSoundFontPrep(
         generation: Int, player: AVMIDIPlayer?,
-        usedFallback: Bool, requestedID: String,
-        key: String, startPosition: Double) {
+        missingFallback: Bool, loadFailedFallback: Bool,
+        failureReason: String?, requestedID: String,
+        key: String, startPosition: Double,
+        keepCurrentPlayer: Bool) {
         guard generation == soundPrepGeneration else { return }
+        cancelSoundPrepWatchdog()
         isLoadingSoundFont = false
-        if usedFallback {
-            soundFontID = CoreSoundFontLocator.builtinID
-            UserDefaults.standard.set(
-                soundFontID, forKey: "selectedSoundFont")
-            errorMessage = "音色库「\(requestedID)」无法加载，"
-                + "已回退 TimGM6mb。"
-        }
+        inFlightSoundKey = nil
+        inFlightStartPosition = nil
         guard let player else {
+            let reason = failureReason ?? "音色库加载失败"
+            soundFontStatus = .failed(
+                requestedID: requestedID, reason: reason)
+            if keepCurrentPlayer, isPlaying, midiPlayer != nil {
+                // 双缓冲失败：旧声不断，明说后保留
+                pendingPlayAfterPrep = false
+                errorMessage = "\(reason)，继续以原音色播放。"
+                return
+            }
             preparedSoundKey = nil
+            preparedStartPosition = nil
             midiPlayer = nil
-            errorMessage = "音色库加载失败，已切回音符盒"
+            effectiveSoundFontID = nil
+            errorMessage = "\(reason)，已切回音符盒。"
             soundMode = .noteBlock
             if pendingPlayAfterPrep {
                 pendingPlayAfterPrep = false
@@ -1048,12 +1363,51 @@ final class CorePlayer: ObservableObject {
             }
             return
         }
+        if let old = midiPlayer, old !== player {
+            old.stop()
+        }
         midiPlayer = player
         preparedSoundKey = key
+        preparedStartPosition = startPosition
+        if missingFallback {
+            effectiveSoundFontID =
+                CoreSoundFontLocator.builtinID
+            soundFontStatus = .fallback(
+                requestedID: requestedID,
+                effectiveID: CoreSoundFontLocator.builtinID,
+                reason: "选中音色库文件缺失或未下载")
+            if lastFallbackNotifiedID != requestedID {
+                lastFallbackNotifiedID = requestedID
+                errorMessage = "音色库「\(requestedID)」文件"
+                    + "缺失或未下载，暂以 TimGM6mb 播放。"
+            }
+        } else if loadFailedFallback {
+            effectiveSoundFontID =
+                CoreSoundFontLocator.builtinID
+            soundFontStatus = .fallback(
+                requestedID: requestedID,
+                effectiveID: CoreSoundFontLocator.builtinID,
+                reason: "选中音色库无法加载")
+            soundFontID = CoreSoundFontLocator.builtinID
+            UserDefaults.standard.set(
+                soundFontID, forKey: "selectedSoundFont")
+            errorMessage = "音色库「\(requestedID)」无法加载，"
+                + "已回退 TimGM6mb。"
+        } else {
+            effectiveSoundFontID = requestedID
+            soundFontStatus = .ready(effectiveID: requestedID)
+            lastFallbackNotifiedID = nil
+        }
         if pendingPlayAfterPrep {
             pendingPlayAfterPrep = false
-            anchorPosition = startPosition
-            position = startPosition
+            if keepCurrentPlayer {
+                // 双缓冲切换：对齐旧播放器实际进度
+                anchorPosition = currentPositionNow()
+                position = anchorPosition
+            } else {
+                anchorPosition = startPosition
+                position = startPosition
+            }
             startPreparedSoundFont()
         }
     }
@@ -1083,8 +1437,11 @@ final class CorePlayer: ObservableObject {
         if channel == 9 {
             return CoreNBInstrument.drum(pitch: pitch)
         }
-        return CoreNBInstrument.fromProgram(
-            livePrograms[channel] ?? channelPrograms[channel] ?? 0)
+        let program = (0...15).contains(channel)
+            && livePrograms[channel] >= 0
+            ? livePrograms[channel]
+            : channelPrograms[channel] ?? 0
+        return CoreNBInstrument.fromProgram(program)
     }
 
     /// (v/127)^1.6 查表：CC7/11 密集事件逐个免两次 pow。
@@ -1093,12 +1450,16 @@ final class CorePlayer: ObservableObject {
     }
 
     private func applyChannelGain(_ channel: Int) {
+        guard (0...15).contains(channel) else { return }
         // GM 增益曲线近似（平方律）：线性映射下
         // 低音量通道过响、动态被压扁
+        let base = channel * 128
+        let cc7Value = liveCC[base + 7]
+        let cc11Value = liveCC[base + 11]
         let cc7 = Self.ccGainTable[
-            min(127, max(0, liveControllers[channel]?[7] ?? 100))]
+            min(127, max(0, cc7Value >= 0 ? cc7Value : 100))]
         let cc11 = Self.ccGainTable[
-            min(127, max(0, liveControllers[channel]?[11] ?? 127))]
+            min(127, max(0, cc11Value >= 0 ? cc11Value : 127))]
         let user = Double(channelVolumes[channel] ?? 1)
         synth.setChannelGain(channel, cc7 * cc11 * user)
     }
@@ -1119,21 +1480,34 @@ final class CorePlayer: ObservableObject {
     private func stopSound(keepPosition: Bool = false) {
         // 作废在途 SF2 准备，防旧结果接管新状态
         soundPrepGeneration += 1
+        soundPrepGate.update(soundPrepGeneration)
+        cancelSoundPrepWatchdog()
         pendingPlayAfterPrep = false
         isLoadingSoundFont = false
+        inFlightSoundKey = nil
+        inFlightStartPosition = nil
         preparedSoundKey = nil
+        preparedStartPosition = nil
         timer?.invalidate()
         timer = nil
         midiPlayer?.stop()
         midiPlayer = nil
+        effectiveSoundFontID = nil
+        if soundMode == .soundFont {
+            soundFontStatus = .idle
+        }
         synth.stopAll()
         anchorDate = nil
         if !keepPosition { isPlaying = false }
     }
 
     func currentPositionNow() -> Double {
+        currentPositionNow(at: Date())
+    }
+
+    private func currentPositionNow(at wall: Date) -> Double {
         guard isPlaying, let anchorDate else { return position }
-        let elapsed = Date().timeIntervalSince(anchorDate)
+        let elapsed = wall.timeIntervalSince(anchorDate)
             * Double(rate)
         return min(duration, anchorPosition + elapsed)
     }
@@ -1155,10 +1529,12 @@ final class CorePlayer: ObservableObject {
 
     private func tick() {
         guard isPlaying, let parsed else { return }
-        let now = currentPositionNow()
+        // 一次取时钟供位置/节流/睡眠共用（旧版每 tick
+        // 多次 Date()）
+        let wall = Date()
+        let now = currentPositionNow(at: wall)
         // 节流发布（见 lastPositionPublish）；临近曲终
         // 强制发，进度不差最后一截。
-        let wall = Date()
         if wall.timeIntervalSince(lastPositionPublish)
             >= 1.0 / 15.0 || now >= duration - 0.1 {
             lastPositionPublish = wall
@@ -1166,7 +1542,7 @@ final class CorePlayer: ObservableObject {
         }
 
         if let deadline = sleepDeadline {
-            let remain = max(0, deadline.timeIntervalSinceNow)
+            let remain = max(0, deadline.timeIntervalSince(wall))
             // 只在整秒变化时发布，免每 tick 全树重绘
             if sleepRemaining == nil
                 || Int(remain) != Int(sleepRemaining ?? -1)
@@ -1224,7 +1600,7 @@ final class CorePlayer: ObservableObject {
                 let pitch = channel == 9
                     ? Int(event.data1)
                     : min(127, max(0, Int(event.data1) + transpose))
-                pedalHeld[channel]?.remove(pitch)
+                pedalHeld[channel].remove(pitch)
                 synth.noteOn(
                     channel: channel, pitch: pitch,
                     velocity: Int(event.data2),
@@ -1236,8 +1612,8 @@ final class CorePlayer: ObservableObject {
                 let pitch = channel == 9
                     ? Int(event.data1)
                     : min(127, max(0, Int(event.data1) + transpose))
-                if pedalDown[channel] == true {
-                    pedalHeld[channel, default: []].insert(pitch)
+                if pedalDown[channel] {
+                    pedalHeld[channel].insert(pitch)
                 } else {
                     synth.noteOff(
                         channel: channel, pitch: pitch,
@@ -1251,7 +1627,7 @@ final class CorePlayer: ObservableObject {
                 }
             case 0xE0:
                 let bend = Int(event.data1) | (Int(event.data2) << 7)
-                let range = bendRanges[channel] ?? 2
+                let range = bendRanges[channel]
                 synth.setChannelBend(
                     channel,
                     semitones: (Double(bend) - 8192) / 8192 * range)
@@ -1268,7 +1644,7 @@ final class CorePlayer: ObservableObject {
 
     private func handleController(channel: Int, controller: Int,
                                   value: Int) {
-        liveControllers[channel, default: [:]][controller] = value
+        liveCC[channel * 128 + controller] = value
         switch controller {
         case 7, 11:
             applyChannelGain(channel)
@@ -1280,7 +1656,8 @@ final class CorePlayer: ObservableObject {
         case 64:
             let down = value >= 64
             pedalDown[channel] = down
-            if !down, let held = pedalHeld[channel] {
+            if !down, !pedalHeld[channel].isEmpty {
+                let held = pedalHeld[channel]
                 for pitch in held {
                     synth.noteOff(channel: channel, pitch: pitch)
                 }
@@ -1291,17 +1668,20 @@ final class CorePlayer: ObservableObject {
         case 100:
             rpnLSB[channel] = value
         case 6 where rpnMSB[channel] == 0 && rpnLSB[channel] == 0:
+            let fine = liveCC[channel * 128 + 38]
             bendRanges[channel] = Double(value)
-                + Double(liveControllers[channel]?[38] ?? 0) / 100
+                + Double(fine >= 0 ? fine : 0) / 100
         case 38 where rpnMSB[channel] == 0 && rpnLSB[channel] == 0:
-            let coarse = Int(bendRanges[channel] ?? 2)
+            let coarse = Int(bendRanges[channel])
             bendRanges[channel] = Double(coarse) + Double(value) / 100
         case 120, 123:
             synth.stopChannel(channel)
             pedalHeld[channel] = []
             pedalDown[channel] = false
         case 121:
-            liveControllers[channel] = [:]
+            for cc in 0..<128 {
+                liveCC[channel * 128 + cc] = -1
+            }
             synth.setChannelBend(channel, semitones: 0)
             applyChannelGain(channel)
         default:

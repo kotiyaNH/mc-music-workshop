@@ -89,6 +89,15 @@ enum MidiCoverArtEngine {
         }
     }
 
+    /// 同步窥内存签名缓存（不触发提取）：切歌时命中
+    /// 直接换新封面，不先清成占位闪一帧。键口径与
+    /// extractSignature 一致（track.id + 文件戳）。
+    static func cachedSignature(track: CoreTrack)
+        -> MidiCoverSignature? {
+        CoverCache.shared.signature(
+            for: track.id + "|" + fileStamp(track.url))
+    }
+
     /// 文件戳：大小 + 修改时间（毫秒）。同秒同大小替换
     /// 文件也要失效；任一读不到退无效戳（"-" 开头，
     /// 不写磁盘索引防串曲）。
@@ -265,8 +274,9 @@ enum MidiCoverArtEngine {
 
     /// 封面渲染版本：模板画法变更必须涨版，
     /// 旧版 PNG 不再被读（v1 密排方格灯板图
-    /// 曾盖住新柔弥散模板——真机截图实证）。
-    static let coverArtVersion = 2
+    /// 曾盖住新柔弥散模板——真机截图实证；
+    /// v3 四模板满幅重做，v2 图同样作废）。
+    static let coverArtVersion = 3
 
     static func cacheURL(fingerprint: String) -> URL {
         cacheDirectory.appendingPathComponent(
@@ -349,9 +359,12 @@ enum MidiCoverArtEngine {
         renderingInFlight.insert(fingerprint)
         let url = cacheURL(fingerprint: fingerprint)
         // 顺手清旧版渲染图，不留孤儿占缓存
-        try? FileManager.default.removeItem(
-            at: cacheDirectory.appendingPathComponent(
-                "\(signature.fingerprint)_v1.png"))
+        for oldVersion in 1..<coverArtVersion {
+            try? FileManager.default.removeItem(
+                at: cacheDirectory.appendingPathComponent(
+                    "\(signature.fingerprint)"
+                    + "_v\(oldVersion).png"))
+        }
         guard !FileManager.default.fileExists(atPath: url.path)
         else {
             renderingInFlight.remove(fingerprint)
@@ -548,8 +561,9 @@ final class CoverCache: @unchecked Sendable {
     }
 }
 
-/// 封面画布：MeshGradient 打底 + 颗粒 + 模板主视觉，
-/// 底部 28% 安全区压暗留标题/白播放键。
+/// 封面画布：MeshGradient 打底 + 光晕层 + 模板主视觉
+/// （满幅构图、溢出裁切、多层景深，不留空边）+
+/// 颗粒 + 暗角，底部安全区压暗留标题/白播放键。
 struct CoverArtCanvas: View {
     let signature: MidiCoverSignature
     let template: CoverTemplate
@@ -566,6 +580,7 @@ struct CoverArtCanvas: View {
                     SIMD2(0, 1), SIMD2(0.5, 1), SIMD2(1, 1),
                 ],
                 colors: palette.meshColors)
+            ambientOrbs
             templateLayer
             // 程序化颗粒 0.035 消色带（确定性伪随机点）
             Canvas { context, size in
@@ -585,12 +600,42 @@ struct CoverArtCanvas: View {
                         with: .color(.white.opacity(0.035)))
                 }
             }
-            // 底部 28% 安全区融进 cardBottomMeltColor
+            // 暗角收边，主体更立体
+            RadialGradient(
+                colors: [.clear, .black.opacity(0.30)],
+                center: UnitPoint(x: 0.5, y: 0.42),
+                startRadius: 60, endRadius: 340)
+            // 底部安全区融进 cardBottomMeltColor
             LinearGradient(
                 colors: [.clear,
                          palette.cardBottomMeltColor.opacity(0.88)],
                 startPoint: UnitPoint(x: 0.5, y: 0.62),
                 endPoint: .bottom)
+        }
+    }
+
+    /// 双光晕：强调色大晕溢出右上、网格亮色晕沉左下，
+    /// 给模板垫景深（策展色盘取色，无随机 HSV）。
+    private var ambientOrbs: some View {
+        Canvas { context, size in
+            let m = min(size.width, size.height)
+            var layer = context
+            layer.addFilter(.blur(radius: m * 0.16))
+            let r1 = m * 0.52
+            layer.fill(
+                Path(ellipseIn: CGRect(
+                    x: size.width * 0.78 - r1,
+                    y: size.height * 0.10 - r1,
+                    width: r1 * 2, height: r1 * 2)),
+                with: .color(palette.accentColor.opacity(0.34)))
+            let r2 = m * 0.44
+            layer.fill(
+                Path(ellipseIn: CGRect(
+                    x: size.width * 0.08 - r2,
+                    y: size.height * 0.88 - r2,
+                    width: r2 * 2, height: r2 * 2)),
+                with: .color(palette.meshColors[5]
+                    .opacity(0.30)))
         }
     }
 
@@ -604,164 +649,455 @@ struct CoverArtCanvas: View {
         }
     }
 
-    /// 抽象卷帘光带：伴奏低透模糊、主旋律高亮胶囊
+    /// 光带卷帘：满幅正弦谱线轨道 + 右上溢出黑胶盘 +
+    /// 主旋律高亮胶囊（辉光层+实层）+ 斜射光带。
+    /// 无旋律音符时轨道与盘面仍成图，不空场。
     private var ribbonRoll: some View {
         Canvas { context, size in
-            let usableH = size.height * 0.68
-            for note in signature.melodyPreviewNotes {
-                let x = note.timeRatio * size.width
-                let y = (1 - note.pitchRatio) * usableH
-                    + size.height * 0.06
-                let w = max(note.durationRatio * size.width, 14)
-                let h: CGFloat = note.layer == 1 ? 9 : 6
-                let rect = CGRect(x: x, y: y, width: w, height: h)
-                let color = note.layer == 1
-                    ? Color.white.opacity(0.85)
-                    : palette.accentColor.opacity(0.35)
-                context.fill(Path(roundedRect: rect,
-                                  cornerRadius: h / 2),
-                             with: .color(color))
+            let w = size.width, h = size.height
+            let m = min(w, h)
+            // 黑胶盘：圆心贴右上、半径溢出裁切
+            let discC = CGPoint(x: w * 0.88, y: h * 0.14)
+            let discR = m * 0.46
+            for (scale, opacity) in [(1.0, 0.20), (0.74, 0.14),
+                                     (0.50, 0.10)] {
+                let r = discR * scale
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: discC.x - r, y: discC.y - r,
+                        width: r * 2, height: r * 2)),
+                    with: .color(.black.opacity(opacity)))
+                context.stroke(
+                    Path(ellipseIn: CGRect(
+                        x: discC.x - r, y: discC.y - r,
+                        width: r * 2, height: r * 2)),
+                    with: .color(.white.opacity(0.13)),
+                    lineWidth: max(1, m * 0.004))
             }
-        }
-    }
-
-    /// 声纹同心环：3 圈细环 + 12 音高扇区发光弧
-    private var harmonicRing: some View {
-        Canvas { context, size in
-            let center = CGPoint(x: size.width / 2,
-                                 y: size.height * 0.38)
-            let maxR = min(size.width, size.height) * 0.34
-            for ring in 1...3 {
-                let r = maxR * Double(ring) / 3
-                let rect = CGRect(x: center.x - r, y: center.y - r,
-                                  width: r * 2, height: r * 2)
-                context.stroke(Path(ellipseIn: rect),
-                               with: .color(.white.opacity(0.22)),
-                               lineWidth: 1)
-            }
-            let peak = max(signature.pitchClassHistogram.max()
-                           ?? 1, 0.001)
-            for (i, value) in signature.pitchClassHistogram
-                .enumerated() {
-                let strength = value / peak
-                guard strength > 0.02 else { continue }
-                let start = Angle(degrees: Double(i) * 30 - 90)
-                let sweep = Angle(degrees: 8 + strength * 18)
+            let hub = m * 0.045
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: discC.x - hub, y: discC.y - hub,
+                    width: hub * 2, height: hub * 2)),
+                with: .color(palette.accentColor.opacity(0.85)))
+            // 斜射光带
+            var beam = Path()
+            beam.move(to: CGPoint(x: w * 0.30, y: 0))
+            beam.addLine(to: CGPoint(x: w * 0.62, y: 0))
+            beam.addLine(to: CGPoint(x: w * 0.18, y: h))
+            beam.addLine(to: CGPoint(x: -w * 0.14, y: h))
+            beam.closeSubpath()
+            context.fill(beam, with: .color(
+                .white.opacity(0.05)))
+            // 满幅谱线轨道（6 条正弦，纵贯全高）
+            for lane in 0..<6 {
+                let baseY = h * (0.10 + Double(lane) * 0.16)
+                let phase = Double(lane) * 1.13
                 var path = Path()
-                path.addArc(center: center, radius: maxR,
-                            startAngle: start,
-                            endAngle: start + sweep,
-                            clockwise: false)
+                for step in 0...48 {
+                    let t = Double(step) / 48
+                    let x = t * w
+                    let y = baseY + sin(t * .pi * 2 + phase)
+                        * h * 0.022
+                    if step == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
                 context.stroke(
                     path,
-                    with: .color(palette.accentColor
-                        .opacity(0.35 + strength * 0.6)),
-                    style: StrokeStyle(lineWidth: 5,
-                                       lineCap: .round))
+                    with: .color(lane % 2 == 0
+                        ? Color.white.opacity(0.09)
+                        : palette.accentColor.opacity(0.13)),
+                    lineWidth: max(1, m * 0.004))
             }
-            let dot = CGRect(x: center.x - 5, y: center.y - 5,
-                             width: 10, height: 10)
-            context.fill(Path(ellipseIn: dot),
-                         with: .color(.white.opacity(0.9)))
+            // 音符胶囊：辉光层先行，实层压上
+            func capsule(_ note: MidiCoverSignature
+                         .MelodyNote) -> CGRect {
+                let x = note.timeRatio * w * 0.94
+                let y = (1 - note.pitchRatio) * h * 0.72
+                    + h * 0.07
+                let cw = max(note.durationRatio * w, m * 0.075)
+                let ch = note.layer == 1 ? m * 0.032 : m * 0.020
+                return CGRect(x: x, y: y, width: cw, height: ch)
+            }
+            var glow = context
+            glow.addFilter(.blur(radius: m * 0.018))
+            for note in signature.melodyPreviewNotes
+            where note.layer == 1 {
+                let rect = capsule(note)
+                glow.fill(
+                    Path(roundedRect: rect,
+                         cornerRadius: rect.height / 2),
+                    with: .color(palette.accentColor
+                        .opacity(0.55)))
+            }
+            for note in signature.melodyPreviewNotes {
+                let rect = capsule(note)
+                context.fill(
+                    Path(roundedRect: rect,
+                         cornerRadius: rect.height / 2),
+                    with: .color(note.layer == 1
+                        ? Color.white.opacity(0.90)
+                        : palette.accentColor.opacity(0.48)))
+                if note.layer == 1 {
+                    let d = rect.height * 0.9
+                    context.fill(
+                        Path(ellipseIn: CGRect(
+                            x: rect.minX - d * 0.2,
+                            y: rect.midY - d / 2,
+                            width: d, height: d)),
+                        with: .color(.white.opacity(0.95)))
+                }
+            }
         }
     }
 
-    /// 音符块浮雕（柔弥散版）：4×4 大留白，低能量格只留
-    /// 极淡小点，高能量格柔光晕染（模糊层+淡实层，
-    /// 透明度封顶 0.20），不再密排灯板。
-    private var noteblockMosaic: some View {
+    /// 声纹同心环：外环溢出画面、12 音高扇区填充 +
+    /// 三层发光弧 + 60 刻度 + 中心盘，满幅放射构图。
+    private var harmonicRing: some View {
         Canvas { context, size in
-            let grid = 4
-            let area = min(size.width, size.height) * 0.58
-            let cell = area / Double(grid)
-            let originX = (size.width - area) / 2
-            let originY = size.height * 0.10
-            func tile(row: Int, col: Int)
-                -> (rect: CGRect, energy: Double) {
-                let idx = (row * grid + col)
-                    % max(signature.energyTimeline.count, 1)
-                let energy = signature.energyTimeline.isEmpty
-                    ? 0.3 : signature.energyTimeline[idx]
-                let inset = cell * (0.40 - energy * 0.18)
-                return (CGRect(
-                    x: originX + Double(col) * cell + inset,
-                    y: originY + Double(row) * cell + inset,
-                    width: cell - inset * 2,
-                    height: cell - inset * 2), energy)
+            let w = size.width, h = size.height
+            let m = min(w, h)
+            let center = CGPoint(x: w / 2, y: h * 0.46)
+            let maxR = m * 0.54
+            let peak = max(signature.pitchClassHistogram.max()
+                           ?? 1, 0.001)
+            func strength(_ i: Int) -> Double {
+                guard i < signature.pitchClassHistogram.count
+                else { return 0 }
+                return signature.pitchClassHistogram[i] / peak
             }
-            // 柔光层：整层模糊晕染
+            // 扇区填充：强度决定半径与浓度
+            for i in 0..<12 {
+                let s = strength(i)
+                guard s > 0.02 else { continue }
+                let r = maxR * (0.52 + 0.46 * s)
+                var wedge = Path()
+                wedge.move(to: center)
+                wedge.addArc(
+                    center: center, radius: r,
+                    startAngle: .degrees(Double(i) * 30 - 90),
+                    endAngle: .degrees(Double(i) * 30 - 62),
+                    clockwise: false)
+                wedge.closeSubpath()
+                context.fill(wedge, with: .color(
+                    palette.accentColor
+                        .opacity(0.05 + s * 0.13)))
+            }
+            // 6 圈细环（最外圈溢出裁切）
+            for ring in 1...6 {
+                let r = maxR * Double(ring) / 6
+                context.stroke(
+                    Path(ellipseIn: CGRect(
+                        x: center.x - r, y: center.y - r,
+                        width: r * 2, height: r * 2)),
+                    with: .color(.white.opacity(
+                        ring == 6 ? 0.20 : 0.10)),
+                    lineWidth: max(1, m * 0.0035))
+            }
+            // 60 刻度（每 5 格加长）
+            for tick in 0..<60 {
+                let angle = Double(tick) / 60 * .pi * 2
+                let long = tick % 5 == 0
+                let r0 = maxR * (long ? 0.90 : 0.945)
+                let r1 = maxR * 0.985
+                var path = Path()
+                path.move(to: CGPoint(
+                    x: center.x + cos(angle) * r0,
+                    y: center.y + sin(angle) * r0))
+                path.addLine(to: CGPoint(
+                    x: center.x + cos(angle) * r1,
+                    y: center.y + sin(angle) * r1))
+                context.stroke(
+                    path,
+                    with: .color(.white.opacity(
+                        long ? 0.34 : 0.16)),
+                    lineWidth: max(1, m * 0.004))
+            }
+            // 三层发光弧：半径/转角错开，辉光+实弧
             var glow = context
-            glow.addFilter(.blur(radius: cell * 0.30))
-            for row in 0..<grid {
-                for col in 0..<grid {
-                    let t = tile(row: row, col: col)
-                    guard t.energy > 0.16 else { continue }
-                    glow.fill(
-                        Path(roundedRect: t.rect,
-                             cornerRadius: cell * 0.26),
-                        with: .color(palette.accentColor
-                            .opacity(0.06 + t.energy * 0.18)))
+            glow.addFilter(.blur(radius: m * 0.016))
+            for layer in 0..<3 {
+                let r = maxR * [0.98, 0.78, 0.58][layer]
+                let rot = Double(layer) * 14
+                for i in 0..<12 {
+                    let s = strength(i)
+                    guard s > 0.02 else { continue }
+                    let start = Angle(degrees:
+                        Double(i) * 30 - 90 + rot)
+                    let sweep = Angle(degrees: 7 + s * 19)
+                    var arc = Path()
+                    arc.addArc(center: center, radius: r,
+                               startAngle: start,
+                               endAngle: start + sweep,
+                               clockwise: false)
+                    let style = StrokeStyle(
+                        lineWidth: m * (0.020
+                                         - Double(layer) * 0.004),
+                        lineCap: .round)
+                    glow.stroke(arc, with: .color(
+                        palette.accentColor.opacity(0.45)),
+                        style: style)
+                    context.stroke(
+                        arc,
+                        with: .color(layer == 1
+                            ? Color.white.opacity(
+                                0.35 + s * 0.55)
+                            : palette.accentColor.opacity(
+                                0.35 + s * 0.60)),
+                        style: style)
                 }
             }
-            // 淡实层：低能量小点留白，高能量淡白块
-            for row in 0..<grid {
-                for col in 0..<grid {
-                    let t = tile(row: row, col: col)
-                    if t.energy <= 0.16 {
-                        let d = cell * 0.10
-                        let dot = CGRect(
-                            x: t.rect.midX - d / 2,
-                            y: t.rect.midY - d / 2,
-                            width: d, height: d)
-                        context.fill(Path(ellipseIn: dot),
-                                     with: .color(.white
-                                         .opacity(0.10)))
-                    } else {
+            // 中心盘
+            let discR = m * 0.075
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: center.x - discR, y: center.y - discR,
+                    width: discR * 2, height: discR * 2)),
+                with: .color(palette.accentColor.opacity(0.88)))
+            context.stroke(
+                Path(ellipseIn: CGRect(
+                    x: center.x - discR * 1.45,
+                    y: center.y - discR * 1.45,
+                    width: discR * 2.9, height: discR * 2.9)),
+                with: .color(.white.opacity(0.30)),
+                lineWidth: max(1, m * 0.004))
+            let core = m * 0.028
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: center.x - core, y: center.y - core,
+                    width: core * 2, height: core * 2)),
+                with: .color(.white.opacity(0.95)))
+        }
+    }
+
+    /// 音符块浮雕：5×7 满幅砖格铺满全画布，能量定
+    /// 内缩/浓度/辉光，峰值格描边点睛；柔光层打底
+    /// 不做密排灯板。
+    private var noteblockMosaic: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let m = min(w, h)
+            let cols = 5, rows = 7
+            let cellW = w / Double(cols)
+            let cellH = h / Double(rows)
+            let gap = m * 0.016
+            func energy(row: Int, col: Int) -> Double {
+                let timeline = signature.energyTimeline
+                guard !timeline.isEmpty else {
+                    // 无能量线时指纹伪随机定格，仍成图
+                    var z = signature.hash
+                        &+ UInt64(row * cols + col)
+                        &* 0x9E3779B97F4A7C15
+                    z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+                    return Double(z % 100) / 100
+                }
+                return timeline[(row * cols + col)
+                                % timeline.count]
+            }
+            func tile(row: Int, col: Int) -> CGRect {
+                let e = energy(row: row, col: col)
+                let insetX = gap + (1 - e) * cellW * 0.20
+                let insetY = gap + (1 - e) * cellH * 0.20
+                return CGRect(
+                    x: Double(col) * cellW + insetX,
+                    y: Double(row) * cellH + insetY,
+                    width: cellW - insetX * 2,
+                    height: cellH - insetY * 2)
+            }
+            // 柔光层
+            var glow = context
+            glow.addFilter(.blur(radius: m * 0.045))
+            for row in 0..<rows {
+                for col in 0..<cols {
+                    let e = energy(row: row, col: col)
+                    guard e > 0.22 else { continue }
+                    glow.fill(
+                        Path(roundedRect: tile(row: row, col: col),
+                             cornerRadius: m * 0.045),
+                        with: .color(palette.accentColor
+                            .opacity(0.10 + e * 0.24)))
+                }
+            }
+            // 实砖层：斜向渐变给厚度，交替强调色砖
+            var peakCell = (row: 0, col: 0, e: -1.0)
+            for row in 0..<rows {
+                for col in 0..<cols {
+                    let e = energy(row: row, col: col)
+                    if e > peakCell.e {
+                        peakCell = (row, col, e)
+                    }
+                    let rect = tile(row: row, col: col)
+                    let accentTile = (row + col) % 3 == 0
+                    let base = accentTile
+                        ? palette.accentColor : Color.white
+                    context.fill(
+                        Path(roundedRect: rect,
+                             cornerRadius: m * 0.045),
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                base.opacity(0.10 + e * 0.24),
+                                base.opacity(0.03 + e * 0.10),
+                            ]),
+                            startPoint: CGPoint(
+                                x: rect.minX, y: rect.minY),
+                            endPoint: CGPoint(
+                                x: rect.maxX, y: rect.maxY)))
+                    // 顶边高光
+                    var edge = Path()
+                    edge.move(to: CGPoint(
+                        x: rect.minX + m * 0.03, y: rect.minY))
+                    edge.addLine(to: CGPoint(
+                        x: rect.maxX - m * 0.03, y: rect.minY))
+                    context.stroke(
+                        edge,
+                        with: .color(.white.opacity(
+                            0.10 + e * 0.22)),
+                        lineWidth: max(1, m * 0.004))
+                }
+            }
+            // 峰值格描边 + 中心点
+            let peakRect = tile(row: peakCell.row,
+                                col: peakCell.col)
+            context.stroke(
+                Path(roundedRect: peakRect,
+                     cornerRadius: m * 0.045),
+                with: .color(.white.opacity(0.55)),
+                lineWidth: max(1, m * 0.006))
+            let dot = m * 0.020
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: peakRect.midX - dot / 2,
+                    y: peakRect.midY - dot / 2,
+                    width: dot, height: dot)),
+                with: .color(.white.opacity(0.92)))
+        }
+    }
+
+    /// 液态波纹：左上溢出光盘 + 能量柱背景 + 4 层
+    /// 平滑波浪纵贯至底（渐变填充+波峰高光+峰点）。
+    private var sonicContour: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let m = min(w, h)
+            let energy = signature.energyTimeline
+            // 光盘溢出左上
+            let discC = CGPoint(x: w * 0.16, y: h * 0.13)
+            let discR = m * 0.30
+            var discGlow = context
+            discGlow.addFilter(.blur(radius: m * 0.05))
+            discGlow.fill(
+                Path(ellipseIn: CGRect(
+                    x: discC.x - discR, y: discC.y - discR,
+                    width: discR * 2, height: discR * 2)),
+                with: .color(palette.accentColor.opacity(0.42)))
+            let inner = discR * 0.62
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: discC.x - inner, y: discC.y - inner,
+                    width: inner * 2, height: inner * 2)),
+                with: .color(.white.opacity(0.16)))
+            context.stroke(
+                Path(ellipseIn: CGRect(
+                    x: discC.x - discR, y: discC.y - discR,
+                    width: discR * 2, height: discR * 2)),
+                with: .color(.white.opacity(0.22)),
+                lineWidth: max(1, m * 0.004))
+            // 能量柱背景（满幅，波浪之下）
+            if energy.count > 1 {
+                let barW = w / Double(energy.count)
+                for (i, value) in energy.enumerated() {
+                    let bh = max(value, 0.04) * h * 0.62
+                    context.fill(
+                        Path(CGRect(
+                            x: Double(i) * barW + barW * 0.22,
+                            y: h - bh,
+                            width: barW * 0.56, height: bh)),
+                        with: .color(.white.opacity(0.05)))
+                }
+            }
+            // 4 层平滑波浪至底
+            let values = energy.count > 1
+                ? energy
+                : (0..<40).map {
+                    0.35 + 0.25 * sin(Double($0) / 6)
+                }
+            for layer in 0..<4 {
+                let baseY = h * (0.30 + Double(layer) * 0.155)
+                let amp = h * (0.21 - Double(layer) * 0.032)
+                let points = values.enumerated().map { i, v in
+                    CGPoint(
+                        x: Double(i) / Double(values.count - 1) * w,
+                        y: baseY - v * amp
+                            + sin(Double(i) / 5
+                                  + Double(layer) * 1.4)
+                            * h * 0.012)
+                }
+                let path = smoothWave(points: points,
+                                      bottom: h)
+                let crestOpacity = 0.42 - Double(layer) * 0.08
+                context.fill(
+                    path,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            palette.accentColor
+                                .opacity(crestOpacity),
+                            palette.cardBottomMeltColor
+                                .opacity(0.92),
+                        ]),
+                        startPoint: CGPoint(x: w / 2,
+                                            y: baseY - amp),
+                        endPoint: CGPoint(x: w / 2, y: h)))
+                // 波峰高光（只描上沿）
+                context.stroke(
+                    smoothWave(points: points, bottom: nil),
+                    with: .color(.white.opacity(
+                        0.40 - Double(layer) * 0.07)),
+                    lineWidth: max(1, m * 0.005))
+                if layer == 0 {
+                    for (i, point) in points.enumerated()
+                    where i % 5 == 2 {
+                        let d = m * 0.016
                         context.fill(
-                            Path(roundedRect: t.rect,
-                                 cornerRadius: cell * 0.26),
-                            with: .color(.white
-                                .opacity(0.03 + t.energy * 0.17)))
+                            Path(ellipseIn: CGRect(
+                                x: point.x - d / 2,
+                                y: point.y - d / 2,
+                                width: d, height: d)),
+                            with: .color(.white.opacity(0.55)))
                     }
                 }
             }
         }
     }
 
-    /// 液态波纹：能量线平滑插值 3 条堆叠波浪剪影
-    private var sonicContour: some View {
-        Canvas { context, size in
-            let energy = signature.energyTimeline
-            guard energy.count > 1 else { return }
-            for layer in 0..<3 {
-                let baseY = size.height
-                    * (0.34 + Double(layer) * 0.14)
-                let amp = size.height * (0.16
-                                         - Double(layer) * 0.03)
-                var path = Path()
-                path.move(to: CGPoint(x: 0, y: baseY))
-                for (i, value) in energy.enumerated() {
-                    let x = Double(i) / Double(energy.count - 1)
-                        * size.width
-                    let y = baseY - value * amp
-                        + Double(layer) * 6
-                    path.addLine(to: CGPoint(x: x, y: y))
-                }
-                path.addLine(to: CGPoint(x: size.width,
-                                         y: size.height * 0.78))
-                path.addLine(to: CGPoint(x: 0,
-                                         y: size.height * 0.78))
-                path.closeSubpath()
-                context.fill(
-                    path,
-                    with: .color(palette.accentColor
-                        .opacity(0.30 - Double(layer) * 0.08)))
-                context.stroke(
-                    path,
-                    with: .color(.white.opacity(0.35)),
-                    lineWidth: 0.5)
+    /// 中点二次曲线平滑波形；bottom 非空时闭合至底填充。
+    private func smoothWave(points: [CGPoint],
+                            bottom: CGFloat?) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for i in 1..<points.count {
+            let prev = points[i - 1]
+            let cur = points[i]
+            let mid = CGPoint(x: (prev.x + cur.x) / 2,
+                              y: (prev.y + cur.y) / 2)
+            if i == 1 {
+                path.addLine(to: mid)
+            } else {
+                path.addQuadCurve(to: mid, control: prev)
+            }
+            if i == points.count - 1 {
+                path.addQuadCurve(to: cur, control: cur)
             }
         }
+        if let bottom, let last = points.last {
+            path.addLine(to: CGPoint(x: last.x, y: bottom))
+            path.addLine(to: CGPoint(x: first.x, y: bottom))
+            path.closeSubpath()
+        }
+        return path
     }
 }
 
@@ -776,6 +1112,104 @@ private struct CoverMenuModifier<MenuContent: View>:
         } else {
             content
         }
+    }
+}
+
+/// 中性占位色盘：纯灰（RGB 等值、零色相），占位/
+/// 生成失败时喂环境光，绝不回落策展蓝盘冒充封面。
+extension CoverPalette {
+    static let neutralPlaceholder = CoverPalette(
+        name: "中性占位",
+        meshColors: (0..<9).map { i in
+            let v = [0.16, 0.20, 0.24, 0.14, 0.22,
+                     0.26, 0.10, 0.13, 0.18][i]
+            return Color(red: v, green: v, blue: v)
+        },
+        ambientGlowColor: Color(red: 0.22, green: 0.22,
+                                blue: 0.22),
+        cardBottomMeltColor: Color(red: 0.08, green: 0.08,
+                                   blue: 0.08),
+        accentColor: Color(red: 0.72, green: 0.72,
+                           blue: 0.72))
+}
+
+/// 封面占位/兜底图：中性深灰渐变 + 同心环 + 确定性
+/// 均衡柱（track.id 哈希定形）+ 音符标记。加载中为
+/// 骨架淡版，生成失败为实版图案——任何状态都不出现
+/// 空蓝块，也不残留上一首封面。
+private struct CoverPlaceholderView: View {
+    let seedText: String
+    let failed: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let m = min(w, h)
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.20, green: 0.20, blue: 0.20),
+                        Color(red: 0.11, green: 0.11, blue: 0.11),
+                        Color(red: 0.16, green: 0.16, blue: 0.16),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing)
+                RadialGradient(
+                    colors: [.white.opacity(failed ? 0.10 : 0.07),
+                             .clear],
+                    center: UnitPoint(x: 0.5, y: 0.40),
+                    startRadius: 0, endRadius: max(m * 0.72, 1))
+                Canvas { context, size in
+                    let center = CGPoint(x: size.width / 2,
+                                         y: size.height * 0.42)
+                    for scale in [0.30, 0.44, 0.58] {
+                        let r = m * scale
+                        context.stroke(
+                            Path(ellipseIn: CGRect(
+                                x: center.x - r,
+                                y: center.y - r,
+                                width: r * 2, height: r * 2)),
+                            with: .color(.white.opacity(
+                                failed ? 0.14 : 0.09)),
+                            lineWidth: max(1, m * 0.004))
+                    }
+                    // 确定性均衡柱：同曲占位形状稳定
+                    var seed = coverHash(seedText)
+                    let bars = 13
+                    let barW = size.width * 0.72
+                        / Double(bars)
+                    for i in 0..<bars {
+                        seed = seed &* 6364136223846793005
+                            &+ 1442695040888963407
+                        let level = 0.25
+                            + Double((seed >> 33) % 100) / 100
+                            * 0.75
+                        let bh = m * 0.20 * level
+                        let x = size.width * 0.14
+                            + Double(i) * barW
+                        let baseY = size.height * 0.80
+                        context.fill(
+                            Path(roundedRect: CGRect(
+                                x: x + barW * 0.22,
+                                y: baseY - bh,
+                                width: barW * 0.56,
+                                height: bh),
+                                 cornerRadius: barW * 0.28),
+                            with: .color(.white.opacity(
+                                failed ? 0.22 : 0.13)))
+                    }
+                }
+                Image(systemName: "music.note")
+                    .font(.system(size: max(m * 0.26, 12),
+                                  weight: .medium))
+                    .foregroundStyle(.white.opacity(
+                        failed ? 0.55 : 0.38))
+                    .offset(y: -h * 0.08)
+            }
+            .frame(width: w, height: h)
+            .clipped()
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -811,6 +1245,7 @@ struct CoverArtView: View, Equatable {
     @State private var customImage: UIImage?
     @State private var cachedImage: UIImage?
     @State private var appeared = false
+    @State private var loadFailed = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @State private var templateOverride: CoverTemplate?
@@ -840,17 +1275,10 @@ struct CoverArtView: View, Equatable {
                         template: templateOverride
                             ?? signature.template)
                 } else {
-                    MeshGradient(
-                        width: 3, height: 3,
-                        points: [
-                            SIMD2(0, 0), SIMD2(0.5, 0),
-                            SIMD2(1, 0),
-                            SIMD2(0, 0.5), SIMD2(0.5, 0.5),
-                            SIMD2(1, 0.5),
-                            SIMD2(0, 1), SIMD2(0.5, 1),
-                            SIMD2(1, 1),
-                        ],
-                        colors: CoverPalette.fallback.meshColors)
+                    // 占位/失败兜底：中性深灰图案，
+                    // 绝不空蓝（旧 fallback 蓝盘已弃用）
+                    CoverPlaceholderView(seedText: track.id,
+                                         failed: loadFailed)
                 }
             }
             .frame(width: geo.size.width,
@@ -859,7 +1287,9 @@ struct CoverArtView: View, Equatable {
         }
         .clipped()
         .saturation(monoGray ? 0 : 1)
-        .opacity(appeared ? 1 : 0.35)
+        // 不再半透明淡入：0.35 透明度会透出背后
+        // 环境光，把占位染成空蓝块（真机实证路径）
+        .opacity(1)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.35)), value: appeared)
@@ -896,16 +1326,36 @@ struct CoverArtView: View, Equatable {
 
     private func load() async {
         let loadTrackID = track.id
+        loadFailed = false
+        // 切歌防闪：内存签名命中直接换新封面（同帧
+        // 完成，不清旧图、不经占位）；未命中才清旧图
+        // 显中性占位，提取失败也不残留上一首冒充。
+        if let sig = MidiCoverArtEngine
+            .cachedSignature(track: track) {
+            signature = sig
+            templateOverride = MidiCoverArtEngine
+                .templateOverride(fingerprint: sig.fingerprint)
+            customImage = nil
+            cachedImage = CoverCache.shared
+                .decodedImage(for: sig.fingerprint)
+            appeared = true
+            await finishLoad(sig, loadTrackID: loadTrackID)
+            return
+        }
         appeared = false
-        // 切歌先清旧图：新封面就绪前显占位，提取失败
-        // 也不残留上一首封面/自定义图冒充当前曲。
         signature = nil
         customImage = nil
         cachedImage = nil
         templateOverride = nil
         guard let sig = await MidiCoverArtEngine
             .extractSignature(track: track) else {
+            // 生成失败：实版中性兜底图案 + 中性环境光，
+            // 不停在占位蓝块、不留上一首色盘
+            guard !Task.isCancelled,
+                  track.id == loadTrackID else { return }
+            loadFailed = true
             appeared = true
+            onPalette?(.neutralPlaceholder)
             return
         }
         guard !Task.isCancelled,
@@ -913,23 +1363,31 @@ struct CoverArtView: View, Equatable {
         signature = sig
         templateOverride = MidiCoverArtEngine
             .templateOverride(fingerprint: sig.fingerprint)
+        await finishLoad(sig, loadTrackID: loadTrackID)
+    }
+
+    /// 签名就绪后回填：自定义图 > 缓存 PNG > Canvas
+    /// 实时绘制并回填缓存。等待期间切歌/换模板/导入
+    /// 自定义，旧结果不得盖回当前显示。
+    private func finishLoad(_ sig: MidiCoverSignature,
+                            loadTrackID: String) async {
         let custom = MidiCoverArtEngine
             .customURL(fingerprint: sig.fingerprint)
         if let data = try? Data(contentsOf: custom),
            let image = MidiCoverArtEngine
                .downsampledImage(data: data) {
+            guard !Task.isCancelled,
+                  track.id == loadTrackID,
+                  signature?.fingerprint == sig.fingerprint
+            else { return }
             customImage = image
             cachedImage = nil
             onPalette?(CoverPalette.fromCustomImage(image))
         } else {
             onPalette?(sig.palette)
             let overrideAtLoad = templateOverride
-            // 先读缓存 PNG 真图，读不到才 Canvas 绘制
-            // 并回填缓存（下次冷启动直接读图）
             let image = await MidiCoverArtEngine
                 .cachedCoverImage(fingerprint: sig.fingerprint)
-            // 等待期间切歌/换模板/导入自定义：旧缓存图
-            // 不得盖回当前显示
             guard !Task.isCancelled,
                   track.id == loadTrackID,
                   signature?.fingerprint == sig.fingerprint,
