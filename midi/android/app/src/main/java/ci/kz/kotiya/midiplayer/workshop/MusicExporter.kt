@@ -419,10 +419,16 @@ object MusicExporter {
                 ev.pitch.toLong().toString()
             } else ev.pitch.toString()
         }
-        // 3 位小数足够（误差 <2 音分，听不出），去尾零：0.472 / 2.37 / 1
-        val clamped = ev.pitch.coerceIn(0.5, 2.0)
-        return pitchFormatCache.getOrPut(clamped) {
-            String.format(Locale.US, "%.3f", clamped).trimEnd('0').trimEnd('.')
+        // 不截断全音域直写。0.5..2.0 内沿用 3 位小数（存量
+        // 命令字节不变）；域外低音 pitch 很小，3 位小数会把
+        // 相邻半音压成同值，必须 6 位有效数字保真，高音同理。
+        return pitchFormatCache.getOrPut(ev.pitch) {
+            if (ev.pitch in 0.5..2.0) {
+                String.format(Locale.US, "%.3f", ev.pitch)
+                    .trimEnd('0').trimEnd('.')
+            } else {
+                String.format(Locale.US, "%.6g", ev.pitch)
+            }
         }
     }
 

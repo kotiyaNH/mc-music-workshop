@@ -90,10 +90,14 @@ object MidiEngine {
     fun drumSoundId(midi: Int): String = drumMap[midi]?.first ?: "hat"
     fun drumPitch(midi: Int): Double = drumMap[midi]?.second ?: 1.0
 
-    /** 音符盒 pitch 有效域 0.5..2.0，超出钳制（旧版可远超致无声）。 */
+    /**
+     * 命令方块 playsound 不钳 0.5..2.0：那只是音符盒方块
+     * 本体的两八度。基岩版 playsound pitch 0..256 均有效，
+     * 全 MIDI 音域直算——最低 BELL+midi0 约 0.0055、最高
+     * BASS+midi127 约 136，都在域内（与 iOS pitch(forMidi:) 同口径）。
+     */
     fun pitchFor(sound: Sound, midi: Int): Double =
         2.0.pow((midi.coerceIn(0, 127) - sound.base) / 12.0)
-            .coerceIn(0.5, 2.0)
 
     fun volumeFor(velocity: Int): Double =
         round((0.35 + 0.65 * velocity.coerceIn(0, 127) / 127.0) * 100.0) / 100.0

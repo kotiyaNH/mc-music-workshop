@@ -150,8 +150,13 @@ private class SimAudio {
                 val midiEq = if (ev.sound == Sound.DRUMS) {
                     ev.midi
                 } else {
+                    // 试听=导出全音域，不钳 0.5..2.0
                     val semis = 12.0 * kotlin.math.log2(
-                        ev.pitch.coerceIn(0.5, 2.0),
+                        if (ev.pitch.isFinite() && ev.pitch > 0.0) {
+                            ev.pitch
+                        } else {
+                            1.0
+                        },
                     )
                     // 四舍五入（旧 toInt 截断负半音偏低一格，与 iOS 不一致）
                     kotlin.math.round(ev.sound.base + semis)

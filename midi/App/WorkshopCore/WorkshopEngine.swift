@@ -137,12 +137,15 @@ enum WCEngine {
     }
 
     static func formatPitch(_ note: WCNote) -> String {
-        // 非鼓钳 0.5..2.0（音符盒有效域，同安卓 fmtPitch）：
-        // 存量音符 pitch 未钳时命令也不超域，去重键同口径。
-        let pitch = note.pitch.isFinite
-            ? (note.sound == .drums
-                ? min(1000.0, max(0.0, note.pitch))
-                : min(2.0, max(0.5, note.pitch))) : 1.0
+        // 非鼓不截断：基岩版 playsound pitch 全音域直写
+        // （同安卓 fmtPitch），去重键同口径。畸形 pitch
+        // 按 midi+音色基准重算，不回落边界音高。
+        let pitch = note.sound == .drums
+            ? (note.pitch.isFinite
+                ? min(1000.0, max(0.0, note.pitch)) : 1.0)
+            : (note.pitch.isFinite && note.pitch > 0
+                ? note.pitch
+                : note.sound.pitch(forMidi: note.midi))
         if note.sound == .drums {
             return pitch == Double(Int64(pitch))
                 ? "\(Int64(pitch))" : "\(pitch)"
@@ -152,7 +155,12 @@ enum WCEngine {
         let hit = pitchCache[key]
         formatLock.unlock()
         if let hit { return hit }
-        var s = String(format: "%.3f", locale: posixLocale, pitch)
+        // 0.5..2.0 内沿用 3 位小数（存量命令字节不变）；
+        // 域外低音 pitch 很小，3 位小数会把相邻半音压成
+        // 同值，必须 6 位有效数字保真，高音同理。
+        var s = (0.5...2.0).contains(pitch)
+            ? String(format: "%.3f", locale: posixLocale, pitch)
+            : String(format: "%.6g", locale: posixLocale, pitch)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         formatLock.lock()

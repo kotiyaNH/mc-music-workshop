@@ -330,16 +330,16 @@ struct McSimulatorModule: View {
         case .drums: instrument = .drum(pitch: ev.midi)
         }
         _ = synth.startIfNeeded()
-        // 试听=导出：按导出 pitch（钳 0.5..2）换算等效音高，
-        // 极端音在 MC 以边界音高发声，预览不许播原音高骗人
+        // 试听=导出：按导出 pitch 全音域换算等效音高，
+        // 不钳 0.5..2，极端音预览与 MC 同高
         //（与安卓 McSimulator.playNotes 同口径）。鼓按原编号。
         let midiEq: Int
         if ev.sound == .drums {
             midiEq = ev.midi
         } else {
-            let clamped = min(2.0, max(0.5,
-                ev.pitch.isFinite ? ev.pitch : 1.0))
-            let semis = 12.0 * log2(clamped)
+            let raw = ev.pitch.isFinite && ev.pitch > 0
+                ? ev.pitch : 1.0
+            let semis = 12.0 * log2(raw)
             midiEq = min(127, max(0,
                 Int((Double(ev.sound.basePitch) + semis).rounded())))
         }
