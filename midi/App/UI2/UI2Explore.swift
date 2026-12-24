@@ -129,6 +129,9 @@ struct UI2ExploreView: View {
     @AppStorage("ui2CollectionMode") private var collectionRaw =
         UI2CollectionMode.tracks.rawValue
     @State private var selectedPlaylistID: String?
+    /// 形态切换方向（单曲<歌单<专辑序向）：内容
+    /// 按方向滑入滑出，空间连续不原地淡入。
+    @State private var collectionForward = true
 
     @State private var filter: UI2ExploreFilter = .all
     @State private var exportFilter: UI2ExploreExportFilter = .all
@@ -288,19 +291,16 @@ struct UI2ExploreView: View {
         ZStack(alignment: .top) {
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.gradientBlurPop)
+                .transition(.gradientBlurSlide(
+                    forward: collectionForward))
                 .animation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
-                    .easeInOut(duration: 0.32)),
+                    UI2Motion.pageCurve),
                     value: collectionRaw)
                 .animation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
-                    .easeInOut(duration: 0.32)),
+                    UI2Motion.pageCurve),
                     value: viewModeRaw)
-                .animation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    .easeInOut(duration: 0.32)),
-                    value: selectedPlaylistID)
             // 顶栏/头像行下渐变模糊：内容滑入 overlay
             // 区先化开，不锐利透字（50清单#1）
             // 色雾铺满到状态栏：旧版只在安全区内，
@@ -328,6 +328,7 @@ struct UI2ExploreView: View {
             // 盖住大卡后整页按钮点不动、轮播滑不动
             // （真机实证）。标签栏恒显不隐藏。
             topBar
+                .ui2StaggerAppear(0)
                 .padding(.horizontal, isLandscape ? 20 : 16)
                 .padding(.top, isLandscape ? 6 : 10)
                 .frame(maxWidth: .infinity,
@@ -346,12 +347,13 @@ struct UI2ExploreView: View {
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity,
                        alignment: .bottom)
+                .ui2StaggerAppear(3)
                 .transition(.gradientBlurPop)
             }
         }
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
-            .easeInOut(duration: 0.32)),
+            UI2Motion.pageCurve),
             value: chromeHidden)
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
         .tint(DesignTokens.accent)
@@ -459,21 +461,6 @@ extension UI2ExploreView {
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
     private var menuCircle: some View {
         Menu {
-            if collectionMode != .tracks {
-                Button {
-                    withAnimation(UI2Motion.resolve(
-                                  reduceMotion: reduceMotion,
-                                  .snappy(duration: 0.28))) {
-                        collectionRaw =
-                            UI2CollectionMode.tracks.rawValue
-                        selectedPlaylistID = nil
-                    }
-                } label: {
-                    Label("单曲大卡",
-                          systemImage: "rectangle.stack")
-                }
-                Divider()
-            }
             Picker("排序", selection: Binding(
                 get: { sort },
                 set: { sortRaw = $0.rawValue })) {
@@ -514,23 +501,26 @@ extension UI2ExploreView {
         .accessibilityLabel("排序与视图，当前\(sort.label)")
     }
 
-    /// 歌单/专辑玻璃双段（2ONE 图二）：歌单/专辑页
-    /// 只显双段，段宽 86、高 48，选中深色实心胶囊
-    /// 液态滑动；单曲页扩三段保入口。整条 clear 玻璃，
-    /// 下方滚动内容模糊透出。
+    /// 单曲/歌单/专辑玻璃三段恒显（真机要求：
+    /// 上面那个一直有）：任何形态下单曲都在，
+    /// 不再切到歌单就把单曲藏进菜单。段宽恒定
+    /// 不跳变，选中深色实心胶囊液态滑动。
     private var segmentModes: [UI2CollectionMode] {
-        collectionMode == .tracks
-            ? UI2CollectionMode.allCases
-            : [.playlists, .albums]
+        UI2CollectionMode.allCases
     }
 
     private var collectionSegment: some View {
         HStack(spacing: 2) {
             ForEach(segmentModes, id: \.rawValue) { mode in
                 Button {
+                    let modes = UI2CollectionMode.allCases
+                    collectionForward =
+                        (modes.firstIndex(of: mode) ?? 0)
+                        >= (modes.firstIndex(
+                            of: collectionMode) ?? 0)
                     withAnimation(UI2Motion.resolve(
                                   reduceMotion: reduceMotion,
-                                  .snappy(duration: 0.28))) {
+                                  UI2Motion.pageCurve)) {
                         collectionRaw = mode.rawValue
                         if mode != .playlists {
                             selectedPlaylistID = nil
@@ -544,10 +534,10 @@ extension UI2ExploreView {
                         .foregroundStyle(collectionMode == mode
                                          ? Color.white
                                          : DesignTokens.ink)
-                        .frame(width: segmentModes.count == 2
-                               ? (isLandscape ? 72 : 86)
-                               : (isLandscape ? 54 : 64),
+                        .frame(width: isLandscape ? 54 : 64,
                                height: isLandscape ? 40 : 48)
+                        .scaleEffect(collectionMode == mode
+                                     ? 1.04 : 1)
                         .background {
                             if collectionMode == mode {
                                 Capsule()
@@ -569,6 +559,9 @@ extension UI2ExploreView {
         .padding(4)
         .liquidGlassSurface(in: Capsule(),
                             interactive: true, clear: true)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            UI2Motion.popCurve), value: collectionRaw)
         .sensoryFeedback(.selection, trigger: collectionRaw)
     }
 
@@ -694,6 +687,7 @@ extension UI2ExploreView {
                 cornerRadius: DesignTokens.largeCardRadius,
                 style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ui2StaggerAppear(1)
         .padding(.horizontal, 16)
         .padding(.top, isLandscape ? gridTopInset : 82)
         .padding(.bottom, gridBottomInset)
@@ -732,11 +726,16 @@ extension UI2ExploreView {
                             .scrollTransition(
                                 .interactive, axis: .horizontal
                             ) { content, phase in
-                                // 只留缩放+透明（去旋转/位移，
-                                // 滚动逐帧变换整卡含模糊层）
+                                // 缩放+透明+下沉连续变换
+                                // （变换 GPU 直走，不逐帧
+                                // 重栅格模糊层）；邻卡退后
+                                // 下沉，居中卡浮起成焦点
                                 content
+                                    .opacity(1 - abs(phase.value)
+                                             * 0.28)
                                     .scaleEffect(
-                                        1 - abs(phase.value) * 0.03)
+                                        1 - abs(phase.value) * 0.045)
+                                    .offset(y: abs(phase.value) * 16)
                             }
                     }
                 }
@@ -904,6 +903,8 @@ extension UI2ExploreView {
                             .foregroundStyle(DesignTokens.isMono
                                              ? Color.white
                                              : Color.yellow)
+                            .transition(.scale(scale: 0.4)
+                                .combined(with: .opacity))
                     }
                     if isCurrent {
                         Text(engine.isPlaying ? "· 播放中" : "· 已打开")
@@ -946,6 +947,10 @@ extension UI2ExploreView {
                     .contentShape(Circle())
             }
             .buttonStyle(PressScaleButtonStyle())
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                UI2Motion.popCurve),
+                value: isCurrent && engine.isPlaying)
             .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
             .zIndex(3)
             .accessibilityLabel(
@@ -1010,6 +1015,7 @@ extension UI2ExploreView {
         List {
             ForEach(filtered) { track in
                 listRow(track)
+                    .ui2CardScrollTransition()
                     .listRowInsets(EdgeInsets(
                         top: 5, leading: DesignTokens.margin,
                         bottom: 5, trailing: DesignTokens.margin))
@@ -1091,6 +1097,10 @@ extension UI2ExploreView {
                 if isCurrent {
                     Image(systemName: engine.isPlaying
                           ? "waveform" : "play.fill")
+                        .symbolEffect(.variableColor.iterative,
+                                      isActive: engine.isPlaying)
+                        .contentTransition(
+                            .symbolEffect(.replace))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(DesignTokens.accent)
                         .accessibilityHidden(true)
@@ -1127,6 +1137,11 @@ extension UI2ExploreView {
             Text(collectionMode.tickLabel)
                 .font(.system(size: 13, weight: .bold))
                 .lineLimit(1)
+                .contentTransition(.opacity)
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    UI2Motion.popCurve),
+                    value: collectionRaw)
             tickScale
             Spacer(minLength: 0)
             Button { showFeatures = true } label: {
@@ -1239,6 +1254,7 @@ extension UI2ExploreView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .scaleEffect(selected ? 1.08 : 1)
         .rotationEffect(.radians(Double(x / 520)))
         .offset(x: x,
                 y: (isLandscape ? -24 : -38) + arcDrop(x))
@@ -1276,6 +1292,7 @@ extension UI2ExploreView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .scaleEffect(selected ? 1.08 : 1)
         .rotationEffect(.radians(Double(x / 520)))
         .offset(x: x,
                 y: (isLandscape ? 6 : 0) + arcDrop(x))
@@ -1498,6 +1515,10 @@ extension UI2ExploreView {
                 if isCurrent {
                     Image(systemName: engine.isPlaying
                           ? "waveform" : "play.fill")
+                        .symbolEffect(.variableColor.iterative,
+                                      isActive: engine.isPlaying)
+                        .contentTransition(
+                            .symbolEffect(.replace))
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
                 }
@@ -1534,6 +1555,7 @@ extension UI2ExploreView {
             cornerRadius: 30, style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
+        .ui2CardScrollTransition()
         .contextMenu { trackMenuItems(track) }
         .accessibilityLabel(
             "\(displayTitle(track))，\(formatTime(track.duration))")
@@ -1541,15 +1563,22 @@ extension UI2ExploreView {
 
     // MARK: 歌单（双列卡 + 大卡融底详情）
 
-    @ViewBuilder
     private var playlistArea: some View {
-        if let id = selectedPlaylistID,
-           let playlist = playlistStore.playlists
-               .first(where: { $0.id == id }) {
-            playlistDetail(playlist)
-        } else {
-            playlistGrid
+        Group {
+            if let id = selectedPlaylistID,
+               let playlist = playlistStore.playlists
+                   .first(where: { $0.id == id }) {
+                playlistDetail(playlist)
+                    .transition(.gradientBlurSlide(forward: true))
+            } else {
+                playlistGrid
+                    .transition(.gradientBlurSlide(forward: false))
+            }
         }
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            UI2Motion.pageCurve),
+            value: selectedPlaylistID)
     }
 
     private var playlistGrid: some View {
@@ -1649,6 +1678,7 @@ extension UI2ExploreView {
             cornerRadius: 30, style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
+        .ui2CardScrollTransition()
         .accessibilityLabel("\(title)，\(subtitle)")
     }
 
@@ -1697,7 +1727,7 @@ extension UI2ExploreView {
             width: width) {
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
-                          .snappy(duration: 0.28))) {
+                          UI2Motion.pageCurve)) {
                 selectedPlaylistID = playlist.id
             }
         }
@@ -1729,6 +1759,7 @@ extension UI2ExploreView {
                 style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
+        .ui2CardScrollTransition()
         .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .accessibilityLabel("新建歌单")
     }
@@ -1746,7 +1777,7 @@ extension UI2ExploreView {
                     Button {
                         withAnimation(UI2Motion.resolve(
                                       reduceMotion: reduceMotion,
-                                      .snappy(duration: 0.28))) {
+                                      UI2Motion.pageCurve)) {
                             selectedPlaylistID = nil
                         }
                     } label: {
@@ -1776,9 +1807,11 @@ extension UI2ExploreView {
                     }
                     Spacer(minLength: 0)
                 }
+                .ui2StaggerAppear(0)
                 if let first = tracks.first {
                     detailHero(playlist: playlist, tracks: tracks,
                                first: first)
+                        .ui2StaggerAppear(1)
                 } else {
                     emptyCard(icon: "music.note.list",
                               title: "歌单是空的",
@@ -1895,6 +1928,7 @@ extension UI2ExploreView {
                 offset, track in
                 meltRow(track, number: start + offset + 1,
                         queue: queue, playlistID: playlistID)
+                    .ui2StaggerAppear(min(offset, 6))
                 if offset < rows.count - 1 {
                     Rectangle().fill(.white.opacity(0.12))
                         .frame(height: 0.5)
@@ -2011,6 +2045,7 @@ extension UI2ExploreView {
             }
         } label: {
             Image(systemName: "shuffle")
+                .symbolEffect(.bounce, value: on)
                 .font(.system(size: size * 0.36, weight: .bold))
                 .foregroundStyle(on ? DesignTokens.accent
                                      : Color.white)
@@ -2020,6 +2055,9 @@ extension UI2ExploreView {
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            UI2Motion.popCurve), value: on)
         .accessibilityLabel(on ? "关闭随机播放" : "随机播放")
         .accessibilityAddTraits(on ? .isSelected : [])
     }

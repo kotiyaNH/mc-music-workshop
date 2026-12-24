@@ -386,6 +386,8 @@ struct UI2Dock: View {
             }
         } label: {
             Image(systemName: item.icon)
+                .symbolEffect(.bounce, value: tab == item)
+                .scaleEffect(tab == item ? 1.1 : 1)
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(
                     tab == item
@@ -401,6 +403,9 @@ struct UI2Dock: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            UI2Motion.popCurve), value: tab)
         .accessibilityLabel(item.accessibilityTitle)
         .accessibilityAddTraits(tab == item ? .isSelected : [])
     }
@@ -541,9 +546,22 @@ struct UI2RootView: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     @ObservedObject private var desktop = DesktopStore.shared
+    /// tab 切换方向（曲库<工坊<搜索<中控序向）：
+    /// 内容按方向滑入，空间连续。
+    @State private var tabForward = true
 
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
+    }
+
+    /// Dock 写入拦截：先定方向再切 tab，过渡才朝对侧滑
+    private var tabBinding: Binding<UI2Tab> {
+        Binding(get: { tab }, set: { newTab in
+            let tabs = UI2Tab.allCases
+            tabForward = (tabs.firstIndex(of: newTab) ?? 0)
+                >= (tabs.firstIndex(of: tab) ?? 0)
+            tab = newTab
+        })
     }
 
     private let explore: () -> AnyView
@@ -581,6 +599,7 @@ struct UI2RootView: View {
         ZStack {
             UI2Backdrop()
             content
+                .ui2StaggerAppear(1)
             dockLayer
         }
         .fullScreenCover(isPresented: $showStudio) {
@@ -615,10 +634,10 @@ struct UI2RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .transition(.gradientBlurPop)
+        .transition(.gradientBlurSlide(forward: tabForward))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
-            .easeInOut(duration: 0.22)), value: tab)
+            UI2Motion.pageCurve), value: tab)
     }
 
     /// 当前 tab 被模块隐藏时切到首个可见 tab，
@@ -642,7 +661,7 @@ struct UI2RootView: View {
             GradientBlurScrim(edge: .bottom,
                               height: isLandscape ? 96 : 160)
                 .ignoresSafeArea(.container, edges: .bottom)
-            UI2Dock(tab: $tab,
+            UI2Dock(tab: tabBinding,
                     onImportMidi: onImportMidi,
                     onImportSoundFont: onImportSoundFont,
                     onImportSync: onImportSync,
@@ -650,6 +669,7 @@ struct UI2RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottom)
+        .ui2StaggerAppear(2)
         // 贴物理底边：安全区只避 Home 指示条，
         // 悬浮 Dock 与原生 tab bar 同口径压进
         // 指示条区，底距由 dockBottomInset 定

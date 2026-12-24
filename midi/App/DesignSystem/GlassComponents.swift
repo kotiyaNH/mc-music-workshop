@@ -16,6 +16,18 @@ enum UI2Motion {
                         _ animation: Animation) -> Animation? {
         (reduceMotion || !elegantEnabled) ? nil : animation
     }
+
+    /// 全 App 统一曲线（一进到底同手感）：页面切换
+    /// 弹簧带一点回弹，控件点按更利落，入场错峰
+    /// 每级 50ms 封顶 8 级。各页禁止自创时长/曲线，
+    /// 动画链才连贯（真机：动画太少且各走各的）。
+    static let pageCurve = Animation.spring(
+        response: 0.42, dampingFraction: 0.86)
+    static let popCurve = Animation.spring(
+        response: 0.34, dampingFraction: 0.80)
+    static func staggerDelay(_ index: Int) -> Double {
+        Double(min(max(index, 0), 8)) * 0.05
+    }
 }
 
 extension View {
@@ -274,13 +286,14 @@ struct GradientBlurShape: ViewModifier {
     var blur: CGFloat
     var scale: CGFloat
     var yOffset: CGFloat
+    var xOffset: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
             .opacity(opacity)
             .blur(radius: blur)
             .scaleEffect(scale)
-            .offset(y: yOffset)
+            .offset(x: xOffset, y: yOffset)
     }
 }
 
@@ -304,6 +317,76 @@ extension AnyTransition {
                     yOffset: 8),
                 identity: GradientBlurShape(
                     opacity: 1, blur: 0, scale: 1, yOffset: 0)))
+    }
+
+    /// 方向性渐变模糊滑入：进场从前进方向一侧
+    /// 凝聚滑入、退场向反侧化开，空间连续性
+    /// （单曲→歌单→专辑、tab 左右、歌单详情进出
+    /// 都按序向滑，不再原地淡入淡出）。
+    static func gradientBlurSlide(forward: Bool)
+        -> AnyTransition {
+        let enter: CGFloat = forward ? 36 : -36
+        return .asymmetric(
+            insertion: .modifier(
+                active: GradientBlurShape(
+                    opacity: 0, blur: 8, scale: 0.98,
+                    yOffset: 6, xOffset: enter),
+                identity: GradientBlurShape(
+                    opacity: 1, blur: 0, scale: 1,
+                    yOffset: 0, xOffset: 0)),
+            removal: .modifier(
+                active: GradientBlurShape(
+                    opacity: 0, blur: 8, scale: 0.98,
+                    yOffset: 6, xOffset: -enter),
+                identity: GradientBlurShape(
+                    opacity: 1, blur: 0, scale: 1,
+                    yOffset: 0, xOffset: 0)))
+    }
+}
+
+/// 入场错峰：按 index 延迟凝聚升起（透明/微模糊/
+/// 下沉 → 清晰），顶栏→内容→转盘→Dock 一条链
+/// 依次进场。优雅动画关/减弱动态时瞬时呈现。
+struct UI2StaggerAppear: ViewModifier {
+    var index: Int
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .blur(radius: shown ? 0 : 6)
+            .offset(y: shown ? 0 : 18)
+            .onAppear {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    UI2Motion.pageCurve)?
+                    .delay(UI2Motion.staggerDelay(index))) {
+                    shown = true
+                }
+            }
+    }
+}
+
+extension View {
+    /// 入场错峰（见 UI2StaggerAppear），index 越大越晚。
+    func ui2StaggerAppear(_ index: Int) -> some View {
+        modifier(UI2StaggerAppear(index: index))
+    }
+
+    /// 卡片滚动连续变换：滑入视口时由下沉/缩小/
+/// 半透明连续长到原位，滑出反向——滚动本身
+    /// 即动画，不靠逐卡状态（无重渲染、无离屏模糊，
+    /// 变换/透明度 GPU 直走不卡滚动）。
+    func ui2CardScrollTransition() -> some View {
+        scrollTransition(.animated, axis: .vertical) {
+            content, phase in
+            content
+                .opacity(1 - abs(phase.value) * 0.45)
+                .scaleEffect(1 - abs(phase.value) * 0.05)
+                .offset(y: abs(phase.value) * 22)
+        }
     }
 }
 

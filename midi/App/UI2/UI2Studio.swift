@@ -1426,6 +1426,8 @@ private func lcdCell(_ caption: String, _ value: String)
 private struct UI2SeekLeaf: View {
 @EnvironmentObject private var engine: CorePlayer
 @EnvironmentObject private var clock: PlaybackClock
+@Environment(\.accessibilityReduceMotion)
+private var reduceMotion
 @Binding var seekDrag: Double?
 let accent: Color
 
@@ -1434,6 +1436,7 @@ VStack(spacing: 6) {
     seekBar
     HStack {
         Text(formatTime(seekDrag ?? clock.position))
+        .contentTransition(.numericText())
         Spacer()
         if let a = engine.abA {
             Text(abText(a: a))
@@ -1465,7 +1468,7 @@ GeometryReader { geo in
     let ratio = min(1, max(0, value / duration))
     ZStack(alignment: .leading) {
         Capsule().fill(DesignTokens.ink.opacity(0.18))
-            .frame(height: 3)
+            .frame(height: seekDrag == nil ? 3 : 6)
         if let a = engine.abA {
             let start = min(width, max(0,
                 CGFloat(a / duration) * width))
@@ -1475,19 +1478,26 @@ GeometryReader { geo in
             Capsule()
                 .fill(accent.opacity(0.45))
                 .frame(width: max(0, end - start),
-                       height: 3)
+                       height: seekDrag == nil ? 3 : 6)
                 .offset(x: start)
         }
         Capsule().fill(accent)
             .frame(width: width * CGFloat(ratio),
-                   height: 3)
+                   height: seekDrag == nil ? 3 : 6)
+        // 圆钮中心钉手指：旧版固定 -5 偏移，拖动
+        // 放大到 15 后中心偏 2.5pt 不跟手；现按
+        // 当前直径一半回扣，放大动画走统一曲线
         Circle().fill(accent)
-            .frame(width: seekDrag == nil ? 9 : 15,
-                   height: seekDrag == nil ? 9 : 15)
-            .offset(x: width * CGFloat(ratio) - 5)
+            .frame(width: seekDrag == nil ? 9 : 17,
+                   height: seekDrag == nil ? 9 : 17)
+            .offset(x: width * CGFloat(ratio)
+                    - (seekDrag == nil ? 4.5 : 8.5))
     }
     .frame(height: 28)
     .contentShape(Rectangle())
+    .animation(UI2Motion.resolve(
+        reduceMotion: reduceMotion,
+        UI2Motion.popCurve), value: seekDrag == nil)
     .gesture(
         DragGesture(minimumDistance: 0)
             .onChanged { drag in

@@ -141,18 +141,23 @@ func viewportStart(position: Double, duration: Double,
 struct PlayheadOverlay: View {
     let start: Double
     let pxPerSecond: Double
+    /// 拖动预览时刻：非 nil 时播放头钉在手指下
+    /// 1:1 跟手（松手才真 seek，防逐帧重建播放器）
+    var overrideTime: Double? = nil
     /// 只观察时钟：播放头 15fps 只重绘本 Canvas
     @EnvironmentObject private var clock: PlaybackClock
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         Canvas { context, size in
-            let x = CGFloat((clock.position - start) * pxPerSecond)
+            let x = CGFloat(((overrideTime ?? clock.position)
+                             - start) * pxPerSecond)
             guard x >= -2, x <= size.width + 2 else { return }
             var path = Path()
             path.move(to: CGPoint(x: x, y: 0))
             path.addLine(to: CGPoint(x: x, y: size.height))
-            context.stroke(path, with: .color(pal.playhead), lineWidth: 2)
+            context.stroke(path, with: .color(pal.playhead),
+                           lineWidth: overrideTime == nil ? 2 : 3)
             var triangle = Path()
             triangle.move(to: CGPoint(x: x - 5, y: 0))
             triangle.addLine(to: CGPoint(x: x + 5, y: 0))
@@ -197,6 +202,8 @@ struct ProjectView: View {
     @State private var pinchBase: (px: Double, start: Double, anchorX: Double)?
     @State private var rulerBaseStart: Double?
     @State private var rulerPreviewed = false
+    /// 标尺拖动预览时刻（播放头跟手，松手 seek）
+    @State private var scrubTime: Double?
     /// 最近一次捏合结束时刻：标尺 drag 在捏合后松手不误 seek
     @State private var lastPinchEnd: Double = 0
 
@@ -225,35 +232,48 @@ struct ProjectView: View {
                 toolbar(pal: pal, parsed: parsed)
                 Divider()
                 GeometryReader { geo in
-                    // 手机头宽 148：124 时乐器名被 M/S
-                    // 挤到只剩两字+省略号
-                    let headerWidth: CGFloat = geo.size.width >= 900 ? 260
-                        : geo.size.width >= 560 ? 210 : 136
-                    // 少轨时行高拉伸填满面板，不再 1 轨挤中间大片空白
+                    // 音轨头横放上面、轨道下面铺满
+                    // （用户确认）：头不再占左侧整列，
+                    // lane 吃满全宽；头条横向滚动一排
+                    let headStripHeight: CGFloat = 54
+                    // 少轨行高适度拉伸但封顶 140：旧封顶
+                    // 340 时 1 轨 lane 撑满整屏大片空
                     let baseRow: CGFloat = geo.size.width < 560 ? 50 : 56
-                    let avail = max(baseRow,
-                                    geo.size.height - 22 - 8)
+                    let avail = max(baseRow, geo.size.height
+                                    - 22 - headStripHeight - 8)
                     let rowHeight: CGFloat = channels.isEmpty
                         ? baseRow
-                        : min(340, max(baseRow,
+                        : min(140, max(baseRow,
                                        avail / CGFloat(channels.count)))
-                    let laneWidth = max(80, geo.size.width - headerWidth - 8)
+                    let laneWidth = max(80, geo.size.width - 8)
                     let visibleSeconds = Double(laneWidth) / pxPerSecond
                     let rawStart = viewportStart(position: clock.position,
                                                  duration: engine.duration,
                                                  visibleSeconds: visibleSeconds,
                                                  follow: follow,
                                                  manualStart: manualStart)
-                    // 跟随起点量化到拍，静态 lane 画布不必每帧重绘
+                    // 画布起点量化到拍免每帧重绘，但显示
+                    // 起点用原始值、画布靠 offset 平滑补齐：
+                    // 旧版播放头每拍跳一格不跟手（真机）
                     let start = follow ? quantized(rawStart, parsed: parsed)
                                        : rawStart
+                    let displayStart = rawStart
+                    let canvasShift = CGFloat(
+                        (start - displayStart) * pxPerSecond)
+                    let beatPad = CGFloat(
+                        max(0.05, parsed.seconds(
+                            atTick: parsed.ticksPerBeat)
+                            - parsed.seconds(atTick: 0))
+                        * pxPerSecond) + 2
                     VStack(spacing: 0) {
-                        ruler(pal: pal, parsed: parsed, headerWidth: headerWidth,
-                              laneWidth: laneWidth, start: start)
+                        headers(pal: pal, channels: channels,
+                                height: headStripHeight)
+                        ruler(pal: pal, parsed: parsed,
+                              laneWidth: laneWidth, start: start,
+                              displayStart: displayStart,
+                              canvasShift: canvasShift,
+                              beatPad: beatPad)
                         ScrollView(.vertical) {
-                            HStack(alignment: .top, spacing: 0) {
-                                headers(pal: pal, channels: channels,
-                                        width: headerWidth, rowHeight: rowHeight)
                                 ZStack(alignment: .topLeading) {
                                     LanesCanvas(
                                         parsed: parsed,
@@ -269,9 +289,10 @@ struct ProjectView: View {
                                         duration: engine.duration,
                                         pal: pal)
                                     .equatable()
-                                    .frame(width: laneWidth,
+                                    .frame(width: laneWidth + beatPad,
                                            height: rowHeight
                                                * CGFloat(channels.count))
+                                    .offset(x: canvasShift)
                                     if let dragChannel,
                                        let row = channels.firstIndex(
                                            where: { $0.channel == dragChannel }) {
@@ -284,21 +305,27 @@ struct ProjectView: View {
                                             .offset(y: rowHeight * CGFloat(row))
                                             .allowsHitTesting(false)
                                     }
-                                    PlayheadOverlay(start: start,
-                                                    pxPerSecond: pxPerSecond)
+                                    PlayheadOverlay(
+                                        start: displayStart,
+                                        pxPerSecond: pxPerSecond,
+                                        overrideTime: scrubTime)
                                         .frame(width: laneWidth,
                                                height: rowHeight
                                                    * CGFloat(channels.count))
                                 }
+                                .frame(width: laneWidth,
+                                       alignment: .topLeading)
+                                .clipped()
                                 .contentShape(Rectangle())
                                 // simultaneous：纵向滚动仍交给 ScrollView，
                                 // 横向预览/长按移轨时再 scrollDisabled 锁定
                                 .simultaneousGesture(laneDrag(
-                                    start: start, laneWidth: laneWidth,
+                                    start: displayStart,
+                                    laneWidth: laneWidth,
                                     rowHeight: rowHeight, channels: channels))
                                 .simultaneousGesture(pinchGesture(
-                                    start: start, laneWidth: laneWidth))
-                            }
+                                    start: displayStart,
+                                    laneWidth: laneWidth))
                         }
                         .scrollDisabled(gesture.armed
                                         || gesture.axis == .horizontal
@@ -402,10 +429,13 @@ struct ProjectView: View {
         }
         if gesture.axis == .horizontal {
             follow = false
+            // 扣掉方向锁定阈值：旧版过 10pt 后整段
+            // 位移一次生效，画面跳 10pt 不跟手
+            let effDx = dx - (dx >= 0 ? 10 : -10)
             let visible = Double(laneWidth) / pxPerSecond
             manualStart = min(max(0, engine.duration - visible),
                               max(0, gesture.baseStart
-                                  - Double(dx) / pxPerSecond))
+                                  - Double(effDx) / pxPerSecond))
         }
     }
 
@@ -625,63 +655,69 @@ struct ProjectView: View {
         .background(pal.headerBG)
     }
 
-    private func ruler(pal: Palette, parsed: CoreParsedMIDI, headerWidth: CGFloat,
-                       laneWidth: CGFloat, start: Double) -> some View {
-        HStack(spacing: 0) {
-            Text("音轨")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(pal.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: headerWidth, height: 22, alignment: .leading)
-                .padding(.leading, 8)
-                .background(pal.headerBG)
+    private func ruler(pal: Palette, parsed: CoreParsedMIDI,
+                       laneWidth: CGFloat, start: Double,
+                       displayStart: Double, canvasShift: CGFloat,
+                       beatPad: CGFloat) -> some View {
             ZStack(alignment: .topLeading) {
                 RulerCanvas(parsed: parsed, songKey: songKey(parsed),
                             start: start, pxPerSecond: pxPerSecond,
                             abA: engine.abA, abB: engine.abB,
                             duration: engine.duration, pal: pal)
                 .equatable()
-                .frame(width: laneWidth, height: 22)
-                PlayheadOverlay(start: start, pxPerSecond: pxPerSecond)
+                .frame(width: laneWidth + beatPad, height: 22)
+                .offset(x: canvasShift)
+                PlayheadOverlay(start: displayStart,
+                                pxPerSecond: pxPerSecond,
+                                overrideTime: scrubTime)
                     .frame(width: laneWidth, height: 22)
             }
             .background(pal.panelAlt)
             .contentShape(Rectangle())
-            // 标尺与 lane 同规则：点按 seek、滑动预览滚动、捏合缩放。
-            // 旧版拖动中每帧 seek，真实乐器每帧重建播放器，现改为松手落点。
+            .clipped()
+            // 标尺拖动 = 播放头跟手 scrub：手指 x 即
+            // 预览时刻，播放头 1:1 钉在手指下（无阈值
+            // 无跳变），松手才真 seek（防逐帧重建
+            // 播放器）；点按同口径落点。捏合缩放保留。
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     guard pinchBase == nil else { return }
-                    if rulerBaseStart == nil { rulerBaseStart = start }
-                    if abs(value.translation.width) > 10 {
-                        rulerPreviewed = true
-                        follow = false
-                        manualStart = max(0, (rulerBaseStart ?? start)
-                            - Double(value.translation.width) / pxPerSecond)
+                    if rulerBaseStart == nil {
+                        rulerBaseStart = displayStart
                     }
+                    rulerPreviewed =
+                        abs(value.translation.width) > 2
+                    scrubTime = min(
+                        max(0, engine.duration),
+                        max(0, (rulerBaseStart ?? displayStart)
+                            + Double(value.location.x)
+                            / pxPerSecond))
                 }
                 .onEnded { value in
-                    if !rulerPreviewed, pinchBase == nil,
-                       Date().timeIntervalSince1970 - lastPinchEnd > 0.3 {
-                        engine.seek(to: (rulerBaseStart ?? start)
-                            + Double(value.startLocation.x) / pxPerSecond)
+                    if pinchBase == nil,
+                       Date().timeIntervalSince1970
+                           - lastPinchEnd > 0.3,
+                       let target = scrubTime {
+                        engine.seek(to: target)
                     }
+                    scrubTime = nil
                     rulerBaseStart = nil
                     rulerPreviewed = false
                 })
-            .simultaneousGesture(pinchGesture(start: start,
-                                              laneWidth: laneWidth))
-        }
+            .simultaneousGesture(pinchGesture(
+                start: displayStart, laneWidth: laneWidth))
     }
 
+    /// 音轨头横排条：每轨一张紧凑头卡横向滚动，
+    /// 选中/静音/独奏/音量全保留；轨道在下方铺满。
     private func headers(pal: Palette, channels: [CoreChannelInfo],
-                         width: CGFloat, rowHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
+                         height: CGFloat) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
             ForEach(channels) { info in
                 TrackHeaderRow(
                     info: info,
-                    width: width, rowHeight: rowHeight,
+                    width: 176, rowHeight: height - 8,
                     volume: previewVolumes[info.channel]
                         ?? engine.channelVolume(info.channel),
                     muted: engine.mutedChannels.contains(info.channel),
@@ -705,9 +741,18 @@ struct ProjectView: View {
                         }
                     })
                 .equatable()
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12)
+                    .stroke(pal.border, lineWidth: 1)
+                    .allowsHitTesting(false))
             }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
-        .frame(width: width)
+        .frame(height: height)
+        .scrollIndicators(.hidden)
+        .background(pal.headerBG)
     }
 }
 
@@ -933,12 +978,14 @@ struct TrackHeaderRow: View, Equatable {
                                    ? 110 : 76)
                     }
                     Spacer(minLength: 2)
-                    MSButton(label: "M", active: muted,
-                             activeColor: pal.muteRed, pal: pal, action: onMute)
-                        .fixedSize()
-                    MSButton(label: "S", active: solo,
-                             activeColor: pal.soloYellow, pal: pal, action: onSolo)
-                        .fixedSize()
+                    if width >= 150 {
+                        MSButton(label: "M", active: muted,
+                                 activeColor: pal.muteRed, pal: pal, action: onMute)
+                            .fixedSize()
+                        MSButton(label: "S", active: solo,
+                                 activeColor: pal.soloYellow, pal: pal, action: onSolo)
+                            .fixedSize()
+                    }
                 }
                 HStack(spacing: 5) {
                     CompactSlider(
@@ -949,6 +996,14 @@ struct TrackHeaderRow: View, Equatable {
                         onEditingChanged: { editing in
                             if !editing { onVolume(volume, true) }
                         })
+                    if width < 150 {
+                        MSButton(label: "M", active: muted,
+                                 activeColor: pal.muteRed, pal: pal, action: onMute)
+                            .fixedSize()
+                        MSButton(label: "S", active: solo,
+                                 activeColor: pal.soloYellow, pal: pal, action: onSolo)
+                            .fixedSize()
+                    }
                     if width >= 150 {
                         Text(dbText(volume))
                             .font(.system(size: 9, design: .monospaced))
