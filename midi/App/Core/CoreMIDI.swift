@@ -100,6 +100,16 @@ struct CoreParsedMIDI {
     /// note 事件（黑乐谱 seek 主线程卡顿主因）。nil 表示
     /// 未预计算（编辑器手工构造），chase 退回扫 events。
     var controlEvents: [CoreChannelEvent]? = nil
+    /// 音符 end 的线段树（max-end，叶子=按 start 排序的
+    /// notes，2*pow2 数组）：activeNotes/可见窗/电平
+    /// 查询只访问真正重叠的音符。旧版靠全局
+    /// maxNoteDuration 回看：一首黑乐谱只要有一个全曲
+    /// 长音（或未关音在曲末收尾），每帧电平/键盘/卷帘
+    /// 就把已播部分整段重扫（15fps×16 轨电平+Master
+    /// 重复扫同一窗），主线程被 UI 扫死、40Hz 调度
+    /// timer 饿死、事件过期爆发。nil=编辑器手工构造，
+    /// 查询退回旧窗口扫。
+    var noteEndTree: [Double]? = nil
 
     static let maxFileBytes = 64 * 1024 * 1024
     static let maxNotes = 1_000_000
@@ -202,21 +212,106 @@ struct CoreParsedMIDI {
         return notes[lo..<end]
     }
 
+    /// start < bound 的音符数（二分上界）。
+    private func startUpperBound(_ bound: Double) -> Int {
+        var lo = 0
+        var hi = notes.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if notes[mid].start < bound { lo = mid + 1 }
+            else { hi = mid }
+        }
+        return lo
+    }
+
+    /// 遍历 start < startBound 且 end > endAfter 的音符
+    /// 下标（升序）。有线段树时剪掉 max-end <= endAfter
+    /// 的整段，成本随命中数走；无树退回窗口扫。
+    private func forEachOverlapping(
+        startBound: Double, endAfter: Double,
+        _ body: (Int) -> Void) {
+        let hi = startUpperBound(startBound)
+        guard hi > 0 else { return }
+        guard let tree = noteEndTree, tree.count >= 2 else {
+            let lo = startUpperBound(endAfter - maxNoteDuration)
+            for index in lo..<hi where notes[index].end > endAfter {
+                body(index)
+            }
+            return
+        }
+        let size = tree.count / 2
+        // 迭代 DFS，左先于右保证下标升序（绘制序不变）
+        var stack: [(node: Int, l: Int, r: Int)] = [(1, 0, size)]
+        while let (node, l, r) = stack.popLast() {
+            if l >= hi || tree[node] <= endAfter { continue }
+            if r - l == 1 {
+                if l < notes.count { body(l) }
+                continue
+            }
+            let mid = (l + r) / 2
+            stack.append((node * 2 + 1, mid, r))
+            stack.append((node * 2, l, mid))
+        }
+    }
+
+    /// 与 [from, to) 重叠的音符（start < to 且 end > from），
+    /// 按 start 升序。卷帘/轨道画布可见窗用，替代
+    /// notes(from: start - maxNoteDuration) 全窗扫。
+    func notesOverlapping(from: Double, to: Double) -> [CoreNote] {
+        var result: [CoreNote] = []
+        forEachOverlapping(startBound: to, endAfter: from) {
+            result.append(notes[$0])
+        }
+        return result
+    }
+
+    /// 某通道在 time 时刻的活跃力度峰值（电平表每帧
+    /// 用，不分配数组、不扫已结束音符）。
+    func peakVelocity(channel: Int, at time: Double) -> Int {
+        var peak = 0
+        forEachOverlapping(startBound: time + 0.000_5,
+                           endAfter: time) { index in
+            let note = notes[index]
+            if note.channel == channel, note.start <= time,
+               note.velocity > peak {
+                peak = note.velocity
+            }
+        }
+        return peak
+    }
+
     /// seek 到 seconds 时仍在响的长音（补触发用）。
-    /// 只回看 maxNoteDuration 窗口，避免全曲扫。
+    /// 走 max-end 线段树只访问真正重叠的音符（旧版
+    /// maxNoteDuration 窗口扫：一首有整曲长音的黑
+    /// MIDI 窗口即全曲，seek/续播/键盘高亮 15fps
+    /// 全量 filter，主线程吃满、tick 饿死）。
     func activeNotes(atSeconds seconds: Double) -> [CoreNote] {
-        let windowStart = max(0, seconds - maxNoteDuration)
-        return notes(from: windowStart, to: seconds + 0.000_5)
-            .filter { $0.start <= seconds && $0.end > seconds + 0.03 }
+        var result: [CoreNote] = []
+        forEachOverlapping(startBound: seconds + 0.000_5,
+                           endAfter: seconds + 0.03) { index in
+            let note = notes[index]
+            if note.start <= seconds {
+                result.append(note)
+            }
+        }
+        return result
     }
 
     /// seconds 之前全部控制器/program/bend 的最终状态 + RPN 弯音范围。
     func chaseState(atSeconds seconds: Double) -> CoreChaseState {
-        var state = CoreChaseState()
-        // RPN 选择寄存器（每通道）：MSB=101, LSB=100；DataEntry 6/38
-        var rpnMSB: [Int: Int] = [:]
-        var rpnLSB: [Int: Int] = [:]
-        var bendCoarse: [Int: Int] = [:]
+        // 平铺数组累积（旧版每事件嵌套字典写
+        // controllers[ch][cc]，CC 密集的黑 MIDI seek
+        // 到后段主线程扫数十万事件+哈希，seek/续播/
+        // 重建全卡在这一扫上）；语义与旧版逐项一致，
+        // 末尾才组装字典。-1 = 未设。
+        var programs = [Int](repeating: -1, count: 16)
+        var bends = [Int](repeating: -1, count: 16)
+        var aftertouch = [Int](repeating: -1, count: 16)
+        var controllers = [Int](repeating: -1, count: 16 * 128)
+        var bendRanges = [Double](repeating: -1, count: 16)
+        var rpnMSB = [Int](repeating: -1, count: 16)
+        var rpnLSB = [Int](repeating: -1, count: 16)
+        var bendCoarse = [Int](repeating: -1, count: 16)
         // 只扫控制事件子集 + 二分定上界：seek 到曲尾
         // 不再全量扫 note 事件（time 随 tick 单调）。
         let source = controlEvents ?? events
@@ -231,37 +326,58 @@ struct CoreParsedMIDI {
             let ch = event.channel
             switch event.kind {
             case 0xC0:
-                state.programs[ch] = Int(event.data1)
+                programs[ch] = Int(event.data1)
             case 0xE0:
-                state.pitchBends[ch] =
+                bends[ch] =
                     Int(event.data1) | (Int(event.data2) << 7)
             case 0xD0:
-                state.channelAftertouch[ch] = Int(event.data1)
+                aftertouch[ch] = Int(event.data1)
             case 0xB0:
                 let cc = Int(event.data1)
                 let value = Int(event.data2)
                 if cc == 121 {           // Reset All Controllers
-                    state.controllers[ch] = [:]
-                    state.pitchBends[ch] = 8192
+                    for i in 0..<128 {
+                        controllers[ch * 128 + i] = -1
+                    }
+                    bends[ch] = 8192
                 } else if cc == 120 || cc == 123 {
-                    state.controllers[ch]?[64] = 0
+                    controllers[ch * 128 + 64] = 0
                 } else {
-                    state.controllers[ch, default: [:]][cc] = value
+                    controllers[ch * 128 + cc] = value
                 }
                 switch cc {
                 case 101: rpnMSB[ch] = value
                 case 100: rpnLSB[ch] = value
                 case 6 where rpnMSB[ch] == 0 && rpnLSB[ch] == 0:
                     bendCoarse[ch] = value
-                    state.bendRanges[ch] = Double(value)
-                        + Double(state.controllers[ch]?[38] ?? 0) / 100
+                    let fine = controllers[ch * 128 + 38]
+                    bendRanges[ch] = Double(value)
+                        + Double(fine >= 0 ? fine : 0) / 100
                 case 38 where rpnMSB[ch] == 0 && rpnLSB[ch] == 0:
-                    state.bendRanges[ch] =
-                        Double(bendCoarse[ch] ?? 2) + Double(value) / 100
+                    bendRanges[ch] = Double(
+                        bendCoarse[ch] >= 0 ? bendCoarse[ch] : 2)
+                        + Double(value) / 100
                 default: break
                 }
             default: break
             }
+        }
+        var state = CoreChaseState()
+        for ch in 0..<16 {
+            if programs[ch] >= 0 { state.programs[ch] = programs[ch] }
+            if bends[ch] >= 0 { state.pitchBends[ch] = bends[ch] }
+            if aftertouch[ch] >= 0 {
+                state.channelAftertouch[ch] = aftertouch[ch]
+            }
+            if bendRanges[ch] >= 0 {
+                state.bendRanges[ch] = bendRanges[ch]
+            }
+            var ccDict: [Int: Int] = [:]
+            for cc in 0..<128 {
+                let value = controllers[ch * 128 + cc]
+                if value >= 0 { ccDict[cc] = value }
+            }
+            if !ccDict.isEmpty { state.controllers[ch] = ccDict }
         }
         return state
     }
@@ -326,7 +442,10 @@ struct CoreParsedMIDI {
         var keySharps = 0
         var tempoPoints: [(tick: Int64, mpq: Int)] = [(0, 500_000)]
         var rawEvents: [CoreChannelEvent] = []
-        rawEvents.reserveCapacity(4096)
+        // 按文件大小估事件数预留（每事件至少约 3 字节），
+        // 黑 MIDI 数十万事件免反复扩容拷贝
+        rawEvents.reserveCapacity(
+            min(maxEvents, max(4096, bytes.count / 3)))
         var rawLyrics: [(tick: Int64, text: String)] = []
         // 未配对 note-on：key = channel<<7|pitch，FIFO 队列
         // （头指针防 O(n²)）。固定 2048 槽数组替代字典，
@@ -337,6 +456,8 @@ struct CoreParsedMIDI {
         var openCount = 0
         var finished: [(startTick: Int64, endTick: Int64, pitch: Int,
                         channel: Int, velocity: Int)] = []
+        finished.reserveCapacity(
+            min(maxNotes, max(4096, bytes.count / 6)))
         var firstProgram = [Int](repeating: -1, count: 16)
         var channelNoteCounts = [Int](repeating: 0, count: 16)
         var maxTickSeen: Int64 = 0
@@ -613,8 +734,25 @@ struct CoreParsedMIDI {
 
         // 单轨事件本就 tick 非降，免全量排序；多轨稳定
         // 排序保文件序。时间原地回填，不再 map 出第二份数组。
+        // 同 tick 次序按类：noteOff < 控制 < noteOn。
+        // 黑 MIDI 多轨同通道同音高密布，只按 tick 合并
+        // 时序由轨道序决定，track1 的 noteOn 可排在
+        // track2 同 tick noteOff 前，合成器同槽重触发
+        // 后立刻被旧 off 掐死（丢音/摆烂）；控制先于
+        // noteOn 保证 program/CC/踏板对该音生效。
+        // 类内稳定排序保文件序（chase 语义不变）。
         if tracksRead > 1 {
-            rawEvents.sort { $0.tick < $1.tick }
+            func tickPriority(_ event: CoreChannelEvent) -> Int {
+                switch event.kind {
+                case 0x80: return 0
+                case 0x90: return event.data2 > 0 ? 2 : 0
+                default: return 1
+                }
+            }
+            rawEvents.sort {
+                if $0.tick != $1.tick { return $0.tick < $1.tick }
+                return tickPriority($0) < tickPriority($1)
+            }
             rawLyrics.sort { $0.tick < $1.tick }
         }
         for index in rawEvents.indices {
@@ -646,6 +784,25 @@ struct CoreParsedMIDI {
         }
         let duration = max(secondsFast(maxTickSeen),
                            notes.last?.end ?? 0)
+        // max-end 线段树（见 noteEndTree）：叶子 end，
+        // 内部节点取子段最大值，O(n) 建树
+        var noteEndTree: [Double]? = nil
+        if !notes.isEmpty {
+            var size = 1
+            while size < notes.count { size <<= 1 }
+            var tree = [Double](repeating: -Double.infinity,
+                                 count: size * 2)
+            for (index, note) in notes.enumerated() {
+                tree[size + index] = note.end
+            }
+            var node = size - 1
+            while node >= 1 {
+                tree[node] = max(tree[node * 2],
+                                 tree[node * 2 + 1])
+                node -= 1
+            }
+            noteEndTree = tree
+        }
         return CoreParsedMIDI(
             title: title, duration: duration, notes: notes,
             channels: channels, events: events, lyrics: lyrics,
@@ -656,7 +813,8 @@ struct CoreParsedMIDI {
             keySignatureSharps: keySharps,
             maxNoteDuration: maxNoteDuration,
             tempoSegments: segments,
-            controlEvents: controlEvents)
+            controlEvents: controlEvents,
+            noteEndTree: noteEndTree)
     }
 
     private static func decodeText(_ slice: [UInt8]) -> String? {
@@ -684,6 +842,12 @@ struct CoreParsedMIDI {
         /// 调用方已算好的 chase（播放器 prepareSound 同一份），
         /// 传入免 render 内重复扫一遍。
         var precomputedChase: CoreChaseState? = nil
+        /// 取消探针（SF2 后台准备代际闸门）：渲染中
+        /// 定期查，过期即中止返回空 Data。旧版整曲
+        /// render 不可取消，串行准备队列被过期任务
+        /// 堵死，后续 seek 的新准备排队等它渲染完
+        /// 才开工（黑 MIDI 整曲数秒，越 seek 越堵）。
+        var shouldContinue: (() -> Bool)? = nil
     }
 
     /// 生成从 startSeconds 起的规范 SMF（format 0）：
@@ -717,6 +881,23 @@ struct CoreParsedMIDI {
         func emit(_ tick: Int64, _ bytes: [UInt8]) {
             Self.appendVLQ(max(0, tick - lastTick), to: &track)
             track.append(contentsOf: bytes)
+            lastTick = max(lastTick, tick)
+        }
+        // 热路径直写（事件流逐个建 [UInt8] 数组，
+        // 黑 MIDI 两百万事件即两百万次小分配，
+        // SF2 每次 seek/重建都付一遍）
+        func emit3(_ tick: Int64, _ b0: UInt8, _ b1: UInt8,
+                   _ b2: UInt8) {
+            Self.appendVLQ(max(0, tick - lastTick), to: &track)
+            track.append(b0)
+            track.append(b1)
+            track.append(b2)
+            lastTick = max(lastTick, tick)
+        }
+        func emit2(_ tick: Int64, _ b0: UInt8, _ b1: UInt8) {
+            Self.appendVLQ(max(0, tick - lastTick), to: &track)
+            track.append(b0)
+            track.append(b1)
             lastTick = max(lastTick, tick)
         }
 
@@ -789,11 +970,26 @@ struct CoreParsedMIDI {
         // 跨切点长音：on 在头部 tick0，off 收集后参与合并
         var heldOffs: [(tick: Int64, bytes: [UInt8])] = []
         if startTick > 0 {
+            // 跨切点长音封顶 64 + 同通道同音高去重
+            // （留力度最大）：黑 MIDI 切点处可有数千
+            // 活跃音，全量 tick0 注入 AUSampler 只会
+            // 互相抢声部+拖慢 prepare；被裁音的原
+            // noteOff 仍在事件流中，无副作用。
+            var heldByKey: [Int: CoreNote] = [:]
             for note in activeNotes(
-                atSeconds: max(0, options.startSeconds)) {
-                if options.mutedChannels.contains(note.channel) {
+                atSeconds: max(0, options.startSeconds))
+            where !options.mutedChannels.contains(note.channel) {
+                let key = note.channel * 128 + note.pitch
+                if let existing = heldByKey[key],
+                   existing.velocity >= note.velocity {
                     continue
                 }
+                heldByKey[key] = note
+            }
+            let held = heldByKey.values
+                .sorted { $0.velocity > $1.velocity }
+                .prefix(64)
+            for note in held {
                 let pitch = Self.transposed(note.pitch,
                                             channel: note.channel,
                                             by: options.transpose)
@@ -814,7 +1010,18 @@ struct CoreParsedMIDI {
             $0.tick > startTick
         } ?? tempoSegments.count
         var offIndex = 0
+        var emittedSinceCheck = 0
         while true {
+            // 取消探针：过期准备尽早中止，串行队列
+            // 不被整曲渲染堵死（见 shouldContinue）
+            emittedSinceCheck += 1
+            if emittedSinceCheck >= 8192 {
+                emittedSinceCheck = 0
+                if let shouldContinue = options.shouldContinue,
+                   !shouldContinue() {
+                    return Data()
+                }
+            }
             let tempoTick = tempoIndex < tempoSegments.count
                 ? tempoSegments[tempoIndex].tick - startTick
                 : Int64.max
@@ -851,8 +1058,8 @@ struct CoreParsedMIDI {
                     }
                     let scaled = Int(Double(event.data2)
                         * Double(min(1, max(0, options.masterVolume))))
-                    emit(nextEventTick,
-                         [event.status, d1, UInt8(clamping: scaled)])
+                    emit3(nextEventTick, event.status, d1,
+                          UInt8(clamping: scaled))
                     continue
                 }
                 if d1 == 10,
@@ -867,10 +1074,10 @@ struct CoreParsedMIDI {
                     by: options.transpose))
             }
             if event.kind == 0xC0 || event.kind == 0xD0 {
-                emit(nextEventTick, [event.status, d1])
+                emit2(nextEventTick, event.status, d1)
             } else {
-                emit(nextEventTick,
-                     [event.status, d1, event.data2])
+                emit3(nextEventTick, event.status, d1,
+                      event.data2)
             }
         }
         track.append(contentsOf: [0x00, 0xFF, 0x2F, 0x00])

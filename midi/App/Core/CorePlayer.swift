@@ -274,7 +274,14 @@ final class CorePlayer: ObservableObject {
     // 实时演奏状态定长数组（40Hz 调度热路径免字典
     // 哈希/可选链）：CC 平铺 [channel*128+cc]，-1=未设
     private var pedalDown = [Bool](repeating: false, count: 16)
-    private var pedalHeld = [Set<Int>](repeating: [], count: 16)
+    /// 踏板扣留计数 channel -> pitch -> 次数：同音高
+    /// 叠音各有自己的 noteOff，Set 只能记一个，
+    /// 踏板抬起时其余叠音永不释放（声部泄漏）。
+    private var pedalHeld: [[Int: Int]] =
+        Array(repeating: [:], count: 16)
+    /// 每通道最新弯音值（调度批内合并下发 synth，
+    /// 免弯音密集事件逐个加锁+exp2f）
+    private var liveBend = [Int](repeating: 8192, count: 16)
     private var liveCC = [Int](repeating: -1, count: 16 * 128)
     private var livePrograms = [Int](repeating: -1, count: 16)
     private var bendRanges = [Double](repeating: 2, count: 16)
@@ -567,6 +574,15 @@ final class CorePlayer: ObservableObject {
             return
         }
         position = currentPositionNow()
+        // SF2 以播放器实际位置为准：黑 MIDI 下
+        // AUSampler 可能落后墙钟锚点，按墙钟暂停
+        // 续播会跳过落后段（听感快进丢音）
+        if soundMode == .soundFont, let player = midiPlayer,
+           player.isPlaying, let preparedStart =
+               preparedStartPosition {
+            position = min(duration, max(0,
+                preparedStart + player.currentPosition))
+        }
         anchorPosition = position
         isPlaying = false
         if soundMode == .soundFont, let player = midiPlayer {
@@ -653,8 +669,11 @@ final class CorePlayer: ObservableObject {
             // 通道音色显示与落点 chase 对齐
             let chase = parsed.chaseState(atSeconds: target)
             for info in parsed.channels {
-                channelPrograms[info.channel] =
-                    chase.programs[info.channel] ?? info.program
+                let program = chase.programs[info.channel]
+                    ?? info.program
+                if channelPrograms[info.channel] != program {
+                    channelPrograms[info.channel] = program
+                }
             }
             player.currentPosition = max(0, target - preparedStart)
             if wasPlaying {
@@ -692,9 +711,19 @@ final class CorePlayer: ObservableObject {
     func next(auto: Bool = false) {
         guard !queue.isEmpty else { return }
         if auto, loopMode == .one, let track = currentTrack {
-            loadInternal(track: track, autoplay: true, startAt: 0,
-                         queueIndexOverride: queueIndex >= 0
-                             ? queueIndex : nil)
+            // 已解析同曲直接 seek 回头：旧版整曲重载
+            // （停声+异步重解析+通道态重置），黑 MIDI
+            // 每圈一顿且用户静音/移调被抹。seek 保留
+            // 参数，SF2 切点为 0 时走快路零间隙。
+            if parsed != nil, !isPreparing {
+                seek(to: 0)
+                if !isPlaying { play() }
+            } else {
+                loadInternal(track: track, autoplay: true,
+                             startAt: 0,
+                             queueIndexOverride: queueIndex >= 0
+                                 ? queueIndex : nil)
+            }
             return
         }
         let nextIndex: Int
@@ -841,10 +870,20 @@ final class CorePlayer: ObservableObject {
     }
 
     func toggleSolo(_ channel: Int) {
+        let mutedBefore = effectiveMuted
         if soloChannels.contains(channel) {
             soloChannels.remove(channel)
         } else {
             soloChannels.insert(channel)
+        }
+        // 新被 solo 压静音的通道立即掐声（旧版只靠
+        // 后续 noteOff，已响长音/sustain 音色会拖到
+        // 自然结束；且调度侧静音通道 noteOff 已跳过，
+        // 不掐即永响）
+        if soundMode == .noteBlock {
+            for ch in effectiveMuted.subtracting(mutedBefore) {
+                synth.stopChannel(ch)
+            }
         }
         if soundMode == .soundFont { rebuildAtCurrentPosition() }
     }
@@ -1009,6 +1048,10 @@ final class CorePlayer: ObservableObject {
         isPlaying = true
         anchorDate = Date()
         startTimer()
+        // 立即调度首批事件：旧版等首个 25ms tick，
+        // 落点音符整体晚一拍且 delay 被压成 0 齐发
+        scheduleEvents(now: anchorPosition,
+                       until: anchorPosition + 0.12 * Double(rate))
         notifyTrackStartedOnce(track)
         updateNowPlaying()
         _ = parsed
@@ -1021,6 +1064,7 @@ final class CorePlayer: ObservableObject {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
+        synth.stopAll()
         player.rate = rate
         // 数据切点与落点差：续播/双缓冲切换时对齐
         // 实际进度，不回跳到准备开始位置
@@ -1101,7 +1145,12 @@ final class CorePlayer: ObservableObject {
             bendRanges[channel] = range
         }
         pedalDown = [Bool](repeating: false, count: 16)
-        pedalHeld = [Set<Int>](repeating: [], count: 16)
+        pedalHeld = Array(repeating: [:], count: 16)
+        liveBend = [Int](repeating: 8192, count: 16)
+        for (channel, bend) in chase.pitchBends
+        where (0...15).contains(channel) {
+            liveBend[channel] = bend
+        }
         // RPN 选择寄存器不跨 seek 残留，免 seek 后
         // CC6/38 被误当弯音范围写入。
         rpnMSB = [Int](repeating: -1, count: 16)
@@ -1109,8 +1158,11 @@ final class CorePlayer: ObservableObject {
         // 通道音色显示与 chase 对齐：seek 回去后不留
         // 未来 program 的假状态（试听音色亦随之正确）。
         for info in parsed.channels {
-            channelPrograms[info.channel] =
-                chase.programs[info.channel] ?? info.program
+            let program = chase.programs[info.channel]
+                ?? info.program
+            if channelPrograms[info.channel] != program {
+                channelPrograms[info.channel] = program
+            }
             pedalDown[info.channel] =
                 (chase.controllers[info.channel]?[64] ?? 0) >= 64
         }
@@ -1136,7 +1188,11 @@ final class CorePlayer: ObservableObject {
         scheduledUntil = startPosition
 
         if soundMode == .soundFont {
-            let options = CoreParsedMIDI.CoreRenderOptions(
+            // 双路互斥：SF2 准备即掐音符盒残响/试听尾，
+            // 两路不同时发声（旧版靠各调用方先 stopSound，
+            // 漏一条路径即叠声）
+            synth.stopAll()
+            var options = CoreParsedMIDI.CoreRenderOptions(
                 mutedChannels: effectiveMuted,
                 transpose: transpose,
                 channelVolumes: channelVolumes,
@@ -1180,6 +1236,9 @@ final class CorePlayer: ObservableObject {
                                       requestedID: requestedID)
             let parsedCopy = parsed
             let gate = soundPrepGate
+            options.shouldContinue = {
+                gate.isCurrent(generation)
+            }
             Self.soundPrepQueue.async {
                 guard gate.isCurrent(generation) else { return }
                 let data = parsedCopy.renderSMF(options: options)
@@ -1237,6 +1296,10 @@ final class CorePlayer: ObservableObject {
             inFlightStartPosition = nil
             preparedSoundKey = nil
             preparedStartPosition = nil
+            // 双路互斥：切音符盒先停 SF2 播放器再置空
+            // （旧版只置空引用，播放中的 AVMIDIPlayer
+            // 靠 ARC 析构停声，时机不可控可与音符盒叠声）
+            midiPlayer?.stop()
             midiPlayer = nil
             effectiveSoundFontID = nil
             soundFontStatus = .idle
@@ -1415,10 +1478,27 @@ final class CorePlayer: ObservableObject {
     private func retriggerActiveNotes(at startPosition: Double) {
         guard let parsed else { return }
         let muted = effectiveMuted
+        // 补触发封顶 96 + 同通道同音高去重（留力度
+        // 最大）：黑 MIDI seek/续播落点可有数千活跃
+        // 音，旧版逐个 noteOn 主线程锁风暴且只有最后
+        // 一批活下来（还把即将到来的事件声部挤光）。
+        // 192 声部留一半给落点后事件流。
+        var bestByKey: [Int: CoreNote] = [:]
         for note in parsed.activeNotes(atSeconds: startPosition)
         where !muted.contains(note.channel)
             // 恰在落点开始的音由事件流触发，补触发会双响。
             && note.start < startPosition - 0.0005 {
+            let key = note.channel * 128 + note.pitch
+            if let existing = bestByKey[key],
+               existing.velocity >= note.velocity {
+                continue
+            }
+            bestByKey[key] = note
+        }
+        let selected = bestByKey.values
+            .sorted { $0.velocity > $1.velocity }
+            .prefix(96)
+        for note in selected {
             let pitch = note.channel == 9
                 ? note.pitch
                 : min(127, max(0, note.pitch + transpose))
@@ -1428,7 +1508,8 @@ final class CorePlayer: ObservableObject {
                 instrument: instrument(channel: note.channel,
                                        pitch: note.pitch))
             // note-off 由事件流在原结束点处理（游标已越过
-            // note-on，note-off 事件仍在前方）
+            // note-on，note-off 事件仍在前方）；被裁音的
+            // noteOff 到达时无匹配声部，synth 侧无副作用
         }
     }
 
@@ -1532,7 +1613,23 @@ final class CorePlayer: ObservableObject {
         // 一次取时钟供位置/节流/睡眠共用（旧版每 tick
         // 多次 Date()）
         let wall = Date()
-        let now = currentPositionNow(at: wall)
+        var now = currentPositionNow(at: wall)
+        // SF2 锚点与播放器实际位置对齐：黑 MIDI 下
+        // AUSampler 过载会落后墙钟，旧版只认墙钟——
+        // 进度跑在声音前面、AB/曲终按墙钟触发把还在
+        // 响的尾巴切掉跳下一首。偏差 >0.4s 才重锚，
+        // 不与播放器位置量化抖动打架。
+        if soundMode == .soundFont, let player = midiPlayer,
+           player.isPlaying, let preparedStart =
+               preparedStartPosition {
+            let actual = preparedStart + player.currentPosition
+            if actual > 0, actual < duration,
+               abs(actual - now) > 0.4 {
+                anchorPosition = actual
+                anchorDate = wall
+                now = actual
+            }
+        }
         // 节流发布（见 lastPositionPublish）；临近曲终
         // 强制发，进度不差最后一截。
         if wall.timeIntervalSince(lastPositionPublish)
@@ -1560,13 +1657,37 @@ final class CorePlayer: ObservableObject {
             return
         }
         if soundMode == .noteBlock {
-            scheduleEvents(now: now, until: now + 0.12 * Double(rate))
+            // 自适应调度提前量：常态 120ms 吸收主线程
+            // 抖动；窗口内事件过密（黑 MIDI）时按密度
+            // 缩到最低 35ms 墙钟提前量——排队未发声部
+            // 池越小，抢占/控制事件提前生效/批处理
+            // 峰值越低。密度用二分计数，O(log n)。
+            let fullHorizon = now + 0.12 * Double(rate)
+            let upcoming = lowerBoundEvent(at: fullHorizon)
+                - eventIndex
+            var lead = 0.12
+            if upcoming > 256 {
+                lead = max(0.035,
+                           0.12 * 256 / Double(upcoming))
+            }
+            scheduleEvents(now: now,
+                           until: now + lead * Double(rate))
         }
         if now - lastTickCallback >= 5, let track = currentTrack {
             lastTickCallback = now
             onPositionTick?(track, now)
         }
         if now >= duration - 0.03, duration > 0 {
+            // SF2 实际位置还没到尾（过载落后）时等它
+            // 播完再切，不按墙钟砍尾；播放器已停
+            // （播完/出错）则照常推进不卡死。
+            if soundMode == .soundFont, let player = midiPlayer,
+               player.isPlaying, let preparedStart =
+                   preparedStartPosition,
+               preparedStart + player.currentPosition
+                   < duration - 0.25 {
+                return
+            }
             // 播完即清断点（曲库侧近尾清除规则），
             // 免下次点播从结尾前几秒续起。
             if let track = currentTrack {
@@ -1580,27 +1701,50 @@ final class CorePlayer: ObservableObject {
     }
 
     /// 音符盒事件调度：处理 note/cc/program/bend/踏板。
-    /// 提前量 120ms，事件按曲目时间触发（rate 由锚点推进
-    /// 吸收，调度窗口随 rate 缩放）。
+    /// 提前量自适应 35-120ms（见 tick），事件带延迟
+    /// 到点发声（rate 由锚点推进吸收）。
+    ///
+    /// 黑 MIDI 防摆烂三闸：
+    /// 1. 过期丢弃：主线程卡顿后落后 >90ms 的 noteOn
+    ///    直接丢（控制/释放事件照常处理保状态正确），
+    ///    不把过期音一口气全砸进声部池追赶——旧版
+    ///    追赶批越滚越大，tick 耗时 > 间隔即死亡螺旋。
+    /// 2. 单 tick noteOn 预算 512（≈2 万音/秒，远超
+    ///    64 声部可分辨上限）：超额丢弃本 tick 后段，
+    ///    游标照常推进，节奏/位置永不被密度拖垮。
+    /// 3. 单 tick 扫描上限 20000 事件：同 tick 塞
+    ///    百万事件的病态文件也只占一帧，余量下 tick
+    ///    按过期规则消化。
+    /// 控制类（program 发布/CC 增益/声像/弯音）批内
+    /// 合并：每通道每 tick 只下发/发布一次最终值，
+    /// 旧版逐事件 @Published 字典写+加锁，program/CC
+    /// 密集段全 App 观察者被逐事件失效重绘。
     private func scheduleEvents(now: Double, until horizon: Double) {
         guard let parsed else { return }
-        // 精确调度基准：事件提前入队但带延迟到点发声
-        // （旧版提前 120ms 立即发声，节奏糊/和弦散）；
-        // now 由 tick 传入，不重复取时钟。
         let rateDiv = max(0.25, Double(rate))
         let muted = effectiveMuted
+        var noteOnBudget = 512
+        var scanned = 0
+        var programDirtyMask = 0
+        var gainDirtyMask = 0
+        var panDirtyMask = 0
+        var bendDirtyMask = 0
         while eventIndex < parsed.events.count {
             let event = parsed.events[eventIndex]
             if event.time > horizon { break }
+            if scanned >= 20_000 { break }
+            scanned += 1
             eventIndex += 1
             let channel = event.channel
             switch event.kind {
             case 0x90 where event.data2 > 0:
                 if muted.contains(channel) { continue }
+                if event.time < now - 0.09 { continue }
+                if noteOnBudget <= 0 { continue }
+                noteOnBudget -= 1
                 let pitch = channel == 9
                     ? Int(event.data1)
                     : min(127, max(0, Int(event.data1) + transpose))
-                pedalHeld[channel].remove(pitch)
                 synth.noteOn(
                     channel: channel, pitch: pitch,
                     velocity: Int(event.data2),
@@ -1609,11 +1753,12 @@ final class CorePlayer: ObservableObject {
                     delaySeconds: max(
                         0, (event.time - now) / rateDiv))
             case 0x80, 0x90:
+                if muted.contains(channel) { continue }
                 let pitch = channel == 9
                     ? Int(event.data1)
                     : min(127, max(0, Int(event.data1) + transpose))
                 if pedalDown[channel] {
-                    pedalHeld[channel].insert(pitch)
+                    pedalHeld[channel][pitch, default: 0] += 1
                 } else {
                     synth.noteOff(
                         channel: channel, pitch: pitch,
@@ -1622,46 +1767,92 @@ final class CorePlayer: ObservableObject {
                 }
             case 0xC0:
                 livePrograms[channel] = Int(event.data1)
-                if channelPrograms[channel] != Int(event.data1) {
-                    channelPrograms[channel] = Int(event.data1)
-                }
+                programDirtyMask |= 1 << channel
             case 0xE0:
-                let bend = Int(event.data1) | (Int(event.data2) << 7)
-                let range = bendRanges[channel]
-                synth.setChannelBend(
-                    channel,
-                    semitones: (Double(bend) - 8192) / 8192 * range)
+                liveBend[channel] =
+                    Int(event.data1) | (Int(event.data2) << 7)
+                bendDirtyMask |= 1 << channel
             case 0xB0:
-                handleController(channel: channel,
-                                 controller: Int(event.data1),
-                                 value: Int(event.data2))
+                handleController(
+                    channel: channel,
+                    controller: Int(event.data1),
+                    value: Int(event.data2),
+                    delaySeconds: max(
+                        0, (event.time - now) / rateDiv),
+                    gainDirtyMask: &gainDirtyMask,
+                    panDirtyMask: &panDirtyMask,
+                    bendDirtyMask: &bendDirtyMask)
             default:
                 break
+            }
+        }
+        // 批末合并下发（每通道至多一次）
+        if programDirtyMask != 0 {
+            for channel in 0..<16
+            where programDirtyMask & (1 << channel) != 0 {
+                let program = livePrograms[channel]
+                if program >= 0,
+                   channelPrograms[channel] != program {
+                    channelPrograms[channel] = program
+                }
+            }
+        }
+        if gainDirtyMask != 0 {
+            for channel in 0..<16
+            where gainDirtyMask & (1 << channel) != 0 {
+                applyChannelGain(channel)
+            }
+        }
+        if panDirtyMask != 0 {
+            for channel in 0..<16
+            where panDirtyMask & (1 << channel) != 0 {
+                if channelPans[channel] == nil {
+                    let ccPan = liveCC[channel * 128 + 10]
+                    synth.setChannelPan(
+                        channel,
+                        ccPan >= 0
+                            ? Double(ccPan) / 63.5 - 1 : 0)
+                }
+            }
+        }
+        if bendDirtyMask != 0 {
+            for channel in 0..<16
+            where bendDirtyMask & (1 << channel) != 0 {
+                synth.setChannelBend(
+                    channel,
+                    semitones: (Double(liveBend[channel]) - 8192)
+                        / 8192 * bendRanges[channel])
             }
         }
         scheduledUntil = horizon
     }
 
-    private func handleController(channel: Int, controller: Int,
-                                  value: Int) {
+    private func handleController(
+        channel: Int, controller: Int, value: Int,
+        delaySeconds: Double,
+        gainDirtyMask: inout Int, panDirtyMask: inout Int,
+        bendDirtyMask: inout Int) {
         liveCC[channel * 128 + controller] = value
         switch controller {
         case 7, 11:
-            applyChannelGain(channel)
+            gainDirtyMask |= 1 << channel
         case 10:
-            if channelPans[channel] == nil {
-                synth.setChannelPan(channel,
-                                    Double(value) / 63.5 - 1)
-            }
+            panDirtyMask |= 1 << channel
         case 64:
             let down = value >= 64
             pedalDown[channel] = down
             if !down, !pedalHeld[channel].isEmpty {
                 let held = pedalHeld[channel]
-                for pitch in held {
-                    synth.noteOff(channel: channel, pitch: pitch)
+                pedalHeld[channel] = [:]
+                // 踏板抬起带事件延迟释放（旧版批处理时
+                // 立即释放，提前一个调度提前量全断）
+                for (pitch, count) in held {
+                    for _ in 0..<count {
+                        synth.noteOff(
+                            channel: channel, pitch: pitch,
+                            delaySeconds: delaySeconds)
+                    }
                 }
-                pedalHeld[channel] = []
             }
         case 101:
             rpnMSB[channel] = value
@@ -1671,19 +1862,38 @@ final class CorePlayer: ObservableObject {
             let fine = liveCC[channel * 128 + 38]
             bendRanges[channel] = Double(value)
                 + Double(fine >= 0 ? fine : 0) / 100
+            bendDirtyMask |= 1 << channel
         case 38 where rpnMSB[channel] == 0 && rpnLSB[channel] == 0:
             let coarse = Int(bendRanges[channel])
             bendRanges[channel] = Double(coarse) + Double(value) / 100
+            bendDirtyMask |= 1 << channel
         case 120, 123:
             synth.stopChannel(channel)
-            pedalHeld[channel] = []
+            pedalHeld[channel] = [:]
             pedalDown[channel] = false
         case 121:
             for cc in 0..<128 {
                 liveCC[channel * 128 + cc] = -1
             }
-            synth.setChannelBend(channel, semitones: 0)
-            applyChannelGain(channel)
+            liveBend[channel] = 8192
+            bendDirtyMask |= 1 << channel
+            gainDirtyMask |= 1 << channel
+            panDirtyMask |= 1 << channel
+            // Reset All Controllers 含踏板抬起：扣留音
+            // 释放、踏板态清零（旧版 pedalDown 残留，
+            // 此后 noteOff 全被扣留永不释放）
+            if pedalDown[channel] {
+                pedalDown[channel] = false
+                let held = pedalHeld[channel]
+                pedalHeld[channel] = [:]
+                for (pitch, count) in held {
+                    for _ in 0..<count {
+                        synth.noteOff(
+                            channel: channel, pitch: pitch,
+                            delaySeconds: delaySeconds)
+                    }
+                }
+            }
         default:
             break
         }

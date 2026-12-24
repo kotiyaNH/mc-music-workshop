@@ -135,18 +135,13 @@ func coreEffectiveMuted(_ engine: CorePlayer) -> Set<Int> {
 }
 
 /// 某通道在某时刻的电平 0...1（活跃音符力度峰值）。
-/// Core notes(from:to:) 只含 start 在窗内的音符，
-/// 回看 maxNoteDuration 才不漏跨点长音。
+/// 走 Core 线段树索引只访活跃音符：旧版回看
+/// maxNoteDuration 窗口，黑 MIDI 有全曲长音时
+/// 16 轨电平+Master 每帧各全扫一遍已播部分，
+/// 主线程被吃满、播放调度被饿死。
 func coreLevel(_ parsed: CoreParsedMIDI, channel: Int,
                at time: Double) -> Double {
-    var peak = 0
-    for note in parsed.notes(from: time - parsed.maxNoteDuration,
-                             to: time + 0.000_5)
-    where note.channel == channel
-        && note.start <= time && time < note.end {
-        peak = max(peak, note.velocity)
-    }
-    return Double(peak) / 127.0
+    Double(parsed.peakVelocity(channel: channel, at: time)) / 127.0
 }
 
 /// GM 乐器中文名（128 program）。

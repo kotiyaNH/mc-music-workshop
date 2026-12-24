@@ -302,10 +302,8 @@ struct RollCanvas: View, Equatable {
             }
             drawGrid(context: context, size: size, end: end)
             // 可见窗音符（二分定位）：选中轨力度色阶，其他轨轨道色淡显
-            for note in parsed.notes(
-                from: start - parsed.maxNoteDuration, to: end)
-            where note.end > start
-                && note.pitch >= rangeLow && note.pitch <= rangeHigh {
+            for note in parsed.notesOverlapping(from: start, to: end)
+            where note.pitch >= rangeLow && note.pitch <= rangeHigh {
                 let selected = note.channel == selectedChannel
                 let x = CGFloat((note.start - start) * pxPerSecond)
                 let w = max(3, CGFloat((note.end - note.start) * pxPerSecond))
@@ -371,9 +369,8 @@ struct VelocityCanvas: View, Equatable {
             base.move(to: CGPoint(x: 0, y: size.height - 0.5))
             base.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
             context.stroke(base, with: .color(pal.gridBeat), lineWidth: 1)
-            for note in parsed.notes(
-                from: start - parsed.maxNoteDuration, to: end)
-            where note.end > start && note.channel == selectedChannel {
+            for note in parsed.notesOverlapping(from: start, to: end)
+            where note.channel == selectedChannel {
                 let x = CGFloat((note.start - start) * pxPerSecond)
                 let h = CGFloat(note.velocity) / 127 * (size.height - 8)
                 let color = Palette.velocityColor(note.velocity, dark: pal.isDark)

@@ -649,6 +649,12 @@ final class CoreLibrary: ObservableObject {
               let data = try? Data(contentsOf: url),
               let parsed = try? CoreParsedMIDI.parse(data)
         else { return nil }
+        // 扫描已付的解析入缓存，紧接着点播免重解析
+        // （旧版扫描解析只取元数据即丢弃）
+        CoreParseCache.store(
+            key: url.path,
+            mtime: values?.contentModificationDate ?? .distantPast,
+            size: size, parsed: parsed)
         return CoreTrack(
             id: url.lastPathComponent,
             title: url.deletingPathExtension().lastPathComponent,
@@ -676,30 +682,45 @@ final class CoreLibrary: ObservableObject {
         }
         let mtime = values?.contentModificationDate ?? .distantPast
         let key = track.url.path
-        CoreParseCache.lock.lock()
-        if let entry = CoreParseCache.entries[key],
-           entry.mtime == mtime, entry.size == size {
-            CoreParseCache.order.removeAll { $0 == key }
-            CoreParseCache.order.append(key)
-            let cached = entry.parsed
-            CoreParseCache.lock.unlock()
-            return cached
+        // 在途去重：同文件已有线程在解析则等它入缓存；
+        // 它失败/超限未入缓存时本线程接手解析（不比
+        // 旧版差）。30s 分段等待只防错过广播，解析
+        // 线程 defer 必清 inFlight 并广播。
+        CoreParseCache.condition.lock()
+        while true {
+            if let entry = CoreParseCache.entries[key],
+               entry.mtime == mtime, entry.size == size {
+                CoreParseCache.order.removeAll { $0 == key }
+                CoreParseCache.order.append(key)
+                let cached = entry.parsed
+                CoreParseCache.condition.unlock()
+                return cached
+            }
+            if !CoreParseCache.inFlight.contains(key) {
+                CoreParseCache.inFlight.insert(key)
+                break
+            }
+            _ = CoreParseCache.condition.wait(
+                until: Date().addingTimeInterval(30))
+            if !CoreParseCache.inFlight.contains(key),
+               CoreParseCache.entries[key] == nil {
+                // 在途解析已结束但未入缓存（失败/超限）：
+                // 本线程接手
+                CoreParseCache.inFlight.insert(key)
+                break
+            }
         }
-        CoreParseCache.lock.unlock()
+        CoreParseCache.condition.unlock()
+        defer {
+            CoreParseCache.condition.lock()
+            CoreParseCache.inFlight.remove(key)
+            CoreParseCache.condition.broadcast()
+            CoreParseCache.condition.unlock()
+        }
         let parsed = try CoreParsedMIDI.parse(
             Data(contentsOf: track.url))
-        if parsed.notes.count + parsed.events.count <= 600_000 {
-            CoreParseCache.lock.lock()
-            CoreParseCache.entries[key] = CoreParseCache.Entry(
-                mtime: mtime, size: size, parsed: parsed)
-            CoreParseCache.order.removeAll { $0 == key }
-            CoreParseCache.order.append(key)
-            while CoreParseCache.order.count > 3 {
-                CoreParseCache.entries.removeValue(
-                    forKey: CoreParseCache.order.removeFirst())
-            }
-            CoreParseCache.lock.unlock()
-        }
+        CoreParseCache.store(key: key, mtime: mtime,
+                             size: size, parsed: parsed)
         return parsed
     }
 
@@ -793,6 +814,16 @@ final class CoreLibrary: ObservableObject {
                 let dest = Self.uniqueDestination(
                     in: Self.directory, name: name)
                 try data.write(to: dest, options: .atomic)
+                // 导入校验已解析，入缓存免点播重解析
+                let destValues = try? dest.resourceValues(
+                    forKeys: [.fileSizeKey,
+                              .contentModificationDateKey])
+                CoreParseCache.store(
+                    key: dest.path,
+                    mtime: destValues?.contentModificationDate
+                        ?? .distantPast,
+                    size: destValues?.fileSize ?? data.count,
+                    parsed: parsed)
                 let track = CoreTrack(
                     id: dest.lastPathComponent,
                     title: dest.deletingPathExtension()
@@ -1236,7 +1267,29 @@ private enum CoreParseCache {
         var size: Int
         var parsed: CoreParsedMIDI
     }
-    static let lock = NSLock()
+    /// 条件锁兼作在途解析去重：预取与点播/工坊同时
+    /// 解析同一黑 MIDI 时只跑一份，其余等结果入缓存
+    /// 后直接取（旧版并发各解析一份，CPU 互抢、
+    /// 点播那份反而更慢）。
+    static let condition = NSCondition()
     static var entries: [String: Entry] = [:]
     static var order: [String] = []
+    static var inFlight: Set<String> = []
+
+    /// 入缓存（超 60 万 notes+events 不入，防常驻内存）。
+    /// 调用方不持锁。
+    static func store(key: String, mtime: Date, size: Int,
+                      parsed: CoreParsedMIDI) {
+        guard parsed.notes.count + parsed.events.count
+            <= 600_000 else { return }
+        condition.lock()
+        entries[key] = Entry(mtime: mtime, size: size,
+                             parsed: parsed)
+        order.removeAll { $0 == key }
+        order.append(key)
+        while order.count > 3 {
+            entries.removeValue(forKey: order.removeFirst())
+        }
+        condition.unlock()
+    }
 }

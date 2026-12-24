@@ -1397,9 +1397,7 @@ struct LanesCanvas: View, Equatable {
             }
             // 可见窗音符单趟绘制（parsed.notes 二分定位起点）
             let pitchSpan = Double(max(1, parsed.maxPitch - parsed.minPitch))
-            for note in parsed.notes(
-                from: start - parsed.maxNoteDuration, to: end)
-            where note.end > start {
+            for note in parsed.notesOverlapping(from: start, to: end) {
                 guard let row = rowOfChannel[note.channel] else { continue }
                 let y = CGFloat(row) * rowHeight
                 let x = CGFloat((note.start - start) * pxPerSecond)

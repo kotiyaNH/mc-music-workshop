@@ -2,9 +2,33 @@ import AVFoundation
 import Foundation
 
 // MARK: - Core 音符盒合成器（全重写路1）
-// AVAudioSourceNode 实时声部混音：64 声部、谐波配方音色、
+// AVAudioSourceNode 实时声部混音：192 声部、谐波配方音色、
 // 噪声鼓、每通道增益/声像/弯音、主音量。渲染线程只碰
 // unfair_lock 保护的声部表，不分配内存。
+//
+// 黑 MIDI 摆烂根治（2026-12-24）：
+// - 旧版提前 120ms 调度的音符直接占声部且包络=0，抢占
+//   按包络*幅度找最弱者时全部并列 0、恒抢 0 号槽：一窗
+//   500 音符有 436 个未发声先被覆盖，只剩首 63+末 1 个。
+//   改待发队列（8192）：未来音符不占声部，渲染线程到点
+//   才激活；声部只装正在响的音，吞吐不再被提前量吃掉。
+// - 声部 64->192；抢占评分保护起音中/未发声音、优先抢
+//   已释放尾巴；新音明显弱于最弱在响声部时丢弃新音，
+//   保留最响集合而非先到集合。
+// - noteOff 旧版一次释放同通道同音高全部声部（叠音全
+//   掐），且短音的延迟释放只在发声后倒数、被调度提前
+//   量拖长至多 120ms 糊成一团。改按序号只释放最早一个，
+//   待发音的释放倒数与发声倒数同步走。
+// - 渲染 trylock 失败整缓冲 20ms 静音：黑 MIDI 一 tick
+//   上千次 noteOn/noteOff 抢锁，缓冲起点撞锁即 dropout。
+//   持锁全是微秒级扫描，改阻塞锁（unfair_lock 有优先级
+//   捐赠），渲染等微秒而非丢整缓冲。
+// - 声部数增益补偿旧版把待发/尾巴声部全算进 n 恒压到
+//   0.31 地板。改按实际发声有效声部数 sqrt(8/n) 补偿，
+//   力度峰值 0.34->0.38，密集段不再被压没。
+// - 释放尾巴占用：tau 60ms 衰减到 0.0005 才回收=456ms
+//   占槽。改 tau 40ms、0.0025 回收=240ms；衰减音色
+//   0.003 回收（旧版哈普尾巴占槽 13.7s）。
 //
 // 刺音根治（2026-12-24）：
 // - 旧 tanh 限幅上限 0.92/0.85=1.08>1.0，多声部叠加仍
@@ -31,8 +55,7 @@ import Foundation
 // 清零/静音用指针 update（memset）；混响+增益+限幅
 // 合并一趟；活跃声部计数免逐缓冲全扫判空；声像
 // cos/sin 在 setChannelPan 缓存，noteOn 锁内只做
-// 找槽+赋值，缩短持锁（渲染 trylock 失败=整缓冲
-// 静音 dropout）。
+// 入队/找槽+赋值，缩短持锁。
 
 enum CoreNBInstrument: Int, CaseIterable {
     case harp, bass, bell, flute, guitar, xylophone, ironXylophone
@@ -156,10 +179,47 @@ final class CoreNoteBlockSynth {
         /// 上一帧实际输出（抢占时作淡出尾起点）
         var lastLeft: Float = 0
         var lastRight: Float = 0
+        /// 分配序号：noteOff 只释放最早的同音高声部，
+        /// 抢占同分时优先抢最老的。
+        var seq: UInt64 = 0
     }
 
-    private var voices = [Voice](repeating: Voice(), count: 64)
+    /// 待发音符：调度提前量内不占声部，渲染线程每缓冲
+    /// 倒数、到点激活。全部合成参数 noteOn 时预计算好，
+    /// 激活只做找槽+赋值；声像激活时取（跟随最新设置）。
+    private struct PendingNote {
+        var channel = 0
+        var pitch = 60
+        var instrument: CoreNBInstrument = .harp
+        var seq: UInt64 = 0
+        /// 距发声采样数（渲染每缓冲递减，<0 即本缓冲到点）
+        var startInSamples = 0
+        /// 距释放采样数，-1=未收到 noteOff；与发声倒数
+        /// 同步递减，短音不再被提前量拖长。
+        var releaseInSamples = -1
+        var phaseInc: Float = 0
+        var amplitude: Float = 0
+        var attackInc: Float = 0
+        var noiseState: UInt64 = 0x2545_f491
+        var noiseAlpha: Float = 0
+        var noiseGain: Float = 1
+        var decayCoef: Float = 1
+        var h0: Float = 1
+        var h1: Float = 0
+        var h2: Float = 0
+        var h3: Float = 0
+        var sustain: Float = 0
+    }
+
+    private var voices = [Voice](repeating: Voice(), count: 192)
     private var activeCount = 0
+    /// 待发队列（定容预分配，锁内只做下标赋值/交换删除，
+    /// 不分配内存）。8192 = 120ms 窗口内 6.8 万音符/秒，
+    /// 远超黑 MIDI 密度；满时丢弃新音（极端兜底）。
+    private var pending = [PendingNote](
+        repeating: PendingNote(), count: 8192)
+    private var pendingCount = 0
+    private var nextSeq: UInt64 = 1
     private var channelGain = [Float](repeating: 1, count: 16)
     private var channelPanLeft = [Float](repeating: 0.7071, count: 16)
     private var channelPanRight = [Float](repeating: 0.7071, count: 16)
@@ -167,9 +227,6 @@ final class CoreNoteBlockSynth {
     private var masterGain: Float = 1
     /// 声部数增益补偿的平滑状态（防泵动）
     private var polyGain: Float = 1
-    /// trylock 失败时上一帧输出，斜坡衰减免阶跃 click
-    private var lastOutputLeft: Float = 0
-    private var lastOutputRight: Float = 0
     private var lock = os_unfair_lock_s()
 
     // MARK: 混响（Schroeder：4 comb + 2 allpass/声道）
@@ -212,9 +269,8 @@ final class CoreNoteBlockSynth {
     private var allpassL: [Allpass] = []
     private var allpassR: [Allpass] = []
     private var reverbTailEnergy: Float = 0
-    /// stopAll 只置标记，渲染线程下一缓冲开头清尾巴：
-    /// 旧版锁内逐元素清 7000+ Float，持锁拖到渲染
-    /// trylock 失败整缓冲静音。
+    /// stopAll 只置标记，渲染线程下一缓冲开头清尾巴，
+    /// 免锁内逐元素清 7000+ Float 拖长持锁。
     private var reverbClearPending = false
 
     private func ensureReverb() {
@@ -312,6 +368,7 @@ final class CoreNoteBlockSynth {
                 voices[index].active = false
             }
             activeCount = 0
+            pendingCount = 0
             teardownReverb()
             os_unfair_lock_unlock(&lock)
         }
@@ -366,21 +423,20 @@ final class CoreNoteBlockSynth {
 
     /// 音高频率 / 力度幅度查表（同公式预计算）：密集
     /// 调度时逐 note 不再两次 pow（主线程 tick 内）。
-    /// 力度峰值 0.34（旧 0.42，多声部叠加留余量；
-    /// 声部数补偿与软膝限幅再兜底）。
+    /// 力度峰值 0.38（旧 0.34 叠加恒压 0.31 补偿后
+    /// 密集段发闷；有效声部补偿与软膝限幅兜底）。
     private static let frequencyTable: [Float] = (0...127).map {
         Float(440.0 * pow(2.0, Double($0 - 69) / 12.0))
     }
     private static let velocityTable: [Float] = (0...127).map {
         // 力度曲线：低力度不糊、高力度有冲击
-        Float(pow(Double(max(1, $0)) / 127.0, 1.35)) * 0.34
+        Float(pow(Double(max(1, $0)) / 127.0, 1.35)) * 0.38
     }
 
     func noteOn(channel: Int, pitch: Int, velocity: Int,
                 instrument: CoreNBInstrument,
                 delaySeconds: Double = 0) {
-        // 全部预计算在锁外，锁内只找槽+赋值（持锁越
-        // 短，渲染 trylock 失败静音 dropout 越少）。
+        // 全部预计算在锁外，锁内只入队/找槽+赋值。
         let ch = min(15, max(0, channel))
         let clampedPitch = min(127, max(0, pitch))
         let freq = Self.frequencyTable[
@@ -418,33 +474,98 @@ final class CoreNoteBlockSynth {
         let noiseGain: Float = instrument == .hat ? 0.5
             : instrument == .snare ? 1.7 : 1
         let delaySamples = max(0, Int(delaySeconds * sampleRate))
+        var note = PendingNote(
+            channel: ch, pitch: clampedPitch,
+            instrument: instrument,
+            startInSamples: delaySamples,
+            phaseInc: 2 * Float.pi * freq * dt,
+            amplitude: amp,
+            attackInc: dt / attackSeconds,
+            noiseState: UInt64(
+                clampedPitch &* 2654435761 &+ ch &+ 1),
+            noiseAlpha: noiseAlpha, noiseGain: noiseGain,
+            decayCoef: expf(-dt / max(0.05, recipe.decay)),
+            h0: w0 * norm, h1: w1 * norm,
+            h2: w2 * norm, h3: w3 * norm,
+            sustain: recipe.sustain)
         os_unfair_lock_lock(&lock)
-        // 同通道同音高重触发先掐旧声部；满了抢最弱
-        var slot = -1
-        for index in voices.indices
-        where voices[index].active
-            && voices[index].channel == ch
-            && voices[index].pitch == clampedPitch {
-            slot = index
-            break
+        note.seq = nextSeq
+        nextSeq &+= 1
+        if delaySamples <= 256 {
+            // 即时/近即时（试听、补触发）：直接占声部，
+            // startFrame 偏移保证样本级对齐。
+            allocateVoice(note, delaySamples: delaySamples,
+                          releaseDelaySamples: -1)
+        } else if pendingCount < pending.count {
+            // 未来音符进待发队列，不占声部（旧版占槽+
+            // 包络 0 并列最弱，密集调度时大批未响先死）。
+            pending[pendingCount] = note
+            pendingCount += 1
         }
-        if slot < 0 {
-            for index in voices.indices
-            where !voices[index].active {
-                slot = index
-                break
+        // 待发队列满（>6.8 万音符/秒）丢弃新音兜底。
+        os_unfair_lock_unlock(&lock)
+    }
+
+    /// 分配声部（调用方持锁）：同音高在响声部重触发复用，
+    /// 其次空槽，满了抢评分最弱者；新音明显弱于最弱在响
+    /// 声部时丢弃新音，保留最响集合。单趟扫描 192 槽，
+    /// 锁内不分配内存。
+    private func allocateVoice(_ note: PendingNote,
+                               delaySamples: Int,
+                               releaseDelaySamples: Int) {
+        var freeSlot = -1
+        var retriggerSlot = -1
+        var retriggerSeq: UInt64 = .max
+        var weakestSlot = -1
+        var weakestScore: Float = .greatestFiniteMagnitude
+        var weakestSeq: UInt64 = .max
+        for index in voices.indices {
+            let voice = voices[index]
+            if !voice.active {
+                if freeSlot < 0 { freeSlot = index }
+                continue
+            }
+            if voice.channel == note.channel,
+               voice.pitch == note.pitch,
+               voice.delaySamples == 0,
+               voice.seq < retriggerSeq {
+                retriggerSlot = index
+                retriggerSeq = voice.seq
+            }
+            // 评分=预期峰值贡献：未发声按幅度保护、起音中
+            // 按 0.6 保护（旧版包络 0 恒被抢）、已释放尾巴
+            // 打三折优先被抢。
+            let level: Float
+            if voice.delaySamples > 0 {
+                level = voice.amplitude * 0.9
+            } else if voice.released {
+                level = voice.envelope * voice.amplitude * 0.3
+            } else if voice.attackProgress < 1 {
+                level = max(voice.envelope, 0.6)
+                    * voice.amplitude
+            } else {
+                level = voice.envelope * voice.amplitude
+            }
+            if level < weakestScore
+                || (level == weakestScore
+                    && voice.seq < weakestSeq) {
+                weakestScore = level
+                weakestSlot = index
+                weakestSeq = voice.seq
             }
         }
-        if slot < 0 {
-            var weakest: Float = .greatestFiniteMagnitude
-            for index in voices.indices {
-                let level = voices[index].envelope
-                    * voices[index].amplitude
-                if level < weakest {
-                    weakest = level
-                    slot = index
-                }
-            }
+        let slot: Int
+        if freeSlot >= 0 {
+            // 空槽优先：同音高叠音是黑 MIDI 的音量来源，
+            // 有空槽就叠，不合并；满了才复用同音高旧声部。
+            slot = freeSlot
+        } else if retriggerSlot >= 0 {
+            slot = retriggerSlot
+        } else if weakestSlot >= 0,
+                  weakestScore <= note.amplitude * 1.15 {
+            slot = weakestSlot
+        } else {
+            return  // 新音太弱，丢弃保在响声部
         }
         let old = voices[slot]
         if !old.active { activeCount += 1 }
@@ -457,46 +578,70 @@ final class CoreNoteBlockSynth {
         let fadeStep: Float = fadeSamples > 0
             ? 1 / Float(fadeSamples) : 0
         voices[slot] = Voice(
-            active: true, channel: ch, pitch: clampedPitch,
-            instrument: instrument,
-            phaseInc: 2 * Float.pi * freq * dt,
-            amplitude: amp, envelope: 0,
+            active: true, channel: note.channel,
+            pitch: note.pitch, instrument: note.instrument,
+            phaseInc: note.phaseInc,
+            amplitude: note.amplitude, envelope: 0,
             attackProgress: 0,
-            attackInc: dt / attackSeconds,
-            noiseState: UInt64(clampedPitch &* 2654435761 &+ ch &+ 1),
-            noiseAlpha: noiseAlpha, noiseGain: noiseGain,
-            panLeft: channelPanLeft[ch],
-            panRight: channelPanRight[ch],
-            decayCoef: expf(-dt / max(0.05, recipe.decay)),
-            h0: w0 * norm, h1: w1 * norm,
-            h2: w2 * norm, h3: w3 * norm,
-            sustain: recipe.sustain,
+            attackInc: note.attackInc,
+            noiseState: note.noiseState,
+            noiseAlpha: note.noiseAlpha,
+            noiseGain: note.noiseGain,
+            panLeft: channelPanLeft[note.channel],
+            panRight: channelPanRight[note.channel],
+            decayCoef: note.decayCoef,
+            h0: note.h0, h1: note.h1,
+            h2: note.h2, h3: note.h3,
+            sustain: note.sustain,
             delaySamples: delaySamples,
+            releaseDelaySamples: releaseDelaySamples,
             fadeLeft: fadeSamples > 0 ? old.lastLeft : 0,
             fadeRight: fadeSamples > 0 ? old.lastRight : 0,
             fadeStepLeft: fadeSamples > 0
                 ? old.lastLeft * fadeStep : 0,
             fadeStepRight: fadeSamples > 0
                 ? old.lastRight * fadeStep : 0,
-            fadeSamples: fadeSamples)
-        os_unfair_lock_unlock(&lock)
+            fadeSamples: fadeSamples,
+            seq: note.seq)
     }
 
     func noteOff(channel: Int, pitch: Int,
                  delaySeconds: Double = 0) {
+        let delaySamples = max(0, Int(delaySeconds * sampleRate))
         os_unfair_lock_lock(&lock)
-        for index in voices.indices
-        where voices[index].active
-            && voices[index].channel == channel
-            && voices[index].pitch == pitch
-            && !voices[index].released
-            && voices[index].releaseDelaySamples < 0 {
-            if delaySeconds > 0.001 {
-                voices[index].releaseDelaySamples = Int(
-                    delaySeconds * sampleRate)
-            } else {
-                voices[index].released = true
+        // 只释放序号最早的一个匹配音（旧版同音高叠音
+        // 一次全掐）；在响声部与待发音统一按序号选。
+        var voiceSlot = -1
+        var bestSeq: UInt64 = .max
+        for index in voices.indices {
+            let voice = voices[index]
+            if voice.active, voice.channel == channel,
+               voice.pitch == pitch, !voice.released,
+               voice.releaseDelaySamples < 0,
+               voice.seq < bestSeq {
+                voiceSlot = index
+                bestSeq = voice.seq
             }
+        }
+        var pendingSlot = -1
+        for index in 0..<pendingCount {
+            let note = pending[index]
+            if note.channel == channel, note.pitch == pitch,
+               note.releaseInSamples < 0, note.seq < bestSeq {
+                pendingSlot = index
+                bestSeq = note.seq
+                voiceSlot = -1
+            }
+        }
+        if voiceSlot >= 0 {
+            if delaySeconds > 0.001 {
+                voices[voiceSlot].releaseDelaySamples =
+                    delaySamples
+            } else {
+                voices[voiceSlot].released = true
+            }
+        } else if pendingSlot >= 0 {
+            pending[pendingSlot].releaseInSamples = delaySamples
         }
         os_unfair_lock_unlock(&lock)
     }
@@ -523,6 +668,8 @@ final class CoreNoteBlockSynth {
             }
             activeCount = 0
         }
+        // 待发音全部取消，防暂停/切歌后旧音冒出来
+        pendingCount = 0
         // 暂停/停播清混响尾巴，不残响（渲染线程执行）
         reverbTailEnergy = 0
         reverbClearPending = true
@@ -531,6 +678,16 @@ final class CoreNoteBlockSynth {
 
     func stopChannel(_ channel: Int) {
         os_unfair_lock_lock(&lock)
+        // 该通道待发音一并取消（交换删除）
+        var pendingIndex = 0
+        while pendingIndex < pendingCount {
+            if pending[pendingIndex].channel == channel {
+                pendingCount -= 1
+                pending[pendingIndex] = pending[pendingCount]
+            } else {
+                pendingIndex += 1
+            }
+        }
         for index in voices.indices
         where voices[index].active
             && voices[index].channel == channel {
@@ -614,17 +771,40 @@ final class CoreNoteBlockSynth {
               let rightRaw = buffers[1].mData else { return }
         let left = leftRaw.assumingMemoryBound(to: Float.self)
         let right = rightRaw.assumingMemoryBound(to: Float.self)
-        guard os_unfair_lock_trylock(&lock) else {
-            // 主线程正持锁（极短）：上一帧斜坡衰减
-            // 输出，免阶跃到零再阶跃回来双 click
-            let step = 1 / Float(max(1, frameCount))
-            var fade: Float = 1
-            for frame in 0..<frameCount {
-                fade -= step
-                left[frame] = lastOutputLeft * fade
-                right[frame] = lastOutputRight * fade
+        // 阻塞锁而非 trylock：持锁方全是微秒级扫描/
+        // 入队，unfair_lock 有优先级捐赠；旧版 trylock
+        // 失败整缓冲 20ms 静音，黑 MIDI 一 tick 上千次
+        // noteOn/noteOff 抢锁时缓冲起点撞锁即 dropout。
+        os_unfair_lock_lock(&lock)
+        // 待发队列倒数并激活本缓冲到点的音符（交换
+        // 删除，顺序由 seq 保证 noteOff 配对）。激活
+        // 时才抢声部：此时在响集合是真实集合，评分
+        // 抢占保留最响者，未来音不再未响先死。
+        var pendingIndex = 0
+        while pendingIndex < pendingCount {
+            pending[pendingIndex].startInSamples -= frameCount
+            if pending[pendingIndex].releaseInSamples >= 0 {
+                pending[pendingIndex].releaseInSamples
+                    -= frameCount
             }
-            return
+            if pending[pendingIndex].startInSamples < 0 {
+                let note = pending[pendingIndex]
+                pendingCount -= 1
+                pending[pendingIndex] = pending[pendingCount]
+                let startFrame = max(
+                    0, frameCount + note.startInSamples)
+                // releaseInSamples 已扣本缓冲：换算成
+                // 声部内从 startFrame 起的释放倒数，
+                // 短音时长精确不被提前量拖长。
+                let releaseDelay = note.releaseInSamples >= 0
+                    ? max(0, note.releaseInSamples
+                        + frameCount - startFrame)
+                    : -1
+                allocateVoice(note, delaySamples: startFrame,
+                              releaseDelaySamples: releaseDelay)
+            } else {
+                pendingIndex += 1
+            }
         }
         if reverbClearPending {
             reverbClearPending = false
@@ -648,8 +828,6 @@ final class CoreNoteBlockSynth {
         if activeCount == 0, reverbTailEnergy <= 0.000_05 {
             left.update(repeating: 0, count: frameCount)
             right.update(repeating: 0, count: frameCount)
-            lastOutputLeft = 0
-            lastOutputRight = 0
             polyGain = 1
             os_unfair_lock_unlock(&lock)
             return
@@ -659,10 +837,15 @@ final class CoreNoteBlockSynth {
         let dt = Float(1.0 / sampleRate)
         let master = masterGain
         // 递推系数（每缓冲算一次，替代逐采样 exp）
-        let releaseCoef = expf(-dt / 0.06)
+        let releaseCoef = expf(-dt / 0.04)
         let fastReleaseCoef = expf(-dt / 0.008)
         let sweepCoef = expf(-dt / 0.04)
         let drumCoef = 2 * Float.pi * dt
+        // 可听声部数（已发声且包络未衰到近无声）：
+        // polyGain 补偿按它算，旧版按 activeCount
+        // （含排队未发声+释放尾+衰减残部）黑 MIDI
+        // 下恒 64、增益恒压到 0.31 音量塌陷。
+        var audibleCount = 0
         for index in voices.indices where voices[index].active {
             var voice = voices[index]
             // 抢占淡出尾独立于新声部延迟先行衰减
@@ -679,11 +862,19 @@ final class CoreNoteBlockSynth {
             // 精确调度：未到点的声部整缓冲跳过
             if voice.delaySamples >= frameCount {
                 voice.delaySamples -= frameCount
+                if voice.releaseDelaySamples > 0 {
+                    voice.releaseDelaySamples = max(
+                        0, voice.releaseDelaySamples - frameCount)
+                }
                 voices[index] = voice
                 continue
             }
             let startFrame = max(0, voice.delaySamples)
             voice.delaySamples = 0
+            if voice.envelope > 0.01
+                || voice.attackProgress < 1 {
+                audibleCount += 1
+            }
             let gain = channelGain[voice.channel] * master
                 * voice.amplitude
             let bend = channelBend[voice.channel]
@@ -714,7 +905,7 @@ final class CoreNoteBlockSynth {
                 if voice.released {
                     voice.envelope *= voice.fastRelease
                         ? fastReleaseCoef : releaseCoef
-                    if voice.envelope < 0.0005 {
+                    if voice.envelope < 0.002 {
                         voice.active = false
                         activeCount -= 1
                         break
@@ -729,7 +920,7 @@ final class CoreNoteBlockSynth {
                         + (1 - voice.sustain)
                         * voice.decayLevel
                     if voice.sustain == 0,
-                       voice.envelope < 0.0005 {
+                       voice.envelope < 0.002 {
                         voice.active = false
                         activeCount -= 1
                         break
@@ -766,11 +957,21 @@ final class CoreNoteBlockSynth {
                         - voice.oscSin * rotSin
                     voice.oscSin = s
                     voice.oscCos = c
-                    let s2 = 2 * s * c
-                    let s3 = s * (3 - 4 * s * s)
-                    let s4 = 2 * s2 * (1 - 2 * s * s)
-                    sample = voice.h0 * s + voice.h1 * s2
-                        + voice.h2 * s3 + voice.h3 * s4
+                    // 零权重谐波跳过（贝斯/长笛/pling 等
+                    // 无 3/4 次谐波，分支按声部可预测）
+                    sample = voice.h0 * s
+                    if voice.h1 != 0 || voice.h3 != 0 {
+                        let s2 = 2 * s * c
+                        sample += voice.h1 * s2
+                        if voice.h3 != 0 {
+                            sample += voice.h3
+                                * 2 * s2 * (1 - 2 * s * s)
+                        }
+                    }
+                    if voice.h2 != 0 {
+                        sample += voice.h2
+                            * s * (3 - 4 * s * s)
+                    }
                 }
                 let value = sample * voice.envelope * gain
                 voice.lastLeft = value * voice.panLeft
@@ -780,13 +981,14 @@ final class CoreNoteBlockSynth {
             }
             voices[index] = voice
         }
-        // 声部数增益补偿：6 声部内全增益，之上按
-        // sqrt(6/n) 压（32 声部 0.43、64 声部 0.31），
+        // 声部数增益补偿（按可听声部数）：8 内全增益，
+        // 之上按 sqrt(8/n) 压（32 声部 0.5、64 声部
+        // 0.35、192 声部 0.20），地板 0.18 防压没；
         // 平滑防泵动，缓冲内线性斜坡免阶跃。
-        let targetGain: Float = activeCount <= 6 ? 1
-            : max(0.31, sqrtf(6 / Float(activeCount)))
+        let targetGain: Float = audibleCount <= 8 ? 1
+            : max(0.18, sqrtf(8 / Float(audibleCount)))
         let gainStart = polyGain
-        let smoothing: Float = targetGain < polyGain ? 0.4 : 0.08
+        let smoothing: Float = targetGain < polyGain ? 0.35 : 0.1
         polyGain += (targetGain - polyGain) * smoothing
         let gainStep = (polyGain - gainStart)
             / Float(max(1, frameCount))
@@ -830,10 +1032,6 @@ final class CoreNoteBlockSynth {
                 // 有声部时尾巴不判死，防湿声被早退截断
                 reverbTailEnergy = max(reverbTailEnergy, 0.001)
             }
-        }
-        if frameCount > 0 {
-            lastOutputLeft = left[frameCount - 1]
-            lastOutputRight = right[frameCount - 1]
         }
         os_unfair_lock_unlock(&lock)
     }
