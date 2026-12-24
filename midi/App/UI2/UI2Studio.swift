@@ -270,8 +270,16 @@ struct UI2StudioView: View {
                 // 横屏进度与播控同行，面板内容拿到
                 // 240+ 高，混音通道条（最小 200）整条
                 // 可见不用纵滚。
+                // 面板硬封顶：内容最小高（编辑卡等）
+                // 曾撑爆 VStack 把播控顶出屏外只露半圆。
+                // 预留进度+播控+间距，面板只拿余量。
+                GeometryReader { geo in
                 VStack(spacing: isCompactHeight ? 8 : 14) {
                     panelBlock
+                        .frame(height: max(120,
+                            geo.size.height
+                            - (isCompactHeight ? 68 : 153)))
+                        .clipped()
                     if isCompactHeight {
                         HStack(spacing: 16) {
                             UI2SeekLeaf(
@@ -288,6 +296,7 @@ struct UI2StudioView: View {
                         controls
                     }
                 }
+                }
             } else if panel != .none, isCompactHeight {
                 // 横屏半屏：面板全宽占上（轨道/卷帘吃满
                 // 横向宽度），底部两紧凑行——进度与播控
@@ -295,8 +304,12 @@ struct UI2StudioView: View {
                 // 收进面板头（见 panelHeader），收起钮
                 // 也在面板头。390 高下固定件约 128，
                 // 面板仍有 210+，不像竖屏分屏被压到 109。
+                GeometryReader { geo in
                 VStack(spacing: 8) {
                     panelBlock
+                        .frame(height: max(100,
+                            geo.size.height - 128))
+                        .clipped()
                     HStack(spacing: 16) {
                         UI2SeekLeaf(
                             seekDrag: $seekDrag,
@@ -313,6 +326,7 @@ struct UI2StudioView: View {
                                        vertical: false)
                         toolbar
                     }
+                }
                 }
             } else if panel != .none {
                 // 半屏分屏：中间分屏条拖动自分配面板/
