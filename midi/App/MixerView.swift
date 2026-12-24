@@ -41,11 +41,18 @@ struct MixerView: View {
                     .buttonStyle(ChipButtonStyle(pal: pal))
                 }
                 .padding(.horizontal, Layout.page)
-                .frame(minHeight: 36)
+                .frame(minHeight: embedded ? 30 : 36)
                 .background(pal.headerBG)
                 Divider()
                 GeometryReader { geo in
-                // 矮窗口（横屏/小窗）纵向也可滚，通道条不被压扁截断
+                // 少通道时通道条拉宽填满整行，不再固定
+                // 82 挤左侧、右侧大片空白（真机反馈）；
+                // 多通道放不下才横滚，条宽下限 82
+                let stripCount = parsed.channels.count + 1
+                let fitWidth = (geo.size.width - 8
+                    - CGFloat(max(0, stripCount - 1)) * 6)
+                    / CGFloat(max(1, stripCount))
+                let stripWidth = min(168, max(82, fitWidth))
                 ScrollView([.horizontal, .vertical],
                            showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {
@@ -63,7 +70,7 @@ struct MixerView: View {
                                 selected: selection.effectiveChannel(in: parsed) == info.channel,
                                 timbreLabel: coreGlobalTimbreLabel(engine),
                                 timbreAssigned: false,
-                                pal: pal,
+                                pal: pal, stripWidth: stripWidth,
                                 onSelect: { selection.channel = info.channel },
                                 onMute: { engine.toggleMute(info.channel) },
                                 onSolo: { engine.toggleSolo(info.channel) },
@@ -88,11 +95,11 @@ struct MixerView: View {
                             .equatable()
                             .moduleEntrance(index)
                         }
-                        masterStrip(pal: pal)
+                        masterStrip(pal: pal, stripWidth: stripWidth)
                             .moduleEntrance(parsed.channels.count)
                     }
-                    .frame(height: max(200, geo.size.height - 12))
-                    .padding(6)
+                    .frame(height: max(200, geo.size.height - 8))
+                    .padding(4)
                 }
                 }
             }
@@ -101,7 +108,8 @@ struct MixerView: View {
         }
     }
 
-    private func masterStrip(pal: Palette) -> some View {
+    private func masterStrip(pal: Palette,
+                             stripWidth: CGFloat = 82) -> some View {
         VStack(spacing: 4) {
             Capsule().fill(pal.green).frame(width: 18, height: 4)
             Text("Master")
@@ -123,17 +131,17 @@ struct MixerView: View {
                         previewMaster = value
                     }
                 }
-                .frame(width: 30)
+                .frame(width: max(30, min(52, stripWidth - 48)))
                 TrackLevelMeterV(channel: nil)
-                    .frame(width: 12)
+                    .frame(width: stripWidth > 110 ? 18 : 12)
             }
             .frame(maxHeight: .infinity)
             Text("Stereo Out")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
                 .lineLimit(1).truncationMode(.tail)
         }
-        .padding(5)
-        .frame(width: 82)
+        .padding(6)
+        .frame(width: stripWidth)
         .frame(maxHeight: .infinity)
         .background(pal.panel)
         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -153,6 +161,7 @@ struct ChannelStrip: View, Equatable {
     let timbreLabel: String
     let timbreAssigned: Bool
     let pal: Palette
+    var stripWidth: CGFloat = 82
     let onSelect: () -> Void
     let onMute: () -> Void
     let onSolo: () -> Void
@@ -170,6 +179,7 @@ struct ChannelStrip: View, Equatable {
             && lhs.timbreLabel == rhs.timbreLabel
             && lhs.timbreAssigned == rhs.timbreAssigned
             && lhs.pal.isDark == rhs.pal.isDark
+            && lhs.stripWidth == rhs.stripWidth
     }
 
     var body: some View {
@@ -188,7 +198,7 @@ struct ChannelStrip: View, Equatable {
                 .minimumScaleFactor(0.75)
             TimbreTag(text: timbreLabel, pal: pal,
                       assigned: timbreAssigned)
-                .frame(maxWidth: 74)
+                .frame(maxWidth: stripWidth - 12)
             // Pan
             VStack(spacing: 1) {
                 Slider(value: Binding(get: { Double(pan) },
@@ -214,17 +224,17 @@ struct ChannelStrip: View, Equatable {
                 .foregroundStyle(pal.secondary)
             HStack(alignment: .bottom, spacing: 4) {
                 VerticalFader(value: volume, pal: pal, onChange: onVolume)
-                    .frame(width: 30)
+                    .frame(width: max(30, min(52, stripWidth - 48)))
                 TrackLevelMeterV(channel: info.channel)
-                    .frame(width: 12)
+                    .frame(width: stripWidth > 110 ? 18 : 12)
             }
             .frame(maxHeight: .infinity)
             Text("Stereo Out")
                 .font(.system(size: 9)).foregroundStyle(pal.faint)
                 .lineLimit(1).truncationMode(.tail)
         }
-        .padding(5)
-        .frame(width: 82)
+        .padding(6)
+        .frame(width: stripWidth)
         .frame(maxHeight: .infinity)
         .background(selected ? pal.greenSoft : pal.panel)
         .clipShape(RoundedRectangle(cornerRadius: 14))

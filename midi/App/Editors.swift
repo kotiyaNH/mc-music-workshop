@@ -228,16 +228,16 @@ struct ProjectView: View {
                     // 手机头宽 148：124 时乐器名被 M/S
                     // 挤到只剩两字+省略号
                     let headerWidth: CGFloat = geo.size.width >= 900 ? 260
-                        : geo.size.width >= 560 ? 210 : 148
+                        : geo.size.width >= 560 ? 210 : 136
                     // 少轨时行高拉伸填满面板，不再 1 轨挤中间大片空白
                     let baseRow: CGFloat = geo.size.width < 560 ? 50 : 56
                     let avail = max(baseRow,
-                                    geo.size.height - 22 - 16)
+                                    geo.size.height - 22 - 8)
                     let rowHeight: CGFloat = channels.isEmpty
                         ? baseRow
                         : min(340, max(baseRow,
                                        avail / CGFloat(channels.count)))
-                    let laneWidth = max(80, geo.size.width - headerWidth - 16)
+                    let laneWidth = max(80, geo.size.width - headerWidth - 8)
                     let visibleSeconds = Double(laneWidth) / pxPerSecond
                     let rawStart = viewportStart(position: clock.position,
                                                  duration: engine.duration,
@@ -312,7 +312,7 @@ struct ProjectView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14)
                         .stroke(pal.border, lineWidth: 1))
-                    .padding(8)
+                    .padding(4)
                     .moduleEntrance(1)
                 }
             }

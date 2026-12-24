@@ -1104,7 +1104,7 @@ extension UI2StudioView {
         let showMixer = !desktop.isHidden(.mixer)
         if showTracks, showMixer, isCompactHeight {
             GeometryReader { geo in
-                let dividerW: CGFloat = 28
+                let dividerW: CGFloat = 22
                 let avail = max(0, geo.size.width - dividerW)
                 // 左右各留底线：轨道至少 240、混音
                 // 至少 200（约 3 条通道条+Master），
@@ -1127,7 +1127,7 @@ extension UI2StudioView {
             }
         } else if showTracks, showMixer {
             GeometryReader { geo in
-                let dividerH: CGFloat = 28
+                let dividerH: CGFloat = 22
                 let avail = max(0, geo.size.height - dividerH)
                 // 上下各留底线：轨道至少 140、混音至少
                 // 120，面板太矮时按比例分不挤没任一段
@@ -1165,9 +1165,9 @@ extension UI2StudioView {
             .fill(DesignTokens.inkSecondary.opacity(0.55))
             .frame(width: horizontal ? 5 : 48,
                    height: horizontal ? 48 : 5)
-            .frame(minWidth: horizontal ? 28 : nil,
+            .frame(minWidth: horizontal ? 22 : nil,
                    maxWidth: horizontal ? nil : .infinity,
-                   minHeight: horizontal ? nil : 28,
+                   minHeight: horizontal ? nil : 22,
                    maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
             .gesture(

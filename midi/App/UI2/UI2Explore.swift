@@ -99,20 +99,20 @@ struct UI2ExploreView: View {
     }
     /// 大卡/列表顶部避让（顶栏+头像行）
     private var chromeTopInset: CGFloat {
-        if chromeHidden { return isLandscape ? 40 : 52 }
-        return isLandscape ? 62 : 186
+        // 头像圆形行已删（真机要求），只避让标签栏；
+        // 隐藏只收转盘，顶部不再跳位
+        isLandscape ? 62 : 82
     }
     /// 大卡/列表底部避让（转盘+Dock）
     private var chromeBottomInset: CGFloat {
         if chromeHidden {
             return isLandscape ? UI2Landscape.dockClearance : 108
         }
-        return isLandscape ? 124 : 262
+        return isLandscape ? 118 : 234
     }
     /// 网格/详情顶部避让（只有顶栏）
     private var gridTopInset: CGFloat {
-        if chromeHidden { return isLandscape ? 40 : 52 }
-        return isLandscape ? 62 : 118
+        isLandscape ? 62 : 82
     }
     private var gridBottomInset: CGFloat {
         isLandscape ? UI2Landscape.dockClearance : 104
@@ -323,20 +323,17 @@ struct UI2ExploreView: View {
             // 最上面标签栏恒显不隐藏；只隐藏头像行圆形/
             // 刻度/转盘，且移出层级（只设 opacity 头像
             // 圆圈真机残留不隐，实证）。
-            VStack(spacing: 0) {
-                topBar
-                    .padding(.horizontal, isLandscape ? 20 : 16)
-                    .padding(.top, isLandscape ? 6 : 10)
-                // 横屏头像行并入顶栏横向排布，不再
-                // 单独占一整行高（见 topBar）
-                if !chromeHidden, !isLandscape,
-                   collectionMode == .tracks,
-                   !library.tracks.isEmpty {
-                    avatarRow
-                        .padding(.top, 10)
-                }
-                Spacer(minLength: 0)
-                if !chromeHidden, collectionMode == .tracks {
+            // 顶/底 chrome 分开贴边，中间绝不放全高
+            // Spacer：Spacer 是实体视图会吃掉命中，
+            // 盖住大卡后整页按钮点不动、轮播滑不动
+            // （真机实证）。标签栏恒显不隐藏。
+            topBar
+                .padding(.horizontal, isLandscape ? 20 : 16)
+                .padding(.top, isLandscape ? 6 : 10)
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity, alignment: .top)
+            if !chromeHidden, collectionMode == .tracks {
+                VStack(spacing: 0) {
                     // 横屏隐刻度行（分类标签与转盘重复，
                     // 歌单工具入口左上菜单已有），省 30pt
                     if !isLandscape {
@@ -344,16 +341,18 @@ struct UI2ExploreView: View {
                             .padding(.horizontal, 16)
                     }
                     doubleArcDial
-                        .padding(.bottom, isLandscape ? 56 : 96)
+                        .padding(.bottom, isLandscape ? 52 : 84)
                 }
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity,
+                       alignment: .bottom)
+                .transition(.opacity)
             }
-            // 沉浸隐藏：整组 chrome 渐变模糊上移淡出，
-            // 隐藏时不拦触摸（大卡全域可点/可滑）
-            .animation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .easeInOut(duration: 0.32)),
-                value: chromeHidden)
         }
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.32)),
+            value: chromeHidden)
         // 不铺自有底色：canvas + 环境光由 Shell UI2Backdrop 承接
         .tint(DesignTokens.accent)
         .sheet(isPresented: $showFeatures) {
@@ -417,13 +416,7 @@ extension UI2ExploreView {
                 HStack(spacing: 12) {
                     menuCircle
                     collectionSegment
-                    if !chromeHidden, collectionMode == .tracks,
-                       !library.tracks.isEmpty {
-                        avatarRow
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
+                    Spacer(minLength: 0)
                     hideChromeButton
                 }
                 .frame(height: 52)
@@ -460,7 +453,7 @@ extension UI2ExploreView {
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(chromeHidden ? "显示头像与转盘" : "隐藏头像与转盘")
+        .accessibilityLabel(chromeHidden ? "显示转盘" : "隐藏转盘")
     }
 
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
@@ -826,7 +819,6 @@ extension UI2ExploreView {
             .allowsHitTesting(false)
             cardBottomShade(melt: melt, track: track)
             VStack(spacing: 0) {
-                Spacer(minLength: 0)
                 cardInfo(track, isCurrent: isCurrent)
                 // 横屏卡高有限：融底曲目行让位给封面
                 // 与标题/播放键（列表模式仍可浏览全队）
@@ -834,6 +826,8 @@ extension UI2ExploreView {
                               melt: melt,
                               limit: isLandscape ? 0 : 3)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .bottom)
             cardMenu(track)
         }
         // 锁提案尺寸：子层（封面/融底）绝不反撑整卡
@@ -977,10 +971,9 @@ extension UI2ExploreView {
 
     /// 右上玻璃 Menu：播放 / 收藏 / 重命名 / 删除，全接线。
     private func cardMenu(_ track: CoreTrack) -> some View {
-        VStack {
-            HStack {
-                Spacer()
-                Menu {
+        // 不用 Spacer 撑满整卡定位：Spacer 吃命中，
+        // 封面点按与轮播拖动全被它吞（真机实证）
+        Menu {
                     trackMenuItems(track)
                 } label: {
                     Image(systemName: "ellipsis")
@@ -993,10 +986,9 @@ extension UI2ExploreView {
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("曲目菜单")
-            }
-            Spacer()
-        }
         .padding(isLandscape ? 10 : 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topTrailing)
     }
 
     private func trackMenuItems(
@@ -1211,7 +1203,7 @@ extension UI2ExploreView {
                 }
             }
             .frame(width: geo.size.width,
-                   height: isLandscape ? 64 : 116)
+                   height: isLandscape ? 64 : 100)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.28)), value: filter)
@@ -1221,7 +1213,7 @@ extension UI2ExploreView {
             .contentShape(Rectangle())
             .simultaneousGesture(dialDrag)
         }
-        .frame(height: isLandscape ? 64 : 116)
+        .frame(height: isLandscape ? 64 : 100)
         .sensoryFeedback(.selection, trigger: filter)
         .sensoryFeedback(.selection, trigger: exportFilter)
     }
@@ -1261,7 +1253,7 @@ extension UI2ExploreView {
         .buttonStyle(PressScaleButtonStyle())
         .rotationEffect(.radians(Double(x / 520)))
         .offset(x: x,
-                y: (isLandscape ? -24 : -44) + arcDrop(x))
+                y: (isLandscape ? -24 : -38) + arcDrop(x))
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1313,7 +1305,7 @@ extension UI2ExploreView {
                 .frame(width: center ? 2 : 1.5,
                        height: center ? 13 : 7)
                 .rotationEffect(.radians(Double(x / 520)))
-                .offset(x: x, y: (isLandscape ? 26 : 38) + arcDrop(x))
+                .offset(x: x, y: (isLandscape ? 26 : 34) + arcDrop(x))
         }
     }
 
@@ -1325,7 +1317,7 @@ extension UI2ExploreView {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
                 dialDragLayer = value.startLocation.y
-                    > (isLandscape ? 32 : 58) ? 1 : 0
+                    > (isLandscape ? 32 : 50) ? 1 : 0
                 dialOffset = value.translation.width
                 let spacing: CGFloat = 96
                 while dialOffset < -spacing / 2 {
@@ -1438,157 +1430,9 @@ extension UI2ExploreView {
 
 }
 
-// MARK: - 2ONE 素材映射：头像横排 / 专辑双列 / 歌单
-
-private enum UI2AvatarKind {
-    case filter(UI2ExploreFilter)
-    case playlist(String)
-}
-
-private struct UI2AvatarItem: Identifiable {
-    let id: String
-    let label: String
-    let track: CoreTrack?
-    let kind: UI2AvatarKind
-}
+// MARK: - 2ONE 素材映射：专辑双列 / 歌单
 
 extension UI2ExploreView {
-    private var avatarItems: [UI2AvatarItem] {
-        var items: [UI2AvatarItem] = [
-            UI2AvatarItem(id: "all", label: "全部",
-                          track: library.tracks.first,
-                          kind: .filter(.all)),
-            UI2AvatarItem(id: "fav", label: "收藏",
-                          track: library.favoriteTracks.first,
-                          kind: .filter(.favorites)),
-            UI2AvatarItem(id: "recent", label: "最近",
-                          track: library.recentTracks.first,
-                          kind: .filter(.recent)),
-        ]
-        for playlist in playlistStore.playlists {
-            let resolved = playlistStore.resolve(
-                playlist, tracks: library.tracks).0
-            items.append(UI2AvatarItem(
-                id: "pl-\(playlist.id)", label: playlist.name,
-                track: resolved.first,
-                kind: .playlist(playlist.id)))
-        }
-        return items
-    }
-
-    private func avatarSelected(_ item: UI2AvatarItem) -> Bool {
-        switch item.kind {
-        case .filter(let value):
-            return collectionMode == .tracks && filter == value
-        case .playlist(let id):
-            return collectionMode == .playlists
-                && selectedPlaylistID == id
-        }
-    }
-
-    private func tapAvatar(_ item: UI2AvatarItem) {
-        withAnimation(UI2Motion.resolve(
-                      reduceMotion: reduceMotion,
-                      .snappy(duration: 0.28))) {
-            switch item.kind {
-            case .filter(let value):
-                collectionRaw = UI2CollectionMode.tracks.rawValue
-                selectedPlaylistID = nil
-                filter = value
-            case .playlist(let id):
-                collectionRaw =
-                    UI2CollectionMode.playlists.rawValue
-                selectedPlaylistID = id
-            }
-        }
-    }
-
-    /// 艺人头像横排（2ONE 素材一）：圆形封面、选中白圈
-    /// 放大、名在下、选中项下箭头；映射全部/收藏/最近/歌单。
-    private var avatarRow: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(alignment: .top,
-                       spacing: isLandscape ? 14 : 22) {
-                ForEach(avatarItems) { item in
-                    avatarCell(item)
-                }
-            }
-            .padding(.horizontal, isLandscape ? 4 : 24)
-        }
-        .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
-        .scrollIndicators(.hidden)
-        .sensoryFeedback(.selection, trigger: selectedPlaylistID)
-    }
-
-    private func avatarCell(_ item: UI2AvatarItem) -> some View {
-        let selected = avatarSelected(item)
-        return Button { tapAvatar(item) } label: {
-            VStack(spacing: isLandscape ? 2 : 5) {
-                Group {
-                    if let track = item.track {
-                        CoverArtView(track: track,
-                                     onPalette: { _ in },
-                                     menuEnabled: false)
-                            .equatable()
-                    } else {
-                        ZStack {
-                            Circle().fill(DesignTokens.cardStrong)
-                            Image(systemName: "music.note")
-                                .foregroundStyle(
-                                    DesignTokens.inkSecondary)
-                        }
-                    }
-                }
-                .frame(width: isLandscape ? 34 : 62,
-                       height: isLandscape ? 34 : 62)
-                .scaleEffect(selected ? 1 : 0.84)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(
-                    selected ? DesignTokens.ink
-                        : DesignTokens.glassStroke,
-                    lineWidth: selected ? 2.5 : 0.5))
-                .shadow(color: DesignTokens.shadow,
-                        radius: selected ? 10 : 4, y: 3)
-                Text(item.label)
-                    .font(.system(size: isLandscape ? 10 : 12,
-                                  weight: selected
-                                      ? .bold : .medium))
-                    .foregroundStyle(selected
-                                     ? DesignTokens.ink
-                                     : DesignTokens.inkSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: isLandscape ? 56 : 76)
-                // 横屏隐选中箭头（白圈已表选中），省 14pt
-                if !isLandscape {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .opacity(selected ? 1 : 0)
-                        .frame(height: 14)
-                        .accessibilityHidden(true)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .contextMenu {
-            if case .playlist(let id) = item.kind,
-               let playlist = playlistStore.playlists
-                   .first(where: { $0.id == id }) {
-                UI2PlaylistMenuItems(playlist: playlist) {
-                    deleted in
-                    if selectedPlaylistID == deleted.id {
-                        selectedPlaylistID = nil
-                    }
-                }
-            }
-        }
-        .accessibilityLabel(item.label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-
     /// 双列卡尺寸：按可用宽算列数与卡宽并显式定宽，
     /// 防封面 scaledToFill 把 LazyVGrid 单元格撑爆
     /// 贴边重叠（真机截图实证）。手机 2 列、宽屏增列，
