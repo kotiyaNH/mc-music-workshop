@@ -346,7 +346,7 @@ struct UI2ExploreView: View {
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity,
                        alignment: .bottom)
-                .transition(.opacity)
+                .transition(.gradientBlurPop)
             }
         }
         .animation(UI2Motion.resolve(
@@ -898,8 +898,7 @@ extension UI2ExploreView {
                     .frame(maxWidth: .infinity,
                            alignment: .leading)
                 HStack(spacing: 6) {
-                    tagChip(filtered.count > 1 ? "EP" : "SINGLE")
-                    Text("MIDI · \(formatTime(track.duration))")
+                    Text(formatTime(track.duration))
                     if library.isFavorite(track) {
                         Image(systemName: "star.fill")
                             .foregroundStyle(DesignTokens.isMono
@@ -956,17 +955,6 @@ extension UI2ExploreView {
         }
         .padding(.horizontal, isLandscape ? 16 : 20)
         .padding(.bottom, isLandscape ? 10 : 14)
-    }
-
-    /// SINGLE/EP 胶囊（2ONE 图二）：半透灰底白字全圆。
-    private func tagChip(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(.white.opacity(0.20), in: Capsule())
-            .lineLimit(1)
     }
 
     /// 右上玻璃 Menu：播放 / 收藏 / 重命名 / 删除，全接线。
@@ -1492,13 +1480,14 @@ extension UI2ExploreView {
     }
 
     /// 双列大封面卡：封面整幅、底部融底居中标题、
-    /// SINGLE 胶囊、艺人行（通道·音符）；点按播放。
+    /// 通道·时长行；点按播放（整卡按压缩放反馈）。
     private func albumCard(_ track: CoreTrack,
                            width: CGFloat) -> some View {
         let isCurrent = engine.currentTrack?.id == track.id
         let melt = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
-        return ZStack(alignment: .bottom) {
+        return Button { playOrToggle(track) } label: {
+        ZStack(alignment: .bottom) {
             CoverArtView(track: track, onPalette: { palette in
                 receivePalette(palette, for: track.id)
             }, menuEnabled: false)
@@ -1518,7 +1507,6 @@ extension UI2ExploreView {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                tagChip("SINGLE")
                 Text(track.unnamedDetailSubtitle(
                         displayTitle: displayTitle(track))
                      ?? "\(track.channelCount) 通道 · \(formatTime(track.duration))")
@@ -1544,7 +1532,8 @@ extension UI2ExploreView {
         .shadow(color: DesignTokens.shadow, radius: 10, y: 5)
         .contentShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
-        .onTapGesture { playOrToggle(track) }
+        }
+        .buttonStyle(PressScaleButtonStyle())
         .contextMenu { trackMenuItems(track) }
         .accessibilityLabel(
             "\(displayTitle(track))，\(formatTime(track.duration))")
@@ -1601,14 +1590,15 @@ extension UI2ExploreView {
     }
 
     private func collectionCard(
-        title: String, subtitle: String, chip: String,
+        title: String, subtitle: String,
         track: CoreTrack?, width: CGFloat,
         action: @escaping () -> Void
     ) -> some View {
         let melt = track.flatMap { palettes[$0.id] }?
             .cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
-        return ZStack(alignment: .bottom) {
+        return Button(action: action) {
+        ZStack(alignment: .bottom) {
             if let track {
                 CoverArtView(track: track, onPalette: { palette in
                     receivePalette(palette, for: track.id)
@@ -1634,7 +1624,6 @@ extension UI2ExploreView {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                tagChip(chip)
                 Text(subtitle)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
@@ -1658,7 +1647,8 @@ extension UI2ExploreView {
         .shadow(color: DesignTokens.shadow, radius: 10, y: 5)
         .contentShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
-        .onTapGesture(perform: action)
+        }
+        .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("\(title)，\(subtitle)")
     }
 
@@ -1669,7 +1659,6 @@ extension UI2ExploreView {
         return collectionCard(
             title: smart.label,
             subtitle: "\(tracks.count) 首歌",
-            chip: "智能列表",
             track: representative(tracks, seed: seed),
             width: width) {
             if let first = tracks.first {
@@ -1704,7 +1693,6 @@ extension UI2ExploreView {
         return collectionCard(
             title: playlist.name,
             subtitle: "\(resolved.0.count) 首歌",
-            chip: "歌单",
             track: representative(resolved.0, seed: seed),
             width: width) {
             withAnimation(UI2Motion.resolve(
@@ -1729,9 +1717,6 @@ extension UI2ExploreView {
                     .font(.system(size: 30, weight: .semibold))
                 Text("新建歌单")
                     .font(DesignTokens.headingFont(20))
-                Text("在歌单工具里创建与加曲")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
             }
             .foregroundStyle(DesignTokens.ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1839,7 +1824,6 @@ extension UI2ExploreView {
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.6)
-                            tagChip(tracks.count <= 6 ? "EP" : "歌单")
                         }
                         .frame(maxWidth: .infinity,
                                alignment: .leading)

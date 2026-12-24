@@ -171,12 +171,13 @@ fun Win2Frame(
         targetValue = if (visible) 1f else 0f,
         animationSpec = if (DesktopStore.config.elegantMotion) {
             tween(
-                durationMillis = if (
-                    hideMode == WindowHideMode.MINIMIZE
-                ) {
-                    430
-                } else {
-                    240
+                // 打开/还原都从 Dock 飞出（380），最小化吸回
+                // Dock（430），关闭原地收起（240）：从哪进
+                // 从哪出，进出时长同量级不抽搐。
+                durationMillis = when {
+                    visible -> 380
+                    hideMode == WindowHideMode.MINIMIZE -> 430
+                    else -> 240
                 },
                 easing = FastOutSlowInEasing,
             )
@@ -190,12 +191,12 @@ fun Win2Frame(
     val heightDp = (displayRect.h * desktopHeightDp).dp
     val elevation by animateFloatAsState(
         targetValue = if (focused) 24f else 8f,
-        animationSpec = spring(),
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "winElevation",
     )
     if (!visible && visibilityProgress <= 0.001f) return
     val hideT = (1f - visibilityProgress).coerceIn(0f, 1f)
-    val genie = hideMode == WindowHideMode.MINIMIZE
+    val genie = visible || hideMode == WindowHideMode.MINIMIZE
     val windowCenterXDp =
         (displayRect.x + displayRect.w / 2f) * desktopWidthDp
     val windowBottomDp =
@@ -463,7 +464,7 @@ private fun TrafficLight(
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.82f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "trafficScale",
     )
     // 触控区 20x48（标题栏高 48 满高），可见圆点 13dp、

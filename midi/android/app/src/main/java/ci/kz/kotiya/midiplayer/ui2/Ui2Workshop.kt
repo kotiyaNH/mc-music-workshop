@@ -2,11 +2,21 @@ package ci.kz.kotiya.midiplayer.ui2
 
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,6 +62,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,13 +121,13 @@ import kotlin.math.sin
  */
 
 private enum class Ui2ExportKind(val label: String, val desc: String) {
-    FLAT_ZIP("网易版世界 zip", "推荐：导入存档按按钮即播"),
+    FLAT_ZIP("网易版世界 zip", "导入存档按按钮即播"),
     MCWORLD("国际版 .mcworld", "国际基岩世界"),
     STRUCTURE(
         "结构 .mcstructure",
-        "结构方块加载进已有存档（背包预置不生效）",
+        "结构方块加载进已有存档",
     ),
-    INJECT("注入存档副本", "选存档 zip（加密/解密自动识别），原存档不动"),
+    INJECT("注入存档副本", "原存档不动"),
 }
 
 private data class Ui2Step(
@@ -1303,23 +1315,11 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
                 1 -> {
-                    Text(
-                        "显式选择永远优先，不会被格式强制改写；" +
-                            "不匹配时第一次点导出只警告，再点按所选继续。",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = if (wide) 13.sp else 12.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
                     Ui2WsSyntaxGrid(commandStyle, detailW >= 620.dp) { setStyle(it) }
                     if (samples.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            if (commandStyle == CommandStyle.FOLLOW) {
-                                "命令样例（网易口径；跟随档导出" +
-                                    " .mcworld/注入按目标切换语法）"
-                            } else {
-                                "命令样例（与导出同源）"
-                            },
+                            "命令样例",
                             color = Color.White,
                             fontSize = if (wide) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold)
@@ -1337,7 +1337,7 @@ internal fun Ui2WorkshopPanel(
                 2 -> {
                     val channels = parsed?.channels ?: emptyList()
                     if (channels.isEmpty()) {
-                        Text("解析完成后逐声部调音色/静音。",
+                        Text("暂无声部",
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = if (wide) 14.sp else 13.sp)
                     }
@@ -1413,7 +1413,7 @@ internal fun Ui2WorkshopPanel(
                     Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow(
                         "多音色叠加",
-                        "非鼓音符额外叠一层音色（块数约翻倍）",
+                        "块数约翻倍",
                         layerEnabled,
                     ) { layerEnabled = it }
                     if (layerEnabled) {
@@ -1427,10 +1427,9 @@ internal fun Ui2WorkshopPanel(
                     Ui2SwitchRow(
                         "带入混音台",
                         if (mixerAvailable) {
-                            "静音/独奏/音量/移调随导出（默认关防无声）"
+                            "静音/独奏/音量/移调随导出"
                         } else {
-                            "不可用：工坊选曲与正在播放不是同一首，" +
-                                "混音台设置未带入；选正在播放的曲后可用"
+                            "选正在播放的曲后可用"
                         },
                         // 显示实际生效态：条件不满足时即使记住
                         // 开着也显示关，不假装已带入
@@ -1515,9 +1514,7 @@ internal fun Ui2WorkshopPanel(
                     Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow(
                         "背包预置方块",
-                        "导出时把隐藏方块放进玩家背包；" +
-                            "仅世界 zip/.mcworld/注入存档生效，" +
-                            "结构 .mcstructure 无玩家背包、不带预置",
+                        "结构文件不带预置",
                         presetEnabled,
                     ) { presetEnabled = it }
                     if (presetEnabled) {
@@ -1531,7 +1528,7 @@ internal fun Ui2WorkshopPanel(
                         ) { presetBlockId = it }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "背包格位 $presetSlot · 点格子选位（0–35）",
+                            "格位 $presetSlot",
                             color = Color.White, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -1546,13 +1543,6 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
                 4 -> {
-                    Text(
-                        "预览与导出同一命令链逐块对应，" +
-                            "渲染只画表面块，数字不变。",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = if (wide) 13.sp else 12.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
                     Box(
                         Modifier.fillMaxWidth()
                             .clip(Ui2.InnerRadius)
@@ -1682,9 +1672,7 @@ internal fun Ui2WorkshopPanel(
                     Spacer(Modifier.height(12.dp))
                     Ui2SwitchRow(
                         "直接导入 MC",
-                        "开：导出后直接进 MC（.mcworld 交 MC 打开、" +
-                            "世界 zip 解压成新世界；失败自动改保存文件）；" +
-                            "关：只导出文件自己选位置",
+                        "导出后直接进 MC，失败改保存文件",
                         directImportMc,
                     ) { directImportMc = it }
                     Spacer(Modifier.height(12.dp))
@@ -1823,17 +1811,14 @@ internal fun Ui2WorkshopPanel(
                     .padding(vertical = if (wide) 16.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("MC 工坊", color = Win.TextMain,
-                        fontSize = if (wide) 26.sp else 22.sp,
-                        fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        displayTitle(song),
-                        color = Win.TextDim,
-                        fontSize = if (wide) 13.sp else 12.sp, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    displayTitle(song),
+                    color = Win.TextMain,
+                    fontSize = if (wide) 20.sp else 17.sp,
+                    fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 Row(
                     Modifier.clip(Ui2.Capsule)
                         .background(Ui2.CardFillSoft)
@@ -1845,13 +1830,25 @@ internal fun Ui2WorkshopPanel(
                     Ui2Chip("导出记录", tab == 1) { tab = 1 }
                 }
                 Spacer(Modifier.width(10.dp))
+                val quickInteraction = remember { MutableInteractionSource() }
+                val quickScale = rememberPressScale(quickInteraction)
                 Box(
                     Modifier.size(if (wide) 48.dp else 44.dp)
+                        .graphicsLayer {
+                            scaleX = quickScale; scaleY = quickScale
+                        }
                         .clip(CircleShape)
                         .background(
                             if (Win.isDark) Color.White else Color(0xFF101418),
                         )
-                        .clickable(enabled = !exporting) {
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "快速导出网易版世界 zip"
+                        }
+                        .clickable(
+                            interactionSource = quickInteraction,
+                            indication = null,
+                            enabled = !exporting,
+                        ) {
                             tab = 0
                             expanded = 5
                             startExport(Ui2ExportKind.FLAT_ZIP)
@@ -1863,7 +1860,22 @@ internal fun Ui2WorkshopPanel(
                 }
             }
 
-            if (tab == 1) {
+            // 页签按左右位置横滑：记录在右、流水线在左
+            AnimatedContent(
+                targetState = tab,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    val dir = if (targetState > initialState) 1 else -1
+                    (fadeIn(tween(200)) + slideInHorizontally(
+                        tween(260, easing = FastOutSlowInEasing),
+                    ) { dir * it / 16 }) togetherWith
+                        (fadeOut(tween(150)) + slideOutHorizontally(
+                            tween(200, easing = FastOutSlowInEasing),
+                        ) { -dir * it / 16 })
+                },
+                label = "workshopTab",
+            ) { currentTab ->
+            if (currentTab == 1) {
                 Ui2ExportRecords(
                     wide = wide,
                     cols = recordCols,
@@ -1872,7 +1884,7 @@ internal fun Ui2WorkshopPanel(
             } else if (wide) {
                 // 宽窗双栏：左步骤轨选步，右详情常开当前步
                 val detail = expanded.coerceIn(0, Ui2Steps.lastIndex)
-                Row(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(railW).fillMaxHeight()
                             .verticalScroll(rememberScrollState())
@@ -1898,21 +1910,54 @@ internal fun Ui2WorkshopPanel(
                             .verticalScroll(rememberScrollState())
                             .padding(bottom = 18.dp),
                     ) {
-                        Ui2StepCard(
-                            step = Ui2Steps[detail],
-                            summary = summaryFor(detail),
-                            expanded = true,
-                            index = detail,
-                            selected = true,
-                            collapsible = false,
-                            large = true,
-                            onToggle = { expanded = detail },
-                        ) { stepContent(detail) }
+                        // 详情按步骤轨上下顺序纵滑：选下面的步
+                        // 内容从下进、选上面的从上进。
+                        AnimatedContent(
+                            targetState = detail,
+                            transitionSpec = {
+                                val dir = if (
+                                    targetState > initialState
+                                ) {
+                                    1
+                                } else {
+                                    -1
+                                }
+                                (fadeIn(tween(200)) +
+                                    slideInVertically(
+                                        tween(
+                                            260,
+                                            easing = FastOutSlowInEasing,
+                                        ),
+                                    ) { dir * it / 16 }) togetherWith
+                                    (fadeOut(tween(150)) +
+                                        slideOutVertically(
+                                            tween(
+                                                200,
+                                                easing =
+                                                    FastOutSlowInEasing,
+                                            ),
+                                        ) { -dir * it / 16 })
+                            },
+                            label = "workshopStep",
+                        ) { current ->
+                            Ui2StepCard(
+                                step = Ui2Steps[current],
+                                summary = summaryFor(current),
+                                expanded = true,
+                                index = current,
+                                selected = true,
+                                collapsible = false,
+                                large = true,
+                                animateEnter = false,
+                                onToggle = { expanded = current },
+                            ) { stepContent(current) }
+                        }
                     }
                 }
             } else {
                 Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
                         .padding(bottom = 18.dp),
                 ) {
                     Ui2Steps.forEachIndexed { index, step ->
@@ -1939,6 +1984,7 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1964,15 +2010,17 @@ private fun Ui2StepCard(
     selected: Boolean = false,
     collapsible: Boolean = true,
     large: Boolean = false,
+    animateEnter: Boolean = true,
     onToggle: () -> Unit,
     content: (@Composable () -> Unit)? = null,
 ) {
     val lift by animateFloatAsState(
-        if (expanded) 1f else 0.985f, tween(260), label = "stepLift",
+        if (expanded) 1f else 0.985f,
+        tween(260, easing = FastOutSlowInEasing), label = "stepLift",
     )
     Box(
         Modifier.fillMaxWidth()
-            .ui2Enter(index)
+            .then(if (animateEnter) Modifier.ui2Enter(index) else Modifier)
             .graphicsLayer { scaleX = lift; scaleY = lift }
             .clip(Ui2.CardRadius)
             .background(
@@ -2017,10 +2065,18 @@ private fun Ui2StepCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (collapsible) {
+                    val chevron by animateFloatAsState(
+                        if (expanded || selected) 180f else 0f,
+                        tween(260, easing = FastOutSlowInEasing),
+                        label = "stepChevron",
+                    )
                     Text(
-                        if (expanded || selected) "⌃" else "⌄",
+                        "⌄",
                         color = Color.White, fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = chevron
+                        },
                     )
                 }
             }
@@ -2049,9 +2105,6 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
                 Text("还没有导出记录", color = Win.TextMain,
                     fontSize = if (wide) 17.sp else 16.sp,
                     fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text("保存成功后才记账，取消保存不留假记录。",
-                    color = Win.TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
                 Ui2PrimaryButton("去导出") { onGoExport() }
             }

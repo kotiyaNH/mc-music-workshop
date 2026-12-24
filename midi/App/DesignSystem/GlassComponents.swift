@@ -392,7 +392,6 @@ struct BentoGlassTile: View {
     @ObservedObject private var ambient = UI2AmbientStore.shared
     let icon: String
     let title: String
-    var subtitle: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -407,13 +406,6 @@ struct BentoGlassTile: View {
                     .foregroundStyle(DesignTokens.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity,

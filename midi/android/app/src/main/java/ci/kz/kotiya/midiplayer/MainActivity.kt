@@ -947,7 +947,6 @@ private fun McApp(
     errorMessage?.let { message ->
         AlertDialog(
             onDismissRequest = { errorMessage = null },
-            title = { Text("提示") },
             text = { Text(message) },
             confirmButton = {
                 TextButton(onClick = { errorMessage = null }) { Text("知道了") }

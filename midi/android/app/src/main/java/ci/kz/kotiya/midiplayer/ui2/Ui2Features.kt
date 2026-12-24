@@ -9,6 +9,15 @@ import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -113,12 +123,17 @@ internal fun Ui2FeaturesEntryButton(
     modifier: Modifier = Modifier,
 ) {
     var open by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(interaction)
     Box(
         modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .clickable { open = true }
+            .clickable(
+                interactionSource = interaction, indication = null,
+            ) { open = true }
             .heightIn(min = 48.dp)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
@@ -216,8 +231,27 @@ internal fun Ui2FeaturesPanel(
             }
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.weight(1f)) {
-            when (tab) {
+        AnimatedContent(
+            targetState = tab,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                val dir = if (
+                    targetState.ordinal > initialState.ordinal
+                ) {
+                    1
+                } else {
+                    -1
+                }
+                (fadeIn(tween(200)) + slideInHorizontally(
+                    tween(260, easing = FastOutSlowInEasing),
+                ) { dir * it / 16 }) togetherWith
+                    (fadeOut(tween(150)) + slideOutHorizontally(
+                        tween(200, easing = FastOutSlowInEasing),
+                    ) { -dir * it / 16 })
+            },
+            label = "featureTab",
+        ) { currentTab ->
+            when (currentTab) {
                 FeatureTab.PLAYLISTS -> PlaylistsTab(
                     cols = cols,
                     store = store,
@@ -378,7 +412,7 @@ private fun PlaylistsTab(
         if (playlists.isEmpty()) {
             Ui2EmptyState(
                 "还没有歌单",
-                "在上方输入名称新建一个，把曲库里的曲加进来整单播放。",
+                "在上方输入名称新建。",
             )
         }
         val playlistCard: @Composable (CorePlaylist) -> Unit = { playlist ->
@@ -415,7 +449,7 @@ private fun PlaylistsTab(
                         expandedId = if (expanded) null else playlist.id
                     }
                 }
-                if (expanded) {
+                Ui2Expand(expanded) {
                     Spacer(Modifier.height(10.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -438,7 +472,7 @@ private fun PlaylistsTab(
                             status = "已删除歌单「${playlist.name}」"
                         }
                     }
-                    if (renamingId == playlist.id) {
+                    Ui2Expand(renamingId == playlist.id) {
                         Spacer(Modifier.height(8.dp))
                         Row(
                             horizontalArrangement =
@@ -465,14 +499,8 @@ private fun PlaylistsTab(
                             }
                         }
                     }
-                    if (addingToId == playlist.id) {
+                    Ui2Expand(addingToId == playlist.id) {
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            "点曲目加入歌单（已在单内的不再重复）",
-                            color = Win.TextDim,
-                            fontSize = 12.sp,
-                        )
-                        Spacer(Modifier.height(6.dp))
                         FeatureGrid(tracks, cols) { track ->
                                 val inside =
                                     track.id in playlist.trackIds
@@ -502,12 +530,12 @@ private fun PlaylistsTab(
                                 }
                         }
                         if (tracks.isEmpty()) {
-                            Ui2EmptyState("曲库是空的", "先导入 MIDI，再回来往歌单加曲。")
+                            Ui2EmptyState("曲库是空的", "先导入 MIDI。")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (resolved.isEmpty()) {
-                        Ui2EmptyState("歌单是空的", "点「添加曲目」从曲库选曲进来。")
+                        Ui2EmptyState("歌单是空的", "点「添加曲目」选曲。")
                     }
                     // 已入单行带 ↑↓移除三钮，最多双列保标题可读
                     FeatureGrid(
@@ -601,7 +629,7 @@ private fun SmartTab(
         if (list.isEmpty()) {
             Ui2StatusLine(
                 when (kind) {
-                    CoreSmartList.RECENT -> "还没有播放记录，播一首就会出现在这里。"
+                    CoreSmartList.RECENT -> "播一首就会出现在这里。"
                     CoreSmartList.FAVORITES -> "还没有收藏曲目。"
                     CoreSmartList.NEVER_PLAYED -> "曲库里的曲都播过了。"
                     else -> "曲库是空的，先导入 MIDI。"
@@ -804,8 +832,7 @@ private fun BatchTab(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "语法跟随工坊设置：$syntaxLabel · $encryptionLabel（结构包无 db 不受影响）· 已选 ${effectiveSelected.size} 首 · " +
-                "逐首真导出打包成一个 zip，超 150k 块的单首失败不拖累整批",
+            "$syntaxLabel · $encryptionLabel · 已选 ${effectiveSelected.size} 首",
             color = Win.TextDim,
             fontSize = 12.sp,
         )
@@ -851,7 +878,7 @@ private fun BatchTab(
         }
         Spacer(Modifier.height(10.dp))
         if (tracks.isEmpty()) {
-            Ui2EmptyState("曲库是空的", "先导入 MIDI，再回来批量导出。")
+            Ui2EmptyState("曲库是空的", "先导入 MIDI。")
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
@@ -1414,11 +1441,6 @@ private fun ToolsTab(wide: Boolean) {
                     lastTap = now
                 }
             }
-            Text(
-                "强拍高音、弱拍低音；改 BPM/拍数下一拍生效。",
-                color = Win.TextDim,
-                fontSize = 12.sp,
-            )
         }
     }
     val tunerCard: @Composable () -> Unit = {
@@ -1430,11 +1452,6 @@ private fun ToolsTab(wide: Boolean) {
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(4.dp))
-            Text(
-                "点音名持续发参考音，再点一次停。A4 = 440Hz。",
-                color = Win.TextDim,
-                fontSize = 12.sp,
-            )
             Spacer(Modifier.height(8.dp))
             Text("吉他标准调弦", color = Win.TextDim, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))

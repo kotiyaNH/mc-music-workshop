@@ -2,6 +2,9 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
@@ -177,10 +180,17 @@ fun ShellRoot(
                         .firstOrNull { it.name == shortcut.kindName }
                         ?: continue
                     if (kind in hiddenKinds || kind !in content) continue
+                    val iconInteraction = remember(kind) {
+                        MutableInteractionSource()
+                    }
                     Column(
                         Modifier.width(72.dp)
+                            .pressScale(iconInteraction)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { manager.open(kind) }
+                            .clickable(
+                                interactionSource = iconInteraction,
+                                indication = null,
+                            ) { manager.open(kind) }
                             .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -214,8 +224,17 @@ fun ShellRoot(
             }
         }
         if (desktopConfig.showWidget) {
+            val widgetInteraction = remember {
+                MutableInteractionSource()
+            }
+            val widgetProgress by animateFloatAsState(
+                targetValue = cover.progress.coerceIn(0f, 1f),
+                animationSpec = tween(300, easing = LinearEasing),
+                label = "widgetProgress",
+            )
             Column(
                 Modifier.align(Alignment.TopEnd)
+                    .pressScale(widgetInteraction)
                     .padding(end = 14.dp, top = 18.dp)
                     .width(if (desktopW < ShellTokens.TabletMinWidthDp) 184.dp else 220.dp)
                     .clip(RoundedCornerShape(18.dp))
@@ -224,7 +243,10 @@ fun ShellRoot(
                         0.5.dp, ShellTokens.GlassBorder,
                         RoundedCornerShape(18.dp),
                     )
-                    .clickable { onCoverClick() }
+                    .clickable(
+                        interactionSource = widgetInteraction,
+                        indication = null,
+                    ) { onCoverClick() }
                     .padding(14.dp),
             ) {
                 Text(
@@ -247,9 +269,8 @@ fun ShellRoot(
                         ),
                 ) {
                     Box(
-                        Modifier.fillMaxWidth(
-                            cover.progress.coerceIn(0f, 1f),
-                        ).height(4.dp)
+                        Modifier.fillMaxWidth(widgetProgress)
+                            .height(4.dp)
                             .clip(RoundedCornerShape(50))
                             .background(cover.accent),
                     )

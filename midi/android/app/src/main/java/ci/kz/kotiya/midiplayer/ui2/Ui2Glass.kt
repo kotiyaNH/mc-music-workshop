@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -136,7 +135,7 @@ internal fun rememberPressScale(
     val scale by animateFloatAsState(
         if (pressed) 0.96f else 1f,
         if (DesktopStore.config.elegantMotion) {
-            spring(dampingRatio = 0.55f, stiffness = 650f)
+            spring(dampingRatio = 0.6f, stiffness = 600f)
         } else {
             snap()
         },
@@ -351,9 +350,14 @@ internal fun Ui2SwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 48.dp)
+            .clip(Ui2.InnerRadius)
+            .background(
+                if (pressed) Ui2.CardFillSoft else Color.Transparent,
+            )
             .toggleable(
                 value = checked,
                 interactionSource = interaction,
@@ -428,7 +432,23 @@ internal fun Ui2SliderRow(
     }
 }
 
-/** 分区标题：编号点+粗标题+右侧摘要。 */
+/** 全 UI2 展开/收起同一规格：从触发处长出、收回原处，
+ *  不再各面板自定裸时长。进 260 / 出 200，淡入略快于高度。 */
+internal object Ui2Motion {
+    val Expand = tween<androidx.compose.ui.unit.IntSize>(
+        260, easing = FastOutSlowInEasing,
+    )
+    val Shrink = tween<androidx.compose.ui.unit.IntSize>(
+        200, easing = FastOutSlowInEasing,
+    )
+    val FadeIn = tween<Float>(200)
+    val FadeOut = tween<Float>(150)
+    const val EnterMs = 260
+    const val ExitMs = 200
+}
+
+/** 分区标题：粗标题+右侧状态摘要。编号只是装饰小字，
+ *  不再渲染（参数保留兼容既有调用）。 */
 @Composable
 internal fun Ui2SectionHeader(
     number: String,
@@ -436,15 +456,6 @@ internal fun Ui2SectionHeader(
     summary: String? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(7.dp)
-                .background(Color(0xFF2FBF8F), CircleShape),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(number, color = Win.TextDim, fontSize = 12.sp,
-            fontWeight = FontWeight.Bold, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.width(6.dp))
         Text(title, color = Win.TextMain, fontSize = 16.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -464,13 +475,11 @@ internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = expanded,
         enter = expandVertically(
-            tween(280, easing = FastOutSlowInEasing),
-            expandFrom = Alignment.Top,
-        ) + fadeIn(tween(220)),
+            Ui2Motion.Expand, expandFrom = Alignment.Top,
+        ) + fadeIn(Ui2Motion.FadeIn),
         exit = shrinkVertically(
-            tween(240, easing = FastOutSlowInEasing),
-            shrinkTowards = Alignment.Top,
-        ) + fadeOut(tween(160)),
+            Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
+        ) + fadeOut(Ui2Motion.FadeOut),
     ) {
         Column { content() }
     }
@@ -483,13 +492,11 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
         visible = text.isNotBlank(),
         // 高度展开+淡入同步，不再整行突然插入顶走下方内容
         enter = expandVertically(
-            tween(260, easing = FastOutSlowInEasing),
-            expandFrom = Alignment.Top,
-        ) + fadeIn(tween(200)),
+            Ui2Motion.Expand, expandFrom = Alignment.Top,
+        ) + fadeIn(Ui2Motion.FadeIn),
         exit = shrinkVertically(
-            tween(220, easing = FastOutSlowInEasing),
-            shrinkTowards = Alignment.Top,
-        ) + fadeOut(tween(150)),
+            Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
+        ) + fadeOut(Ui2Motion.FadeOut),
     ) {
         Box(
             Modifier.fillMaxWidth()
@@ -536,9 +543,6 @@ internal fun Ui2EmptyState(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .clip(Ui2.InnerRadius)
-            .background(Ui2.CardFillSoft)
-            .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
             .semantics {
                 liveRegion = LiveRegionMode.Polite
                 contentDescription =

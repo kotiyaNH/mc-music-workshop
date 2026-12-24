@@ -884,26 +884,22 @@ struct UI2ControlView: View {
                 count: isLandscape ? 4 : 2),
             spacing: 12) {
             BentoGlassTile(icon: "pencil.and.list.clipboard",
-                           title: "MIDI 编辑",
-                           subtitle: "改音符与轨道") {
+                           title: "MIDI 编辑") {
                 onOpenEditor()
             }
             .frame(height: isLandscape ? 88 : 116)
             BentoGlassTile(icon: "trash",
-                           title: "回收站与同步",
-                           subtitle: "恢复与跨端对齐") {
+                           title: "回收站与同步") {
                 onOpenTrashSync()
             }
             .frame(height: isLandscape ? 88 : 116)
             BentoGlassTile(icon: "gearshape",
-                           title: "设置",
-                           subtitle: "播放与外观") {
+                           title: "设置") {
                 onOpenSettings()
             }
             .frame(height: isLandscape ? 88 : 116)
             BentoGlassTile(icon: "stethoscope",
-                           title: "诊断日志",
-                           subtitle: "排查播放问题") {
+                           title: "诊断日志") {
                 onOpenDiagnostics()
             }
             .frame(height: isLandscape ? 88 : 116)

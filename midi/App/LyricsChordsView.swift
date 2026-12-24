@@ -761,8 +761,9 @@ struct LyricsChordsView: View {
                 }
                 .onChange(of: currentLine) { _, newValue in
                     guard follow, newValue >= 0 else { return }
-                    withAnimation(reduceMotion ? nil
-                                  : .easeInOut(duration: 0.35)) {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .easeInOut(duration: 0.35))) {
                         proxy.scrollTo(newValue, anchor: .center)
                     }
                 }
@@ -814,7 +815,7 @@ struct LyricsChordsView: View {
             .contentShape(RoundedRectangle(cornerRadius: 10,
                                            style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
         .disabled(onSeek == nil)
         .accessibilityLabel("歌词 \(line.text)")
     }
@@ -898,8 +899,9 @@ struct LyricsChordsView: View {
                 }
                 .onChange(of: currentId) { _, newValue in
                     guard follow, newValue >= 0 else { return }
-                    withAnimation(reduceMotion ? nil
-                                  : .easeInOut(duration: 0.35)) {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .easeInOut(duration: 0.35))) {
                         proxy.scrollTo(newValue, anchor: .center)
                     }
                 }

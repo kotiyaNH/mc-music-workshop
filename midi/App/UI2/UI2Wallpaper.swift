@@ -291,7 +291,7 @@ struct UI2WallpaperSettingsSection: View {
                                 in: Capsule())
                 Button("恢复默认") {
                     store.reset()
-                    status = "已恢复默认底布"
+                    status = "已恢复默认"
                 }
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
@@ -309,17 +309,18 @@ struct UI2WallpaperSettingsSection: View {
                               == UI2WallpaperStore.defaultDim)
                 .opacity(store.hasImage ? 1 : 0.55)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleButtonStyle())
             sliderRow("壁纸模糊", value: store.blurPercent) {
                 store.setBlurPercent($0)
             }
             sliderRow("壁纸压暗", value: store.dimPercent) {
                 store.setDimPercent($0)
             }
-            Text(status
-                 ?? "选图后画布与玻璃背景同步生效，重启保留。")
-                .font(.system(size: 12))
-                .foregroundStyle(DesignTokens.inkSecondary)
+            if let status {
+                Text(status)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
         }
         .photosPicker(isPresented: $showPicker,
                       selection: $photoItem,
@@ -336,7 +337,7 @@ struct UI2WallpaperSettingsSection: View {
                         return
                     }
                     status = store.importImage(data: data)
-                        ?? "壁纸已应用到画布"
+                        ?? "壁纸已应用"
                 } catch {
                     status = "这张图还没下载到本机，请在相册里打开它后再选"
                 }
@@ -361,7 +362,7 @@ struct UI2WallpaperSettingsSection: View {
                     .overlay(Color.black.opacity(
                         store.dimPercent / 100 * 0.85))
             } else {
-                Text("未设置壁纸，画布为封面环境光底布")
+                Text("未设置壁纸")
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }

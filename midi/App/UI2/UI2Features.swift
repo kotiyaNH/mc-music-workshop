@@ -1555,7 +1555,7 @@ struct UI2ToolsView: View {
                 }
                 featureChip("点按测速", false) { tapTempo() }
             }
-            Text("强拍高音、弱拍低音；改 BPM/拍数下一拍生效。")
+            Text("改 BPM/拍数下一拍生效。")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
             if let audioStatus {
@@ -1626,10 +1626,10 @@ struct UI2ToolsView: View {
 
     private var tunerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("调音器 · 参考音")
+            Text("调音器")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(DesignTokens.ink)
-            Text("点音名持续发参考音，再点一次停。A4 = 440Hz。")
+            Text("点音名发声，再点停。A4 = 440Hz。")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
             Text("吉他标准调弦")

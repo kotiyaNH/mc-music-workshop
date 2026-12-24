@@ -121,7 +121,7 @@ internal fun Ui2EmptyPanel(
         if (maxWidth < 520.dp) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "$title · 先在曲库打开一首，这里实时跟随播放",
+                    title,
                     color = Win.TextDim, fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                 )
@@ -131,7 +131,7 @@ internal fun Ui2EmptyPanel(
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "$title · 先在曲库打开一首，这里实时跟随播放",
+                    title,
                     color = Win.TextDim, fontSize = 14.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -740,8 +740,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "${parsed.channels.size} 通道 · ${parsed.notes.size} 音符" +
-                        " · 点按时间轴跳转 · 双指缩放",
+                    "${parsed.channels.size} 通道 · ${parsed.notes.size} 音符",
                     color = Win.TextDim, fontSize = 12.sp, maxLines = 1,
                 )
             }
@@ -1695,7 +1694,7 @@ internal fun Ui2ScorePanel(
             Modifier.fillMaxSize()
                 .padding(if (maxWidth >= 1080.dp) 20.dp else 14.dp),
         ) {
-            Ui2SectionHeader("01", "五线谱", displayTitle)
+            Ui2SectionHeader("01", displayTitle)
             Spacer(Modifier.height(if (wide) 14.dp else 10.dp))
             if (wide) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {

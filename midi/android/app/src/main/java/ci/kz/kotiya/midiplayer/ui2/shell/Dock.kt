@@ -2,7 +2,8 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +78,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -248,6 +251,7 @@ fun ShellDock(
         val coverInteraction = remember { MutableInteractionSource() }
         val progress by animateFloatAsState(
             targetValue = cover.progress.coerceIn(0f, 1f),
+            animationSpec = tween(300, easing = LinearEasing),
             label = "coverProgress",
         )
         Box(
@@ -417,6 +421,15 @@ fun StartMenu(
         title.lowercase(Locale.ROOT).contains(q) ||
             track.id.lowercase(Locale.ROOT).contains(q)
     }.take(8)
+    // 关菜单后清搜索/电源展开：等退场播完再清，退场中
+    // 不跳变；下次打开是干净的已固定页，不停在旧搜索。
+    LaunchedEffect(visible) {
+        if (!visible) {
+            kotlinx.coroutines.delay(280)
+            query = ""
+            powerOpen = false
+        }
+    }
     val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(3) }
     val recentExports = exports.take(3)
 
@@ -437,13 +450,24 @@ fun StartMenu(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(220)) + slideInVertically(
-            animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f),
+        // 从 Dock 开始钮一侧长出：底边中心为锚上滑+微缩放，
+        // 关闭沿同一路径收回 Dock，不再中心缩放。
+        enter = fadeIn(tween(200)) + slideInVertically(
+            animationSpec = tween(260, easing = FastOutSlowInEasing),
             initialOffsetY = { it / 4 },
-        ) + scaleIn(tween(260), initialScale = 0.97f),
-        exit = fadeOut(tween(180)) + slideOutVertically(
-            tween(220), targetOffsetY = { it / 4 },
-        ) + scaleOut(tween(220), targetScale = 0.97f),
+        ) + scaleIn(
+            tween(260, easing = FastOutSlowInEasing),
+            initialScale = 0.97f,
+            transformOrigin = TransformOrigin(0.5f, 1f),
+        ),
+        exit = fadeOut(tween(150)) + slideOutVertically(
+            tween(200, easing = FastOutSlowInEasing),
+            targetOffsetY = { it / 4 },
+        ) + scaleOut(
+            tween(200, easing = FastOutSlowInEasing),
+            targetScale = 0.97f,
+            transformOrigin = TransformOrigin(0.5f, 1f),
+        ),
         modifier = modifier,
     ) {
         BoxWithConstraints(
@@ -536,7 +560,7 @@ fun StartMenu(
                         ) { play(track) }
                     }
                 } else {
-                    SectionHeader("已固定", "全部应用")
+                    SectionHeader("已固定")
                     Spacer(Modifier.height(12.dp))
                     PinnedGrid(
                         kinds = filteredKinds,
@@ -548,7 +572,7 @@ fun StartMenu(
                         },
                     )
                     Spacer(Modifier.height(16.dp))
-                    SectionHeader("推荐", "最近使用")
+                    SectionHeader("推荐")
                     Spacer(Modifier.height(8.dp))
                     if (twoColumnRecommend) {
                         Row(
@@ -558,11 +582,10 @@ fun StartMenu(
                             Column(Modifier.weight(1f)) {
                                 RecommendGroupTitle("最近曲目")
                                 if (recentTracks.isEmpty()) {
-                                    EmptyLine("暂无最近曲目")
                                     RecommendRow(
                                         Icons.Filled.UploadFile,
                                         "导入 MIDI",
-                                        "导入后会出现在这里",
+                                        "暂无最近曲目",
                                         Color(0xFF2E7D5B),
                                     ) {
                                         importActions.onImportMidi()
@@ -584,11 +607,10 @@ fun StartMenu(
                             Column(Modifier.weight(1f)) {
                                 RecommendGroupTitle("最近导出")
                                 if (recentExports.isEmpty()) {
-                                    EmptyLine("暂无导出记录")
                                     RecommendRow(
                                         Icons.Filled.ViewInAr,
                                         "打开 MC 工坊",
-                                        "导出后会出现在这里",
+                                        "暂无导出记录",
                                         Color(0xFF8A4B2A),
                                     ) {
                                         manager.open(Win2Kind.WORKSHOP)
@@ -612,11 +634,10 @@ fun StartMenu(
                     } else {
                         RecommendGroupTitle("最近曲目")
                         if (recentTracks.isEmpty()) {
-                            EmptyLine("暂无最近曲目")
                             RecommendRow(
                                 Icons.Filled.UploadFile,
                                 "导入 MIDI",
-                                "导入后会出现在这里",
+                                "暂无最近曲目",
                                 Color(0xFF2E7D5B),
                             ) {
                                 importActions.onImportMidi()
@@ -637,11 +658,10 @@ fun StartMenu(
                         Spacer(Modifier.height(8.dp))
                         RecommendGroupTitle("最近导出")
                         if (recentExports.isEmpty()) {
-                            EmptyLine("暂无导出记录")
                             RecommendRow(
                                 Icons.Filled.ViewInAr,
                                 "打开 MC 工坊",
-                                "导出后会出现在这里",
+                                "暂无导出记录",
                                 Color(0xFF8A4B2A),
                             ) {
                                 manager.open(Win2Kind.WORKSHOP)
@@ -696,10 +716,16 @@ fun StartMenu(
               }
                 AnimatedVisibility(
                     visible = powerOpen,
-                    enter = fadeIn(tween(200)) +
-                        expandVertically(tween(260)),
-                    exit = fadeOut(tween(150)) +
-                        shrinkVertically(tween(240)),
+                    // 电源钮在底部栏：面板贴着底栏向上长出、
+                    // 向下收回，不再从顶部往下揭。
+                    enter = fadeIn(tween(200)) + expandVertically(
+                        tween(260, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Bottom,
+                    ),
+                    exit = fadeOut(tween(150)) + shrinkVertically(
+                        tween(200, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Bottom,
+                    ),
                 ) {
                     Row(
                         Modifier
@@ -843,7 +869,7 @@ private fun StartSearchField(
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    "在此处键入以搜索窗口、曲目",
+                    "搜索窗口、曲目",
                     color = ShellTokens.TextSecondary,
                     fontSize = 15.sp,
                     maxLines = 1,
@@ -890,7 +916,7 @@ private fun StartSearchField(
 }
 
 @Composable
-private fun SectionHeader(title: String, trailing: String) {
+private fun SectionHeader(title: String, trailing: String? = null) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             title,
@@ -901,11 +927,14 @@ private fun SectionHeader(title: String, trailing: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            trailing, color = ShellTokens.TextSecondary, fontSize = 12.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                trailing, color = ShellTokens.TextSecondary,
+                fontSize = 12.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

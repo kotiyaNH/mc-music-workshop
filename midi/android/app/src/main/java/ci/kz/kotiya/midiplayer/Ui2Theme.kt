@@ -773,27 +773,12 @@ internal fun ModuleHeader(
     modifier: Modifier = Modifier,
     active: Boolean = true,
 ) {
+    // 编号/圆点/横线都是装饰，不再渲染；只留标题本身
+    // （number/active 参数保留兼容既有调用）。
     Row(
         modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(
-            Modifier.size(6.dp).background(
-                // 模块头点改灰（26.4.0）：绿只留真状态点
-                if (active) Win.TextDim else Win.TextDisabled.copy(alpha = 0.5f),
-                CircleShape,
-            ),
-        )
-        Text(
-            number,
-            color = Win.TextDisabled,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            letterSpacing = 1.5.sp,
-            maxLines = 1,
-        )
         Text(
             title,
             color = Win.TextMain,
@@ -803,7 +788,6 @@ internal fun ModuleHeader(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Box(Modifier.weight(1f).height(1.dp).background(Win.Border))
     }
 }
 
@@ -1175,8 +1159,15 @@ internal fun LatestMenu(
             shadowElevation = 16.dp,
             modifier = Modifier.widthIn(min = 252.dp, max = 368.dp)
                 .graphicsLayer {
+                    // 从触发按钮一侧长出：向上展开（offset 为负）
+                    // 以底边为锚、向下展开以顶边为锚，不再中心缩放。
+                    val upward = offsetYDp < 0f
+                    transformOrigin = TransformOrigin(
+                        0.5f, if (upward) 1f else 0f,
+                    )
                     alpha = enter.value
-                    translationY = (1f - enter.value) * -8f * density.density
+                    translationY = (1f - enter.value) *
+                        (if (upward) 8f else -8f) * density.density
                     val s = 0.98f + 0.02f * enter.value
                     scaleX = s
                     scaleY = s

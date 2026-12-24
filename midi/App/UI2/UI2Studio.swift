@@ -214,7 +214,7 @@ struct UI2StudioView: View {
 
     private var emptyLibrary: some View {
         VStack(spacing: 18) {
-            Text("曲库还是空的，导入一首 MIDI 这里就是工作室")
+            Text("曲库是空的，先导入 MIDI")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .multilineTextAlignment(.center)
@@ -549,10 +549,12 @@ struct UI2StudioView: View {
                         isCompactHeight ? 22 : 26))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(subtitleText)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .lineLimit(1)
+                if !subtitleText.isEmpty {
+                    Text(subtitleText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
             if let track {
@@ -572,13 +574,13 @@ struct UI2StudioView: View {
     }
 
     private var subtitleText: String {
-        guard let track else { return "MC 音乐工坊" }
+        guard let track else { return "" }
         // 未命名曲目小字：原始文件名+大小+添加日期
         if let detail = track.unnamedDetailSubtitle(
             displayTitle: library.displayTitle(for: track)) {
             return detail
         }
-        return "MIDI · \(track.channelCount) 通道 · "
+        return "\(track.channelCount) 通道 · "
             + "\(track.noteCount) 音符"
     }
 }

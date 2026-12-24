@@ -323,6 +323,7 @@ struct ProjectView: View {
                    let info = parsed.channels.first(
                        where: { $0.channel == channel }) {
                     TrackContextSheet(info: info)
+                        .gradientBlurAppear()
                 }
             }
             .onAppear { rebuildFragmentsIfNeeded(parsed) }
@@ -471,7 +472,9 @@ struct ProjectView: View {
         guard let from = order.firstIndex(of: dragChannel) else { return }
         let target = min(order.count - 1, max(0, Int(y / rowHeight)))
         guard target != from else { return }
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+        withAnimation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.2))) {
             order.move(fromOffsets: IndexSet(integer: from),
                        toOffset: target > from ? target + 1 : target)
             channelOrder = order
@@ -742,7 +745,7 @@ struct TrackContextSheet: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 20)).foregroundStyle(pal.faint)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("关闭")
             }
             HStack(spacing: 10) {
@@ -825,7 +828,7 @@ struct TrackContextSheet: View {
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("打开音色页")
                 .help("打开音色窗口（一键预设 / 选 SF2 音色库）")
             }
@@ -866,7 +869,7 @@ struct TrackContextSheet: View {
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleButtonStyle())
     }
 }
 

@@ -21,12 +21,9 @@ enum WCSaveEncryption: String, CaseIterable, Identifiable, Sendable {
     var detail: String {
         switch self {
         case .decrypted:
-            return "db 数据库为明文，国际版/解密工具可直接打开；"
-                + "注入加密存档时自动解密读取、输出明文。"
+            return "不加密，国际版能直接打开。"
         case .encrypted:
-            return "db 的 CURRENT/MANIFEST/表文件按网易格式加密"
-                + "（LOCK/.log 不加密）；注入时沿用输入存档密钥，"
-                + "新导出用默认密钥。国际版无法直接打开加密存档。"
+            return "按网易格式加密，国际版打不开。"
         }
     }
 }

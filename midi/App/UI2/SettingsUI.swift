@@ -403,16 +403,19 @@ struct UI2SettingsSheet: View {
         }
     }
 
-    private func toggleRow(_ title: String, subtitle: String,
+    private func toggleRow(_ title: String,
+                           subtitle: String? = nil,
                            isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(DesignTokens.ink)
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
             }
             Spacer()
             Toggle(title, isOn: isOn)
@@ -484,14 +487,10 @@ struct UI2SettingsSheet: View {
             chipRow(options: ThemeMode.allCases.map {
                 ($0.rawValue, $0.label)
             }, selection: $themeModeRaw)
-            Text("浅色为真浅底、深色为 OLED 深底，随上方"
-                 + "明暗切换；下方风格与强调色即时生效。")
-                .font(.system(size: 12))
-                .foregroundStyle(DesignTokens.inkSecondary)
             // 主题风格双卡（预览色块可视化选择）
             HStack(spacing: 12) {
-                styleCard(.monet, subtitle: "彩色图标与环境光")
-                styleCard(.mono, subtitle: "纯黑白灰阶")
+                styleCard(.monet)
+                styleCard(.mono)
             }
             // 强调色莫奈色板（单色时禁用并注明）
             VStack(alignment: .leading, spacing: 8) {
@@ -507,16 +506,14 @@ struct UI2SettingsSheet: View {
                 }
                 .opacity(themeStore.isMono ? 0.45 : 1)
                 .disabled(themeStore.isMono)
-                Text(themeStore.isMono
-                     ? "黑白单色下强调色恒为中性黑白，"
-                       + "切回莫奈彩色后可换。"
-                     : "全 App 按钮、开关与选中态统一走此色。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                if themeStore.isMono {
+                    Text("单色下不可换，切回莫奈彩色后可用。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
             }
             toggleRow("单色封面灰度",
-                      subtitle: "黑白单色时封面转灰度；"
-                          + "关则封面保留彩色",
+                      subtitle: "仅黑白单色时生效",
                       isOn: $themeStore.monoCoverGray)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -533,7 +530,7 @@ struct UI2SettingsSheet: View {
                     set: { desktop.setBlurPercent($0) }),
                        in: 0...100, step: 1)
                     .tint(DesignTokens.accent)
-                Text("0% 关闭环境光为静态底色；越大柔光越散，默认 25%")
+                Text("0% 关闭，默认 25%")
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
@@ -541,7 +538,6 @@ struct UI2SettingsSheet: View {
             // 实现见 UI2Wallpaper.swift）
             UI2WallpaperSettingsSection()
             toggleRow("优雅动画",
-                      subtitle: "环境光过渡、页签滑块与展开动画；关为瞬时",
                       isOn: Binding(
                         get: { desktop.config.elegantMotion },
                         set: { desktop.setElegantMotion($0) }))
@@ -550,8 +546,7 @@ struct UI2SettingsSheet: View {
 
     /// 主题风格预览卡：莫奈 = 强调色块，单色 = 灰阶块；
     /// 选中描边走 accent（单色时即 ink）+ 右上对勾。
-    private func styleCard(_ style: UI2ThemeStyle,
-                           subtitle: String) -> some View {
+    private func styleCard(_ style: UI2ThemeStyle) -> some View {
         let selected = themeStore.style == style
         let swatches: [Color] = style == .monet
             ? [themeStore.accent.color]
@@ -582,26 +577,21 @@ struct UI2SettingsSheet: View {
                                         in: Circle())
                     }
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(style.label)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
+                Text(style.label)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DesignTokens.ink)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.card,
+            // 嵌在分组卡内：靠更实一档底色分层，
+            // 不再同色卡套卡 + 描边硬撑；选中才描边
+            .background(DesignTokens.cardStrong,
                         in: RoundedRectangle(
                             cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20,
                                       style: .continuous)
-                .stroke(selected ? DesignTokens.accent
-                                 : DesignTokens.glassStroke,
-                        lineWidth: selected ? 2
-                            : DesignTokens.glassStrokeWidth))
+                .stroke(DesignTokens.accent, lineWidth: 2)
+                .opacity(selected ? 1 : 0))
             .contentShape(RoundedRectangle(cornerRadius: 20,
                                            style: .continuous))
         }
@@ -692,8 +682,7 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .frame(width: 42, alignment: .trailing)
             }
-            toggleRow("显示歌词", subtitle: "播放页歌词面板入口",
-                      isOn: $showLyrics)
+            toggleRow("显示歌词", isOn: $showLyrics)
             toggleRow("练习提速",
                       subtitle: "AB 循环每圈 +0.05×",
                       isOn: $engine.practiceSpeedUp)
@@ -720,9 +709,6 @@ struct UI2SettingsSheet: View {
             .tint(DesignTokens.accent)
             .font(.system(size: 15))
             .foregroundStyle(DesignTokens.ink)
-            Text("后台播放与锁屏、控制中心控制可用。")
-                .font(.system(size: 12))
-                .foregroundStyle(DesignTokens.inkSecondary)
         }
     }
 
@@ -754,7 +740,7 @@ struct UI2SettingsSheet: View {
     private var modulesGroup: some View {
         group("模块", icon: "square.grid.2x2",
               color: DesignTokens.themed(hex: 0x2F6FBE)) {
-            Text("曲库/工坊/音色隐藏后从底栏移除，走带隐藏后移除右下封面钮，音轨/卷帘等隐藏后撤播放页对应面板；中控台与设置恒显保恢复入口。")
+            Text("隐藏后入口消失，可在此恢复。")
                 .font(.system(size: 12))
                 .foregroundStyle(DesignTokens.inkSecondary)
             ForEach(SettingsModuleKind.allCases) { kind in
@@ -785,7 +771,7 @@ struct UI2SettingsSheet: View {
                     }
                 }
             }
-            actionRow("打开音色页（下载/导入/每轨音色）",
+            actionRow("打开音色页",
                       icon: "waveform") {
                 if let onOpenSoundFont {
                     dismiss()
@@ -1323,7 +1309,7 @@ struct UI2OnboardingView: View {
     private let tiles: [Tile] = [
         Tile(id: 0, icon: "music.note.list", title: "导入 MIDI",
              detail: "左下角 + 导入曲目，封面按曲目内容自动生成。"),
-        Tile(id: 1, icon: "play.circle.fill", title: "沉浸播放",
+        Tile(id: 1, icon: "play.circle.fill", title: "播放",
              detail: "右下圆形封面打开全屏播放、音轨、卷帘与混音。"),
         Tile(id: 2, icon: "cube.box.fill", title: "MC 工坊",
              detail: "把曲目导出成命令方块音乐，注入存档副本。"),
@@ -1350,11 +1336,6 @@ struct UI2OnboardingView: View {
                         .font(DesignTokens.titleFont(
                             isLandscape ? 26 : 34))
                         .foregroundStyle(DesignTokens.ink)
-                    Text("把 MIDI 变成游戏里能响的音乐")
-                        .font(.system(
-                            size: isLandscape ? 14 : 16,
-                            weight: .medium))
-                        .foregroundStyle(DesignTokens.ink.opacity(0.7))
                 }
                 .padding(.top, isLandscape ? 6 : 18)
 
@@ -1378,6 +1359,8 @@ struct UI2OnboardingView: View {
                     .foregroundStyle(DesignTokens.ink.opacity(0.85))
                     .frame(minHeight: isLandscape ? 28 : 40,
                            alignment: .topLeading)
+                    .id(selected)
+                    .transition(.gradientBlurPop)
                     .animation(UI2Motion.resolve(
                                    reduceMotion: reduceMotion,
                                    .easeInOut(duration: 0.2)),

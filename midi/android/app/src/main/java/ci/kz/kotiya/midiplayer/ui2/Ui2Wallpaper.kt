@@ -438,7 +438,7 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
     Ui2Card(modifier) {
         Ui2SectionHeader(
             "04", "桌面壁纸",
-            if (state.hasImage) "自定义" else "默认环境光",
+            if (state.hasImage) "自定义" else "默认",
         )
         Spacer(Modifier.height(10.dp))
         Box(
@@ -472,7 +472,7 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
                 )
             } else {
                 Text(
-                    "未设置壁纸，桌面为封面环境光底布",
+                    "未设置壁纸",
                     color = Win.TextDim, fontSize = 12.sp,
                 )
             }
@@ -553,11 +553,13 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
                 Ui2WallpaperStore.setDimPercent(dimLocal)
             },
         )
-        Text(
-            status ?: "选图后桌面与窗口玻璃背景同步生效，重启保留。",
-            color = Win.TextDim, fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(top = 2.dp),
-        )
+        status?.let {
+            Text(
+                it,
+                color = Win.TextDim, fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }

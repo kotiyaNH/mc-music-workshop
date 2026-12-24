@@ -827,16 +827,13 @@ struct SoundFontView: View {
                             engine.setSoundMode(.soundFont)
                         }
                     }))
-            caption(engine.soundMode == .noteBlock
-                ? "自研合成音符块音色（无游戏采样），按 GM 乐器分组映射 harp/bell/guitar/bass/flute 等，鼓组分 drum/snare/hat。"
-                : "真实乐器：用 SF2 音色库演奏全部 128 种 GM 乐器与鼓组。")
         }
     }
 
     private var librarySection: some View {
         section("SF2 音色库") {
             HStack(alignment: .top, spacing: 10) {
-                caption("TimGM6mb 随包附带，开箱可用；GeneralUser GS / FluidR3 Mono 按需下载，下载后离线可用，可删除释放空间。")
+                caption("TimGM6mb 已内置；其余下载后离线可用。")
                 Spacer(minLength: 0)
                 Button {
                     importSoundFont()
@@ -872,14 +869,14 @@ struct SoundFontView: View {
                             .expandedTouchTarget(
                                 horizontal: 6, vertical: 13)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleButtonStyle())
                     .fixedSize()
                 }
             }
             ForEach(catalog.items) { item in
                 soundFontRow(item)
             }
-            caption("支持 .sf2；SF3（Ogg 压缩采样）与 DLS 不支持，导入时会明确报错。下载支持断点续传并校验 SHA-256；切换音色库保留播放位置。")
+            caption("只支持 .sf2，切换音色库不改变播放位置。")
         }
     }
 
@@ -1185,7 +1182,6 @@ struct SoundFontView: View {
                                   label: item.shortName)
                 }
             }
-            caption("整曲一套音色：音符盒合成，或选一个 SF2 音色库演奏全部通道。")
         }
     }
 
@@ -1232,7 +1228,7 @@ struct SoundFontView: View {
     private var channelSection: some View {
         section("通道音色") {
             if let parsed = engine.parsed {
-                caption("新引擎整曲一套音色，全部通道跟随全局「\(coreGlobalTimbreLabel(engine))」。")
+                caption("全部通道用「\(coreGlobalTimbreLabel(engine))」。")
                 ForEach(parsed.channels) { info in
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
@@ -1250,22 +1246,10 @@ struct SoundFontView: View {
                         }
                         .frame(minWidth: 76, alignment: .leading)
                         Spacer(minLength: 2)
-                        Text(coreGlobalTimbreLabel(engine))
-                            .font(.system(size: 12,
-                                          weight: .semibold))
-                            .foregroundStyle(DesignTokens.ink)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(DesignTokens.cardStrong,
-                                        in: Capsule())
-                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        DesignTokens.cardStrong.opacity(0.55),
-                        in: RoundedRectangle(cornerRadius: 14,
-                                             style: .continuous))
+                    // 行不再自带卡底：已在分组卡内，
+                    // 靠文字层级区分，不套容器
+                    .padding(.vertical, 4)
                 }
             } else {
                 caption("还没有打开曲目：先在曲库播放一首，再回来查看各通道音色。")

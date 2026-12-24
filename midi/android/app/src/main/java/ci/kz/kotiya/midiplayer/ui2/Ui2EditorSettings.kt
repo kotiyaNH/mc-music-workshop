@@ -5,6 +5,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +55,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -124,20 +134,13 @@ internal fun Ui2EditorPanel(
     }
     // 检查器栏：保存状态/草稿说明/真实操作，宽窗右侧分区
     val inspector: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Ui2Card(Modifier.fillMaxWidth()) {
-                Ui2SectionHeader("01", "保存状态")
-                Spacer(Modifier.height(8.dp))
+        Ui2Card(Modifier.fillMaxWidth()) {
                 Text(title, color = Win.TextMain, fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (dirty) {
-                        "● 未保存修改（草稿自动保存）"
-                    } else {
-                        "已保存"
-                    },
+                    if (dirty) "● 未保存，草稿已自动保存" else "已保存",
                     color = if (dirty) {
                         Color(0xFFE3B341)
                     } else {
@@ -145,16 +148,7 @@ internal fun Ui2EditorPanel(
                     },
                     fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "编辑草稿自动保存，导出保存成功后才清草稿；" +
-                        "取消保存不丢修改。",
-                    color = Win.TextDim, fontSize = 12.sp,
-                )
-            }
-            Ui2Card(Modifier.fillMaxWidth()) {
-                Ui2SectionHeader("02", "操作")
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
                 if (onClose != null) {
                     Ui2PrimaryButton(
                         "关闭编辑器", Modifier.fillMaxWidth(),
@@ -164,14 +158,20 @@ internal fun Ui2EditorPanel(
                 Ui2GhostButton("去曲库选一首", Modifier.fillMaxWidth()) {
                     onGoLibrary()
                 }
-            }
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
         Column(Modifier.fillMaxSize().padding(if (wide) 20.dp else 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Ui2SectionHeader("01", "MIDI 编辑器", title)
+                if (!wide) {
+                    Text(
+                        title, color = Win.TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 if (dirty) {
                     Box(
@@ -180,7 +180,7 @@ internal fun Ui2EditorPanel(
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            if (wide) "● 未保存修改（草稿自动保存）" else "● 未保存",
+                            "● 未保存",
                             color = Color.White, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1,
                         )
@@ -312,11 +312,22 @@ internal fun Ui2SettingsPanel(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val backInteraction = remember {
+                        MutableInteractionSource()
+                    }
+                    val backScale = rememberPressScale(backInteraction)
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape)
+                        Modifier.size(40.dp)
+                            .graphicsLayer {
+                                scaleX = backScale; scaleY = backScale
+                            }
+                            .clip(CircleShape)
                             .background(Ui2.CardFillSoft)
                             .border(0.5.dp, Ui2.Highlight, CircleShape)
-                            .clickable { selectedName = null },
+                            .clickable(
+                                interactionSource = backInteraction,
+                                indication = null,
+                            ) { selectedName = null },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text("‹", color = Win.TextMain, fontSize = 20.sp,
@@ -339,7 +350,9 @@ internal fun Ui2SettingsPanel(
                 }
             }
         } else {
-            Ui2SettingsCats(selected, Modifier.fillMaxWidth()) {
+            Ui2SettingsCats(
+                selected, Modifier.fillMaxWidth(), navigates = true,
+            ) {
                 selectedName = it.name
             }
         }
@@ -351,6 +364,7 @@ private fun Ui2SettingsCats(
     selected: Ui2SettingsCat?,
     modifier: Modifier,
     large: Boolean = false,
+    navigates: Boolean = false,
     onSelect: (Ui2SettingsCat) -> Unit,
 ) {
     Column(
@@ -362,14 +376,17 @@ private fun Ui2SettingsCats(
             ),
         verticalArrangement = Arrangement.spacedBy(if (large) 8.dp else 6.dp),
     ) {
-        Text("设置", color = Win.TextMain,
-            fontSize = if (large) 28.sp else 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
-        for ((index, cat) in Ui2SettingsCat.entries.withIndex()) {
+        for (cat in Ui2SettingsCat.entries) {
             val isSel = selected == cat
+            val catInteraction = remember(cat) {
+                MutableInteractionSource()
+            }
+            val catScale = rememberPressScale(catInteraction)
             Row(
-                Modifier.fillMaxWidth().ui2Enter(index)
+                Modifier.fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = catScale; scaleY = catScale
+                    }
                     .clip(Ui2.InnerRadius)
                     .background(
                         if (isSel) {
@@ -384,7 +401,10 @@ private fun Ui2SettingsCats(
                         if (isSel) Color.Transparent else Ui2.Highlight,
                         Ui2.InnerRadius,
                     )
-                    .clickable { onSelect(cat) }
+                    .clickable(
+                        interactionSource = catInteraction,
+                        indication = null,
+                    ) { onSelect(cat) }
                     .padding(
                         horizontal = if (large) 18.dp else 16.dp,
                         vertical = if (large) 15.dp else 13.dp,
@@ -402,11 +422,13 @@ private fun Ui2SettingsCats(
                     },
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    "›",
-                    color = if (isSel) Win.OnAccent else Win.TextDim,
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                )
+                if (navigates) {
+                    Text(
+                        "›",
+                        color = if (isSel) Win.OnAccent else Win.TextDim,
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }
@@ -468,6 +490,26 @@ private fun Ui2SettingsDetail(
     // 瀑布流自适应网格：列数按详情实际宽算（格 >=320dp），
     // 卡高各算各的紧贴排布。旧 FlowRow 按行取最高卡，
     // 短卡下方整块留空、宽窗也只有固定两列，浪费空间。
+    // 分类切换按侧栏顺序横滑：选下面的分类内容从右进、
+    // 选上面的从左进，不再瞬间互换。
+    AnimatedContent(
+        targetState = category,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = {
+            val dir = if (targetState.ordinal > initialState.ordinal) {
+                1
+            } else {
+                -1
+            }
+            (fadeIn(tween(200)) + slideInHorizontally(
+                tween(260, easing = FastOutSlowInEasing),
+            ) { dir * it / 16 }) togetherWith
+                (fadeOut(tween(150)) + slideOutHorizontally(
+                    tween(200, easing = FastOutSlowInEasing),
+                ) { -dir * it / 16 })
+        },
+        label = "settingsCategory",
+    ) { cat ->
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Adaptive(320.dp),
         modifier = Modifier.fillMaxSize()
@@ -475,18 +517,15 @@ private fun Ui2SettingsDetail(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalItemSpacing = 12.dp,
     ) {
-        when (category) {
+        when (cat) {
             Ui2SettingsCat.APPEARANCE -> {
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "深浅模式")
                     Spacer(Modifier.height(10.dp))
                     Ui2SetThemeGrid(themeMode) { onThemeModeChange(it) }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
-                    Ui2SectionHeader(
-                        "02", "窗口模糊",
-                        "当前 ${config.blurPercent.toInt()}%",
-                    )
+                item { Ui2Card(Modifier.fillMaxWidth()) {
+                    Ui2SectionHeader("02", "窗口模糊")
                     Spacer(Modifier.height(6.dp))
                     var blurLocal by remember(config.blurPercent) {
                         mutableFloatStateOf(config.blurPercent)
@@ -511,30 +550,27 @@ private fun Ui2SettingsDetail(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Ui2SetBlurPreset(
-                            "关 · 0%", 0f, config.blurPercent == 0f,
+                            "0%", 0f, config.blurPercent == 0f,
                             Modifier.weight(1f),
                         ) { DesktopStore.setBlurPercent(0f) }
                         Ui2SetBlurPreset(
-                            "定版 · 25%", Ui2BlurPercent,
+                            "25%", Ui2BlurPercent,
                             config.blurPercent == Ui2BlurPercent,
                             Modifier.weight(1f),
                         ) { ui2EnsureBlur25() }
                     }
                     Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow(
-                        "优雅动画", "极光流动与窗口转场",
-                        config.elegantMotion,
+                        "优雅动画", null, config.elegantMotion,
                     ) { DesktopStore.setElegantMotion(it) }
                     Ui2SwitchRow(
-                        "桌面图标", "多窗口桌面快捷方式",
-                        config.showIcons,
+                        "桌面图标", null, config.showIcons,
                     ) { DesktopStore.setShowIcons(it) }
                     Ui2SwitchRow(
-                        "桌面小部件", "正在播放小部件",
-                        config.showWidget,
+                        "桌面小部件", null, config.showWidget,
                     ) { DesktopStore.setShowWidget(it) }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(2)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("03", "窗口")
                     Spacer(Modifier.height(6.dp))
                     Ui2SwitchRow("全屏", null, fullscreen) {
@@ -545,10 +581,10 @@ private fun Ui2SettingsDetail(
                 } }
                 // 桌面壁纸（相册选图/模糊/压暗/恢复默认，
                 // 实现见 Ui2Wallpaper.kt）
-                item { Ui2WallpaperSettingsCard(Modifier.fillMaxWidth().ui2Enter(3)) }
+                item { Ui2WallpaperSettingsCard(Modifier.fillMaxWidth()) }
             }
             Ui2SettingsCat.PLAYBACK -> {
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "播放")
                     Spacer(Modifier.height(10.dp))
                     Row(
@@ -605,7 +641,7 @@ private fun Ui2SettingsDetail(
                         state.practiceSpeedUp,
                     ) { CorePlayer.setPracticeSpeedUp(it) }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
                         "02", "睡眠定时",
                         state.sleepMinutes?.let { "剩 $it 分钟" } ?: "未开",
@@ -627,7 +663,7 @@ private fun Ui2SettingsDetail(
                 } }
             }
             Ui2SettingsCat.SOUND -> {
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "音色模式")
                     Spacer(Modifier.height(10.dp))
                     Ui2SetSoundModeGrid(state.soundMode) {
@@ -639,13 +675,13 @@ private fun Ui2SettingsDetail(
                             fontSize = 12.sp)
                     }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
                         "02", "音色库", "当前 ${state.soundFontName}",
                     )
                     Spacer(Modifier.height(10.dp))
                     if (soundFonts.isEmpty()) {
-                        Text("暂无音色库条目（内置 TimGM6mb 随包）。",
+                        Text("暂无条目，内置音色可用。",
                             color = Win.TextDim, fontSize = 13.sp)
                     }
                     for (entry in soundFonts) {
@@ -685,8 +721,8 @@ private fun Ui2SettingsDetail(
             Ui2SettingsCat.MODULES -> {
                 // 模块网格整行跨列，防窄列挤压
                 item(span = StaggeredGridItemSpan.FullLine) {
-                    Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
-                    Ui2SectionHeader("01", "窗口与模块", "点卡片切换显示/隐藏")
+                    Ui2Card(Modifier.fillMaxWidth()) {
+                    Ui2SectionHeader("01", "窗口与模块")
                     Spacer(Modifier.height(8.dp))
                     Ui2SetModuleGrid(
                         hiddenKinds = hiddenKinds,
@@ -722,7 +758,7 @@ private fun Ui2SettingsDetail(
                         Ui2StatusLine(it, fileStatusError)
                     }
                 }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
                         "01", "曲库文件", "${songs.size} 首",
                     )
@@ -785,7 +821,7 @@ private fun Ui2SettingsDetail(
                         }
                     }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
                         "02", "回收站", "${trash.size} 个文件",
                     )
@@ -831,8 +867,8 @@ private fun Ui2SettingsDetail(
                         }
                     }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(2)) {
-                    Ui2SectionHeader("03", "同步包", "v2 内容指纹键")
+                item { Ui2Card(Modifier.fillMaxWidth()) {
+                    Ui2SectionHeader("03", "同步包")
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Ui2PrimaryButton("导出同步包") { onExportSync() }
@@ -845,8 +881,8 @@ private fun Ui2SettingsDetail(
                 } }
             }
             Ui2SettingsCat.WORKSHOP -> {
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
-                    Ui2SectionHeader("01", "工坊默认语法", "三档不强制")
+                item { Ui2Card(Modifier.fillMaxWidth()) {
+                    Ui2SectionHeader("01", "工坊默认语法")
                     Spacer(Modifier.height(10.dp))
                     Ui2SetSyntaxGrid(style) { next ->
                         WorkshopPrefs.setSyntax(context, next.name)
@@ -857,7 +893,7 @@ private fun Ui2SettingsDetail(
                         onOpenWindow(Win2Kind.WORKSHOP)
                     }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
                         "02", "导出记录", "${records.size} 条",
                     )
@@ -880,12 +916,11 @@ private fun Ui2SettingsDetail(
                 } }
             }
             Ui2SettingsCat.ABOUT -> {
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(0)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "关于 MC音乐工坊")
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "MIDI 播放 · 音符盒/SoundFont · MC 命令方块工坊。" +
-                            "曲库 ${songs.size} 首。",
+                        "曲库 ${songs.size} 首",
                         color = Win.TextDim, fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -898,7 +933,7 @@ private fun Ui2SettingsDetail(
                         }
                     }
                 } }
-                item { Ui2Card(Modifier.fillMaxWidth().ui2Enter(1)) {
+                item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
                         "02", "诊断日志",
                         "${AppLog.entryCount} 条 · " +
@@ -942,6 +977,7 @@ private fun Ui2SettingsDetail(
             }
         }
     }
+    }
 }
 
 // ---------------- 可视化选择组件（程序化 Canvas，无外部素材） ----------------
@@ -954,8 +990,11 @@ private fun Ui2SetPickCard(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(interaction)
     Box(
         modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Ui2.InnerRadius)
             .background(
                 if (selected) {
@@ -969,7 +1008,9 @@ private fun Ui2SetPickCard(
                 if (selected) Ui2.Accent else Ui2.Highlight,
                 Ui2.InnerRadius,
             )
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interaction, indication = null,
+            ) { onClick() }
             .padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
         Column(
@@ -1132,11 +1173,11 @@ private fun Ui2SetBlurPreview(percent: Float) {
                 style = Stroke(3f))
         }
         Row(Modifier.fillMaxWidth()) {
-            Text("0% 清透", color = Win.TextDim, fontSize = 10.sp,
+            Text("0%", color = Win.TextDim, fontSize = 10.sp,
                 modifier = Modifier.weight(1f))
             Text("50%", color = Win.TextDim, fontSize = 10.sp,
                 modifier = Modifier.weight(1f))
-            Text("100% 磨砂", color = Win.TextDim, fontSize = 10.sp)
+            Text("100%", color = Win.TextDim, fontSize = 10.sp)
         }
     }
 }
@@ -1172,8 +1213,8 @@ private fun Ui2SetSoundModeGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val items = listOf(
-            Triple(SoundMode.NOTEBLOCK, "音符盒", "MC playsound 合成"),
-            Triple(SoundMode.REAL, "真实乐器", "SoundFont 采样音色"),
+            Triple(SoundMode.NOTEBLOCK, "音符盒", ""),
+            Triple(SoundMode.REAL, "真实乐器", ""),
         )
         for ((mode, label, desc) in items) {
             Ui2SetPickCard(
@@ -1226,8 +1267,10 @@ private fun Ui2SetSoundModeGrid(
                 Spacer(Modifier.height(6.dp))
                 Text(label, color = Win.TextMain, fontSize = 14.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(desc, color = Win.TextDim, fontSize = 11.sp,
-                    maxLines = 1)
+                if (desc.isNotBlank()) {
+                    Text(desc, color = Win.TextDim, fontSize = 11.sp,
+                        maxLines = 1)
+                }
             }
         }
     }
@@ -1570,11 +1613,16 @@ private fun Ui2SetModuleGrid(
 
 @Composable
 private fun Ui2SetMiniButton(text: String, onClick: () -> Unit) {
+    val interaction = remember(text) { MutableInteractionSource() }
+    val scale = rememberPressScale(interaction)
     Box(
-        Modifier.clip(Ui2.Capsule)
+        Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interaction, indication = null,
+            ) { onClick() }
             .padding(horizontal = 13.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {

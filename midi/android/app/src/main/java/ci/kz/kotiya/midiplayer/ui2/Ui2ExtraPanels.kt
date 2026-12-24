@@ -1,17 +1,25 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -166,17 +175,8 @@ private fun PanelHeader(
     // modifier 必须由调用方在 Row 里给 weight：内部 summary
     // 的 weight 只在 PanelHeader 自己的 Row 内生效，若外部
     // 按无 weight 子项先测它，会占满整行把后面按钮挤出
+    // 编号/绿点是装饰小字，不再渲染（参数保留兼容调用）
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(if (metrics.isTablet) 8.dp else 7.dp)
-                .background(Color(0xFF2FBF8F), CircleShape),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            number, color = Win.TextDim,
-            fontSize = metrics.subSp, fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.width(6.dp))
         Text(
             title, color = Win.TextMain, fontSize = metrics.headerSp,
             fontWeight = FontWeight.Bold, maxLines = 1,
@@ -334,17 +334,24 @@ private fun TrackRowIconButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember(description) { MutableInteractionSource() }
+    val scale = rememberPressScale(interaction)
     Box(
         Modifier.size(width = 40.dp, height = 48.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 stateDescription = if (selected) "已选中" else "未选中"
             }
-            .clickable(role = Role.Button) { onClick() },
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+            ) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier.size(36.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
                 .clip(CircleShape)
                 .background(
                     if (selected) {
@@ -563,10 +570,9 @@ internal fun Ui2LibraryPanel(
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PanelHeader(
-                "01", "曲库",
+            Text(
                 if (isLoading) "正在扫描…" else "${tracks.size} 首",
-                metrics = m,
+                color = Win.TextDim, fontSize = m.subSp,
                 modifier = Modifier.weight(1f),
             )
             if (panelWidth >= 560.dp) {
@@ -627,11 +633,6 @@ internal fun Ui2LibraryPanel(
                         color = Win.TextMain, fontSize = m.titleSp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "大曲库首次扫描要逐首解析，稍等一下。",
-                        color = Win.TextDim, fontSize = 13.sp,
-                    )
                 }
             }
             tracks.isEmpty() -> {
@@ -644,9 +645,7 @@ internal fun Ui2LibraryPanel(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "导入 .mid / .midi 文件后，这里会出现封面墙：点一首直接播放，" +
-                            "星标收藏，删除先进回收站不会真丢。之后还能在 MC 工坊" +
-                            "把曲子转成命令方块音乐导出到游戏里。",
+                        "导入 .mid / .midi 后，点一首就能播放。",
                         color = Win.TextDim, fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(14.dp))
@@ -675,9 +674,9 @@ internal fun Ui2LibraryPanel(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         when {
-                            query.isNotBlank() -> "换个关键词，或清除搜索看全部曲目。"
-                            filter == "fav" -> "在曲目右侧点 ☆ 就能收藏到这里。"
-                            else -> "播放任意一首后，它会出现在这里。"
+                            query.isNotBlank() -> "换个关键词试试。"
+                            filter == "fav" -> "点曲目右侧的 ☆ 收藏。"
+                            else -> "播一首就会出现在这里。"
                         },
                         color = Win.TextDim, fontSize = 13.sp,
                     )
@@ -714,10 +713,23 @@ internal fun Ui2LibraryPanel(
                             ) {
                                 items(featured, key = { "feat-${it.id}" }) { track ->
                                     val title = displayTitles[track.id] ?: track.title
+                                    val coverInteraction = remember(track.id) {
+                                        MutableInteractionSource()
+                                    }
+                                    val coverScale =
+                                        rememberPressScale(coverInteraction)
                                     Box(
                                         Modifier.size(width = m.featuredW, height = m.featuredH)
+                                            .graphicsLayer {
+                                                scaleX = coverScale
+                                                scaleY = coverScale
+                                            }
                                             .clip(Ui2.CardRadius)
-                                            .clickable {
+                                            .clickable(
+                                                interactionSource =
+                                                    coverInteraction,
+                                                indication = null,
+                                            ) {
                                                 playOrToggle(library, track, tracks)
                                             },
                                     ) {
@@ -940,7 +952,7 @@ private fun SoundFontList(
 
     if (!CorePlayer.isInitialized) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Ui2StatusLine("播放引擎尚未初始化，音色库列表稍后出现。", isError = true)
+            Ui2StatusLine("音色库还没准备好，稍后再看。", isError = true)
             Ui2PrimaryButton("导入 .sf2 音色库") { onImportSoundFont() }
         }
         return
@@ -1012,11 +1024,6 @@ private fun SoundFontList(
                     "音色库列表加载中…",
                     color = Win.TextMain, fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "随包 TimGM6mb 开箱可用；大库在列表里按需下载。",
-                    color = Win.TextDim, fontSize = 13.sp,
                 )
             }
         }
@@ -1121,12 +1128,12 @@ private fun SoundFontList(
                         ProgressBar(progress)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "下载中 ${(progress * 100).toInt()}% · 中断后可断点续传",
+                            "下载中 ${(progress * 100).toInt()}%",
                             color = Win.TextDim, fontSize = 12.sp,
                         )
                     } else {
                         Text(
-                            "下载中… · 中断后可断点续传",
+                            "下载中…",
                             color = Win.TextDim, fontSize = 12.sp,
                         )
                     }
@@ -1144,8 +1151,7 @@ private fun SoundFontList(
           }
         }
         Text(
-            "只支持 .sf2 音色库，SF3 / DLS 不支持。大库下载后本地缓存、" +
-                "离线可用，下载文件经 SHA-256 校验才落库。",
+            "只支持 .sf2，SF3 / DLS 不支持。",
             color = Win.TextDim, fontSize = 12.sp,
         )
     }
@@ -1153,13 +1159,16 @@ private fun SoundFontList(
 
 @Composable
 private fun ProgressBar(fraction: Float) {
+    val animated by animateFloatAsState(
+        fraction.coerceIn(0f, 1f), tween(200), label = "progressBar",
+    )
     Box(
         Modifier.fillMaxWidth().height(6.dp)
             .clip(Ui2.Capsule)
             .background(Win.ButtonBg),
     ) {
         Box(
-            Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp)
+            Modifier.fillMaxWidth(animated).height(6.dp)
                 .clip(Ui2.Capsule)
                 .background(Color(0xFF22A8C7)),
         )
@@ -1206,37 +1215,43 @@ internal fun Ui2SearchPanel(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        PanelHeader(
-            "01", "搜索与音色",
-            if (segment == 0) "${results.size} 首" else "真实乐器音色库",
-            metrics = m,
-        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Ui2Chip("搜索曲目", segment == 0) { segment = 0 }
             Ui2Chip("音色库", segment == 1) { segment = 1 }
             Spacer(Modifier.weight(1f))
             if (segment == 0) {
+                Text(
+                    "${results.size} 首", color = Win.TextDim,
+                    fontSize = m.subSp,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
                 Ui2GhostButton("导入 MIDI") { onImportMidi() }
             } else {
                 Ui2GhostButton("打开音色窗") { onOpenWindow(Win2Kind.SOUND) }
             }
         }
 
-        AnimatedVisibility(
-            visible = segment == 0,
-            enter = expandVertically(
-                tween(260, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top,
-            ) + fadeIn(tween(200)),
-            exit = shrinkVertically(
-                tween(220, easing = FastOutSlowInEasing),
-                shrinkTowards = Alignment.Top,
-            ) + fadeOut(tween(150)),
+        // 分段切换按 chip 左右位置横滑：去音色库向左进、
+        // 回搜索向右进，内容不再瞬间互换。
+        AnimatedContent(
+            targetState = segment,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (fadeIn(tween(200)) + slideInHorizontally(
+                    tween(260, easing = FastOutSlowInEasing),
+                ) { dir * it / 16 }) togetherWith
+                    (fadeOut(tween(150)) + slideOutHorizontally(
+                        tween(200, easing = FastOutSlowInEasing),
+                    ) { -dir * it / 16 })
+            },
+            label = "searchSegment",
+        ) { seg ->
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(m.gap),
         ) {
-            SearchField(query, "输入曲名搜索…", metrics = m) { query = it }
-        }
-
-        if (segment == 1) {
+        if (seg == 1) {
             Column(
                 Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
@@ -1247,9 +1262,10 @@ internal fun Ui2SearchPanel(
                 )
             }
         } else {
+            SearchField(query, "输入曲名搜索…", metrics = m) { query = it }
             when {
                 isLoading && tracks.isEmpty() -> {
-                    Ui2StatusLine("正在扫描曲库，扫完就能搜索…")
+                    Ui2StatusLine("正在扫描曲库…")
                 }
                 tracks.isEmpty() -> {
                     Ui2Card(Modifier.fillMaxWidth()) {
@@ -1260,8 +1276,7 @@ internal fun Ui2SearchPanel(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "先导入 .mid / .midi 文件，曲名会按显示名搜索，" +
-                                "哈希文件名不会出现在结果里。",
+                            "先导入 .mid / .midi 文件。",
                             color = Win.TextDim, fontSize = 13.sp,
                         )
                         Spacer(Modifier.height(12.dp))
@@ -1283,7 +1298,7 @@ internal fun Ui2SearchPanel(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "试试只输入曲名的一部分，或清除搜索浏览全部 ${tracks.size} 首。",
+                            "换个关键词，或清除搜索。",
                             color = Win.TextDim, fontSize = 13.sp,
                         )
                         Spacer(Modifier.height(12.dp))
@@ -1291,12 +1306,6 @@ internal fun Ui2SearchPanel(
                     }
                 }
                 else -> {
-                    if (query.isBlank()) {
-                        Text(
-                            "全部曲目，点一首直接播放",
-                            color = Win.TextDim, fontSize = m.subSp,
-                        )
-                    }
                     LazyVerticalGrid(
                         // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
@@ -1326,6 +1335,8 @@ internal fun Ui2SearchPanel(
                 }
             }
         }
+        }
+        }
     }
     }
 }
@@ -1348,19 +1359,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                     color = Win.TextMain, fontSize = m.titleSp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    when (playerState.soundMode) {
-                        SoundMode.NOTEBLOCK ->
-                            "音符盒：GM 乐器映射到 harp / bell / guitar / bass 等" +
-                                " MC 音色，自研合成，开箱即响。"
-                        SoundMode.REAL ->
-                            "真实乐器：用音色库列表选中的 SF2 音色库发声，" +
-                                "当前为「${playerState.soundFontName}」。"
-                    },
-                    color = Win.TextDim, fontSize = m.bodySp,
-                )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Ui2Chip(
                         "音符盒",
@@ -1388,10 +1387,6 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                 }
             }
         }
-        val modeSummary = when (playerState.soundMode) {
-            SoundMode.NOTEBLOCK -> "音符盒"
-            SoundMode.REAL -> playerState.soundFontName
-        }
         if (!m.isTablet) {
             Column(
                 Modifier.fillMaxSize()
@@ -1399,12 +1394,9 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                     .padding(m.pad),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
-                PanelHeader("01", "音色", modeSummary, metrics = m)
                 modeCard(Modifier.fillMaxWidth())
                 errorRow()
-                PanelHeader(
-                    "02", "音色库", "选用即切到真实乐器", metrics = m,
-                )
+                PanelHeader("02", "音色库", metrics = m)
                 SoundFontList(onImportSoundFont, Modifier.fillMaxWidth())
             }
         } else {
@@ -1418,7 +1410,6 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
                 ) {
-                    PanelHeader("01", "音色", modeSummary, metrics = m)
                     modeCard(Modifier.fillMaxWidth())
                     errorRow()
                 }
@@ -1428,9 +1419,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
                 ) {
-                    PanelHeader(
-                        "02", "音色库", "选用即切到真实乐器", metrics = m,
-                    )
+                    PanelHeader("02", "音色库", metrics = m)
                     SoundFontList(
                         onImportSoundFont, Modifier.fillMaxWidth(),
                         columns = if (m.isWide) 2 else 1,
@@ -1472,7 +1461,15 @@ private fun BentoTile(
     metrics: PanelMetrics = NarrowMetrics,
     onClick: () -> Unit,
 ) {
-    Ui2Card(modifier.clip(Ui2.CardRadius).clickable { onClick() }) {
+    val interaction = remember(title) { MutableInteractionSource() }
+    val scale = rememberPressScale(interaction)
+    Ui2Card(
+        modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(Ui2.CardRadius)
+            .clickable(
+                interactionSource = interaction, indication = null,
+            ) { onClick() },
+    ) {
         Text(
             title,
             color = Win.TextMain,
@@ -1480,18 +1477,14 @@ private fun BentoTile(
             fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            subtitle,
-            color = Win.TextDim, fontSize = metrics.subSp,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "打开 →",
-            color = Win.AccentBright, fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                subtitle,
+                color = Win.TextDim, fontSize = metrics.subSp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1566,9 +1559,9 @@ internal fun Ui2ControlPanel(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (tracks.isEmpty()) {
-                        "先去曲库导入一首 MIDI，这里会汇总曲数、音符数和近期曲目。"
+                        "先去曲库导入一首 MIDI。"
                     } else {
-                        "从下方近期曲目点一首，或去曲库挑一首开始播放。"
+                        "点下方近期曲目开始播放。"
                     },
                     color = Win.TextDim, fontSize = m.bodySp,
                 )
@@ -1599,8 +1592,7 @@ internal fun Ui2ControlPanel(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "把当前曲目转成命令方块塔：模拟试听、3D 漫游，" +
-                            "导出 .mcworld / 结构文件 / 存档副本。",
+                        "转成命令方块塔，导出到游戏。",
                         color = Win.TextDim, fontSize = m.bodySp,
                     )
                 }
@@ -1617,11 +1609,9 @@ internal fun Ui2ControlPanel(
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        PanelHeader(
-            "01", "中控台",
-            if (isLoading) "正在扫描曲库…" else "曲库与工坊总览",
-            metrics = m,
-        )
+        if (isLoading) {
+            Ui2StatusLine("正在扫描曲库…")
+        }
 
         // 统计区：窄窗 2x2，平板四项一行吃满宽度。
         val stats = listOf(
@@ -1660,17 +1650,27 @@ internal fun Ui2ControlPanel(
             PanelHeader(
                 "02",
                 if (recent.isNotEmpty()) "近期曲目" else "曲库精选",
-                "点封面播放并打开走带",
                 metrics = m,
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
                 itemsIndexed(strip, key = { _, track -> track.id }) { _, track ->
                     val title = displayTitles[track.id] ?: track.title
+                    val stripInteraction = remember(track.id) {
+                        MutableInteractionSource()
+                    }
+                    val stripScale = rememberPressScale(stripInteraction)
                     Column(
-                        Modifier.width(m.strip).clickable {
-                            playOrToggle(library, track, tracks)
-                            onOpenWindow(Win2Kind.TRANSPORT)
-                        },
+                        Modifier.width(m.strip)
+                            .graphicsLayer {
+                                scaleX = stripScale; scaleY = stripScale
+                            }
+                            .clickable(
+                                interactionSource = stripInteraction,
+                                indication = null,
+                            ) {
+                                playOrToggle(library, track, tracks)
+                                onOpenWindow(Win2Kind.TRANSPORT)
+                            },
                     ) {
                         Box(
                             Modifier.size(m.strip).clip(Ui2.CardRadius),
@@ -1722,27 +1722,12 @@ internal fun Ui2ControlPanel(
         }
 
         // 快捷入口：窄窗 2x2，平板四项一行；全部真跳转。
-        PanelHeader(
-            "03", "快捷入口", "编辑 / 存储 / 设置 / 诊断", metrics = m,
-        )
+        PanelHeader("03", "快捷入口", metrics = m)
         val tiles = listOf(
-            Triple(
-                "MIDI 编辑器", "改音高、时值与位置，导出新 MIDI 入库",
-                Win2Kind.EDITOR,
-            ),
-            Triple(
-                "回收站与同步",
-                "恢复删除的曲目，导入导出曲库同步包（在设置中）",
-                Win2Kind.SETTINGS,
-            ),
-            Triple(
-                "设置", "外观、播放、音色、窗口与文件存储",
-                Win2Kind.SETTINGS,
-            ),
-            Triple(
-                "诊断与关于", "版本信息、功能说明与第三方许可证入口",
-                Win2Kind.ABOUT,
-            ),
+            Triple("MIDI 编辑器", "", Win2Kind.EDITOR),
+            Triple("回收站与同步", "", Win2Kind.SETTINGS),
+            Triple("设置", "", Win2Kind.SETTINGS),
+            Triple("诊断与关于", "", Win2Kind.ABOUT),
         )
         for (chunk in tiles.chunked(if (m.isTablet) 4 else 2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
@@ -1891,23 +1876,34 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         AnimatedVisibility(
             visible = currentLyric != null,
             enter = expandVertically(
-                tween(280, easing = FastOutSlowInEasing),
-                expandFrom = Alignment.Top,
-            ) + fadeIn(tween(220)),
+                Ui2Motion.Expand, expandFrom = Alignment.Top,
+            ) + fadeIn(Ui2Motion.FadeIn),
             exit = shrinkVertically(
-                tween(240, easing = FastOutSlowInEasing),
-                shrinkTowards = Alignment.Top,
-            ) + fadeOut(tween(160)),
+                Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
+            ) + fadeOut(Ui2Motion.FadeOut),
         ) {
             Ui2Card(Modifier.fillMaxWidth()) {
-                Text(
-                    currentLyric?.text ?: "",
-                    color = Win.TextMain,
-                    fontSize = (m.titleSp.value + 1f).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                AnimatedContent(
+                    targetState = currentLyric?.text ?: "",
+                    transitionSpec = {
+                        (fadeIn(tween(200)) + slideInVertically(
+                            tween(260, easing = FastOutSlowInEasing),
+                        ) { it / 3 }) togetherWith
+                            (fadeOut(tween(150)) + slideOutVertically(
+                                tween(200, easing = FastOutSlowInEasing),
+                            ) { -it / 3 })
+                    },
+                    label = "lyricLine",
+                ) { line ->
+                    Text(
+                        line,
+                        color = Win.TextMain,
+                        fontSize = (m.titleSp.value + 1f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (nextLyric != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1970,15 +1966,14 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             ) {
                 Ui2Chip("设 A 点", selected = abStart != null) {
                     CorePlayer.setAbStart()
-                    status = "A 点已设在 ${coreFormatTime(CorePlayer.positionNow())}，" +
-                        "播放到结束位置再设 B 点"
+                    status = "A 点 ${coreFormatTime(CorePlayer.positionNow())}，再设 B 点"
                 }
                 Ui2Chip("设 B 点", selected = abEnd != null) {
                     CorePlayer.setAbEnd()
                     status = if (CorePlayer.state.value.abEnd != null) {
-                        "AB 循环已生效，播到 B 点自动跳回 A 点"
+                        "AB 循环已生效"
                     } else {
-                        "B 点没设上：先设 A 点，并让进度越过 A 点 0.2 秒再设 B"
+                        "先设 A 点，进度越过 A 点再设 B"
                     }
                 }
                 Ui2GhostButton(
@@ -2016,7 +2011,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         }
         if (playerState.queue.isEmpty()) {
             Text(
-                "当前不在播放队列里，上一首/下一首不可用；从曲库点播会带上整列队列。",
+                "不在队列里，从曲库点播。",
                 color = Win.TextDim, fontSize = m.subSp,
             )
         }
@@ -2050,15 +2045,6 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                         fontSize = (m.titleSp.value - 1f).sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        if (playerState.transpose == 0) {
-                            "原调（鼓通道不移调）"
-                        } else {
-                            "${if (playerState.transpose > 0) "+" else ""}" +
-                                "${playerState.transpose} 半音（鼓通道不移调）"
-                        },
-                        color = Win.TextDim, fontSize = m.subSp,
-                    )
                 }
                 Ui2GhostButton(
                     "−",
@@ -2083,14 +2069,6 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                         color = Win.TextMain,
                         fontSize = (m.titleSp.value - 1f).sp,
                         fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        when (playerState.repeatMode) {
-                            RepeatMode.LIST -> "列表循环：播完队列自动回到第一首"
-                            RepeatMode.ONE -> "单曲循环：当前曲反复播放"
-                            RepeatMode.SHUFFLE -> "随机播放：下一首随机挑选"
-                        },
-                        color = Win.TextDim, fontSize = m.subSp,
                     )
                 }
                 Ui2Chip(
@@ -2254,7 +2232,6 @@ internal fun Ui2AboutPanel() {
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        PanelHeader("01", "关于 MC音乐工坊", versionText, metrics = m)
         Ui2Card(Modifier.fillMaxWidth()) {
             Text(
                 "MC音乐工坊",
@@ -2264,15 +2241,12 @@ internal fun Ui2AboutPanel() {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "$versionText · 包名 ${context.packageName}",
+                versionText,
                 color = Win.TextDim, fontSize = 13.sp,
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "把 MIDI 歌曲变成《我的世界》基岩版命令方块音乐的工具，" +
-                    "自带专业级 MIDI 播放器：导入 .mid 进共享曲库，音符盒与" +
-                    "真实乐器双音色播放，钢琴卷帘 / 五线谱 / 混音台跟随播放，" +
-                    "工坊里模拟命令方块塔并导出到游戏。",
+                "把 MIDI 变成基岩版命令方块音乐，也能直接播放。",
                 color = Win.TextDim, fontSize = 13.sp, lineHeight = 20.sp,
             )
         }
@@ -2320,7 +2294,6 @@ internal fun Ui2LicensePanel() {
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        PanelHeader("01", "许可证", "第三方组件与音色库", metrics = m)
         DocCardGrid(m, listOf(
             { mod -> DocSection(
             "02", "GeneralUser GS 音色库",
@@ -2441,7 +2414,6 @@ internal fun Ui2HelpPanel() {
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        PanelHeader("01", "使用说明", "从导入到导出", metrics = m)
         DocCardGrid(m, listOf(
             { mod -> DocSection(
             "02", "导入与播放",

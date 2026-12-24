@@ -1818,7 +1818,7 @@ struct UI2WorkshopView: View {
 
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("选格式 → 生成 → 分享面板存出，存出成功才记记录。")
+            Text("存出成功才记记录。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
             saveEncryptionSelector
@@ -1931,8 +1931,7 @@ struct UI2WorkshopView: View {
                 Spacer()
             }
             Text(session.saveEncryption.detail
-                 + "结构文件 .mcstructure 不含存档数据库，"
-                 + "此选择不适用。")
+                 + "结构文件不受此选择影响。")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.leading)
