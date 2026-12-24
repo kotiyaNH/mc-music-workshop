@@ -569,10 +569,14 @@ internal fun WinFilePickerDialog(
     ) {
         BoxWithConstraints(
             Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeContent)
-                // 窄屏边距 12：360dp 屏旧 28x2 只剩 304 内宽，
-                // 导航行三钮+200 搜索框必然溢出裁切
-                .padding(
+                .windowInsetsPadding(WindowInsets.safeContent),
+        ) {
+            // 窄屏边距 12：360dp 屏旧 28x2 只剩 304 内宽，
+            // 导航行三钮+200 搜索框必然溢出裁切。
+            // maxWidth 只在 BoxWithConstraints 内容作用域可用，
+            // 不能写进它自己的 Modifier 参数（编译 unresolved）
+            Box(
+                Modifier.fillMaxSize().padding(
                     if (maximized) {
                         0.dp
                     } else if (maxWidth < 560.dp) {
@@ -581,7 +585,7 @@ internal fun WinFilePickerDialog(
                         28.dp
                     },
                 ),
-        ) {
+            ) {
             Surface(
                 // 透底修复（26.4.5 P0）：Win.Panel 深色仅 6%
                 // alpha，对话框几乎全透、下层窗口锐利透出；
@@ -1231,6 +1235,7 @@ internal fun WinFilePickerDialog(
                         )
                     }
                 }
+            }
             }
         }
     }
