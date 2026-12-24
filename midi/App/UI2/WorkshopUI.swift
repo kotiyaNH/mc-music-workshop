@@ -570,7 +570,7 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 10)
-            .padding(.bottom, DesignTokens.dockClearance + 28)
+            .padding(.bottom, DesignTokens.dockClearance + 8)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
@@ -593,7 +593,7 @@ struct UI2WorkshopView: View {
                         }
                     }
                     .padding(.bottom,
-                             DesignTokens.dockClearance + 12)
+                             UI2Landscape.dockClearance + 4)
                 }
                 .frame(width: railW)
                 .scrollEdgeEffectStyle(.soft,
@@ -604,7 +604,7 @@ struct UI2WorkshopView: View {
                         statusLine
                     }
                     .padding(.bottom,
-                             DesignTokens.dockClearance + 12)
+                             UI2Landscape.dockClearance + 4)
                 }
                 .frame(maxWidth: .infinity)
                 .scrollEdgeEffectStyle(.soft,
@@ -2245,7 +2245,7 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 10)
-            .padding(.bottom, DesignTokens.dockClearance + 28)
+            .padding(.bottom, DesignTokens.dockClearance + 8)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }

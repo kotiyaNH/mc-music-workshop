@@ -154,20 +154,27 @@ struct UI2SettingsSheet: View {
                             .foregroundStyle(DesignTokens.themed(hex: 0x1F8A4C))
                     }
                     if isLandscape {
-                        // 横屏双列分组：宽换高，
-                        // 一屏多看一组，不再单列长滚
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(),
-                                         spacing: 16,
-                                         alignment: .top),
-                                GridItem(.flexible(),
-                                         spacing: 16,
-                                         alignment: .top),
-                            ],
-                            alignment: .leading,
-                            spacing: 16) {
-                            settingsGroups
+                        // 横屏双列分组：手动分列（网格按行
+                        // 等高会留大片空洞），宽换高少滚动
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(alignment: .leading,
+                                   spacing: 14) {
+                                appearanceGroup
+                                syntaxGroup
+                                aboutGroup
+                            }
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                            VStack(alignment: .leading,
+                                   spacing: 14) {
+                                playbackGroup
+                                modulesGroup
+                                libraryGroup
+                                diagnosticsGroup
+                                    .id("settings-diagnostics")
+                            }
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
                         }
                     } else {
                         settingsGroups
@@ -1257,7 +1264,9 @@ struct UI2SettingsSheet: View {
             }
             .scrollEdgeGradientBlur(top: 48, bottom: 64)
         }
-        .padding(DesignTokens.margin)
+        .padding(.horizontal, DesignTokens.margin)
+        .padding(.vertical,
+                 isLandscape ? 12 : DesignTokens.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
         .background(DesignTokens.canvas)
@@ -1330,34 +1339,44 @@ struct UI2OnboardingView: View {
                 center: .top, startRadius: 0, endRadius: 520)
                 .ignoresSafeArea()
             VStack(alignment: .leading,
-                   spacing: isLandscape ? 10 : 18) {
+                   spacing: isLandscape ? 8 : 18) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("MC音乐工坊")
                         .font(DesignTokens.titleFont(
                             isLandscape ? 26 : 34))
                         .foregroundStyle(DesignTokens.ink)
                 }
-                .padding(.top, isLandscape ? 6 : 18)
+                .padding(.top, isLandscape ? 2 : 18)
 
-                HStack(alignment: .top,
-                       spacing: isLandscape ? 10 : 12) {
-                    tileView(tiles[0], tall: true)
-                        .frame(maxWidth: .infinity)
-                    VStack(spacing: isLandscape ? 10 : 12) {
-                        tileView(tiles[1], tall: false)
-                        tileView(tiles[2], tall: false)
+                if isLandscape {
+                    // 横屏五磁贴单行：原两行堆叠总高
+                    // 超 390 屏高会挤没按钮
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(tiles) { tile in
+                            tileView(tile, tall: true)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                }
-                HStack(spacing: isLandscape ? 10 : 12) {
-                    tileView(tiles[3], tall: false)
-                    tileView(tiles[4], tall: false)
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        tileView(tiles[0], tall: true)
+                            .frame(maxWidth: .infinity)
+                        VStack(spacing: 12) {
+                            tileView(tiles[1], tall: false)
+                            tileView(tiles[2], tall: false)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    HStack(spacing: 12) {
+                        tileView(tiles[3], tall: false)
+                        tileView(tiles[4], tall: false)
+                    }
                 }
 
                 Text(tiles[selected].detail)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(DesignTokens.ink.opacity(0.85))
-                    .frame(minHeight: isLandscape ? 28 : 40,
+                    .frame(minHeight: isLandscape ? 20 : 40,
                            alignment: .topLeading)
                     .id(selected)
                     .transition(.gradientBlurPop)
@@ -1374,7 +1393,7 @@ struct UI2OnboardingView: View {
             }
             .frame(maxWidth: isLandscape ? 860 : .infinity)
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, isLandscape ? 14 : 24)
+            .padding(.bottom, isLandscape ? 10 : 24)
         }
     }
 

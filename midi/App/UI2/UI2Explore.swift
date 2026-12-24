@@ -106,16 +106,16 @@ struct UI2ExploreView: View {
     /// 大卡/列表底部避让（转盘+Dock）
     private var chromeBottomInset: CGFloat {
         if chromeHidden {
-            return isLandscape ? UI2Landscape.dockClearance : 108
+            return isLandscape ? UI2Landscape.dockClearance : 60
         }
-        return isLandscape ? 118 : 234
+        return isLandscape ? 100 : 206
     }
     /// 网格/详情顶部避让（只有顶栏）
     private var gridTopInset: CGFloat {
         isLandscape ? 62 : 82
     }
     private var gridBottomInset: CGFloat {
-        isLandscape ? UI2Landscape.dockClearance : 104
+        isLandscape ? UI2Landscape.dockClearance : DesignTokens.dockClearance
     }
     private var chromeButtonSize: CGFloat {
         isLandscape ? 44 : 52
@@ -341,7 +341,7 @@ struct UI2ExploreView: View {
                             .padding(.horizontal, 16)
                     }
                     doubleArcDial
-                        .padding(.bottom, isLandscape ? 52 : 84)
+                        .padding(.bottom, isLandscape ? 34 : 56)
                 }
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity,
@@ -1302,7 +1302,7 @@ extension UI2ExploreView {
     /// 松手按速度补步进后吸附回中。上半拖分类、
     /// 下半拖导出状态，两层各自转动。
     private var dialDrag: some Gesture {
-        DragGesture(minimumDistance: 6)
+        DragGesture(minimumDistance: 2)
             .onChanged { value in
                 dialDragLayer = value.startLocation.y
                     > (isLandscape ? 32 : 50) ? 1 : 0

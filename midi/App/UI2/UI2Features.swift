@@ -228,7 +228,7 @@ struct UI2FeaturesView: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     private var isCompactHeight: Bool {
-        verticalSizeClass == .compact
+        UI2Landscape.isCompact(verticalSizeClass)
     }
     let onClose: () -> Void
 
@@ -424,6 +424,12 @@ struct UI2FeaturesView: View {
                             playlistCard(playlist)
                                 .frame(maxHeight: .infinity,
                                        alignment: .top)
+                                // 展开的歌单横跨双列，
+                                // 曲目行不被半宽挤压、
+                                // 另一列不留整行空洞
+                                .gridCellColumns(
+                                    expandedID == playlist.id
+                                        ? 2 : 1)
                         }
                     }
                 } else {
@@ -790,7 +796,7 @@ struct UI2BatchExportView: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     private var isCompactHeight: Bool {
-        verticalSizeClass == .compact
+        UI2Landscape.isCompact(verticalSizeClass)
     }
     @State private var selected: Set<String> = []
     @State private var kind: WCExportKind = .structure
@@ -929,8 +935,24 @@ struct UI2BatchExportView: View {
     private var receiptsView: some View {
         if !receipts.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(receipts.prefix(8))) { receipt in
-                    receiptRow(receipt)
+                if isCompactHeight {
+                    // 横屏回执双列，高度让给勾选列表
+                    LazyVGrid(columns: [
+                        GridItem(.flexible(), spacing: 12,
+                                 alignment: .leading),
+                        GridItem(.flexible(), spacing: 12,
+                                 alignment: .leading),
+                    ], alignment: .leading, spacing: 4) {
+                        ForEach(Array(receipts.prefix(8))) {
+                            receipt in
+                            receiptRow(receipt)
+                        }
+                    }
+                } else {
+                    ForEach(Array(receipts.prefix(8))) {
+                        receipt in
+                        receiptRow(receipt)
+                    }
                 }
                 if receipts.count > 8 {
                     Text("…另有 \(receipts.count - 8) 条回执")
@@ -1460,7 +1482,7 @@ struct UI2ToolsView: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     private var isCompactHeight: Bool {
-        verticalSizeClass == .compact
+        UI2Landscape.isCompact(verticalSizeClass)
     }
     @StateObject private var tone = UI2ToneEngine.shared
     @State private var bpm = 100
@@ -1537,16 +1559,18 @@ struct UI2ToolsView: View {
                 }
             }
             .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
-            HStack(spacing: 8) {
-                Text("每小节")
-                    .font(.system(size: 13))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                ForEach(2...6, id: \.self) { count in
-                    featureChip("\(count) 拍", beatsPerBar == count) {
-                        beatsPerBar = count
-                        if beat >= count { beat = count - 1 }
-                    }
+            // 横屏半宽卡内此行放不下：横滚不挤压截断；
+            // 竖屏原行原样（不套滚动/渐变遮罩）
+            if isCompactHeight {
+                ScrollView(.horizontal,
+                           showsIndicators: false) {
+                    beatsPerBarRow
                 }
+                .scrollEdgeGradientBlur(axis: .horizontal,
+                                        leading: 24,
+                                        trailing: 24)
+            } else {
+                beatsPerBarRow
             }
             HStack(spacing: 8) {
                 featureChip(running ? "停止" : "开始", true) {
@@ -1568,6 +1592,21 @@ struct UI2ToolsView: View {
         .background(RoundedRectangle(
             cornerRadius: DesignTokens.cardRadius, style: .continuous)
             .fill(DesignTokens.card))
+    }
+
+    private var beatsPerBarRow: some View {
+        HStack(spacing: 8) {
+            Text("每小节")
+                .font(.system(size: 13))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            ForEach(2...6, id: \.self) { count in
+                featureChip("\(count) 拍",
+                            beatsPerBar == count) {
+                    beatsPerBar = count
+                    if beat >= count { beat = count - 1 }
+                }
+            }
+        }
     }
 
     private func startMetronome() {

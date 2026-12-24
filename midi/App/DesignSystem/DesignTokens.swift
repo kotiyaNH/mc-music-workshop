@@ -91,8 +91,13 @@ enum DesignTokens {
     /// 悬浮 Dock 尺寸
     static let dockRoundSize: CGFloat = 56
     static let dockCapsuleHeight: CGFloat = 60
-    /// 内容底部安全间距（避悬浮 Dock）
-    static let dockClearance: CGFloat = 104
+    /// Dock 距物理屏幕底边（iPhone 17 边缘匹配：
+    /// 忽略底部安全区后只留 12，与左右 14 近同心，
+    /// 不再安全区 34 + 10 双叠靠上 44）
+    static let dockBottomInset: CGFloat = 12
+    /// 内容底部避让（安全区坐标）：Dock 顶在安全区
+    /// 上方 12+60-34=38，留 20 间隙滚出末行
+    static let dockClearance: CGFloat = 58
     /// 环境光切歌过渡
     static let ambientTransition: Double = 0.3
 

@@ -96,6 +96,14 @@ final class CoreNoteBlockSynth {
         var decayLevel = 1.0
         /// 底鼓扫频递推状态 exp(-t/0.04)
         var sweepLevel = 1.0
+        /// 预归一化谐波权重与包络参数（noteOn 算好）：
+        /// 渲染逐采样不再查 recipe、不再除以权重和。
+        var h0 = 1.0
+        var h1 = 0.0
+        var h2 = 0.0
+        var h3 = 0.0
+        var decay = 1.8
+        var sustain = 0.0
         /// 精确调度延迟（采样）：调度提前 120ms 入队，
         /// 声部到点才发声，消灭音符提前/和弦散开。
         var delaySamples = 0
@@ -122,7 +130,8 @@ final class CoreNoteBlockSynth {
             // 低通反馈（阻尼），高频衰减更快更自然
             filterState = out * 0.28 + filterState * 0.72
             buffer[index] = input + filterState * 0.82
-            index = (index + 1) % buffer.count
+            index += 1
+            if index == buffer.count { index = 0 }
             return out
         }
     }
@@ -133,7 +142,8 @@ final class CoreNoteBlockSynth {
             let buffered = buffer[index]
             let out = buffered - input * 0.5
             buffer[index] = input + buffered * 0.5
-            index = (index + 1) % buffer.count
+            index += 1
+            if index == buffer.count { index = 0 }
             return out
         }
     }
@@ -234,16 +244,25 @@ final class CoreNoteBlockSynth {
 
     // MARK: 演奏接口（主线程调用）
 
+    /// 音高频率 / 力度幅度查表（同公式预计算）：密集
+    /// 调度时逐 note 不再两次 pow（主线程 tick 内）。
+    private static let frequencyTable: [Double] = (0...127).map {
+        440.0 * pow(2.0, Double($0 - 69) / 12.0)
+    }
+    private static let velocityTable: [Double] = (0...127).map {
+        // 力度曲线：低力度不糊、高力度有冲击
+        pow(Double(max(1, $0)) / 127.0, 1.35) * 0.42
+    }
+
     func noteOn(channel: Int, pitch: Int, velocity: Int,
                 instrument: CoreNBInstrument,
                 delaySeconds: Double = 0) {
         let ch = min(15, max(0, channel))
         let clampedPitch = min(127, max(0, pitch))
-        let freq = 440.0 * pow(2.0,
-            Double(clampedPitch - 69 + instrument.octaveShift * 12) / 12.0)
-        // 力度曲线：低力度不糊、高力度有冲击
-        let amp = pow(Double(min(127, max(1, velocity))) / 127.0, 1.35)
-            * 0.42
+        let freq = Self.frequencyTable[
+            min(127, max(0, clampedPitch
+                + instrument.octaveShift * 12))]
+        let amp = Self.velocityTable[min(127, max(0, velocity))]
         os_unfair_lock_lock(&lock)
         // 同通道同音高重触发先掐旧声部；满了抢最老/最弱
         var slot = voices.firstIndex {
@@ -261,6 +280,10 @@ final class CoreNoteBlockSynth {
         if let index = slot {
             let pan = channelPan[ch]
             let angle = (pan + 1) * Double.pi / 4
+            let recipe = instrument.recipe
+            let h = recipe.harmonics
+            let weightSum = h.0 + h.1 + h.2 + h.3
+            let norm = weightSum > 0 ? 1.0 / weightSum : 0
             voices[index] = Voice(
                 active: true, channel: ch, pitch: clampedPitch,
                 instrument: instrument, phase: 0, frequency: freq,
@@ -268,6 +291,9 @@ final class CoreNoteBlockSynth {
                 released: false, releaseAge: 0,
                 noiseState: UInt64(clampedPitch &* 2654435761 &+ ch &+ 1),
                 panLeft: cos(angle), panRight: sin(angle),
+                h0: h.0 * norm, h1: h.1 * norm,
+                h2: h.2 * norm, h3: h.3 * norm,
+                decay: recipe.decay, sustain: recipe.sustain,
                 delaySamples: max(0, Int(
                     delaySeconds * sampleRate)))
         }
@@ -299,19 +325,25 @@ final class CoreNoteBlockSynth {
         for index in voices.indices { voices[index].active = false }
         // 暂停/停播清混响尾巴，不残响
         reverbTailEnergy = 0
+        // 原地清零不重分配（锁内分配会拖音频线程）
+        // 左右 buffer 长度不同（右声道 spread），分开清
         for i in combsL.indices {
-            combsL[i].buffer = [Float](
-                repeating: 0, count: combsL[i].buffer.count)
+            for j in combsL[i].buffer.indices {
+                combsL[i].buffer[j] = 0
+            }
+            for j in combsR[i].buffer.indices {
+                combsR[i].buffer[j] = 0
+            }
             combsL[i].filterState = 0
-            combsR[i].buffer = [Float](
-                repeating: 0, count: combsR[i].buffer.count)
             combsR[i].filterState = 0
         }
         for i in allpassL.indices {
-            allpassL[i].buffer = [Float](
-                repeating: 0, count: allpassL[i].buffer.count)
-            allpassR[i].buffer = [Float](
-                repeating: 0, count: allpassR[i].buffer.count)
+            for j in allpassL[i].buffer.indices {
+                allpassL[i].buffer[j] = 0
+            }
+            for j in allpassR[i].buffer.indices {
+                allpassR[i].buffer[j] = 0
+            }
         }
         os_unfair_lock_unlock(&lock)
     }
@@ -343,7 +375,7 @@ final class CoreNoteBlockSynth {
     func setChannelBend(_ channel: Int, semitones: Double) {
         guard (0...15).contains(channel) else { return }
         os_unfair_lock_lock(&lock)
-        channelBend[channel] = pow(2.0, semitones / 12.0)
+        channelBend[channel] = exp2(semitones / 12.0)
         os_unfair_lock_unlock(&lock)
     }
 
@@ -355,9 +387,11 @@ final class CoreNoteBlockSynth {
 
     func resetChannelState() {
         os_unfair_lock_lock(&lock)
-        channelGain = [Double](repeating: 1, count: 16)
-        channelPan = [Double](repeating: 0, count: 16)
-        channelBend = [Double](repeating: 1, count: 16)
+        for i in 0..<16 {
+            channelGain[i] = 1
+            channelPan[i] = 0
+            channelBend[i] = 1
+        }
         os_unfair_lock_unlock(&lock)
     }
 
@@ -400,12 +434,9 @@ final class CoreNoteBlockSynth {
         let sweepCoef = exp(-dt / 0.04)
         for index in voices.indices where voices[index].active {
             var voice = voices[index]
-            let recipe = voice.instrument.recipe
             let gain = channelGain[voice.channel] * master
             let bend = channelBend[voice.channel]
-            let decayCoef = exp(-dt / max(0.05, recipe.decay))
-            let h = recipe.harmonics
-            let weightSum = h.0 + h.1 + h.2 + h.3
+            let decayCoef = exp(-dt / max(0.05, voice.decay))
             let phaseInc = 2 * Double.pi * voice.frequency
                 * bend * dt
             // 精确调度：未到点的声部整缓冲跳过
@@ -438,10 +469,10 @@ final class CoreNoteBlockSynth {
                     }
                 } else {
                     voice.decayLevel *= decayCoef
-                    voice.envelope = recipe.sustain
-                        + (1 - recipe.sustain)
+                    voice.envelope = voice.sustain
+                        + (1 - voice.sustain)
                         * voice.decayLevel
-                    if recipe.sustain == 0,
+                    if voice.sustain == 0,
                        voice.envelope < 0.0005 {
                         voice.active = false
                         break
@@ -456,7 +487,7 @@ final class CoreNoteBlockSynth {
                     if voice.phase >= 2 * Double.pi {
                         voice.phase -= 2 * Double.pi
                     }
-                    sample = sin(voice.phase)
+                    sample = Double(sinf(Float(voice.phase)))
                 } else if voice.instrument.isNoise {
                     voice.noiseState ^= voice.noiseState << 13
                     voice.noiseState ^= voice.noiseState >> 7
@@ -477,16 +508,15 @@ final class CoreNoteBlockSynth {
                             dividingBy: 2 * Double.pi)
                     }
                     // 谐波用三角恒等式：只算 sin/cos 各
-                    // 一次，替代逐谐波 sin（4 次/采样）
-                    let s1 = sin(voice.phase)
-                    let c1 = cos(voice.phase)
+                    // 一次（Float 版，听感无差），权重已
+                    // 在 noteOn 预归一化，逐采样无除法
+                    let s1 = Double(sinf(Float(voice.phase)))
+                    let c1 = Double(cosf(Float(voice.phase)))
                     let s2 = 2 * s1 * c1
                     let s3 = s1 * (3 - 4 * s1 * s1)
                     let s4 = 2 * s2 * (1 - 2 * s1 * s1)
-                    let harmonicSum = h.0 * s1 + h.1 * s2
-                        + h.2 * s3 + h.3 * s4
-                    sample = weightSum > 0
-                        ? harmonicSum / weightSum : 0
+                    sample = voice.h0 * s1 + voice.h1 * s2
+                        + voice.h2 * s3 + voice.h3 * s4
                 }
                 let value = sample * voice.envelope
                     * voice.amplitude * gain
@@ -526,12 +556,11 @@ final class CoreNoteBlockSynth {
                 }
             }
         }
-        // tanh 软限幅防爆音（0.85 驱动更柔，少压扁）
+        // tanh 软限幅防爆音（0.85 驱动更柔，少压扁；
+        // Float 版逐帧，免 Double 往返）
         for frame in 0..<frameCount {
-            left[frame] = Float(tanh(Double(left[frame]) * 0.85)
-                                / 0.85 * 0.92)
-            right[frame] = Float(tanh(Double(right[frame]) * 0.85)
-                                 / 0.85 * 0.92)
+            left[frame] = tanhf(left[frame] * 0.85) / 0.85 * 0.92
+            right[frame] = tanhf(right[frame] * 0.85) / 0.85 * 0.92
         }
         os_unfair_lock_unlock(&lock)
     }

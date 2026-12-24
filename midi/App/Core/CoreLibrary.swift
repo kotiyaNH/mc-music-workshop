@@ -391,17 +391,33 @@ enum CoreSyncKeys {
 @MainActor
 final class CoreLibrary: ObservableObject {
     @Published private(set) var tracks: [CoreTrack] = [] {
-        didSet { tracksRevision += 1 }
+        didSet {
+            tracksRevision += 1
+            trackIndex = Dictionary(
+                tracks.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first })
+            cachedFavoriteTracks = nil
+            cachedRecentTracks = nil
+        }
     }
+    /// id -> 曲目索引（tracks 变化时重建），track(id:)
+    /// 与 recentTracks 不再线性扫/逐次建字典。
+    private var trackIndex: [String: CoreTrack] = [:]
+    private var cachedFavoriteTracks: [CoreTrack]?
+    private var cachedRecentTracks: [CoreTrack]?
     /// 曲库版本计数：视图 onChange 用它替代
     /// tracks.map(\.id) 每帧建数组比较。
     private(set) var tracksRevision = 0
     /// 首扫/重扫中：tracks 为空时区分「还在扫」与
     /// 「真空库」，空态不误报。UI 空态应先看此标记。
     @Published private(set) var isLoading = true
-    @Published private(set) var favorites: Set<String> = []
+    @Published private(set) var favorites: Set<String> = [] {
+        didSet { cachedFavoriteTracks = nil }
+    }
     @Published private(set) var aliases: [String: String] = [:]
-    @Published private(set) var lastPlayed: [String: Double] = [:]
+    @Published private(set) var lastPlayed: [String: Double] = [:] {
+        didSet { cachedRecentTracks = nil }
+    }
     @Published private(set) var trashTracks: [URL] = []
     @Published var errorMessage: String?
 
@@ -460,22 +476,29 @@ final class CoreLibrary: ObservableObject {
         favorites.contains(track.id)
     }
 
+    /// 收藏/最近列表缓存：视图 body 反复取用（播放中
+    /// 15fps 失效重绘），旧版每次全库 filter/建字典+排序；
+    /// 只在 tracks/favorites/lastPlayed 变化时重算。
     var favoriteTracks: [CoreTrack] {
-        tracks.filter { favorites.contains($0.id) }
+        if let cachedFavoriteTracks { return cachedFavoriteTracks }
+        let result = tracks.filter { favorites.contains($0.id) }
+        cachedFavoriteTracks = result
+        return result
     }
 
     var recentTracks: [CoreTrack] {
-        let byID = Dictionary(uniqueKeysWithValues:
-            tracks.map { ($0.id, $0) })
+        if let cachedRecentTracks { return cachedRecentTracks }
         // 同时刻以 id 定序，免字典序抖动让最近列表跳行。
-        return lastPlayed.sorted {
+        let result = lastPlayed.sorted {
             $0.value != $1.value
                 ? $0.value > $1.value : $0.key < $1.key
-        }.compactMap { byID[$0.key] }
+        }.compactMap { trackIndex[$0.key] }
+        cachedRecentTracks = result
+        return result
     }
 
     func track(id: String) -> CoreTrack? {
-        tracks.first { $0.id == id }
+        trackIndex[id]
     }
 
     // MARK: 扫描
@@ -586,13 +609,17 @@ final class CoreLibrary: ObservableObject {
                 trashOK = false
             }
         }
+        // mtime 预取一次：旧版排序比较器里逐次
+        // resourceValues 系统调用，O(n log n) 次 stat。
+        var trashMtimes: [String: Date] = [:]
+        for url in trash {
+            trashMtimes[url.path] = (try? url.resourceValues(
+                forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+        }
         trash.sort {
-            let lhs = (try? $0.resourceValues(
-                forKeys: [.contentModificationDateKey])
-                .contentModificationDate) ?? .distantPast
-            let rhs = (try? $1.resourceValues(
-                forKeys: [.contentModificationDateKey])
-                .contentModificationDate) ?? .distantPast
+            let lhs = trashMtimes[$0.path] ?? .distantPast
+            let rhs = trashMtimes[$1.path] ?? .distantPast
             return lhs != rhs ? lhs > rhs
                 : $0.lastPathComponent < $1.lastPathComponent
         }
@@ -633,15 +660,47 @@ final class CoreLibrary: ObservableObject {
                 ?? values?.contentModificationDate)
     }
 
+    /// 解析结果 LRU 缓存（路径+mtime+大小校验）：
+    /// 单曲循环每圈、上下首切回、工坊/封面与播放重复
+    /// 解析同一文件是纯浪费（大文件整读+全解析）。
+    /// 上限 3 首且单首 notes+events 超 60 万不入缓存，
+    /// 防黑乐谱常驻内存。结构体拷贝共享数组（COW）。
     /// 解析单曲（播放/工坊用，后台调用）。
     nonisolated static func parse(track: CoreTrack) throws
         -> CoreParsedMIDI {
-        let size = (try? track.url.resourceValues(
-            forKeys: [.fileSizeKey]))?.fileSize ?? -1
+        let values = try? track.url.resourceValues(
+            forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = values?.fileSize ?? -1
         guard size >= 0, size <= CoreParsedMIDI.maxFileBytes else {
             throw CoreMIDIParseError.tooLarge
         }
-        return try CoreParsedMIDI.parse(Data(contentsOf: track.url))
+        let mtime = values?.contentModificationDate ?? .distantPast
+        let key = track.url.path
+        CoreParseCache.lock.lock()
+        if let entry = CoreParseCache.entries[key],
+           entry.mtime == mtime, entry.size == size {
+            CoreParseCache.order.removeAll { $0 == key }
+            CoreParseCache.order.append(key)
+            let cached = entry.parsed
+            CoreParseCache.lock.unlock()
+            return cached
+        }
+        CoreParseCache.lock.unlock()
+        let parsed = try CoreParsedMIDI.parse(
+            Data(contentsOf: track.url))
+        if parsed.notes.count + parsed.events.count <= 600_000 {
+            CoreParseCache.lock.lock()
+            CoreParseCache.entries[key] = CoreParseCache.Entry(
+                mtime: mtime, size: size, parsed: parsed)
+            CoreParseCache.order.removeAll { $0 == key }
+            CoreParseCache.order.append(key)
+            while CoreParseCache.order.count > 3 {
+                CoreParseCache.entries.removeValue(
+                    forKey: CoreParseCache.order.removeFirst())
+            }
+            CoreParseCache.lock.unlock()
+        }
+        return parsed
     }
 
     // MARK: 导入（去重 + 原子落盘）
@@ -1167,4 +1226,17 @@ final class CoreLibrary: ObservableObject {
                                           execute: work)
         }
     }
+}
+
+/// 解析结果 LRU 缓存存储（见 CoreLibrary.parse）：
+/// 文件级非隔离 + 锁，后台解析线程安全取用。
+private enum CoreParseCache {
+    struct Entry {
+        var mtime: Date
+        var size: Int
+        var parsed: CoreParsedMIDI
+    }
+    static let lock = NSLock()
+    static var entries: [String: Entry] = [:]
+    static var order: [String] = []
 }

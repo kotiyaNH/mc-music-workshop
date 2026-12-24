@@ -173,7 +173,9 @@ final class CorePlayer: ObservableObject {
     let playbackClock = PlaybackClock()
     // MARK: UI 状态
     @Published private(set) var currentTrack: CoreTrack?
-    @Published private(set) var parsed: CoreParsedMIDI?
+    @Published private(set) var parsed: CoreParsedMIDI? {
+        didSet { refreshEffectiveMuted() }
+    }
     @Published private(set) var isPlaying = false
     @Published private(set) var isPreparing = false
     /// 当前位置：转发时钟存储（非 @Published，
@@ -197,8 +199,12 @@ final class CorePlayer: ObservableObject {
         ?? CoreSoundFontLocator.builtinID
     @Published private(set) var transpose: Int = 0
     @Published private(set) var masterVolume: Float = 1
-    @Published private(set) var mutedChannels: Set<Int> = []
-    @Published private(set) var soloChannels: Set<Int> = []
+    @Published private(set) var mutedChannels: Set<Int> = [] {
+        didSet { refreshEffectiveMuted() }
+    }
+    @Published private(set) var soloChannels: Set<Int> = [] {
+        didSet { refreshEffectiveMuted() }
+    }
     @Published private(set) var channelVolumes: [Int: Float] = [:]
     @Published private(set) var channelPans: [Int: Float] = [:]
     @Published private(set) var channelPrograms: [Int: Int] = [:]
@@ -710,8 +716,12 @@ final class CorePlayer: ObservableObject {
         if soundMode == .soundFont { rebuildAtCurrentPosition() }
     }
 
-    /// 实际静音集：solo 非空时非 solo 全静音。
-    private var effectiveMuted: Set<Int> {
+    /// 实际静音集：solo 非空时非 solo 全静音。缓存版：
+    /// 40Hz tick 调度每帧取用，旧版每帧新建 Set+扫通道；
+    /// 只在 muted/solo/parsed 变化时重算。
+    private var cachedEffectiveMuted: Set<Int> = []
+    private var effectiveMuted: Set<Int> { cachedEffectiveMuted }
+    private func refreshEffectiveMuted() {
         var muted = mutedChannels
         if !soloChannels.isEmpty, let parsed {
             for info in parsed.channels
@@ -719,7 +729,7 @@ final class CorePlayer: ObservableObject {
                 muted.insert(info.channel)
             }
         }
-        return muted
+        cachedEffectiveMuted = muted
     }
 
     func setABPointA() {
@@ -945,7 +955,9 @@ final class CorePlayer: ObservableObject {
                 channelVolumes: channelVolumes,
                 channelPans: channelPans,
                 masterVolume: masterVolume,
-                startSeconds: startPosition)
+                startSeconds: startPosition,
+                // 与上面同一份 chase，render 内不重扫
+                precomputedChase: chase)
             let bankURL = CoreSoundFontLocator.url(forID: soundFontID)
             let builtinURL = CoreSoundFontLocator.builtinURL()
             let requestedID = soundFontID
@@ -1075,14 +1087,20 @@ final class CorePlayer: ObservableObject {
             livePrograms[channel] ?? channelPrograms[channel] ?? 0)
     }
 
+    /// (v/127)^1.6 查表：CC7/11 密集事件逐个免两次 pow。
+    private static let ccGainTable: [Double] = (0...127).map {
+        pow(Double($0) / 127.0, 1.6)
+    }
+
     private func applyChannelGain(_ channel: Int) {
         // GM 增益曲线近似（平方律）：线性映射下
         // 低音量通道过响、动态被压扁
-        let cc7 = Double(liveControllers[channel]?[7] ?? 100) / 127
-        let cc11 = Double(liveControllers[channel]?[11] ?? 127) / 127
+        let cc7 = Self.ccGainTable[
+            min(127, max(0, liveControllers[channel]?[7] ?? 100))]
+        let cc11 = Self.ccGainTable[
+            min(127, max(0, liveControllers[channel]?[11] ?? 127))]
         let user = Double(channelVolumes[channel] ?? 1)
-        synth.setChannelGain(
-            channel, pow(cc7, 1.6) * pow(cc11, 1.6) * user)
+        synth.setChannelGain(channel, cc7 * cc11 * user)
     }
 
     private func lowerBoundEvent(at time: Double) -> Int {
@@ -1122,11 +1140,12 @@ final class CorePlayer: ObservableObject {
 
     private func startTimer() {
         timer?.invalidate()
+        // Timer 挂主 RunLoop，回调本就在主线程：直接
+        // assumeIsolated 执行，免每 25ms 建 Task 跳转
+        // （分配+调度延迟抖动，40Hz 常驻）。
         let timer = Timer(timeInterval: 0.025, repeats: true) {
             [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tick()
-            }
+            MainActor.assumeIsolated { self?.tick() }
         }
         // tolerance 让系统合并唤醒，降 CPU 唤醒次数
         timer.tolerance = 0.005
@@ -1165,7 +1184,7 @@ final class CorePlayer: ObservableObject {
             return
         }
         if soundMode == .noteBlock {
-            scheduleEvents(until: now + 0.12 * Double(rate))
+            scheduleEvents(now: now, until: now + 0.12 * Double(rate))
         }
         if now - lastTickCallback >= 5, let track = currentTrack {
             lastTickCallback = now
@@ -1187,11 +1206,11 @@ final class CorePlayer: ObservableObject {
     /// 音符盒事件调度：处理 note/cc/program/bend/踏板。
     /// 提前量 120ms，事件按曲目时间触发（rate 由锚点推进
     /// 吸收，调度窗口随 rate 缩放）。
-    private func scheduleEvents(until horizon: Double) {
+    private func scheduleEvents(now: Double, until horizon: Double) {
         guard let parsed else { return }
         // 精确调度基准：事件提前入队但带延迟到点发声
-        // （旧版提前 120ms 立即发声，节奏糊/和弦散）
-        let now = currentPositionNow()
+        // （旧版提前 120ms 立即发声，节奏糊/和弦散）；
+        // now 由 tick 传入，不重复取时钟。
         let rateDiv = max(0.25, Double(rate))
         let muted = effectiveMuted
         while eventIndex < parsed.events.count {

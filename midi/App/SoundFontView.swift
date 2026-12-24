@@ -685,6 +685,20 @@ struct SoundFontView: View {
     @EnvironmentObject private var engine: CorePlayer
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑：四分组左右双列（左模式+
+    /// 音色库、右预设+通道）、限宽放宽、底部避让
+    /// 横屏 Dock 46；竖屏单列限宽 680 零变化。
+    /// 左右灵动岛由系统 safe area 避让。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    private var dockClearance: CGFloat {
+        isLandscape ? UI2Landscape.dockClearance
+            : DesignTokens.dockClearance
+    }
     @ObservedObject private var catalog = CoreSoundFontCatalog.shared
     @State private var pendingDelete: (item: CoreSoundFontItem,
                                        downloaded: Bool,
@@ -696,16 +710,39 @@ struct SoundFontView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 22) {
-                modeSection
-                librarySection
-                presetSection
-                channelSection
+            Group {
+                if isLandscape {
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading,
+                               spacing: 16) {
+                            modeSection
+                            librarySection
+                        }
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        VStack(alignment: .leading,
+                               spacing: 16) {
+                            presetSection
+                            channelSection
+                        }
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 22) {
+                        modeSection
+                        librarySection
+                        presetSection
+                        channelSection
+                    }
+                }
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 6)
-            .padding(.bottom, DesignTokens.dockClearance)
-            .frame(maxWidth: 680, alignment: .leading)
+            .padding(.top, isLandscape ? 4 : 6)
+            // 末行滚出 Dock 之上：横屏避让 46
+            .padding(.bottom, dockClearance)
+            .frame(maxWidth: isLandscape ? 980 : 680,
+                   alignment: .leading)
             .frame(maxWidth: .infinity)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
@@ -776,14 +813,17 @@ struct SoundFontView: View {
         _ title: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading,
+               spacing: isLandscape ? 8 : 10) {
             Text(title)
-                .font(DesignTokens.headingFont(17))
+                .font(DesignTokens.headingFont(
+                    isLandscape ? 15 : 17))
                 .foregroundStyle(DesignTokens.ink)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading,
+                   spacing: isLandscape ? 8 : 10) {
                 content()
             }
-            .padding(16)
+            .padding(isLandscape ? 14 : 16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.card,
                         in: RoundedRectangle(
@@ -1109,7 +1149,7 @@ struct SoundFontView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(isLandscape ? 10 : 12)
         .background(isSelected
             ? DesignTokens.accent.opacity(0.14)
             : DesignTokens.cardStrong.opacity(0.55),
@@ -1165,7 +1205,8 @@ struct SoundFontView: View {
 
     private var presetSection: some View {
         section("一键预设") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104),
+            LazyVGrid(columns: [GridItem(
+                .adaptive(minimum: isLandscape ? 96 : 104),
                                          spacing: 8)],
                       alignment: .leading, spacing: 8) {
                 presetCapsule(id: nil, label: "音符盒")
@@ -1229,31 +1270,49 @@ struct SoundFontView: View {
         section("通道音色") {
             if let parsed = engine.parsed {
                 caption("全部通道用「\(coreGlobalTimbreLabel(engine))」。")
-                ForEach(parsed.channels) { info in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("通道 \(info.channel + 1)")
-                                .font(.system(size: 13,
-                                              weight: .medium))
-                                .foregroundStyle(
-                                    DesignTokens.ink)
-                            Text(coreInstrumentName(info))
-                                .font(.system(size: 12))
-                                .foregroundStyle(
-                                    DesignTokens.inkSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                if isLandscape {
+                    // 横屏右栏内通道双列，少纵向滚动
+                    LazyVGrid(columns: [
+                        GridItem(.flexible(), spacing: 12,
+                                 alignment: .leading),
+                        GridItem(.flexible(), spacing: 12,
+                                 alignment: .leading),
+                    ], spacing: 4) {
+                        ForEach(parsed.channels) { info in
+                            channelRow(info)
                         }
-                        .frame(minWidth: 76, alignment: .leading)
-                        Spacer(minLength: 2)
                     }
-                    // 行不再自带卡底：已在分组卡内，
-                    // 靠文字层级区分，不套容器
-                    .padding(.vertical, 4)
+                } else {
+                    ForEach(parsed.channels) { info in
+                        channelRow(info)
+                    }
                 }
             } else {
                 caption("还没有打开曲目：先在曲库播放一首，再回来查看各通道音色。")
             }
         }
+    }
+
+    private func channelRow(
+        _ info: CoreChannelInfo) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("通道 \(info.channel + 1)")
+                    .font(.system(size: 13,
+                                  weight: .medium))
+                    .foregroundStyle(DesignTokens.ink)
+                Text(coreInstrumentName(info))
+                    .font(.system(size: 12))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(minWidth: 76, alignment: .leading)
+            Spacer(minLength: 2)
+        }
+        // 行不再自带卡底：已在分组卡内，
+        // 靠文字层级区分，不套容器
+        .padding(.vertical, 4)
     }
 }

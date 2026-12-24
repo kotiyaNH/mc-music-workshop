@@ -96,10 +96,14 @@ struct UI2SearchSoundView: View {
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     // 内嵌滚动区同享原生软边缘 + 末行避 Dock
+                    // 横屏 SoundFontView 内已自带 46 避让，
+                    // 外层再加会双叠 92，故横屏外层归零；
+                    // 竖屏原样
                     .scrollEdgeEffectStyle(
                         .soft, for: [.top, .bottom])
                     .contentMargins(
-                        .bottom, dockClearance,
+                        .bottom,
+                        isLandscape ? 0 : dockClearance,
                         for: .scrollContent)
                     .transition(.gradientBlurPop)
             }
@@ -887,22 +891,22 @@ struct UI2ControlView: View {
                            title: "MIDI 编辑") {
                 onOpenEditor()
             }
-            .frame(height: isLandscape ? 88 : 116)
+            .frame(height: isLandscape ? 94 : 116)
             BentoGlassTile(icon: "trash",
                            title: "回收站与同步") {
                 onOpenTrashSync()
             }
-            .frame(height: isLandscape ? 88 : 116)
+            .frame(height: isLandscape ? 94 : 116)
             BentoGlassTile(icon: "gearshape",
                            title: "设置") {
                 onOpenSettings()
             }
-            .frame(height: isLandscape ? 88 : 116)
+            .frame(height: isLandscape ? 94 : 116)
             BentoGlassTile(icon: "stethoscope",
                            title: "诊断日志") {
                 onOpenDiagnostics()
             }
-            .frame(height: isLandscape ? 88 : 116)
+            .frame(height: isLandscape ? 94 : 116)
         }
     }
 }

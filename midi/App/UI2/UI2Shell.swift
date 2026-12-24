@@ -36,7 +36,7 @@ enum UI2Landscape {
     }
     /// 横屏 Dock 避让高：胶囊 46 + 底距 6 + 余量，
     /// 各页滚动内容末行滚出 Dock 之上用。
-    static let dockClearance: CGFloat = 64
+    static let dockClearance: CGFloat = 46
 }
 
 // MARK: - Tab
@@ -324,8 +324,9 @@ struct UI2Dock: View {
         // 横屏限宽居中（安全区内，左右避灵动岛），
         // 不再横贯整屏压内容
         .frame(maxWidth: isLandscape ? 560 : .infinity)
-        .padding(.horizontal, 16)
-        .padding(.bottom, isLandscape ? 6 : 10)
+        .padding(.horizontal, 14)
+        .padding(.bottom, isLandscape ? 8
+                 : DesignTokens.dockBottomInset)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
@@ -649,6 +650,10 @@ struct UI2RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottom)
+        // 贴物理底边：安全区只避 Home 指示条，
+        // 悬浮 Dock 与原生 tab bar 同口径压进
+        // 指示条区，底距由 dockBottomInset 定
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 }
 

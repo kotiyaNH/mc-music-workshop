@@ -29,7 +29,7 @@ struct CoreChannelInfo: Identifiable, Hashable {
 /// 供播放调度、seek chase、SF2 重建 SMF 共用同一数据源。
 struct CoreChannelEvent: Hashable {
     let tick: Int64
-    let time: Double
+    var time: Double
     let status: UInt8        // 高半字节类型 | 通道
     let data1: UInt8
     let data2: UInt8         // program/aftertouch 时为 0
@@ -95,6 +95,11 @@ struct CoreParsedMIDI {
         let microsPerQuarter: Int
     }
     let tempoSegments: [TempoSegment]
+    /// chase 相关事件子集（program/CC/bend/触后），解析时
+    /// 预过滤：seek chase 只扫这部分，不再从头线性扫全部
+    /// note 事件（黑乐谱 seek 主线程卡顿主因）。nil 表示
+    /// 未预计算（编辑器手工构造），chase 退回扫 events。
+    var controlEvents: [CoreChannelEvent]? = nil
 
     static let maxFileBytes = 64 * 1024 * 1024
     static let maxNotes = 1_000_000
@@ -212,8 +217,17 @@ struct CoreParsedMIDI {
         var rpnMSB: [Int: Int] = [:]
         var rpnLSB: [Int: Int] = [:]
         var bendCoarse: [Int: Int] = [:]
-        for event in events {
-            if event.time > seconds { break }
+        // 只扫控制事件子集 + 二分定上界：seek 到曲尾
+        // 不再全量扫 note 事件（time 随 tick 单调）。
+        let source = controlEvents ?? events
+        var lo = 0
+        var hi = source.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if source[mid].time <= seconds { lo = mid + 1 }
+            else { hi = mid }
+        }
+        for event in source[..<lo] {
             let ch = event.channel
             switch event.kind {
             case 0xC0:
@@ -314,28 +328,29 @@ struct CoreParsedMIDI {
         var rawEvents: [CoreChannelEvent] = []
         rawEvents.reserveCapacity(4096)
         var rawLyrics: [(tick: Int64, text: String)] = []
-        // 未配对 note-on：key = channel<<7|pitch，FIFO 队列（头指针防 O(n²)）
-        var openNotes: [Int: [(tick: Int64, velocity: Int)]] = [:]
-        var openHeads: [Int: Int] = [:]
+        // 未配对 note-on：key = channel<<7|pitch，FIFO 队列
+        // （头指针防 O(n²)）。固定 2048 槽数组替代字典，
+        // 逐 note 免哈希（密集曲解析热路径）。
+        var openNotes = [[(tick: Int64, velocity: Int)]](
+            repeating: [], count: 16 * 128)
+        var openHeads = [Int](repeating: 0, count: 16 * 128)
         var openCount = 0
         var finished: [(startTick: Int64, endTick: Int64, pitch: Int,
                         channel: Int, velocity: Int)] = []
-        var firstProgram: [Int: Int] = [:]
-        var channelNoteCounts: [Int: Int] = [:]
+        var firstProgram = [Int](repeating: -1, count: 16)
+        var channelNoteCounts = [Int](repeating: 0, count: 16)
         var maxTickSeen: Int64 = 0
         var eventBudget = maxEvents
 
         func closeNote(channel: Int, pitch: Int, atTick tick: Int64) {
             let key = (channel << 7) | pitch
-            guard var queue = openNotes[key] else { return }
-            let head = openHeads[key] ?? 0
-            guard head < queue.count else { return }
-            let opened = queue[head]
+            let head = openHeads[key]
+            guard head < openNotes[key].count else { return }
+            let opened = openNotes[key][head]
             openHeads[key] = head + 1
             openCount -= 1
-            if head + 1 == queue.count {
-                queue.removeAll(keepingCapacity: false)
-                openNotes[key] = queue
+            if head + 1 == openNotes[key].count {
+                openNotes[key].removeAll(keepingCapacity: true)
                 openHeads[key] = 0
             }
             finished.append((opened.tick, max(tick, opened.tick),
@@ -478,21 +493,20 @@ struct CoreParsedMIDI {
                         throw CoreMIDIParseError.budgetExceeded("音符数")
                     }
                     let key = (channel << 7) | Int(d1)
-                    openNotes[key, default: []].append((tick, Int(d2)))
+                    openNotes[key].append((tick, Int(d2)))
                     openCount += 1
-                    channelNoteCounts[channel, default: 0] += 1
+                    channelNoteCounts[channel] += 1
                 case 0x80, 0x90:
                     closeNote(channel: channel, pitch: Int(d1), atTick: tick)
                 case 0xC0:
-                    if firstProgram[channel] == nil {
+                    if firstProgram[channel] < 0 {
                         firstProgram[channel] = Int(d1)
                     }
                 case 0xB0 where d1 == 120 || d1 == 123:
                     // All Sound/Notes Off：关闭该通道全部开音
                     for pitch in 0...127 {
                         let key = (channel << 7) | pitch
-                        while (openHeads[key] ?? 0)
-                                < (openNotes[key]?.count ?? 0) {
+                        while openHeads[key] < openNotes[key].count {
                             closeNote(channel: channel, pitch: pitch,
                                       atTick: tick)
                         }
@@ -504,8 +518,8 @@ struct CoreParsedMIDI {
         }
 
         // 未关闭的音符在曲末收尾
-        for (key, queue) in openNotes {
-            let head = openHeads[key] ?? 0
+        for (key, queue) in openNotes.enumerated() {
+            let head = openHeads[key]
             guard head < queue.count else { continue }
             for index in head..<queue.count {
                 let opened = queue[index]
@@ -545,15 +559,32 @@ struct CoreParsedMIDI {
                                      microsPerQuarter: 500_000)]
         }
 
-        // 用段表回填时间（构造临时实例复用换算）
-        let probe = CoreParsedMIDI(
-            title: title, duration: 0, notes: [], channels: [],
-            events: [], lyrics: [], minPitch: 60, maxPitch: 60,
-            division: division, isSMPTE: isSMPTE,
-            timeSignatureNumerator: timeSigNum,
-            timeSignatureDenominator: timeSigDen,
-            keySignatureSharps: keySharps, maxNoteDuration: 0,
-            tempoSegments: segments)
+        // 段表回填时间：notes/events 按 tick 升序查询，
+        // 段指针单调推进（回退查询才二分重置），替代逐个
+        // 二分段表（公式与 seconds(atTick:) 一致）。
+        var segIndex = 0
+        func secondsFast(_ tick: Int64) -> Double {
+            if tick < segments[segIndex].tick {
+                var lo = 0
+                var hi = segments.count
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if segments[mid].tick <= tick { lo = mid + 1 }
+                    else { hi = mid }
+                }
+                segIndex = max(0, lo - 1)
+            } else {
+                while segIndex + 1 < segments.count,
+                      segments[segIndex + 1].tick <= tick {
+                    segIndex += 1
+                }
+            }
+            let seg = segments[segIndex]
+            let value = seg.secondsAtStart
+                + Double(max(0, tick - seg.tick))
+                * seg.secondsPerTick
+            return value.isFinite ? max(0, value) : 0
+        }
 
         finished.sort {
             $0.startTick != $1.startTick
@@ -566,8 +597,8 @@ struct CoreParsedMIDI {
         var maxPitch = 0
         var maxNoteDuration = 0.0
         for (index, item) in finished.enumerated() {
-            let start = probe.seconds(atTick: item.startTick)
-            var end = probe.seconds(atTick: item.endTick)
+            let start = secondsFast(item.startTick)
+            var end = secondsFast(item.endTick)
             if end <= start { end = start + 0.05 }
             minPitch = min(minPitch, item.pitch)
             maxPitch = max(maxPitch, item.pitch)
@@ -580,26 +611,40 @@ struct CoreParsedMIDI {
         }
         if notes.isEmpty { minPitch = 60; maxPitch = 60 }
 
-        rawEvents.sort { $0.tick < $1.tick }  // 稳定排序保文件序
-        let events = rawEvents.map {
-            CoreChannelEvent(tick: $0.tick,
-                             time: probe.seconds(atTick: $0.tick),
-                             status: $0.status,
-                             data1: $0.data1, data2: $0.data2)
+        // 单轨事件本就 tick 非降，免全量排序；多轨稳定
+        // 排序保文件序。时间原地回填，不再 map 出第二份数组。
+        if tracksRead > 1 {
+            rawEvents.sort { $0.tick < $1.tick }
+            rawLyrics.sort { $0.tick < $1.tick }
+        }
+        for index in rawEvents.indices {
+            rawEvents[index].time = secondsFast(rawEvents[index].tick)
+        }
+        let events = rawEvents
+        // chase 子集预过滤（见 controlEvents）
+        var controlEvents: [CoreChannelEvent] = []
+        controlEvents.reserveCapacity(min(events.count, 65_536))
+        for event in events {
+            switch event.kind {
+            case 0xB0, 0xC0, 0xD0, 0xE0:
+                controlEvents.append(event)
+            default: break
+            }
         }
         let lyrics = rawLyrics
-            .sorted { $0.tick < $1.tick }
             .enumerated()
             .map { CoreLyricEvent(id: $0.offset,
-                                  time: probe.seconds(atTick: $0.element.tick),
+                                  time: secondsFast($0.element.tick),
                                   tick: $0.element.tick,
                                   text: $0.element.text) }
-        let channels = channelNoteCounts.keys.sorted().map {
-            CoreChannelInfo(channel: $0,
-                            program: firstProgram[$0] ?? 0,
-                            noteCount: channelNoteCounts[$0] ?? 0)
+        let channels = (0..<16).compactMap { ch -> CoreChannelInfo? in
+            guard channelNoteCounts[ch] > 0 else { return nil }
+            return CoreChannelInfo(
+                channel: ch,
+                program: max(0, firstProgram[ch]),
+                noteCount: channelNoteCounts[ch])
         }
-        let duration = max(probe.seconds(atTick: maxTickSeen),
+        let duration = max(secondsFast(maxTickSeen),
                            notes.last?.end ?? 0)
         return CoreParsedMIDI(
             title: title, duration: duration, notes: notes,
@@ -610,7 +655,8 @@ struct CoreParsedMIDI {
             timeSignatureDenominator: timeSigDen,
             keySignatureSharps: keySharps,
             maxNoteDuration: maxNoteDuration,
-            tempoSegments: segments)
+            tempoSegments: segments,
+            controlEvents: controlEvents)
     }
 
     private static func decodeText(_ slice: [UInt8]) -> String? {
@@ -635,89 +681,113 @@ struct CoreParsedMIDI {
         var channelPans: [Int: Float] = [:]     // -1...1 覆盖 CC10
         var masterVolume: Float = 1
         var startSeconds: Double = 0      // 从此切并 chase
+        /// 调用方已算好的 chase（播放器 prepareSound 同一份），
+        /// 传入免 render 内重复扫一遍。
+        var precomputedChase: CoreChaseState? = nil
     }
 
     /// 生成从 startSeconds 起的规范 SMF（format 0）：
     /// 头部注入 chase 状态（program/CC/bend/触后/RPN），
     /// 跨切点的长音补触发，静音/移调/音量/声像在此烘焙。
+    /// 流式三路合并（未来 tempo / 长音 note-off / 事件流，
+    /// 均已按 tick 有序）直写字节：旧版逐事件建 [UInt8]
+    /// 数组入 body 再全量 sort，SF2 每次 seek/滑杆重建
+    /// 都付 O(N log N)+N 次小分配。输出与旧版逐字节一致
+    /// （同 tick 序：tempo < 长音 off < 事件，头部 tick0
+    /// 组保持 tempo/拍号/chase/长音 on 原序）。
     func renderSMF(options: CoreRenderOptions) -> Data {
         let startTick = tick(atSeconds: max(0, options.startSeconds))
-        let chase = chaseState(atSeconds: max(0, options.startSeconds))
-        var body: [(tick: Int64, bytes: [UInt8])] = []
+        let chase = options.precomputedChase
+            ?? chaseState(atSeconds: max(0, options.startSeconds))
         let ppq = isSMPTE ? 480 : max(1, division)
 
-        // tempo：切点当前速度 + 之后全部 tempo 段
-        let currentSeg = segment(forTick: startTick)
-        body.append((0, Self.metaTempo(currentSeg.microsPerQuarter)))
-        for seg in tempoSegments where seg.tick > startTick {
-            body.append((seg.tick - startTick,
-                         Self.metaTempo(seg.microsPerQuarter)))
+        // 事件流起点二分（旧版 where 全扫跳过切点前事件）
+        var eventIndex = 0
+        var hi = events.count
+        while eventIndex < hi {
+            let mid = (eventIndex + hi) / 2
+            if events[mid].tick < startTick { eventIndex = mid + 1 }
+            else { hi = mid }
         }
-        // 拍号
+
+        var track: [UInt8] = []
+        track.reserveCapacity(
+            1024 + (events.count - eventIndex) * 4)
+        var lastTick: Int64 = 0
+        func emit(_ tick: Int64, _ bytes: [UInt8]) {
+            Self.appendVLQ(max(0, tick - lastTick), to: &track)
+            track.append(contentsOf: bytes)
+            lastTick = max(lastTick, tick)
+        }
+
+        // 头部 tick0：当前 tempo + 拍号 + chase + 长音 on
+        let currentSeg = segment(forTick: startTick)
+        emit(0, Self.metaTempo(currentSeg.microsPerQuarter))
         let denPow = UInt8(max(0, Int(log2(Double(
             max(1, timeSignatureDenominator))))))
-        body.append((0, [0xFF, 0x58, 0x04,
-                         UInt8(clamping: timeSignatureNumerator),
-                         denPow, 24, 8]))
+        emit(0, [0xFF, 0x58, 0x04,
+                 UInt8(clamping: timeSignatureNumerator),
+                 denPow, 24, 8])
 
         for info in channels {
             let ch = info.channel
             if options.mutedChannels.contains(ch) { continue }
             let byte = UInt8(ch)
             let cc = chase.controllers[ch] ?? [:]
-            body.append((0, [0xB0 | byte, 121, 0]))
+            emit(0, [0xB0 | byte, 121, 0])
             if let msb = cc[0] {
-                body.append((0, [0xB0 | byte, 0, UInt8(clamping: msb)]))
+                emit(0, [0xB0 | byte, 0, UInt8(clamping: msb)])
             }
             if let lsb = cc[32] {
-                body.append((0, [0xB0 | byte, 32, UInt8(clamping: lsb)]))
+                emit(0, [0xB0 | byte, 32, UInt8(clamping: lsb)])
             }
-            body.append((0, [0xC0 | byte,
-                             UInt8(clamping: chase.programs[ch]
-                                   ?? info.program)]))
+            emit(0, [0xC0 | byte,
+                     UInt8(clamping: chase.programs[ch]
+                           ?? info.program)])
             let volume = options.channelVolumes[ch].map {
                 Int(min(1, max(0, $0)) * 127)
             } ?? cc[7] ?? 100
             let scaledVolume = Int(Double(volume)
                 * Double(min(1, max(0, options.masterVolume))))
-            body.append((0, [0xB0 | byte, 7,
-                             UInt8(clamping: scaledVolume)]))
-            body.append((0, [0xB0 | byte, 11,
-                             UInt8(clamping: cc[11] ?? 127)]))
+            emit(0, [0xB0 | byte, 7,
+                     UInt8(clamping: scaledVolume)])
+            emit(0, [0xB0 | byte, 11,
+                     UInt8(clamping: cc[11] ?? 127)])
             let pan = options.channelPans[ch].map {
                 Int((min(1, max(-1, $0)) + 1) / 2 * 127)
             } ?? cc[10] ?? 64
-            body.append((0, [0xB0 | byte, 10, UInt8(clamping: pan)]))
-            body.append((0, [0xB0 | byte, 64,
-                             UInt8(clamping: cc[64] ?? 0)]))
+            emit(0, [0xB0 | byte, 10, UInt8(clamping: pan)])
+            emit(0, [0xB0 | byte, 64,
+                     UInt8(clamping: cc[64] ?? 0)])
             for controller in [1, 2, 5, 65, 66, 67, 71, 74, 91, 93] {
                 if let value = cc[controller] {
-                    body.append((0, [0xB0 | byte, UInt8(controller),
-                                     UInt8(clamping: value)]))
+                    emit(0, [0xB0 | byte, UInt8(controller),
+                             UInt8(clamping: value)])
                 }
             }
             // RPN 弯音范围
             let range = chase.bendRanges[ch] ?? 2
-            body.append((0, [0xB0 | byte, 101, 0]))
-            body.append((0, [0xB0 | byte, 100, 0]))
-            body.append((0, [0xB0 | byte, 6,
-                             UInt8(clamping: Int(range))]))
-            body.append((0, [0xB0 | byte, 38,
-                             UInt8(clamping: Int(
-                                (range - Double(Int(range))) * 100))]))
-            body.append((0, [0xB0 | byte, 101, 127]))
-            body.append((0, [0xB0 | byte, 100, 127]))
+            emit(0, [0xB0 | byte, 101, 0])
+            emit(0, [0xB0 | byte, 100, 0])
+            emit(0, [0xB0 | byte, 6,
+                     UInt8(clamping: Int(range))])
+            emit(0, [0xB0 | byte, 38,
+                     UInt8(clamping: Int(
+                        (range - Double(Int(range))) * 100))])
+            emit(0, [0xB0 | byte, 101, 127])
+            emit(0, [0xB0 | byte, 100, 127])
             if let bend = chase.pitchBends[ch] {
-                body.append((0, [0xE0 | byte,
-                                 UInt8(clamping: bend & 0x7F),
-                                 UInt8(clamping: (bend >> 7) & 0x7F)]))
+                emit(0, [0xE0 | byte,
+                         UInt8(clamping: bend & 0x7F),
+                         UInt8(clamping: (bend >> 7) & 0x7F)])
             }
             if let after = chase.channelAftertouch[ch] {
-                body.append((0, [0xD0 | byte, UInt8(clamping: after)]))
+                emit(0, [0xD0 | byte, UInt8(clamping: after)])
             }
         }
 
-        // 跨切点长音补触发（note-on 在 0，note-off 在原结束点）
+        // 跨切点长音：on 在头部 tick0，off 收集后参与合并
+        var heldOffs: [(tick: Int64, bytes: [UInt8])] = []
         if startTick > 0 {
             for note in activeNotes(
                 atSeconds: max(0, options.startSeconds)) {
@@ -728,15 +798,48 @@ struct CoreParsedMIDI {
                                             channel: note.channel,
                                             by: options.transpose)
                 let byte = UInt8(note.channel)
-                body.append((0, [0x90 | byte, UInt8(clamping: pitch),
-                                 UInt8(clamping: note.velocity)]))
-                body.append((max(1, note.endTick - startTick),
-                             [0x80 | byte, UInt8(clamping: pitch), 64]))
+                emit(0, [0x90 | byte, UInt8(clamping: pitch),
+                         UInt8(clamping: note.velocity)])
+                heldOffs.append((max(1, note.endTick - startTick),
+                                 [0x80 | byte,
+                                  UInt8(clamping: pitch), 64]))
             }
+            heldOffs.sort { $0.tick < $1.tick }
         }
 
-        for event in events where event.tick >= startTick {
-            if options.mutedChannels.contains(event.channel) { continue }
+        // 三路合并：未来 tempo 段 / 长音 off / 事件流。
+        // 被静音/覆盖跳过的事件不推进 lastTick（与旧版
+        // 不入 body 等价，delta 由下一条实际事件承担）。
+        var tempoIndex = tempoSegments.firstIndex {
+            $0.tick > startTick
+        } ?? tempoSegments.count
+        var offIndex = 0
+        while true {
+            let tempoTick = tempoIndex < tempoSegments.count
+                ? tempoSegments[tempoIndex].tick - startTick
+                : Int64.max
+            let offTick = offIndex < heldOffs.count
+                ? heldOffs[offIndex].tick : Int64.max
+            let nextEventTick = eventIndex < events.count
+                ? events[eventIndex].tick - startTick : Int64.max
+            if tempoTick == .max, offTick == .max,
+               nextEventTick == .max { break }
+            if tempoTick <= offTick, tempoTick <= nextEventTick {
+                emit(tempoTick, Self.metaTempo(
+                    tempoSegments[tempoIndex].microsPerQuarter))
+                tempoIndex += 1
+                continue
+            }
+            if offTick <= nextEventTick {
+                emit(offTick, heldOffs[offIndex].bytes)
+                offIndex += 1
+                continue
+            }
+            let event = events[eventIndex]
+            eventIndex += 1
+            if options.mutedChannels.contains(event.channel) {
+                continue
+            }
             var d1 = event.data1
             // 切点后 CC7/CC10 已被覆盖值接管，跳过原事件防打架
             if event.kind == 0xB0 {
@@ -748,9 +851,8 @@ struct CoreParsedMIDI {
                     }
                     let scaled = Int(Double(event.data2)
                         * Double(min(1, max(0, options.masterVolume))))
-                    body.append((event.tick - startTick,
-                                 [event.status, d1,
-                                  UInt8(clamping: scaled)]))
+                    emit(nextEventTick,
+                         [event.status, d1, UInt8(clamping: scaled)])
                     continue
                 }
                 if d1 == 10,
@@ -765,25 +867,16 @@ struct CoreParsedMIDI {
                     by: options.transpose))
             }
             if event.kind == 0xC0 || event.kind == 0xD0 {
-                body.append((event.tick - startTick, [event.status, d1]))
+                emit(nextEventTick, [event.status, d1])
             } else {
-                body.append((event.tick - startTick,
-                             [event.status, d1, event.data2]))
+                emit(nextEventTick,
+                     [event.status, d1, event.data2])
             }
-        }
-
-        body.sort { $0.tick < $1.tick }
-        var track = Data()
-        var lastTick: Int64 = 0
-        for item in body {
-            track.append(contentsOf: Self.vlq(
-                max(0, item.tick - lastTick)))
-            track.append(contentsOf: item.bytes)
-            lastTick = max(lastTick, item.tick)
         }
         track.append(contentsOf: [0x00, 0xFF, 0x2F, 0x00])
 
         var out = Data()
+        out.reserveCapacity(track.count + 22)
         out.append(contentsOf: Array("MThd".utf8))
         out.append(contentsOf: [0, 0, 0, 6, 0, 0, 0, 1,
                                 UInt8((ppq >> 8) & 0xFF),
@@ -793,7 +886,7 @@ struct CoreParsedMIDI {
         out.append(contentsOf: [
             UInt8((length >> 24) & 0xFF), UInt8((length >> 16) & 0xFF),
             UInt8((length >> 8) & 0xFF), UInt8(length & 0xFF)])
-        out.append(track)
+        out.append(contentsOf: track)
         return out
     }
 
@@ -811,14 +904,20 @@ struct CoreParsedMIDI {
                 UInt8(value & 0xFF)]
     }
 
-    private static func vlq(_ value: Int64) -> [UInt8] {
-        var remaining = max(0, value)
-        var stack: [UInt8] = [UInt8(remaining & 0x7F)]
-        remaining >>= 7
-        while remaining > 0 {
-            stack.append(UInt8(remaining & 0x7F) | 0x80)
-            remaining >>= 7
+    /// VLQ 直写目标数组（旧版逐事件建数组+reversed 分配）。
+    private static func appendVLQ(_ value: Int64,
+                                  to track: inout [UInt8]) {
+        let remaining = max(0, value)
+        // 先数所需字节，再从高位组逐个写出
+        var groups = 1
+        var probe = remaining >> 7
+        while probe > 0 { groups += 1; probe >>= 7 }
+        var shift = (groups - 1) * 7
+        while shift > 0 {
+            track.append(
+                UInt8((remaining >> shift) & 0x7F) | 0x80)
+            shift -= 7
         }
-        return stack.reversed()
+        track.append(UInt8(remaining & 0x7F))
     }
 }

@@ -9,6 +9,21 @@ import SwiftUI
 // 父级须 .id(songID) 防换歌串曲（同旧编辑器口径）。
 
 struct UI2EditorView: View {
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+
+    /// iPhone 横屏紧凑：头/工具栏压扁，卷帘与
+    /// 检查器+音符列表左右分栏，卷帘高吃满剩余
+    /// （竖屏固定 300 在 390 高下必挤没列表）；
+    /// 竖屏原纵向堆叠零变化。左右灵动岛由系统
+    /// safe area 避让，内容只在安全区内排布。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    private var dockClearance: CGFloat {
+        isLandscape ? UI2Landscape.dockClearance
+            : DesignTokens.dockClearance
+    }
     @StateObject private var state: MidiEditorState
     let title: String
     let songID: String
@@ -93,9 +108,27 @@ struct UI2EditorView: View {
         VStack(spacing: 0) {
             header
             toolbar
-            roll
-            inspector
-            noteList
+            if isLandscape {
+                // 横屏左右分栏：左卷帘吃宽与剩余高，
+                // 右检查器+音符列表（列表自滚），
+                // 一屏全可用不纵向挤压
+                HStack(alignment: .top, spacing: 12) {
+                    roll
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        inspector
+                        noteList
+                    }
+                    .frame(width: 330)
+                }
+                .padding(.horizontal, DesignTokens.margin)
+                .frame(maxHeight: .infinity)
+            } else {
+                roll
+                inspector
+                noteList
+            }
         }
         .background(DesignTokens.canvas)
         .onAppear {
@@ -132,11 +165,13 @@ struct UI2EditorView: View {
     // MARK: 头部（dirty / 草稿 / 回执）
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading,
+               spacing: isLandscape ? 4 : 8) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(displayTitle)
-                        .font(DesignTokens.titleFont(21))
+                        .font(DesignTokens.titleFont(
+                            isLandscape ? 19 : 21))
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(headerSubtitle)
@@ -194,10 +229,11 @@ struct UI2EditorView: View {
                  + "歌词与标题不保留。")
                 .font(.system(size: 11))
                 .foregroundStyle(DesignTokens.inkTertiary)
+                .lineLimit(isLandscape ? 1 : nil)
         }
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.top, isLandscape ? 8 : 12)
+        .padding(.bottom, isLandscape ? 4 : 10)
     }
 
     private func draftRestoredText(_ date: Date) -> String {
@@ -279,8 +315,8 @@ struct UI2EditorView: View {
                           systemImage: "line.3.horizontal.decrease")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, isLandscape ? 12 : 14)
+                        .padding(.vertical, isLandscape ? 7 : 9)
                         .background(DesignTokens.cardStrong,
                                     in: Capsule())
                 }
@@ -305,7 +341,7 @@ struct UI2EditorView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.vertical, 8)
+            .padding(.vertical, isLandscape ? 5 : 8)
         }
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
     }
@@ -319,8 +355,8 @@ struct UI2EditorView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(destructive
                                  ? DesignTokens.themed(hex: 0xE5484D) : DesignTokens.ink)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.horizontal, isLandscape ? 12 : 14)
+                .padding(.vertical, isLandscape ? 7 : 9)
                 .background(DesignTokens.cardStrong, in: Capsule())
                 .contentShape(Capsule())
         }
@@ -399,8 +435,11 @@ struct UI2EditorView: View {
                               range: range, rowH: rowH)
             }
         }
-        .frame(height: 300)
-        .padding(.horizontal, DesignTokens.margin)
+        // 竖屏固定 300；横屏不限高、吃满分栏剩余高
+        .frame(height: isLandscape ? nil : 300)
+        .frame(maxHeight: isLandscape ? .infinity : nil)
+        .padding(.horizontal,
+                 isLandscape ? 0 : DesignTokens.margin)
     }
 
     private func noteRect(_ note: EditableNote, size: CGSize,
@@ -454,13 +493,17 @@ struct UI2EditorView: View {
     private var inspector: some View {
         Group {
             if let note = state.selectedNote {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading,
+                       spacing: isLandscape ? 8 : 10) {
                     Text("选中 \(MidiPitchNames.name(note.pitch))"
                          + " · 通道 \(note.channel + 1)"
                          + " · 第 \(note.startTick / document.ticksPerBar + 1) 小节")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DesignTokens.ink)
-                    HStack(spacing: 16) {
+                        .lineLimit(isLandscape ? 1 : nil)
+                        .minimumScaleFactor(
+                            isLandscape ? 0.85 : 1)
+                    HStack(spacing: isLandscape ? 10 : 16) {
                         stepper("音高", value: note.pitch,
                                 range: 0...127) {
                             _ = state.setSelectedPitch($0)
@@ -470,25 +513,22 @@ struct UI2EditorView: View {
                             _ = state.setSelectedVelocity($0)
                         }
                     }
-                    HStack(spacing: 8) {
-                        toolButton("左移一格", icon: "arrow.left",
-                                   enabled: note.startTick > 0) {
-                            _ = state.moveSelected(
-                                deltaTicks: -document.gridTicks)
+                    // 横屏右栏窄：四钮 2x2，竖屏原一行
+                    if isLandscape {
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(),
+                                         spacing: 8,
+                                         alignment: .leading),
+                                GridItem(.flexible(),
+                                         spacing: 8,
+                                         alignment: .leading),
+                            ], spacing: 8) {
+                            inspectorButtons(note)
                         }
-                        toolButton("右移一格", icon: "arrow.right") {
-                            _ = state.moveSelected(
-                                deltaTicks: document.gridTicks)
-                        }
-                        toolButton("时值减半", icon: "divide",
-                                   enabled: note.durationTicks
-                                       > state.minDurationTicks) {
-                            _ = state.scaleSelectedDuration(
-                                numerator: 1, denominator: 2)
-                        }
-                        toolButton("时值加倍", icon: "multiply") {
-                            _ = state.scaleSelectedDuration(
-                                numerator: 2, denominator: 1)
+                    } else {
+                        HStack(spacing: 8) {
+                            inspectorButtons(note)
                         }
                     }
                 }
@@ -500,13 +540,38 @@ struct UI2EditorView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
         }
-        .padding(16)
+        .padding(isLandscape ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.card,
                     in: RoundedRectangle(cornerRadius: 20,
                                          style: .continuous))
-        .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, 12)
+        .padding(.horizontal,
+                 isLandscape ? 0 : DesignTokens.margin)
+        .padding(.top, isLandscape ? 0 : 12)
+    }
+
+    @ViewBuilder
+    private func inspectorButtons(
+        _ note: EditableNote) -> some View {
+        toolButton("左移一格", icon: "arrow.left",
+                   enabled: note.startTick > 0) {
+            _ = state.moveSelected(
+                deltaTicks: -document.gridTicks)
+        }
+        toolButton("右移一格", icon: "arrow.right") {
+            _ = state.moveSelected(
+                deltaTicks: document.gridTicks)
+        }
+        toolButton("时值减半", icon: "divide",
+                   enabled: note.durationTicks
+                       > state.minDurationTicks) {
+            _ = state.scaleSelectedDuration(
+                numerator: 1, denominator: 2)
+        }
+        toolButton("时值加倍", icon: "multiply") {
+            _ = state.scaleSelectedDuration(
+                numerator: 2, denominator: 1)
+        }
     }
 
     private func stepper(_ label: String, value: Int,
@@ -524,7 +589,8 @@ struct UI2EditorView: View {
                 Image(systemName: "minus")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(DesignTokens.ink)
-                    .frame(width: 34, height: 34)
+                    .frame(width: isLandscape ? 30 : 34,
+                                       height: isLandscape ? 30 : 34)
                     .background(DesignTokens.cardStrong, in: Circle())
                     .contentShape(Circle())
                     .expandedTouchTarget(horizontal: 5,
@@ -538,14 +604,15 @@ struct UI2EditorView: View {
                 .font(.system(size: 15, weight: .bold,
                               design: .monospaced))
                 .foregroundStyle(DesignTokens.ink)
-                .frame(minWidth: 36)
+                .frame(minWidth: isLandscape ? 30 : 36)
             Button {
                 set(value + 1)
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(DesignTokens.ink)
-                    .frame(width: 34, height: 34)
+                    .frame(width: isLandscape ? 30 : 34,
+                                       height: isLandscape ? 30 : 34)
                     .background(DesignTokens.cardStrong, in: Circle())
                     .contentShape(Circle())
                     .expandedTouchTarget(horizontal: 5,
@@ -599,7 +666,8 @@ struct UI2EditorView: View {
                             }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.vertical,
+                                 isLandscape ? 8 : 10)
                         .background(note.id == state.selectedID
                                     ? DesignTokens.cardStrong
                                     : DesignTokens.card,
@@ -618,9 +686,11 @@ struct UI2EditorView: View {
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
-            .padding(.horizontal, DesignTokens.margin)
-            .padding(.vertical, 12)
-            .padding(.bottom, DesignTokens.dockClearance)
+            .padding(.horizontal,
+                     isLandscape ? 0 : DesignTokens.margin)
+            .padding(.vertical, isLandscape ? 8 : 12)
+            // 末行滚出底部栏之上：横屏避让 46
+            .padding(.bottom, dockClearance)
         }
         .scrollEdgeGradientBlur(top: 40, bottom: 56)
     }
