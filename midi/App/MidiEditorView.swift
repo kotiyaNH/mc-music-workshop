@@ -8,8 +8,8 @@ import SwiftUI
 ///   `MidiEditorState`（选中、改音高/时值/位置、删/加/复制、
 ///   撤销/重做栈），导出把编辑结果组装回 `CoreParsedMIDI`
 ///   走 `renderSMF` 写出，不依赖 SwiftUI 视图，可单测；
-/// - UI：`MidiEditorView` 编号模块玻璃黑白灰（01 工具 / 02 卷帘 /
-///   03 检查器 / 04 音符列表），只调用逻辑层 API。
+/// - UI：`MidiEditorView` 拍平结构（工具行 / 卷帘 /
+///   检查器 / 音符列表，无编号套卡），只调用逻辑层 API。
 ///
 /// 集成方式（父级负责窗口/导航与落盘，本文件不写文件、不改曲库）：
 /// ```
@@ -784,7 +784,7 @@ final class MidiEditorState: ObservableObject {
     }
 }
 
-// MARK: - UI：编号模块玻璃黑白灰（复用 Theme 的 Palette / ModuleCard）
+// MARK: - UI：拍平结构（复用 Theme 的 Palette）
 
 /// 编辑器整屏（整页滚动，窗口/页面内均可放）。
 /// `onExport` 收到新 MIDI 数据与已消毒的建议文件名，落盘/入库
@@ -813,6 +813,7 @@ struct MidiEditorView: View {
     @State private var exportedOnce = false
     @State private var exportFailed = false
     @State private var showCloseConfirm = false
+    @State private var showExportDetail = false
     @State private var draftWork: DispatchWorkItem?
 
     /// 容器尺寸分档（GeometryReader 实测，不看机型）：
@@ -841,11 +842,11 @@ struct MidiEditorView: View {
         /// 放大到 320...340，37 行行高 6.5→约 9pt；
         /// 常规容器维持原 240。
         var rollHeight: CGFloat {
+            // 卷帘是主角：按容器实高占比吃满首屏，
+            // 半屏面板（约 470）也给到 260，不再被
+            // 工具卡挤成一条；全屏封顶 400。
             if shortHeight { return 210 }
-            if height >= 620 {
-                return min(340, max(320, height * 0.46))
-            }
-            return 240
+            return min(400, max(260, height * 0.52))
         }
         /// 底部留白：末行滚出悬浮 Dock/Home 指示条
         /// 之上（口径同各页 dockClearance，再叠容器
@@ -959,7 +960,7 @@ struct MidiEditorView: View {
             ?? state.channels.first ?? 0
 
         // 整页滚动：音符列表与页面共用一根滚动轴，避免嵌套
-        // ScrollView 在 ModuleCard 内高度塌陷/无限展开。
+        // ScrollView 嵌套高度塌陷/无限展开。
         // GeometryReader 只量容器分档（见 LayoutMetrics），
         // 灵动岛/左右安全区仍由父级与系统避让。
         GeometryReader { geo in
@@ -968,16 +969,40 @@ struct MidiEditorView: View {
             bottomSafeInset: geo.safeAreaInsets.bottom)
         ScrollView {
         VStack(spacing: 10) {
-            // 01 工具
-            ModuleCard(number: "01", title: "MIDI 编辑", pal: pal,
-                       entranceIndex: 0) {
+            // 工具区拍平：面板本身已是卡，内层不再套
+            // 编号模块卡；标题只出现一次（面板头）。
+            VStack(alignment: .leading, spacing: 8) {
                 toolHeader(pal, layout)
-                // 有损重写明示（P1-2）：导出只保留音符层
-                Text("导出为有损重写：仅保留音符/标题/拍号/速度/每通道音色；CC（踏板等）、弯音、歌词、调号、轨名、音量/声像、曲中音色与拍号变化、SysEx 将丢失。原文件不覆盖，另存新曲。")
+                // 有损重写明示（P1-2）：默认一行人话，
+                // 细节按需展开，不再红字墙占屏。
+                Button {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.25))) {
+                        showExportDetail.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("导出另存新曲，原文件不覆盖")
+                        Image(systemName: showExportDetail
+                              ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
                     .font(.system(size: 11))
-                    .foregroundStyle(pal.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(pal.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showExportDetail
+                    ? "收起导出说明" : "展开导出说明")
+                if showExportDetail {
+                    Text("导出仅保留音符/标题/拍号/速度/每通道音色；CC（踏板等）、弯音、歌词、调号、轨名、音量/声像、曲中音色与拍号变化、SysEx 将丢失。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                }
                 if let draftRestoredAt = state.draftRestoredAt {
                     HStack(spacing: 6) {
                         Text("已恢复未保存草稿（\(draftRestoredAt.formatted(date: .omitted, time: .shortened)) 自动保存）")
@@ -1019,9 +1044,8 @@ struct MidiEditorView: View {
                 }
             }
 
-            // 02 卷帘
-            ModuleCard(number: "02", title: "钢琴卷帘", pal: pal,
-                       entranceIndex: 1) {
+            // 卷帘拍平直达：无编号头、无套卡边框
+            VStack(alignment: .leading, spacing: 8) {
                 rollHeader(pal, document, layout)
                 MidiEditorPianoRoll(
                     notes: visibleNotes,
@@ -1048,9 +1072,11 @@ struct MidiEditorView: View {
                     })
             }
 
-            // 03 检查器
-            ModuleCard(number: "03", title: "音符检查器", pal: pal,
-                       entranceIndex: 2) {
+            Divider().opacity(0.35)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("音符检查器")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(pal.text)
                 if let selected {
                     Text("\(MidiPitchNames.name(selected.pitch))（\(selected.pitch)）· 通道 \(selected.channel + 1) · \(barBeat(document, selected.startTick)) · 时值 \(duration(document, selected.durationTicks)) · 力度 \(selected.velocity)")
                         .font(.system(size: 12, design: .monospaced))
@@ -1122,9 +1148,11 @@ struct MidiEditorView: View {
                 }
             }
 
-            // 04 音符列表
-            ModuleCard(number: "04", title: "音符列表（本页 \(visibleNotes.count)）",
-                       pal: pal, entranceIndex: 3) {
+            Divider().opacity(0.35)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("音符列表（本页 \(visibleNotes.count)）")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(pal.text)
                 if visibleNotes.isEmpty {
                     Text("暂无音符：在卷帘长按空白，或点「＋ 加音」")
                         .font(.system(size: 12))
@@ -1199,33 +1227,18 @@ struct MidiEditorView: View {
         }
     }
 
-    /// 01 工具行：窄屏两行（标题/未保存/关闭一行，
-    /// 撤销/重做/导出一行且导出伸展吃满余宽），
-    /// 宽屏维持原单行。接线共用同一批 chip 不分叉。
+    /// 工具行单行：曲名/未保存/撤销/重做/导出/关闭。
     @ViewBuilder
     private func toolHeader(_ pal: Palette,
                             _ layout: LayoutMetrics) -> some View {
-        if layout.compactPhone {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    titleLabel(pal)
-                    dirtyBadge(pal)
-                    if onClose != nil {
-                        chip(pal, "关闭") { requestClose() }
-                    }
-                }
-                HStack(spacing: 8) {
-                    editChips(pal, expandExport: true)
-                }
-            }
-        } else {
-            HStack(spacing: 6) {
-                titleLabel(pal)
-                dirtyBadge(pal)
-                editChips(pal, expandExport: false)
-                if onClose != nil {
-                    chip(pal, "关闭") { requestClose() }
-                }
+        // 单行工具栏：曲名截断让位，撤销/重做/导出/
+        // 关闭恒同行，不再两行堆高挤卷帘。
+        HStack(spacing: 6) {
+            titleLabel(pal)
+            dirtyBadge(pal)
+            editChips(pal, expandExport: false)
+            if onClose != nil {
+                chip(pal, "关闭") { requestClose() }
             }
         }
     }
@@ -1265,33 +1278,18 @@ struct MidiEditorView: View {
         }
     }
 
-    /// 02 卷帘头：窄屏提示独行、翻页/缩放控件一行
-    /// （两组间 Spacer 撑开），宽屏维持原单行。
+    /// 卷帘头单行：翻页/缩放控件，提示收进无障碍。
     @ViewBuilder
     private func rollHeader(_ pal: Palette,
                             _ document: MidiEditorDocument,
                             _ layout: LayoutMetrics) -> some View {
-        if layout.compactPhone {
-            VStack(alignment: .leading, spacing: 8) {
-                rollHint(pal)
-                HStack(spacing: 6) {
-                    rollControls(pal, document, spread: true)
-                }
-            }
-        } else {
-            HStack(spacing: 6) {
-                rollHint(pal)
-                rollControls(pal, document, spread: false)
-            }
+        // 单行控件：提示不再独占一行，收进无障碍说明。
+        HStack(spacing: 6) {
+            rollControls(pal, document,
+                         spread: layout.compactPhone)
         }
-    }
-
-    private func rollHint(_ pal: Palette) -> some View {
-        Text("点选音符 · 点空白设光标 · 长按空白加音")
-            .font(.system(size: 11))
-            .foregroundStyle(pal.secondary)
-            .keyText()
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityHint("点选音符，点空白设光标，长按空白加音")
     }
 
     @ViewBuilder
