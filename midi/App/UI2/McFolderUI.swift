@@ -82,22 +82,45 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
-    /// 选择器由界面层 SwiftUI sheet 原生呈现（见
-    /// WCMcFolderPicker），不再走 UIKit 顶层控制器猎取：
-    /// 工坊页在层叠卡 ScrollView 内，topVC 猎取曾静默
-    /// 吞呈现，表现为授权按钮点了没反应。
-    func beginAuthorize() {
+    /// 文件夹选择器走 UIKit DocumentPicker 直接呈现
+    /// （与导入 MIDI 同一条已验证链路，带重试+看门狗，
+    /// 呈现失败明确报错不静默）。绝不走 SwiftUI sheet：
+    /// 本区 VStack 同时挂 sheet+多个 confirmationDialog，
+    /// 祖先工坊页又挂两个 sheet，SwiftUI 呈现修饰符
+    /// 互相吞，表现为授权按钮点 100 次没反应（真机实证
+    /// 两版）。UIKit present 不受 SwiftUI 呈现层影响。
+    func authorize() {
         setStatus("正在打开文件夹选择器…"
             + "进入目标文件夹后点右上角「打开」授权。")
-    }
-
-    func handlePickedFolder(_ url: URL) {
-        adopt(url)
-    }
-
-    func handlePickerCancelled() {
-        setStatus("已取消授权。进入 minecraftWorlds 后"
-            + "点右上角「打开」即可授权当前文件夹。")
+        DocumentPicker.shared.present(
+            types: [.folder], allowsMultiple: false,
+            asCopy: false
+        ) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    self.adopt(url)
+                } else {
+                    self.setStatus("已取消授权。进入 "
+                        + "minecraftWorlds 后点右上角"
+                        + "「打开」即可授权当前文件夹。")
+                }
+            case .failure(let error):
+                if (error as NSError).code
+                    == NSUserCancelledError {
+                    self.setStatus("已取消授权。进入 "
+                        + "minecraftWorlds 后点右上角"
+                        + "「打开」即可授权当前文件夹。")
+                } else {
+                    self.setStatus(
+                        "文件夹选择器没能打开："
+                        + error.localizedDescription
+                        + "。请再点一次授权。",
+                        error: true)
+                }
+            }
+        }
     }
 
     private func adopt(_ url: URL) {
@@ -416,14 +439,33 @@ struct WCMcFolderSection: View {
     @ObservedObject private var store = WCMcFolderStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
-    @State private var confirmWriteBack = false
-    @State private var confirmRestore = false
-    @State private var confirmEncrypt = false
-    @State private var confirmDecrypt = false
+    /// 四个确认合并为单个 confirmationDialog+枚举：
+    /// 同一视图挂多个呈现修饰符会互相吞（授权 sheet
+    /// 点 100 次没反应的同类坑），只留一个呈现入口。
+    private enum Confirm: Identifiable {
+        case writeBack, encrypt, decrypt, restore
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .writeBack: return "写回授权文件夹？"
+            case .encrypt: return "加密回存档？"
+            case .decrypt: return "解密存档？"
+            case .restore: return "恢复上一份导出？"
+            }
+        }
+        var actionTitle: String {
+            switch self {
+            case .writeBack: return "备份后写回"
+            case .encrypt: return "备份后加密回去"
+            case .decrypt: return "备份后解密"
+            case .restore: return "恢复最新备份"
+            }
+        }
+    }
+    @State private var confirm: Confirm?
     @State private var copiedPlayCommand = false
     @State private var copyToken = UUID()
     @State private var guideAppeared = false
-    @State private var showFolderPicker = false
 
     private var popAnimation: Animation? {
         UI2Motion.resolve(reduceMotion: reduceMotion,
@@ -463,8 +505,7 @@ struct WCMcFolderSection: View {
                         store.refreshSaves()
                     }
                     actionButton("更换文件夹", icon: "folder") {
-                        store.beginAuthorize()
-                        showFolderPicker = true
+                        store.authorize()
                     }
                     actionButton("解除授权", icon: "xmark.circle") {
                         store.revoke()
@@ -478,8 +519,7 @@ struct WCMcFolderSection: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
                 Button {
-                    store.beginAuthorize()
-                    showFolderPicker = true
+                    store.authorize()
                 } label: {
                     Label("授权 MC 文件夹", systemImage: "folder")
                         .font(.system(size: 14, weight: .bold))
@@ -514,81 +554,57 @@ struct WCMcFolderSection: View {
                    value: store.scanResult == nil)
         .animation(popAnimation, value: store.status)
         .sensoryFeedback(.success, trigger: copyToken)
-        .sheet(isPresented: $showFolderPicker) {
-            WCMcFolderPicker(
-                onPick: { url in
-                    showFolderPicker = false
-                    store.handlePickedFolder(url)
-                },
-                onCancel: {
-                    showFolderPicker = false
-                    store.handlePickerCancelled()
-                })
-                .ignoresSafeArea()
-        }
         .onAppear {
             withAnimation(popAnimation) {
                 guideAppeared = true
             }
         }
         .confirmationDialog(
-            "写回授权文件夹？",
-            isPresented: $confirmWriteBack,
+            confirm?.title ?? "",
+            item: $confirm,
             titleVisibility: .visible
-        ) {
-            Button("备份后写回") { store.writeBack() }
+        ) { confirm in
+            Button(confirm.actionTitle) {
+                switch confirm {
+                case .writeBack: store.writeBack()
+                case .encrypt:
+                    store.transformEncryption(to: .encrypted)
+                case .decrypt:
+                    store.transformEncryption(to: .decrypted)
+                case .restore: store.restore()
+                }
+            }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text("只写进授权目录新建的「"
+        } message: { confirm in
+            Text(confirmMessage(confirm))
+        }
+    }
+
+    private func confirmMessage(_ confirm: Confirm) -> String {
+        let state = store.scanResult?.encryptionState.label
+            ?? "未知"
+        switch confirm {
+        case .writeBack:
+            return "只写进授权目录新建的「"
                 + "\(WCMcFolder.exportFolderName)/"
                 + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound"))」"
                 + "子目录，覆盖导出文件前先备份，"
-                + "原子写入并校验。存档本体一字不改。")
-        }
-        .confirmationDialog(
-            "加密回存档？",
-            isPresented: $confirmEncrypt,
-            titleVisibility: .visible
-        ) {
-            Button("备份后加密回去") {
-                store.transformEncryption(to: .encrypted)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("存档进来时是"
-                + "\(store.scanResult?.encryptionState.label ?? "未知")。"
+                + "原子写入并校验。存档本体一字不改。"
+        case .encrypt:
+            return "存档进来时是\(state)。"
                 + "将把 db 数据库文件统一加密为网易格式，"
                 + "改前整份备份、逐文件原子替换并校验，"
                 + "失败自动回滚。LOCK/.log/level.dat 不动。"
-                + "请先完全退出游戏再操作。")
-        }
-        .confirmationDialog(
-            "解密存档？",
-            isPresented: $confirmDecrypt,
-            titleVisibility: .visible
-        ) {
-            Button("备份后解密") {
-                store.transformEncryption(to: .decrypted)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("存档进来时是"
-                + "\(store.scanResult?.encryptionState.label ?? "未知")。"
+                + "请先完全退出游戏再操作。"
+        case .decrypt:
+            return "存档进来时是\(state)。"
                 + "将把 db 数据库文件统一解密为明文，"
                 + "改前整份备份、逐文件原子替换并校验，"
                 + "失败自动回滚。解密后网易版可能打不开，"
-                + "国际版可直接打开。请先完全退出游戏。")
-        }
-        .confirmationDialog(
-            "恢复上一份导出？",
-            isPresented: $confirmRestore,
-            titleVisibility: .visible
-        ) {
-            Button("恢复最新备份") { store.restore() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("把导出文件恢复到最新备份，恢复前的版本"
-                + "也会先备份。存档本体不受影响。")
+                + "国际版可直接打开。请先完全退出游戏。"
+        case .restore:
+            return "把导出文件恢复到最新备份，恢复前的版本"
+                + "也会先备份。存档本体不受影响。"
         }
     }
 
@@ -718,12 +734,12 @@ struct WCMcFolderSection: View {
                 Spacer(minLength: 4)
                 if result.encryptionState != .encrypted {
                     actionButton("加密回去", icon: "lock.fill") {
-                        confirmEncrypt = true
+                        confirm = .encrypt
                     }
                 }
                 if result.encryptionState != .plain {
                     actionButton("解密存档", icon: "lock.open") {
-                        confirmDecrypt = true
+                        confirm = .decrypt
                     }
                 }
             }
@@ -814,12 +830,12 @@ struct WCMcFolderSection: View {
                 }
                 actionButton("写回文件夹",
                              icon: "folder.badge.plus") {
-                    confirmWriteBack = true
+                    confirm = .writeBack
                 }
                 if store.canRestore {
                     actionButton("恢复备份",
                                  icon: "arrow.uturn.backward") {
-                        confirmRestore = true
+                        confirm = .restore
                     }
                 }
             }
@@ -848,69 +864,5 @@ struct WCMcFolderSection: View {
         .buttonStyle(PressScaleButtonStyle())
         .expandedTouchTarget(vertical: 6)
         .disabled(store.isBusy)
-    }
-}
-
-// MARK: - 文件夹选择器（SwiftUI sheet 原生呈现）
-
-/// UIDocumentPicker 文件夹授权的 SwiftUI 包装：由
-/// sheet 直接呈现，呈现者就是工坊页本身，不猎取
-/// 顶层控制器、不靠看门狗，点按必弹。asCopy=false
-/// 拿 security-scoped 原目录，bookmark 持久化在 store。
-private struct WCMcFolderPicker: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
-    }
-
-    func makeUIViewController(
-        context: Context
-    ) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: [.folder], asCopy: false)
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(
-        _ controller: UIDocumentPickerViewController,
-        context: Context
-    ) {}
-
-    final class Coordinator: NSObject,
-        UIDocumentPickerDelegate {
-        private let onPick: (URL) -> Void
-        private let onCancel: () -> Void
-        private var finished = false
-
-        init(onPick: @escaping (URL) -> Void,
-             onCancel: @escaping () -> Void) {
-            self.onPick = onPick
-            self.onCancel = onCancel
-        }
-
-        func documentPicker(
-            _ controller: UIDocumentPickerViewController,
-            didPickDocumentsAt urls: [URL]
-        ) {
-            guard !finished else { return }
-            finished = true
-            if let url = urls.first {
-                onPick(url)
-            } else {
-                onCancel()
-            }
-        }
-
-        func documentPickerWasCancelled(
-            _ controller: UIDocumentPickerViewController
-        ) {
-            guard !finished else { return }
-            finished = true
-            onCancel()
-        }
     }
 }
