@@ -343,8 +343,18 @@ final class WCMcFolderStore: ObservableObject {
 
 struct WCMcFolderSection: View {
     @ObservedObject private var store = WCMcFolderStore.shared
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     @State private var confirmWriteBack = false
     @State private var confirmRestore = false
+    @State private var copiedPlayCommand = false
+    @State private var copyToken = UUID()
+    @State private var guideAppeared = false
+
+    private var popAnimation: Animation? {
+        UI2Motion.resolve(reduceMotion: reduceMotion,
+                          UI2Motion.popCurve)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -366,6 +376,8 @@ struct WCMcFolderSection: View {
                     ProgressView().tint(.white)
                 }
             }
+
+            beginnerGuide
 
             if let root = store.rootURL {
                 Text("已授权：\(root.lastPathComponent)")
@@ -402,11 +414,13 @@ struct WCMcFolderSection: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                .expandedTouchTarget(vertical: 3)
                 .disabled(store.isBusy)
             }
 
             if let result = store.scanResult {
                 scanSummary(result)
+                    .transition(.gradientBlurPop)
             }
 
             if let status = store.status {
@@ -416,6 +430,17 @@ struct WCMcFolderSection: View {
                         ? DesignTokens.themed(hex: 0xFF9D94)
                         : .white.opacity(0.8))
                     .multilineTextAlignment(.leading)
+                    .transition(.opacity)
+                    .id(status)
+            }
+        }
+        .animation(popAnimation,
+                   value: store.scanResult == nil)
+        .animation(popAnimation, value: store.status)
+        .sensoryFeedback(.success, trigger: copyToken)
+        .onAppear {
+            withAnimation(popAnimation) {
+                guideAppeared = true
             }
         }
         .confirmationDialog(
@@ -494,10 +519,66 @@ struct WCMcFolderSection: View {
         }
     }
 
+    /// 新手三步：授权 → 识别改名 → 复制指令播放。
+    private var beginnerGuide: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            guideStep(1, "授权 minecraftWorlds 文件夹，工坊只读不改存档")
+            guideStep(2, "点一个存档识别音乐，输出前可以改名")
+            guideStep(3, "生成后复制播放指令，进游戏粘贴播放")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.08),
+                    in: RoundedRectangle(
+                        cornerRadius: 16, style: .continuous))
+    }
+
+    private func guideStep(
+        _ number: Int, _ text: String
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(number)")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.black)
+                .frame(width: 18, height: 18)
+                .background(Color.white, in: Circle())
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.leading)
+        }
+        .opacity(guideAppeared ? 1 : 0)
+        .offset(y: guideAppeared ? 0 : 8)
+        .animation(
+            popAnimation?.delay(
+                UI2Motion.staggerDelay(number - 1)),
+            value: guideAppeared)
+    }
+
+    private func copyPlayCommand(_ command: String) {
+        UIPasteboard.general.string = command
+        copyToken = UUID()
+        let token = copyToken
+        withAnimation(popAnimation) {
+            copiedPlayCommand = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(
+                for: .seconds(2))
+            guard token == copyToken else { return }
+            withAnimation(popAnimation) {
+                copiedPlayCommand = false
+            }
+        }
+    }
+
     private func scanSummary(
         _ result: WCMcScanResult
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let base = WCMcFolder.sanitizeOutputName(
+            store.outputName, fallback: "playsound")
+        let playCommand = "/function \(base)"
+        return VStack(alignment: .leading, spacing: 10) {
             Text("\(result.playsoundCount) 音 · "
                 + "\(result.sequenceCount) 条序列 · "
                 + "\(result.durationTicks) tick · "
@@ -525,12 +606,58 @@ struct WCMcFolderSection: View {
                                     cornerRadius: 12,
                                     style: .continuous))
                     .autocorrectionDisabled()
-                Text("将生成 "
-                    + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound"))-节拍表.json 与 "
-                    + "\(WCMcFolder.sanitizeOutputName(store.outputName, fallback: "playsound")).mcfunction")
+                Text("将生成 \(base)-节拍表.json 与 "
+                    + "\(base).mcfunction")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(2)
+            }
+            // 播放指令明示 + 一键复制，改名实时跟随
+            VStack(alignment: .leading, spacing: 6) {
+                Text("播放指令（把 .mcfunction 放进行为包 "
+                    + "functions 文件夹后，进游戏输入）")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                HStack(spacing: 8) {
+                    Text(playCommand)
+                        .font(.system(size: 13, weight: .semibold,
+                                      design: .monospaced))
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                    Button {
+                        copyPlayCommand(playCommand)
+                    } label: {
+                        Label(copiedPlayCommand ? "已复制" : "复制",
+                              systemImage: copiedPlayCommand
+                                ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color.white, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .expandedTouchTarget(vertical: 5)
+                    .disabled(result.playsoundCount == 0)
+                    .scaleEffect(copiedPlayCommand ? 1.05 : 1)
+                    .animation(popAnimation,
+                               value: copiedPlayCommand)
+                    .accessibilityLabel("复制播放指令")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.14),
+                            in: RoundedRectangle(
+                                cornerRadius: 12,
+                                style: .continuous))
+                .onChange(of: store.outputName) { _, _ in
+                    copiedPlayCommand = false
+                }
             }
             HStack(spacing: 8) {
                 actionButton("生成并分享",
@@ -571,6 +698,7 @@ struct WCMcFolderSection: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
+        .expandedTouchTarget(vertical: 6)
         .disabled(store.isBusy)
     }
 }
