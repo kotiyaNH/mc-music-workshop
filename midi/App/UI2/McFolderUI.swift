@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - MC 文件夹合法授权（工坊导出步内嵌）
 //
@@ -81,21 +82,22 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
-    func authorize() {
-        setStatus("正在打开文件夹选择器…")
-        DocumentPicker.shared.presentFolder { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(let url):
-                self.adopt(url)
-            case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError {
-                    self.setStatus(
-                        "授权失败：\(error.localizedDescription)",
-                        error: true)
-                }
-            }
-        }
+    /// 选择器由界面层 SwiftUI sheet 原生呈现（见
+    /// WCMcFolderPicker），不再走 UIKit 顶层控制器猎取：
+    /// 工坊页在层叠卡 ScrollView 内，topVC 猎取曾静默
+    /// 吞呈现，表现为授权按钮点了没反应。
+    func beginAuthorize() {
+        setStatus("正在打开文件夹选择器…"
+            + "进入目标文件夹后点右上角「打开」授权。")
+    }
+
+    func handlePickedFolder(_ url: URL) {
+        adopt(url)
+    }
+
+    func handlePickerCancelled() {
+        setStatus("已取消授权。进入 minecraftWorlds 后"
+            + "点右上角「打开」即可授权当前文件夹。")
     }
 
     private func adopt(_ url: URL) {
@@ -421,6 +423,7 @@ struct WCMcFolderSection: View {
     @State private var copiedPlayCommand = false
     @State private var copyToken = UUID()
     @State private var guideAppeared = false
+    @State private var showFolderPicker = false
 
     private var popAnimation: Animation? {
         UI2Motion.resolve(reduceMotion: reduceMotion,
@@ -460,7 +463,8 @@ struct WCMcFolderSection: View {
                         store.refreshSaves()
                     }
                     actionButton("更换文件夹", icon: "folder") {
-                        store.authorize()
+                        store.beginAuthorize()
+                        showFolderPicker = true
                     }
                     actionButton("解除授权", icon: "xmark.circle") {
                         store.revoke()
@@ -474,7 +478,8 @@ struct WCMcFolderSection: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
                 Button {
-                    store.authorize()
+                    store.beginAuthorize()
+                    showFolderPicker = true
                 } label: {
                     Label("授权 MC 文件夹", systemImage: "folder")
                         .font(.system(size: 14, weight: .bold))
@@ -509,6 +514,18 @@ struct WCMcFolderSection: View {
                    value: store.scanResult == nil)
         .animation(popAnimation, value: store.status)
         .sensoryFeedback(.success, trigger: copyToken)
+        .sheet(isPresented: $showFolderPicker) {
+            WCMcFolderPicker(
+                onPick: { url in
+                    showFolderPicker = false
+                    store.handlePickedFolder(url)
+                },
+                onCancel: {
+                    showFolderPicker = false
+                    store.handlePickerCancelled()
+                })
+                .ignoresSafeArea()
+        }
         .onAppear {
             withAnimation(popAnimation) {
                 guideAppeared = true
@@ -628,7 +645,7 @@ struct WCMcFolderSection: View {
     /// 新手三步：授权 → 识别改名 → 复制指令播放。
     private var beginnerGuide: some View {
         VStack(alignment: .leading, spacing: 5) {
-            guideStep(1, "授权 minecraftWorlds 文件夹，进来时加密状态会明示")
+            guideStep(1, "授权 minecraftWorlds：进入文件夹后点右上角「打开」")
             guideStep(2, "点存档自动解密只读识别，输出前可以改名")
             guideStep(3, "生成后复制播放指令；需要时一键加密回去")
         }
@@ -831,5 +848,69 @@ struct WCMcFolderSection: View {
         .buttonStyle(PressScaleButtonStyle())
         .expandedTouchTarget(vertical: 6)
         .disabled(store.isBusy)
+    }
+}
+
+// MARK: - 文件夹选择器（SwiftUI sheet 原生呈现）
+
+/// UIDocumentPicker 文件夹授权的 SwiftUI 包装：由
+/// sheet 直接呈现，呈现者就是工坊页本身，不猎取
+/// 顶层控制器、不靠看门狗，点按必弹。asCopy=false
+/// 拿 security-scoped 原目录，bookmark 持久化在 store。
+private struct WCMcFolderPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(
+        context: Context
+    ) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(
+        _ controller: UIDocumentPickerViewController,
+        context: Context
+    ) {}
+
+    final class Coordinator: NSObject,
+        UIDocumentPickerDelegate {
+        private let onPick: (URL) -> Void
+        private let onCancel: () -> Void
+        private var finished = false
+
+        init(onPick: @escaping (URL) -> Void,
+             onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]
+        ) {
+            guard !finished else { return }
+            finished = true
+            if let url = urls.first {
+                onPick(url)
+            } else {
+                onCancel()
+            }
+        }
+
+        func documentPickerWasCancelled(
+            _ controller: UIDocumentPickerViewController
+        ) {
+            guard !finished else { return }
+            finished = true
+            onCancel()
+        }
     }
 }

@@ -31,27 +31,6 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
                    asCopy: asCopy, generation: requestGeneration)
     }
 
-    /// 合法文件夹授权：asCopy=false 拿 security-scoped
-    /// 原目录 URL，调用方负责 startAccessing + bookmark
-    /// 持久化。绝不走任何沙盒漏洞。
-    func presentFolder(
-        completion: @escaping (Result<URL, Error>) -> Void
-    ) {
-        present(types: [.folder], allowsMultiple: false,
-                asCopy: false) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    completion(.success(url))
-                } else {
-                    completion(.failure(CocoaError(.userCancelled)))
-                }
-            case .failure(let error):
-                completion(.failure(error))
-            }
-        }
-    }
-
     private func tryPresent(types: [UTType], allowsMultiple: Bool,
                             asCopy: Bool, generation: Int) {
         guard completion != nil, generation == requestGeneration
