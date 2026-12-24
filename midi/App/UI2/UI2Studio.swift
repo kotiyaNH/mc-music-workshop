@@ -237,7 +237,24 @@ struct UI2StudioView: View {
 
     // MARK: - 主内容
 
+    /// 底部贴边口径：模态卡已贴物理底边且不还底部
+    /// 安全区，内容框底边即物理底边；内层再
+    /// ignoresSafeArea(.bottom) 会按底部 safe inset
+    /// 二次扩张、把工具栏胶囊顶出屏外截断一半。
+    /// 故先实测该 inset 并等量加进底部 padding
+    /// 抵消扩张，工具栏恒完整落在物理底边上方
+    /// 14pt（横屏 8pt），与机型 inset 无关。
     private var studioContent: some View {
+        GeometryReader { geo in
+            studioContentBody(
+                bottomSafeInset: geo.safeAreaInsets.bottom)
+                .frame(width: geo.size.width,
+                       height: geo.size.height)
+        }
+    }
+
+    private func studioContentBody(
+        bottomSafeInset: CGFloat) -> some View {
         Group {
             if panel != .none, panelExpanded {
                 // 全屏：面板占满，标题收进面板头一行，
@@ -379,7 +396,11 @@ struct UI2StudioView: View {
         // 宽度、上下边距收紧给内容让高。
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, isCompactHeight ? 6 : 10)
-        .padding(.bottom, isCompactHeight ? 8 : 14)
+        // 底部 padding = 贴边距 + 实测 bottom inset，
+        // 与下方 ignoresSafeArea 的扩张等量抵消
+        // （见 studioContent 注释），胶囊不截断
+        .padding(.bottom, (isCompactHeight ? 8 : 14)
+                 + bottomSafeInset)
         .frame(maxWidth: isCompactHeight ? .infinity : 720)
         .frame(maxWidth: .infinity)
         // 播控贴物理底边（同 Dock 口径），
@@ -742,25 +763,19 @@ extension UI2StudioView {
                             size: 30) {
                 stepTrack(-1)
             }
+            // 过渡/加载转圈全归 WhiteCircleButton 内
+            // 单份处理：此处禁再叠 contentTransition
+            // （与钮内 Image 双份 replace 叠跑成
+            // 重影），禁 overlay 转圈压图标（同色
+            // 叠暂停符成叠图标）。SF2 加载中转圈
+            // 独占图标槽明示，不假装在播。
             WhiteCircleButton(
                 systemImage: engine.isPlaying
                     || engine.isLoadingSoundFont
                     ? "pause.fill" : "play.fill",
-                size: isCompactHeight ? 60 : 76) {
+                size: isCompactHeight ? 60 : 76,
+                isLoading: engine.isLoadingSoundFont) {
                 togglePlay()
-            }
-            .contentTransition(.symbolEffect(.replace))
-            .animation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.25)),
-                value: engine.isPlaying)
-            .overlay {
-                // SF2 后台加载中明示，不假装在播
-                if engine.isLoadingSoundFont {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(DesignTokens.primaryInk)
-                }
             }
             .accessibilityLabel(engine.isLoadingSoundFont
                                 ? "音色加载中"

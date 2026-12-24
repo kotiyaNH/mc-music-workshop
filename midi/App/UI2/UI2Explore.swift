@@ -334,12 +334,20 @@ struct UI2ExploreView: View {
             // Spacer：Spacer 是实体视图会吃掉命中，
             // 盖住大卡后整页按钮点不动、轮播滑不动
             // （真机实证）。标签栏恒显不隐藏。
+        }
+        // chrome 走 overlay 贴边，不再用全高 frame
+        // 铺满 ZStack：全高 frame 层压在内容上方，
+        // 命中区一旦被子视图形状撑满就会整页
+        // 点不动（歌单卡点不进详情真机实证路径）。
+        // overlay 只占 chrome 本体高度，中间区域
+        // 触摸直达内容。
+        .overlay(alignment: .top) {
             topBar
                 .ui2StaggerAppear(0)
                 .padding(.horizontal, isLandscape ? 20 : 16)
                 .padding(.top, isLandscape ? 6 : 10)
-                .frame(maxWidth: .infinity,
-                       maxHeight: .infinity, alignment: .top)
+        }
+        .overlay(alignment: .bottom) {
             if !chromeHidden, collectionMode == .tracks {
                 VStack(spacing: 0) {
                     // 横屏隐刻度行（分类标签与转盘重复，
@@ -351,9 +359,6 @@ struct UI2ExploreView: View {
                     doubleArcDial
                         .padding(.bottom, isLandscape ? 34 : 56)
                 }
-                .frame(maxWidth: .infinity,
-                       maxHeight: .infinity,
-                       alignment: .bottom)
                 .ui2StaggerAppear(3)
                 .transition(.gradientBlurPop)
             }
@@ -1631,7 +1636,10 @@ extension UI2ExploreView {
         // .animation 与点按 withAnimation 同曲线），
         // 关优雅动画/减弱动态时瞬时切换、无飞行。
         Group {
-            if let id = selectedPlaylistID,
+            if let smart = selectedSmart {
+                smartDetail(smart)
+                    .transition(.opacity)
+            } else if let id = selectedPlaylistID,
                let playlist = playlistStore.playlists
                    .first(where: { $0.id == id }) {
                 playlistDetail(playlist)
@@ -1645,6 +1653,27 @@ extension UI2ExploreView {
             reduceMotion: reduceMotion,
             UI2Motion.pageCurve),
             value: selectedPlaylistID)
+    }
+
+    /// 智能列表选中键：与真实歌单共用
+    /// selectedPlaylistID 状态机（前缀区分，
+    /// 歌单 id 为 UUID 不会撞），共享元素
+    /// matched id 同样以此键命名，智能卡与
+    /// 详情 hero 一进到底、返回缩回原卡。
+    /// 旧版智能卡点按直接播放、无详情落点，
+    /// 歌单页前五张全是智能卡，用户点哪张
+    /// 都进不了详情（真机实证），现统一进详情，
+    /// 播放收进详情播放键与长按菜单。
+    private func smartSelectionID(
+        _ smart: UI2SmartList) -> String {
+        "smart:\(smart.rawValue)"
+    }
+
+    private var selectedSmart: UI2SmartList? {
+        guard let id = selectedPlaylistID,
+              id.hasPrefix("smart:") else { return nil }
+        return UI2SmartList(
+            rawValue: String(id.dropFirst(6)))
     }
 
     private var playlistGrid: some View {
@@ -1791,6 +1820,7 @@ extension UI2ExploreView {
         .buttonStyle(PressScaleButtonStyle())
         .ui2CardScrollTransition()
         .accessibilityLabel("\(title)，\(subtitle)")
+        .accessibilityHint("点按打开详情")
     }
 
     private func smartCard(_ smart: UI2SmartList,
@@ -1801,12 +1831,17 @@ extension UI2ExploreView {
             title: smart.label,
             subtitle: "\(tracks.count) 首歌",
             track: representative(tracks, seed: seed),
-            width: width) {
-            if let first = tracks.first {
-                engine.playFromLibrary(first, queue: tracks,
-                                       library: library)
+            width: width,
+            matchedPlaylistID: smartSelectionID(smart)) {
+            withAnimation(UI2Motion.resolve(
+                          reduceMotion: reduceMotion,
+                          UI2Motion.pageCurve)) {
+                lastPlaylistID = smartSelectionID(smart)
+                selectedPlaylistID = smartSelectionID(smart)
             }
         }
+        .zIndex(lastPlaylistID == smartSelectionID(smart)
+                ? 2 : 1)
         .contextMenu {
             Button {
                 if let first = tracks.first {
@@ -1884,7 +1919,51 @@ extension UI2ExploreView {
         _ playlist: UI2Playlist) -> some View {
         let resolved = playlistStore.resolve(
             playlist, tracks: library.tracks)
-        let tracks = resolved.0
+        let seed = (playlistStore.playlists
+            .firstIndex { $0.id == playlist.id } ?? 0) + 5
+        return collectionDetail(
+            name: playlist.name,
+            subtitle: resolved.1 > 0
+                ? "\(resolved.0.count) 首 · \(resolved.1) 首已缺失"
+                : "\(resolved.0.count) 首歌",
+            tracks: resolved.0, seed: seed,
+            matchedID: playlist.id,
+            meltPlaylistID: playlist.id,
+            emptyTitle: "歌单是空的",
+            emptyMessage: "去歌单工具里添加曲目",
+            emptyActionTitle: "打开歌单工具") {
+            showFeatures = true
+        }
+    }
+
+    /// 智能列表详情：与真实歌单同一详情页
+    /// （hero 共享飞行 + 编号曲目 + 播放/随机），
+    /// seed 与网格智能卡同口径（allCases 序），
+    /// hero 封面与卡同图。空列表明说原因，
+    /// 不再点按无反应/直接播放冒充详情。
+    private func smartDetail(
+        _ smart: UI2SmartList) -> some View {
+        let tracks = smart.tracks(from: library)
+        let seed = UI2SmartList.allCases
+            .firstIndex(of: smart) ?? 0
+        return collectionDetail(
+            name: smart.label,
+            subtitle: "\(tracks.count) 首歌",
+            tracks: tracks, seed: seed,
+            matchedID: smartSelectionID(smart),
+            meltPlaylistID: nil,
+            emptyTitle: "这里还没有歌",
+            emptyMessage: "有符合条件的曲目后会出现在这里",
+            emptyActionTitle: nil) {}
+    }
+
+    private func collectionDetail(
+        name: String, subtitle: String,
+        tracks: [CoreTrack], seed: Int,
+        matchedID: String, meltPlaylistID: String?,
+        emptyTitle: String, emptyMessage: String,
+        emptyActionTitle: String?,
+        emptyAction: @escaping () -> Void) -> some View {
         return ScrollView {
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
@@ -1907,13 +1986,11 @@ extension UI2ExploreView {
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel("返回歌单")
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(playlist.name)
+                        Text(name)
                             .font(DesignTokens.headingFont(20))
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
-                        Text(resolved.1 > 0
-                             ? "\(tracks.count) 首 · \(resolved.1) 首已缺失"
-                             : "\(tracks.count) 首歌")
+                        Text(subtitle)
                             .font(.system(size: 12,
                                           weight: .medium))
                             .foregroundStyle(
@@ -1923,27 +2000,24 @@ extension UI2ExploreView {
                 }
                 .ui2StaggerAppear(0)
                 if let first = tracks.first {
-                    // hero 封面取与歌单卡同一张代表
-                    // 封面（同 seed 轮换口径）：共享
-                    // 飞行全程同图，不中途换封面；
-                    // 播放/列表锚点仍是首曲。
-                    // 不挂 ui2StaggerAppear：其模糊/
-                    // 下沉入场会叠在飞行元素上打架。
-                    let seed = (playlistStore.playlists
-                        .firstIndex { $0.id == playlist.id }
-                        ?? 0) + 5
+                    // hero 封面取与卡同一张代表封面
+                    // （同 seed 轮换口径）：共享飞行
+                    // 全程同图，不中途换封面；播放/
+                    // 列表锚点仍是首曲。不挂
+                    // ui2StaggerAppear：其模糊/下沉
+                    // 入场会叠在飞行元素上打架。
                     detailHero(
-                        playlist: playlist, tracks: tracks,
-                        first: first,
+                        name: name, matchedID: matchedID,
+                        meltPlaylistID: meltPlaylistID,
+                        tracks: tracks, first: first,
                         heroTrack: representative(
                             tracks, seed: seed) ?? first)
                 } else {
                     emptyCard(icon: "music.note.list",
-                              title: "歌单是空的",
-                              message: "去歌单工具里添加曲目",
-                              actionTitle: "打开歌单工具") {
-                        showFeatures = true
-                    }
+                              title: emptyTitle,
+                              message: emptyMessage,
+                              actionTitle: emptyActionTitle,
+                              action: emptyAction)
                 }
             }
             .padding(.horizontal, 16)
@@ -1954,7 +2028,9 @@ extension UI2ExploreView {
         .scrollIndicators(.hidden)
     }
 
-    private func detailHero(playlist: UI2Playlist,
+    private func detailHero(name: String,
+                            matchedID: String,
+                            meltPlaylistID: String?,
                             tracks: [CoreTrack],
                             first: CoreTrack,
                             heroTrack: CoreTrack) -> some View {
@@ -1989,7 +2065,7 @@ extension UI2ExploreView {
                         .shadow(color: DesignTokens.shadow,
                                 radius: 12, y: 6),
                         kind: "cover",
-                        playlistID: playlist.id)
+                        playlistID: matchedID)
                     cardBottomShade(melt: melt,
                                     track: heroTrack)
                         .clipShape(topClip)
@@ -2001,14 +2077,14 @@ extension UI2ExploreView {
                                 .foregroundStyle(
                                     .white.opacity(0.72))
                             playlistShared(
-                                Text(playlist.name)
+                                Text(name)
                                     .font(DesignTokens.titleFont(
                                         isLandscape ? 26 : 32))
                                     .foregroundStyle(.white)
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.6),
                                 kind: "title",
-                                playlistID: playlist.id)
+                                playlistID: matchedID)
                         }
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
@@ -2040,7 +2116,7 @@ extension UI2ExploreView {
                 }
                 meltTrackList(anchor: first, queue: tracks,
                               melt: melt, limit: tracks.count,
-                              playlistID: playlist.id)
+                              playlistID: meltPlaylistID)
                     .clipShape(UnevenRoundedRectangle(
                         topLeadingRadius: 0,
                         bottomLeadingRadius:

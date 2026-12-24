@@ -167,7 +167,7 @@ enum MidiCoverArtEngine {
     static func cachedCoverImage(fingerprint: String) async
         -> UIImage? {
         // 解码后位图缓存：同曲多实例共享一份，不再
-        // 每实例 UIImage(data:) 重解码 600×600。
+        // 每实例 UIImage(data:) 重解码 900×900。
         if let image = CoverCache.shared.decodedImage(
             for: fingerprint) {
             return image
@@ -275,8 +275,10 @@ enum MidiCoverArtEngine {
     /// 封面渲染版本：模板画法变更必须涨版，
     /// 旧版 PNG 不再被读（v1 密排方格灯板图
     /// 曾盖住新柔弥散模板——真机截图实证；
-    /// v3 四模板满幅重做，v2 图同样作废）。
-    static let coverArtVersion = 3
+    /// v3 四模板满幅重做，v2 图同样作废；
+    /// v4 砖格锐化+去蓝盘+缓存升 900px，
+    /// v3 蓝砖糊图作废）。
+    static let coverArtVersion = 4
 
     static func cacheURL(fingerprint: String) -> URL {
         cacheDirectory.appendingPathComponent(
@@ -345,7 +347,11 @@ enum MidiCoverArtEngine {
     }
 
     /// ImageRenderer 守则：@MainActor 懒渲染 300×300
-    /// scale=2.0 精确 600×600；pngData+落盘回后台。
+    /// scale=3.0 精确 900×900（旧 600px 在播放页
+    /// 420pt@3x=1260px 被放大 2.1 倍糊成一团）；
+    /// 超 300pt 大封面不走此缓存、实时矢量绘制
+    /// （见 CoverArtView），缓存只供 ≤300pt 显示，
+    /// 900px 恰好 1:1 不放大。pngData+落盘回后台。
     /// 在途渲染去重：同曲多实例/滚动入屏只渲染一次
     @MainActor private static var renderingInFlight:
         Set<String> = []
@@ -374,7 +380,7 @@ enum MidiCoverArtEngine {
                                      template: template)
             .frame(width: 300, height: 300)
         let renderer = ImageRenderer(content: content)
-        renderer.scale = 2.0
+        renderer.scale = 3.0
         guard let image = renderer.uiImage else {
             renderingInFlight.remove(fingerprint)
             return
@@ -403,7 +409,8 @@ enum MidiCoverArtEngine {
         async -> CoverPalette? {
         // 性能：相册原图可达 48MP，旧版原样落盘 +
         // 每卡（含融底副本）全尺寸解码，内存/GPU
-        // 双烧。降采样到 900px 再存，封面显示足够。
+        // 双烧。降采样到 1260px 再存（播放页
+        // 420pt@3x 恰好 1:1，不放大发糊）。
         guard let image = downsampledImage(data: data)
         else { return nil }
         let palette = CoverPalette.fromCustomImage(image)
@@ -423,7 +430,7 @@ enum MidiCoverArtEngine {
     /// ImageIO 降采样解码：不先全尺寸解码再缩放，
     /// 存量大图（旧版原样落盘）读时同样受益。
     static func downsampledImage(data: Data,
-                                 maxPixel: CGFloat = 900)
+                                 maxPixel: CGFloat = 1260)
         -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -874,8 +881,10 @@ struct CoverArtCanvas: View {
     }
 
     /// 音符块浮雕：5×7 满幅砖格铺满全画布，能量定
-    /// 内缩/浓度/辉光，峰值格描边点睛；柔光层打底
-    /// 不做密排灯板。
+    /// 内缩/浓度，峰值格描边点睛。砖体实填+锐边
+    /// 描边，辉光只留薄晕——旧版大半径柔光
+    /// （m*0.045）垫半透明砖（≤0.34），真机糊成
+    /// 无边蓝砖团。
     private var noteblockMosaic: some View {
         Canvas { context, size in
             let w = size.width, h = size.height
@@ -883,7 +892,7 @@ struct CoverArtCanvas: View {
             let cols = 5, rows = 7
             let cellW = w / Double(cols)
             let cellH = h / Double(rows)
-            let gap = m * 0.016
+            let gap = m * 0.010
             func energy(row: Int, col: Int) -> Double {
                 let timeline = signature.energyTimeline
                 guard !timeline.isEmpty else {
@@ -899,26 +908,26 @@ struct CoverArtCanvas: View {
             }
             func tile(row: Int, col: Int) -> CGRect {
                 let e = energy(row: row, col: col)
-                let insetX = gap + (1 - e) * cellW * 0.20
-                let insetY = gap + (1 - e) * cellH * 0.20
+                let insetX = gap + (1 - e) * cellW * 0.11
+                let insetY = gap + (1 - e) * cellH * 0.11
                 return CGRect(
                     x: Double(col) * cellW + insetX,
                     y: Double(row) * cellH + insetY,
                     width: cellW - insetX * 2,
                     height: cellH - insetY * 2)
             }
-            // 柔光层
+            // 薄晕层（小半径，只垫氛围不糊砖边）
             var glow = context
-            glow.addFilter(.blur(radius: m * 0.045))
+            glow.addFilter(.blur(radius: m * 0.018))
             for row in 0..<rows {
                 for col in 0..<cols {
                     let e = energy(row: row, col: col)
                     guard e > 0.22 else { continue }
                     glow.fill(
                         Path(roundedRect: tile(row: row, col: col),
-                             cornerRadius: m * 0.045),
+                             cornerRadius: m * 0.026),
                         with: .color(palette.accentColor
-                            .opacity(0.10 + e * 0.24)))
+                            .opacity(0.06 + e * 0.16)))
                 }
             }
             // 实砖层：斜向渐变给厚度，交替强调色砖
@@ -935,16 +944,23 @@ struct CoverArtCanvas: View {
                         ? palette.accentColor : Color.white
                     context.fill(
                         Path(roundedRect: rect,
-                             cornerRadius: m * 0.045),
+                             cornerRadius: m * 0.026),
                         with: .linearGradient(
                             Gradient(colors: [
-                                base.opacity(0.10 + e * 0.24),
-                                base.opacity(0.03 + e * 0.10),
+                                base.opacity(0.22 + e * 0.38),
+                                base.opacity(0.10 + e * 0.20),
                             ]),
                             startPoint: CGPoint(
                                 x: rect.minX, y: rect.minY),
                             endPoint: CGPoint(
                                 x: rect.maxX, y: rect.maxY)))
+                    // 锐边描边：砖界清晰，不靠柔光分格
+                    context.stroke(
+                        Path(roundedRect: rect,
+                             cornerRadius: m * 0.026),
+                        with: .color(.white.opacity(
+                            0.10 + e * 0.18)),
+                        lineWidth: max(1, m * 0.004))
                     // 顶边高光
                     var edge = Path()
                     edge.move(to: CGPoint(
@@ -963,7 +979,7 @@ struct CoverArtCanvas: View {
                                 col: peakCell.col)
             context.stroke(
                 Path(roundedRect: peakRect,
-                     cornerRadius: m * 0.045),
+                     cornerRadius: m * 0.026),
                 with: .color(.white.opacity(0.55)),
                 lineWidth: max(1, m * 0.006))
             let dot = m * 0.020
@@ -1264,8 +1280,21 @@ struct CoverArtView: View, Equatable {
                     Image(uiImage: customImage)
                         .resizable()
                         .scaledToFill()
+                } else if let signature,
+                          max(geo.size.width,
+                              geo.size.height) > 300 {
+                    // 大封面（播放页 420pt/英雄大卡）实时
+                    // 矢量绘制：缓存 PNG 900px 在 @3x 下
+                    // 超 300pt 即放大发糊，Canvas 任意
+                    // 尺寸锐利。签名就绪才走此路，未就绪
+                    // 仍落下面缓存图/占位，不闪空。
+                    CoverArtCanvas(
+                        signature: signature,
+                        template: templateOverride
+                            ?? signature.template)
                 } else if let cachedImage {
                     // 磁盘/内存 PNG 真读：免 Canvas 重绘
+                    // （≤300pt，900px 不放大）
                     Image(uiImage: cachedImage)
                         .resizable()
                         .scaledToFill()

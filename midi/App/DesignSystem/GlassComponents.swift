@@ -455,13 +455,13 @@ enum UI2DepthModal {
 ///
 /// 几何：容器留在系统安全区内（背景页布局零变化），
 /// 用 GeometryReader 的 safeAreaInsets 推全屏尺寸。
-/// 前景卡贴物理底边、顶边内缩 cardTopInset，卡内以
+/// 前景真全屏贴四边（顶/底/左右零露边），卡内以
 /// safeAreaInset 把顶部/左右安全区原样还给前景内容
-/// （灵动岛/横屏岛侧避让与全屏时一致，内容高度不变；
-/// 底部不还，前景贴物理底边同旧口径）。键盘安全区
-/// 未忽略，键盘升起前景内容仍被顶起。横屏紧凑高
-/// 时顶内缩收到 8pt
-/// 保内容高，景深主要在拖拽揭示时显现。
+/// （灵动岛/横屏岛侧避让与全屏时一致；
+/// 底部不还，前景贴物理底边）。静止时顶圆角/描边/
+/// 阴影全收为零，不留卡片边线；升起/下拽/侧滑时
+/// 随 depth 恢复，景深只在过渡与拖拽揭示时显现。
+/// 键盘安全区未忽略，键盘升起前景内容仍被顶起。
 ///
 /// 联动：背景缩放/压暗/圆角/视差全是 cardOffset 的
 /// 纯函数（depth = 1 - max(x/宽, y/高)），弹簧升起、
@@ -491,8 +491,6 @@ struct UI2DepthModalContainer<Background: View,
 
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
-    @Environment(\.verticalSizeClass)
-    private var verticalSizeClass
     /// 观察优雅动画开关：resolve 读同一口径，
     /// 开关变化即重渲染（防假开关）。
     @ObservedObject private var desktop = DesktopStore.shared
@@ -563,7 +561,8 @@ struct UI2DepthModalContainer<Background: View,
                             y: -insets.top)
                     .allowsHitTesting(false)
                 if mounted {
-                    foregroundCard(full: full, insets: insets)
+                    foregroundCard(full: full, insets: insets,
+                                   depth: depth)
                 }
             }
             .frame(width: geo.size.width,
@@ -641,37 +640,30 @@ struct UI2DepthModalContainer<Background: View,
 
     // MARK: 前景卡
 
-    /// 卡顶内缩：竖屏取「背景缩进量 + 14」露出缩放后
-    /// 的背景顶边一条（景深可见），但不越过顶部安全区
-    /// 减 6，保前景内容位置/高度与全屏时一致；
-    /// 横屏紧凑高收到 8 保内容高。
-    private func cardTopInset(full: CGSize,
-                              insets: EdgeInsets) -> CGFloat {
-        if verticalSizeClass == .compact { return 8 }
-        let reveal = (1 - UI2DepthModal.backgroundScale)
-            / 2 * full.height + 14
-        return min(max(reveal, 12), max(12, insets.top - 6))
-    }
-
+    /// 前景真全屏：宽高 = 物理全屏、贴四边零露边。
+    /// 顶圆角只在过渡/拖拽（depth<1）时按
+    /// cardRadius×(1-depth) 出现，静止 depth=1 时
+    /// 半径/描边/阴影全零，不留差一点全屏的边线。
     private func foregroundCard(full: CGSize,
-                                insets: EdgeInsets)
+                                insets: EdgeInsets,
+                                depth: CGFloat)
         -> some View {
-        let topInset = cardTopInset(full: full, insets: insets)
+        let reveal = min(max(1 - depth, 0), 1)
+        let topRadius = DesignTokens.cardRadius * reveal
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: DesignTokens.cardRadius,
+            topLeadingRadius: topRadius,
             bottomLeadingRadius: 0,
             bottomTrailingRadius: 0,
-            topTrailingRadius: DesignTokens.cardRadius,
+            topTrailingRadius: topRadius,
             style: .continuous)
         return foreground()
-            .frame(width: full.width,
-                   height: max(full.height - topInset, 0))
-            // 把安全区还给前景内容：顶部还 insets.top
-            // 减卡顶内缩（内容顶位置与全屏一致），左右
-            // 全还（横屏灵动岛侧避让），底部不还贴底边
+            .frame(width: full.width, height: full.height)
+            // 把安全区还给前景内容：顶部/左右全还
+            // （灵动岛/横屏岛侧避让与全屏一致），
+            // 底部不还，内容贴物理底边
             .safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear
-                    .frame(height: max(insets.top - topInset, 0))
+                    .frame(height: insets.top)
                     .allowsHitTesting(false)
             }
             .safeAreaInset(edge: .leading, spacing: 0) {
@@ -686,18 +678,21 @@ struct UI2DepthModalContainer<Background: View,
             }
             .background(DesignTokens.canvas)
             .clipShape(shape)
+            // 描边/阴影随 reveal 淡入：静止全屏时
+            // 全零，四边不留边线/投影露边
             .overlay(shape.stroke(
-                DesignTokens.glassStroke,
+                DesignTokens.glassStroke
+                    .opacity(Double(reveal)),
                 lineWidth: DesignTokens.glassStrokeWidth)
                 .allowsHitTesting(false))
-            .shadow(color: Color.black.opacity(0.32),
+            .shadow(color: Color.black
+                        .opacity(0.32 * Double(reveal)),
                     radius: 18, x: 0, y: -2)
             .overlay(alignment: .leading) {
                 edgeStrip(full: full)
             }
             .offset(x: -insets.leading + cardOffset.width,
-                    y: -insets.top + topInset
-                        + cardOffset.height)
+                    y: -insets.top + cardOffset.height)
             // 整卡只认下拽（横滑不抢前景内横滑/滚动）；
             // 普通 .gesture 子级优先，滚动/滑杆/分屏
             // 拖拽先吃，空白区纵向拖才落到这里
@@ -952,26 +947,53 @@ struct UI2DepthModalContainer<Background: View,
 struct WhiteCircleButton: View {
     let systemImage: String
     var size: CGFloat = 56
+    /// 加载态：转圈与图标同槽互斥，永不叠显。
+    /// 旧版调用方在钮外 overlay 转圈、图标仍显，
+    /// 同色叠在暂停符上成重影。默认关，其余
+    /// 调用方（对勾/导出）零变化。
+    var isLoading: Bool = false
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .contentTransition(.symbolEffect(.replace))
-                .animation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    .snappy(duration: 0.25)),
-                    value: systemImage)
-                .font(.system(size: max(size, 44) * 0.38,
-                              weight: .bold))
-                .foregroundStyle(DesignTokens.primaryInk)
-                // 命中下限 44：调用方传小 size 也不缩水
-                .frame(width: max(size, 44),
-                       height: max(size, 44))
-                .background(Circle().fill(DesignTokens.primaryFill))
-                .contentShape(Circle())
+            ZStack {
+                // 符号 replace 过渡全钮只此一份、只挂
+                // Image 本体（同曲库行口径）。调用方
+                // 禁再在钮外叠 contentTransition/
+                // animation：双份 replace 叠跑，
+                // 新旧符号同屏残留成重影，且外层以
+                // isPlaying 为键、内层以图标名为键，
+                // 加载态翻图标时两键不同步更易卡住。
+                Image(systemName: systemImage)
+                    .contentTransition(
+                        .symbolEffect(.replace))
+                    .animation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.25)),
+                        value: systemImage)
+                    .font(.system(
+                        size: max(size, 44) * 0.38,
+                        weight: .bold))
+                    .foregroundStyle(
+                        DesignTokens.primaryInk)
+                    .opacity(isLoading ? 0 : 1)
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(DesignTokens.primaryInk)
+                }
+            }
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.25)),
+                value: isLoading)
+            // 命中下限 44：调用方传小 size 也不缩水
+            .frame(width: max(size, 44),
+                   height: max(size, 44))
+            .background(Circle().fill(DesignTokens.primaryFill))
+            .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
     }

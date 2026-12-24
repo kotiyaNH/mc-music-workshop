@@ -16,6 +16,8 @@ struct CoverPalette: Equatable {
 
 /// 12 套策展色盘（高对比低脏度，禁止随机 HSV）：
 /// 炽烈 0-3 / 沉静 4-7 / 律动 8-11。
+/// 无蓝盘：旧钴蓝/极光青/靛青/银蓝四盘真机
+/// 整屏发蓝，已换品红/陶土/紫粉/银灰。
 /// BPM+密度缩小候选组，指纹哈希定唯一色盘。
 extension CoverPalette {
     static let curated: [CoverPalette] = [
@@ -27,10 +29,10 @@ extension CoverPalette {
                               0x3D1C02, 0xC46A12, 0xE89B3C,
                               0x140900, 0x2A1200, 0x63300A],
              glow: 0x94450A, melt: 0x1C0D02, accent: 0xFFB35C),
-        make("电光钴蓝", mesh: [0x04122E, 0x0A2A66, 0x1448B8,
-                              0x071C47, 0x1B5FE0, 0x4D8DFF,
-                              0x02081A, 0x04122E, 0x0D3380],
-             glow: 0x1448B8, melt: 0x030B21, accent: 0x7FB0FF),
+        make("电光品红", mesh: [0x2E041E, 0x660A3E, 0xB8145F,
+                              0x47072E, 0xE01E7A, 0xFF5CA8,
+                              0x180210, 0x2E041E, 0x800F4D],
+             glow: 0xB8145F, melt: 0x1F0314, accent: 0xFF8FC0),
         make("复古橘红", mesh: [0x2E0D04, 0x66200A, 0xB03A12,
                               0x471707, 0xD95A24, 0xF08A4B,
                               0x180702, 0x2E0D04, 0x7A2A0E],
@@ -39,10 +41,10 @@ extension CoverPalette {
                               0x05261D, 0x12805F, 0x2FA37E,
                               0x02100C, 0x031A14, 0x0A4634],
              glow: 0x0D5C46, melt: 0x02120E, accent: 0x5CC9A3),
-        make("午夜极光青", mesh: [0x02181F, 0x053845, 0x0A5E73,
-                               0x032630, 0x0E8296, 0x2FB3C4,
-                               0x010E13, 0x02181F, 0x074554],
-             glow: 0x0A5E73, melt: 0x021014, accent: 0x5FD4E6),
+        make("烟熏陶土", mesh: [0x241009, 0x4A2110, 0x7A3A1C,
+                              0x331709, 0x9E5226, 0xC47A42,
+                              0x140A05, 0x241009, 0x5C2C14],
+             glow: 0x7A3A1C, melt: 0x180C05, accent: 0xE0A06A),
         make("烟熏暮紫", mesh: [0x170B26, 0x2E1750, 0x4A2780,
                               0x21103A, 0x6236A3, 0x8A5CC4,
                               0x0D0618, 0x170B26, 0x381E66],
@@ -51,10 +53,10 @@ extension CoverPalette {
                               0x26200B, 0x7A6620, 0xA38A38,
                               0x0F0D04, 0x1A1608, 0x473B12],
              glow: 0x5C4E18, melt: 0x141106, accent: 0xD4B85C),
-        make("深靛荧光青", mesh: [0x0A0A2E, 0x16165C, 0x2222A3,
-                               0x101047, 0x0E7A8A, 0x17C4D9,
-                               0x050518, 0x0A0A2E, 0x1A1A73],
-             glow: 0x2222A3, melt: 0x07071F, accent: 0x3FE0F2),
+        make("深紫荧光粉", mesh: [0x1E0A2E, 0x3A145C, 0x5C22A3,
+                              0x2A0F47, 0x7A1E9E, 0xC44DD9,
+                              0x100518, 0x1E0A2E, 0x471773],
+             glow: 0x5C22A3, melt: 0x12071F, accent: 0xE06AF2),
         make("暗夜抹茶绿", mesh: [0x101F08, 0x22400F, 0x38661A,
                                0x182E0B, 0x4E8A24, 0x76B33F,
                                0x0A1405, 0x101F08, 0x2C5214],
@@ -63,10 +65,10 @@ extension CoverPalette {
                                0x380A19, 0x9E2A4D, 0xC45C7A,
                                0x160309, 0x26060F, 0x5E1430],
              glow: 0x7A1A38, melt: 0x1A040B, accent: 0xE08AA3),
-        make("黑曜石银蓝", mesh: [0x0A1018, 0x182636, 0x2A425E,
-                               0x111C29, 0x3D5E85, 0x6189B3,
-                               0x05080D, 0x0A1018, 0x20344A],
-             glow: 0x2A425E, melt: 0x080D14, accent: 0x93B8D9),
+        make("黑曜石银灰", mesh: [0x141414, 0x262626, 0x3D3D3D,
+                              0x1C1C1C, 0x525252, 0x7A7A7A,
+                              0x0A0A0A, 0x141414, 0x333333],
+             glow: 0x3D3D3D, melt: 0x0D0D0D, accent: 0xC9C9C9),
     ]
 
     private static func make(_ name: String, mesh: [UInt32],
