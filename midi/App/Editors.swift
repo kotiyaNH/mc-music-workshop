@@ -282,7 +282,7 @@ struct ProjectView: View {
                         // 被迫滚动；轨多到均分 <28 才下限滚动。
                         // 常规档公式与旧版等价（下限 50/56）。
                         let headStripHeight: CGFloat =
-                            compactHeight ? 44 : 54
+                            compactHeight ? 44 : 48
                         // 少轨行高适度拉伸但封顶 140：旧封顶
                         // 340 时 1 轨 lane 撑满整屏大片空
                         let baseRow: CGFloat = compactHeight ? 28
@@ -291,7 +291,10 @@ struct ProjectView: View {
                                         - 22 - headStripHeight - 8)
                         let fitRow = channels.isEmpty ? baseRow
                             : avail / CGFloat(channels.count)
-                        let rowHeight = min(140, max(baseRow, fitRow))
+                        // 行高取整：分屏拖动时小数行高让
+                        // lane Canvas 每帧全重绘抽搐
+                        let rowHeight = min(140, max(
+                            baseRow, fitRow.rounded()))
                         // 下限只防除零/负宽：旧下限 80 在
                         // 容器 <88 宽时反把 lane 顶出卡外
                         let laneWidth = max(24, geo.size.width - 8)

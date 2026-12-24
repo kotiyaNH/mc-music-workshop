@@ -108,8 +108,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer
         PRODUCT_NAME: MIDIPlayer
-        MARKETING_VERSION: "27.4.2"
-        CURRENT_PROJECT_VERSION: "76"
+        MARKETING_VERSION: "27.4.3"
+        CURRENT_PROJECT_VERSION: "77"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

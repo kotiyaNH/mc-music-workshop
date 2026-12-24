@@ -6,8 +6,12 @@ import CryptoKit
 // 安全口径（文件管理铁律）：
 // - 只走系统 UIDocumentPicker 文件夹授权 +
 //   security-scoped bookmark，绝不使用任何沙盒漏洞；
-// - 默认只读：扫描存档只读 db 文件字节，不写存档任何
-//   文件，不改 level.dat / db / 目录结构；
+// - 默认只读：扫描存档只读 db 文件字节（加密存档自动
+//   在内存解密），不写存档任何文件；进来时加密状态
+//   在列表/扫描结果明示提醒；
+// - 唯一改存档本体的操作是用户确认后的加密回去/解密
+//   统一（transformSaveEncryption）：只动 db 范围内
+//   文件，整份备份+原子写+校验+失败回滚；
 // - 写回只写授权目录内新建的「MC音乐工坊导出/<存档名>/」
 //   子目录，绝不覆盖存档原有文件；
 // - 覆盖既有导出文件前先备份（.backup-<时间>），
@@ -16,6 +20,65 @@ import CryptoKit
 // - 恢复 = 把最新备份原子写回导出文件（恢复前同样
 //   先备份当前文件），全程不碰存档本体。
 
+/// 存档进来时的加密状态（只读文件头判定，不改磁盘）。
+enum WCMcSaveEncryptionState: String, Equatable, Sendable {
+    /// db 范围内文件全为网易加密。
+    case encrypted
+    /// db 范围内文件全为解密明文。
+    case plain
+    /// 一部分加密、一部分明文（中断/手工处理过）。
+    case mixed
+    /// 旧版 AES 加密，无法处理。
+    case oldEncrypted
+    /// 没有 db/CURRENT。
+    case noDatabase
+    /// 读不到文件头，状态不明。
+    case unreadable
+
+    var label: String {
+        switch self {
+        case .encrypted: return "网易加密"
+        case .plain: return "解密明文"
+        case .mixed: return "加密/明文混合"
+        case .oldEncrypted: return "旧版加密"
+        case .noDatabase: return "无数据库"
+        case .unreadable: return "状态不明"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .encrypted: return "lock.fill"
+        case .plain: return "lock.open.fill"
+        case .mixed: return "lock.rotation"
+        case .oldEncrypted, .unreadable:
+            return "exclamationmark.triangle.fill"
+        case .noDatabase: return "archivebox"
+        }
+    }
+
+    /// 进来时状态提醒（人话一句）。
+    var incomingNote: String {
+        switch self {
+        case .encrypted:
+            return "进来时是网易加密：已自动解密只读识别，"
+                + "磁盘上仍保持加密、未改动。"
+        case .plain:
+            return "进来时是解密明文：直接只读识别，"
+                + "磁盘未改动；需要时可一键加密回去。"
+        case .mixed:
+            return "进来时是加密/明文混合：能读的部分已识别，"
+                + "建议一键统一加密或解密，操作前会自动备份。"
+        case .oldEncrypted:
+            return "进来时是旧版加密（AES），目前无法解密识别。"
+        case .noDatabase:
+            return "这个存档没有数据库，无法识别命令方块。"
+        case .unreadable:
+            return "存档加密状态读不出来，请确认授权后刷新。"
+        }
+    }
+}
+
 /// 授权目录下发现的一个世界存档。
 struct WCMcSaveEntry: Identifiable, Equatable, Sendable {
     var id: String { url.path }
@@ -23,6 +86,7 @@ struct WCMcSaveEntry: Identifiable, Equatable, Sendable {
     var url: URL
     var modified: Date?
     var hasDb: Bool
+    var encryptionState: WCMcSaveEncryptionState
 }
 
 /// 一个 playsound 事件（节拍表一行）。
@@ -43,6 +107,8 @@ struct WCMcPlaysoundEvent: Codable, Equatable, Sendable {
 /// 只读扫描结果。
 struct WCMcScanResult: Sendable {
     var saveName: String
+    /// 存档进来时的加密状态（扫描不改磁盘状态）。
+    var encryptionState: WCMcSaveEncryptionState
     var commandBlockCount: Int
     var playsoundCount: Int
     var sequenceCount: Int
@@ -98,7 +164,8 @@ enum WCMcFolder {
                 atPath: dir.appendingPathComponent("db/CURRENT").path)
             found.append(WCMcSaveEntry(
                 name: name, url: dir, modified: modified,
-                hasDb: hasDb))
+                hasDb: hasDb,
+                encryptionState: detectEncryptionState(saveURL: dir)))
         }
 
         func children(_ dir: URL) -> [URL] {
@@ -131,6 +198,65 @@ enum WCMcFolder {
             ($0.modified ?? .distantPast)
                 > ($1.modified ?? .distantPast)
         }
+    }
+
+    // MARK: 加密状态探测（只读文件头）
+
+    private static func readHeader(_ url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: 4)
+    }
+
+    /// db 直接子层在加解密范围内的文件（CURRENT /
+    /// MANIFEST-* / *.ldb / *.sst），按名排序。
+    /// LOCK、*.log 等不在范围内，永不触碰。
+    static func transformableDbFiles(
+        dbDir: URL
+    ) -> [URL] {
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: dbDir, includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles])) ?? []
+        return items.filter { url in
+            WCSaveCrypto.isTransformableDbFile(url.lastPathComponent)
+                && ((try? url.resourceValues(
+                    forKeys: [.isRegularFileKey]))?.isRegularFile
+                    == true)
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// 判定存档进来时的加密状态：只读范围内文件头 4 字节，
+    /// 不解密、不写盘。文件数封顶防异常目录拖死列表。
+    static func detectEncryptionState(
+        saveURL: URL
+    ) -> WCMcSaveEncryptionState {
+        let dbDir = saveURL.appendingPathComponent(
+            "db", isDirectory: true)
+        let current = dbDir.appendingPathComponent("CURRENT")
+        guard FileManager.default.fileExists(atPath: current.path)
+        else { return .noDatabase }
+        let files = transformableDbFiles(dbDir: dbDir)
+        guard !files.isEmpty, files.count <= 10_000 else {
+            return .unreadable
+        }
+        var encrypted = 0
+        var plain = 0
+        for file in files {
+            guard let header = readHeader(file) else {
+                return .unreadable
+            }
+            if WCSaveCrypto.isOldEncrypted(header) {
+                return .oldEncrypted
+            }
+            if WCSaveCrypto.isEncrypted(header) {
+                encrypted += 1
+            } else {
+                plain += 1
+            }
+        }
+        if encrypted > 0, plain > 0 { return .mixed }
+        return encrypted > 0 ? .encrypted : .plain
     }
 
     // MARK: 只读扫描 playsound 序列
@@ -168,7 +294,8 @@ enum WCMcFolder {
         if WCSaveCrypto.isOldEncrypted(currentRaw) {
             throw WCSaveCrypto.oldEncryptionError
         }
-        var warnings: [String] = []
+        let incomingState = detectEncryptionState(saveURL: save.url)
+        var warnings: [String] = [incomingState.incomingNote]
         let key: [UInt8]?
         let currentPlain: Data
         if WCSaveCrypto.isEncrypted(currentRaw) {
@@ -177,8 +304,6 @@ enum WCMcFolder {
             key = resolved
             currentPlain = WCSaveCrypto.decrypt(
                 currentRaw, key: resolved) ?? Data()
-            warnings.append("存档为网易加密，已在内存解密只读扫描，"
-                + "磁盘文件未改动。")
         } else {
             key = nil
             currentPlain = currentRaw
@@ -329,6 +454,7 @@ enum WCMcFolder {
         warnings.append(contentsOf: seqWarnings)
         return WCMcScanResult(
             saveName: save.name,
+            encryptionState: incomingState,
             commandBlockCount: blocks.count,
             playsoundCount: events.count,
             sequenceCount: sequenceCount,
@@ -606,6 +732,7 @@ enum WCMcFolder {
     private struct BeatTable: Codable {
         var name: String
         var sourceSave: String
+        var incomingEncryptionState: String
         var commandBlockCount: Int
         var playsoundCount: Int
         var sequenceCount: Int
@@ -626,6 +753,8 @@ enum WCMcFolder {
         let table = BeatTable(
             name: base,
             sourceSave: result.saveName,
+            incomingEncryptionState:
+                result.encryptionState.label,
             commandBlockCount: result.commandBlockCount,
             playsoundCount: result.playsoundCount,
             sequenceCount: result.sequenceCount,
@@ -664,6 +793,195 @@ enum WCMcFolder {
             ("\(base)-节拍表.json", json),
             ("\(base).mcfunction", Data(functionText.utf8)),
         ]
+    }
+
+    // MARK: 存档加密/解密回去（备份 + 原子写 + 校验 + 回滚）
+    //
+    // 这是唯一会改存档本体的操作，用户在 UI 明确确认后
+    // 才调用：只动 db 直接子层范围内文件（CURRENT /
+    // MANIFEST-* / *.ldb / *.sst），LOCK、*.log、level.dat
+    // 与目录结构永不触碰。改前整份备份到授权目录导出
+    // 子目录，逐文件原子替换+哈希校验，任一步失败把已改
+    // 文件全部回滚到备份。顺序防中断：加密先写 CURRENT
+    // （状态先变加密、明文表仍可读），解密最后写 CURRENT
+    // （状态保持加密、明文表仍可读），中途断电也是可读
+    // 的混合状态，可一键统一。
+
+    /// 把存档 db 统一到目标加密状态（加密回去/解密）。
+    /// 进来时已是目标状态则不写任何文件直接回执。
+    static func transformSaveEncryption(
+        save: WCMcSaveEntry, root: URL,
+        to target: WCSaveEncryption
+    ) throws -> WCMcWriteReceipt {
+        let fm = FileManager.default
+        // 存档必须在授权目录内（解析符号链接后判定），
+        // 防书签目录外的路径被误改。
+        let rootPath = root.resolvingSymlinksInPath()
+            .standardizedFileURL.path
+        let savePath = save.url.resolvingSymlinksInPath()
+            .standardizedFileURL.path
+        guard savePath == rootPath
+                || savePath.hasPrefix(rootPath + "/") else {
+            throw WCError("存档不在授权文件夹内，已拒绝改动。")
+        }
+        let incoming = detectEncryptionState(saveURL: save.url)
+        switch incoming {
+        case .oldEncrypted:
+            throw WCSaveCrypto.oldEncryptionError
+        case .noDatabase:
+            throw WCError("这个存档没有数据库，无法加密/解密。")
+        case .unreadable:
+            throw WCError("存档加密状态读不出来，已拒绝改动，"
+                + "请刷新后重试。")
+        case .encrypted, .plain, .mixed:
+            break
+        }
+        let targetState: WCMcSaveEncryptionState =
+            target == .encrypted ? .encrypted : .plain
+        if incoming == targetState {
+            return WCMcWriteReceipt(
+                directory: save.url, fileNames: [],
+                backupNames: [],
+                message: "存档进来时就是\(incoming.label)，"
+                    + "已是目标状态，未改动任何文件。")
+        }
+
+        let dbDir = save.url.appendingPathComponent(
+            "db", isDirectory: true)
+        let currentURL = dbDir.appendingPathComponent("CURRENT")
+        let currentRaw = try readBounded(
+            currentURL, maxBytes: WCSaveCrypto.maxCurrentSize)
+        let key: [UInt8]
+        if WCSaveCrypto.isEncrypted(currentRaw) {
+            key = try WCSaveCrypto.resolveKey(
+                encryptedCurrent: currentRaw)
+        } else if incoming == .mixed {
+            // CURRENT 明文但有表已加密：密钥无从可靠反推，
+            // 拒绝乱改（与 plainData 口径一致）。
+            throw WCError("存档加密状态不一致：db/CURRENT 是明文"
+                + "但部分数据库文件已加密，无法可靠统一，"
+                + "请先用解密工具处理后再试。")
+        } else {
+            key = WCSaveCrypto.defaultKey
+        }
+
+        var files = transformableDbFiles(dbDir: dbDir)
+        guard !files.isEmpty, files.count <= 10_000 else {
+            throw WCError("数据库文件数量异常，已拒绝改动。")
+        }
+        // 预检：文件头/大小全过才动手，旧魔数直接拦。
+        for file in files {
+            guard let header = readHeader(file) else {
+                throw WCError("\(file.lastPathComponent) 读不出来，"
+                    + "已拒绝改动。")
+            }
+            if WCSaveCrypto.isOldEncrypted(header) {
+                throw WCSaveCrypto.oldEncryptionError
+            }
+            let size = (try? file.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            let cap = file.lastPathComponent == "CURRENT"
+                ? WCSaveCrypto.maxCurrentSize
+                : WCLevelDb.maxTableBytes
+            guard size <= cap else {
+                throw WCError("\(file.lastPathComponent) 过大，"
+                    + "已拒绝改动。")
+            }
+        }
+        // 顺序：加密 CURRENT 先行，解密 CURRENT 最后。
+        files.sort { a, b in
+            let aCurrent = a.lastPathComponent == "CURRENT"
+            let bCurrent = b.lastPathComponent == "CURRENT"
+            if aCurrent != bCurrent {
+                return target == .encrypted ? aCurrent : bCurrent
+            }
+            return a.lastPathComponent < b.lastPathComponent
+        }
+
+        // 整份备份到导出子目录（不进存档目录内部）。
+        let backupDir = exportDirectory(
+            root: root, outputName: save.name)
+            .appendingPathComponent(
+                "存档加密备份-\(backupStamp())",
+                isDirectory: true)
+        try fm.createDirectory(at: backupDir,
+                               withIntermediateDirectories: true)
+        var originals: [(file: URL, backup: URL, hash: String)] = []
+        for file in files {
+            let data = try Data(contentsOf: file)
+            let backup = backupDir.appendingPathComponent(
+                file.lastPathComponent)
+            try WCAtomicFile.write(data, to: backup)
+            let verify = try Data(contentsOf: backup)
+            guard sha256(verify) == sha256(data) else {
+                throw WCError("备份 \(file.lastPathComponent) "
+                    + "校验失败，已取消，存档未改动。")
+            }
+            originals.append((file, backup, sha256(data)))
+        }
+
+        var changed: [String] = []
+        do {
+            for entry in originals {
+                let data = try Data(contentsOf: entry.file)
+                let transformed = try WCSaveCrypto.transform(
+                    data,
+                    entryName: "db/\(entry.file.lastPathComponent)",
+                    dbPrefix: "db/", to: target, key: key)
+                guard transformed != data else { continue }
+                try WCAtomicFile.write(transformed, to: entry.file)
+                let written = try Data(contentsOf: entry.file)
+                guard sha256(written) == sha256(transformed) else {
+                    throw WCError("\(entry.file.lastPathComponent) "
+                        + "写后校验失败")
+                }
+                changed.append(entry.file.lastPathComponent)
+            }
+            let after = detectEncryptionState(saveURL: save.url)
+            guard after == targetState else {
+                throw WCError("变换后状态为\(after.label)，"
+                    + "与目标不一致")
+            }
+        } catch {
+            // 回滚全部文件到备份（逐个原子写+校验）。
+            var rollbackFailed: [String] = []
+            for entry in originals {
+                guard let backupData = try? Data(
+                    contentsOf: entry.backup) else {
+                    rollbackFailed.append(entry.file.lastPathComponent)
+                    continue
+                }
+                do {
+                    try WCAtomicFile.write(backupData, to: entry.file)
+                    let restored = try Data(contentsOf: entry.file)
+                    if sha256(restored) != entry.hash {
+                        rollbackFailed.append(
+                            entry.file.lastPathComponent)
+                    }
+                } catch {
+                    rollbackFailed.append(entry.file.lastPathComponent)
+                }
+            }
+            if rollbackFailed.isEmpty {
+                throw WCError("加密状态变换失败，已全部回滚到"
+                    + "进来时状态（\(incoming.label)），存档完好。"
+                    + "原因：\(error.localizedDescription)")
+            }
+            throw WCError("变换失败且 \(rollbackFailed.count) 个文件"
+                + "回滚未完成，请勿进游戏，用备份恢复："
+                + backupDir.path)
+        }
+
+        return WCMcWriteReceipt(
+            directory: backupDir,
+            fileNames: changed,
+            backupNames: [backupDir.lastPathComponent],
+            message: "进来时是\(incoming.label)，已"
+                + (target == .encrypted ? "加密回去" : "解密")
+                + "：改了 \(changed.count) 个数据库文件，"
+                + "现在是\(targetState.label)。"
+                + "原文件整份备份在导出子目录，"
+                + "LOCK/.log/level.dat 未触碰。")
     }
 
     // MARK: 安全写回（备份 + 原子写 + 校验 + 恢复）

@@ -20,7 +20,11 @@ import SwiftUI
 /// 每档下限处推子行高仍 ≥46（mini@132 为 51），
 /// 不靠推子下限硬撑溢出。Master 在缺行位置留
 /// 等高占位槽，撤掉的行不留槽，逐行对齐。
-struct MixerStripMetrics {
+/// 条宽由布局层取整后下发（下限 76、上限竖 132/
+/// 横 120），条高同样取整：分屏/旋转动画中尺寸
+/// 只按整点跳变，不逐帧以亚像素重排整排通道条；
+/// Equatable 供 ChannelStrip 直接比对整套度量。
+struct MixerStripMetrics: Equatable {
     let stripWidth: CGFloat
     let stripHeight: CGFloat
 
@@ -93,9 +97,9 @@ struct MixerStripMetrics {
         return stripHeight - fixed
     }
     var faderW: CGFloat {
-        min(84, max(36, innerWidth * 0.45))
+        min(84, max(36, (innerWidth * 0.45).rounded()))
     }
-    var meterW: CGFloat { stripWidth > 120 ? 18 : 14 }
+    var meterW: CGFloat { stripWidth >= 120 ? 18 : 14 }
 }
 
 struct MixerView: View {
@@ -140,114 +144,139 @@ struct MixerView: View {
                 .background(pal.headerBG)
                 Divider()
                 GeometryReader { geo in
-                // 少通道时通道条拉宽填满整行（竖屏上限
-                // 196、横屏 168，再宽居中不贴左）；多通
-                // 道放不下才横滚，条宽下限 88。条高吃满
-                // 可用高，下限降到 132（mini 档撤非核心
-                // 行后仍完整、推子 51）；上限按朝向/通道
-                // 数收：横屏 360、少通道（条宽已顶上限
-                // 或 ≤2 通道）竖屏 420/横屏 300，防撑出空白
-                // 大条；竖屏多通道保留 600。所有条同宽
-                // 同高定值下发，横竖屏/分屏都对齐。
-                let stripCount = parsed.channels.count + 1
+                // Master 固定右侧常驻、通道区独立横滚：
+                // 多通道时不用滚到最末尾才够得着主输出。
+                // 条宽上限收紧（竖 132/横 120，少通道不再
+                // 撑成大宽条）、下限 76（多通道一屏多露
+                // 通道）；少通道条宽拉满到上限后在通道区
+                // 内居中，不贴左。条高吃满可用高，下限
+                // 132（mini 档完整不裁，geo 更矮时整排
+                // 纵滚够得着）；上限按朝向/通道数收：横屏
+                // 360、少通道竖 420/横 300 防撑出空白大条，
+                // 竖屏多通道保留 600。条宽/高均向下取整，
+                // 旋转/分屏动画中不逐帧亚像素重排。
+                let channelCount = parsed.channels.count
                 let landscape = geo.size.width > geo.size.height
-                let widthCap: CGFloat = landscape ? 168 : 196
-                let fitWidth = (geo.size.width - 8
-                    - CGFloat(max(0, stripCount - 1)) * 6)
-                    / CGFloat(max(1, stripCount))
+                let widthCap: CGFloat = landscape ? 120 : 132
+                // 总宽 = (通道+Master) 条宽 + 通道间距
+                // (n-1)*6 + 分隔区 13（6+分隔线 1+6）
+                // + 外边距 8，反解恰好填满时的条宽。
+                let fitWidth = (geo.size.width - 15
+                    - CGFloat(channelCount) * 6)
+                    / CGFloat(channelCount + 1)
                 let fewChannels = fitWidth >= widthCap
-                    || stripCount <= 3
+                    || channelCount <= 2
                 let heightCap: CGFloat = landscape
                     ? (fewChannels ? 300 : 360)
                     : (fewChannels ? 420 : 600)
+                let stripWidth = min(widthCap,
+                                     max(76, fitWidth))
+                    .rounded(.down)
+                let stripHeight = min(heightCap,
+                                      max(132, geo.size.height - 8))
+                    .rounded(.down)
                 let metrics = MixerStripMetrics(
-                    stripWidth: min(widthCap, max(88, fitWidth)),
-                    stripHeight: min(heightCap,
-                                     max(132, geo.size.height - 8)))
-                // 内容尺寸含四周 padding 4，与下方实际
-                // 布局逐项一致，fits 判定不估算。
-                let contentW = CGFloat(stripCount)
-                    * metrics.stripWidth
-                    + CGFloat(max(0, stripCount - 1)) * 6 + 8
-                let contentH = metrics.stripHeight + 8
-                let fitsW = contentW <= geo.size.width + 0.5
+                    stripWidth: stripWidth,
+                    stripHeight: stripHeight)
+                // 通道区视口 = 总宽扣外边距 8、分隔区
+                // 13 与 Master 条宽，与下方布局逐项一致。
+                let channelViewportW = max(
+                    0, geo.size.width - 21 - stripWidth)
+                let channelContentW = CGFloat(channelCount)
+                    * stripWidth
+                    + CGFloat(max(0, channelCount - 1)) * 6
+                let channelFits = channelContentW
+                    <= channelViewportW + 0.5
+                let contentH = stripHeight + 8
                 let fitsH = contentH <= geo.size.height + 0.5
-                let fits = fitsW && fitsH
-                // 只开溢出方向的滚动轴：单向溢出时另一
-                // 向不参与手势，不与推子/Pan 抢拖动；
-                // 全放得下时给横轴占位并 scrollDisabled。
-                let axes: Axis.Set = [!fitsW ? .horizontal : [], !fitsH ? .vertical : []].reduce(into: Axis.Set()) { $0.formUnion($1) }
-                ScrollView(axes.isEmpty ? [.horizontal] : axes,
-                           showsIndicators: false) {
+                // 外层只管纵向（矮高 mini 溢出时纵滚，
+                // 放得下禁滚）；通道横滚在内层独立开关，
+                // 其 scrollDisabled 就近覆盖外层环境值。
+                // 两轴各管一向，不与推子/Pan 抢拖动；
+                // 通道全放得下时横滚禁用，拖动实时跟手。
+                ScrollView(.vertical, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {
-                        ForEach(Array(parsed.channels.enumerated()),
-                                id: \.element.channel) { index, info in
-                            ChannelStrip(
-                                info: info,
-                                volume: previewVolumes[info.channel]
-                                        ?? engine.channelVolume(info.channel),
-                                pan: previewPans[info.channel]
-                                        ?? engine.channelPan(info.channel),
-                                muted: engine.mutedChannels.contains(info.channel),
-                                solo: engine.soloChannels.contains(info.channel),
-                                dimmed: coreEffectiveMuted(engine).contains(info.channel),
-                                selected: selection.effectiveChannel(in: parsed) == info.channel,
-                                timbreLabel: coreGlobalTimbreLabel(engine),
-                                timbreAssigned: false,
-                                pal: pal, metrics: metrics,
-                                onSelect: { selection.channel = info.channel },
-                                onMute: { engine.toggleMute(info.channel) },
-                                onSolo: { engine.toggleSolo(info.channel) },
-                                onVolume: { value, commit in
-                                    if commit {
-                                        previewVolumes[info.channel] = nil
-                                        // 值未变（点按选通道）只清
-                                        // 预览，不重建真实乐器播放
-                                        if abs(value - engine
-                                            .channelVolume(info.channel))
-                                            > 0.001 {
-                                            engine.setChannelVolume(
-                                                info.channel, value)
-                                        }
-                                    } else {
-                                        previewVolumes[info.channel] = value
-                                    }
-                                },
-                                onPan: { value, commit in
-                                    if commit {
-                                        previewPans[info.channel] = nil
-                                        if abs(value - engine
-                                            .channelPan(info.channel))
-                                            > 0.001 {
-                                            engine.setChannelPan(
-                                                info.channel, value)
-                                        }
-                                    } else {
-                                        previewPans[info.channel] = value
-                                    }
-                                })
-                            .equatable()
-                            .moduleEntrance(index)
+                        ScrollView(.horizontal,
+                                   showsIndicators: false) {
+                            HStack(alignment: .top, spacing: 6) {
+                                ForEach(Array(parsed.channels.enumerated()),
+                                        id: \.element.channel) { index, info in
+                                    ChannelStrip(
+                                        info: info,
+                                        volume: previewVolumes[info.channel]
+                                                ?? engine.channelVolume(info.channel),
+                                        pan: previewPans[info.channel]
+                                                ?? engine.channelPan(info.channel),
+                                        muted: engine.mutedChannels.contains(info.channel),
+                                        solo: engine.soloChannels.contains(info.channel),
+                                        dimmed: coreEffectiveMuted(engine).contains(info.channel),
+                                        selected: selection.effectiveChannel(in: parsed) == info.channel,
+                                        timbreLabel: coreGlobalTimbreLabel(engine),
+                                        timbreAssigned: false,
+                                        pal: pal, metrics: metrics,
+                                        onSelect: { selection.channel = info.channel },
+                                        onMute: { engine.toggleMute(info.channel) },
+                                        onSolo: { engine.toggleSolo(info.channel) },
+                                        onVolume: { value, commit in
+                                            if commit {
+                                                previewVolumes[info.channel] = nil
+                                                // 值未变（点按选通道）只清
+                                                // 预览，不重建真实乐器播放
+                                                if abs(value - engine
+                                                    .channelVolume(info.channel))
+                                                    > 0.001 {
+                                                    engine.setChannelVolume(
+                                                        info.channel, value)
+                                                }
+                                            } else {
+                                                previewVolumes[info.channel] = value
+                                            }
+                                        },
+                                        onPan: { value, commit in
+                                            if commit {
+                                                previewPans[info.channel] = nil
+                                                if abs(value - engine
+                                                    .channelPan(info.channel))
+                                                    > 0.001 {
+                                                    engine.setChannelPan(
+                                                        info.channel, value)
+                                                }
+                                            } else {
+                                                previewPans[info.channel] = value
+                                            }
+                                        })
+                                    .equatable()
+                                    .moduleEntrance(index)
+                                }
+                            }
+                            // 定宽 frame：放得下时通道组在
+                            // 视口内居中（少通道填满不贴
+                            // 左），溢出时贴左按实际宽横滚。
+                            .frame(width: max(channelContentW,
+                                              channelViewportW),
+                                   height: stripHeight,
+                                   alignment: channelFits
+                                       ? .center : .leading)
                         }
+                        .frame(width: channelViewportW,
+                               height: stripHeight)
+                        .scrollDisabled(channelFits)
+                        Rectangle().fill(pal.border)
+                            .frame(width: 1, height: stripHeight)
                         masterStrip(pal: pal, metrics: metrics)
-                            .moduleEntrance(parsed.channels.count)
+                            .moduleEntrance(0)
                     }
                     .padding(4)
-                    // 定尺寸 frame：放得下的方向居中
-                    // （少通道/矮条不贴左上），溢出的方向
-                    // 贴左/贴顶按实际尺寸滚动。旧版双向
-                    // minWidth/minHeight + .center 在 geo
-                    // 矮于条高时把条上下居中裁掉、顶与
-                    // 头部叠压感，纵滚也够不到被裁部分。
-                    .frame(width: max(contentW, geo.size.width),
+                    // 定尺寸 frame：纵向放得下居中（矮条
+                    // 不贴顶），溢出贴顶纵滚、被裁部分
+                    // 够得着；横向贴右保 Master 常驻可见。
+                    .frame(width: geo.size.width,
                            height: max(contentH, geo.size.height),
                            alignment: Alignment(
-                               horizontal: fitsW ? .center : .leading,
+                               horizontal: .trailing,
                                vertical: fitsH ? .center : .top))
                 }
-                // 全部放得下时禁滚：滚动手势不再和推子/
-                // Pan 抢拖动，拖动实时跟手指
-                .scrollDisabled(fits)
+                .scrollDisabled(fitsH)
                 }
             }
         } else {
@@ -390,8 +419,7 @@ struct ChannelStrip: View, Equatable {
             && lhs.timbreLabel == rhs.timbreLabel
             && lhs.timbreAssigned == rhs.timbreAssigned
             && lhs.pal.isDark == rhs.pal.isDark
-            && lhs.metrics.stripWidth == rhs.metrics.stripWidth
-            && lhs.metrics.stripHeight == rhs.metrics.stripHeight
+            && lhs.metrics == rhs.metrics
     }
 
     var body: some View {
@@ -502,7 +530,8 @@ struct ChannelStrip: View, Equatable {
 
 /// Pan 滑杆：相对拖动（按下记起点，位移换算值），
 /// 按下不跳变、minimumDistance 0 实时跟手指，
-/// 更新不包动画；highPriority 压过混音台横滚。
+/// 拖动全程无动画事务+animation(nil) 禁隐式
+/// 动画；highPriority 压过混音台横滚。
 /// 松手才 commit（同推子，防真实乐器逐帧重建），
 /// 值没变不 commit（点按选通道不误触发重建）。
 private struct PanSlider: View {
@@ -534,6 +563,9 @@ private struct PanSlider: View {
                     .frame(maxHeight: .infinity)
             }
             .contentShape(Rectangle())
+            // 拖动期间禁隐式动画：拇指位置只跟手指，
+            // 不被父级/入场动画事务带出滞后滑动
+            .animation(nil, value: shown)
             .accessibilityElement()
             .accessibilityLabel("声像 Pan")
             .accessibilityValue(
@@ -547,34 +579,44 @@ private struct PanSlider: View {
             }
             .highPriorityGesture(DragGesture(minimumDistance: 0)
                 .onChanged { gesture in
-                    if dragStart == nil {
-                        dragStart = (value, gesture.location.x)
+                    // 整次更新走无动画事务：预览值/dB/
+                    // Pan 标签同步跳变，不吃隐式动画
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
+                        if dragStart == nil {
+                            dragStart = (value, gesture.location.x)
+                        }
+                        guard let start = dragStart else { return }
+                        var newValue = start.value
+                            + Float((gesture.location.x - start.x)
+                                    / travel) * 2
+                        // 到端重锚：冲过头再反向拖立即跟手，
+                        // 不留钳制死区行程
+                        if newValue > 1 {
+                            dragStart = (1, gesture.location.x)
+                        } else if newValue < -1 {
+                            dragStart = (-1, gesture.location.x)
+                        }
+                        newValue = min(1, max(-1, newValue))
+                        // 中央吸附
+                        if abs(newValue) < 0.02 { newValue = 0 }
+                        dragValue = newValue
+                        onChange(newValue, false)
                     }
-                    guard let start = dragStart else { return }
-                    var newValue = start.value
-                        + Float((gesture.location.x - start.x)
-                                / travel) * 2
-                    // 到端重锚：冲过头再反向拖立即跟手，
-                    // 不留钳制死区行程
-                    if newValue > 1 {
-                        dragStart = (1, gesture.location.x)
-                    } else if newValue < -1 {
-                        dragStart = (-1, gesture.location.x)
-                    }
-                    newValue = min(1, max(-1, newValue))
-                    // 中央吸附
-                    if abs(newValue) < 0.02 { newValue = 0 }
-                    dragValue = newValue
-                    onChange(newValue, false)
                 }
                 .onEnded { _ in
-                    // 统一 commit 清预览；值未变时父级
-                    // 去重，不触发真实乐器重建
-                    if let dragValue {
-                        onChange(dragValue, true)
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
+                        // 统一 commit 清预览；值未变时父级
+                        // 去重，不触发真实乐器重建
+                        if let dragValue {
+                            onChange(dragValue, true)
+                        }
+                        dragStart = nil
+                        dragValue = nil
                     }
-                    dragStart = nil
-                    dragValue = nil
                 })
         }
     }
@@ -582,7 +624,8 @@ private struct PanSlider: View {
 
 /// 垂直推子：相对拖动（按下记起点值/位置，位移
 /// 换算），按下不跳变、minimumDistance 0 实时跟
-/// 手指，更新不包动画；highPriority 压过混音台
+/// 手指，拖动全程无动画事务+animation(nil) 禁
+/// 隐式动画；highPriority 压过混音台
 /// 纵/横滚动手势。松手才提交（真实乐器重建一次），
 /// 值没变不提交（点按选通道不误触发重建）。
 struct VerticalFader: View {
@@ -625,6 +668,9 @@ struct VerticalFader: View {
                     .offset(y: thumbY)
             }
             .contentShape(Rectangle())
+            // 拖动期间禁隐式动画：推子帽只跟手指，
+            // 不被父级/入场动画事务带出滞后滑动
+            .animation(nil, value: shown)
             .accessibilityElement()
             .accessibilityLabel("音量推子")
             .accessibilityValue(dbText(value))
@@ -635,28 +681,38 @@ struct VerticalFader: View {
             }
             .highPriorityGesture(DragGesture(minimumDistance: 0)
                 .onChanged { gesture in
-                    if dragStart == nil {
-                        dragStart = (value, gesture.location.y)
+                    // 整次更新走无动画事务：预览值/dB
+                    // 同步跳变，不吃隐式动画
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
+                        if dragStart == nil {
+                            dragStart = (value, gesture.location.y)
+                        }
+                        guard let start = dragStart else { return }
+                        var newValue = start.value
+                            + Float((start.y - gesture.location.y)
+                                    / travel)
+                        if newValue > 1 {
+                            dragStart = (1, gesture.location.y)
+                        } else if newValue < 0 {
+                            dragStart = (0, gesture.location.y)
+                        }
+                        newValue = min(1, max(0, newValue))
+                        dragValue = newValue
+                        onChange(newValue, false)
                     }
-                    guard let start = dragStart else { return }
-                    var newValue = start.value
-                        + Float((start.y - gesture.location.y)
-                                / travel)
-                    if newValue > 1 {
-                        dragStart = (1, gesture.location.y)
-                    } else if newValue < 0 {
-                        dragStart = (0, gesture.location.y)
-                    }
-                    newValue = min(1, max(0, newValue))
-                    dragValue = newValue
-                    onChange(newValue, false)
                 }
                 .onEnded { _ in
-                    if let dragValue {
-                        onChange(dragValue, true)
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
+                        if let dragValue {
+                            onChange(dragValue, true)
+                        }
+                        dragStart = nil
+                        dragValue = nil
                     }
-                    dragStart = nil
-                    dragValue = nil
                 })
         }
     }

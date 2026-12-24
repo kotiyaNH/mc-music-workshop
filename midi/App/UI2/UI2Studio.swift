@@ -44,10 +44,18 @@ struct UI2StudioView: View {
     /// 亦然。竖屏沿用旧键（老用户分配不丢，默认
     /// 轨道 58%）；横屏新键默认轨道 55%（横向宽
     /// 裕，轨道吃更多小节、混音仍留足通道条）。
-    @AppStorage("studioTrackMixerRatio")
-    private var trackMixerRatioPortrait: Double = 0.58
-    @AppStorage("studioTrackMixerRatioLandscape")
-    private var trackMixerRatioLandscape: Double = 0.55
+    // v2 键：布局重排后默认竖 52%/横 50%（旧 58/55
+    // 把混音挤到通道条裁切），旧分配不沿用。
+    @AppStorage("studioTrackMixerRatioV2")
+    private var trackMixerRatioPortrait: Double = 0.52
+    @AppStorage("studioTrackMixerRatioLandscapeV2")
+    private var trackMixerRatioLandscape: Double = 0.50
+    /// 拖动中的实时比例（不写 AppStorage）：旧版每帧
+    /// 写 @AppStorage 触发 UserDefaults 同步+整页失效，
+    /// 是拖动抽搐主因。松手才持久化一次。
+    @State private var trackMixerLiveRatio: Double?
+    @State private var trackMixerLiveHorizontal = false
+    @State private var panelLiveRatio: Double?
     @State private var trackMixerDragStart:
         (ratio: Double, translation: CGFloat)?
     @State private var trackMixerDragging = false
@@ -444,22 +452,43 @@ struct UI2StudioView: View {
     /// 复位默认值同理：竖 58%、横 55%。
     private func trackMixerStoredRatio(horizontal: Bool)
         -> Double {
-        horizontal ? trackMixerRatioLandscape
-                   : trackMixerRatioPortrait
+        if trackMixerDragging,
+           trackMixerLiveHorizontal == horizontal,
+           let live = trackMixerLiveRatio {
+            return live
+        }
+        return horizontal ? trackMixerRatioLandscape
+                          : trackMixerRatioPortrait
     }
 
+    /// 拖动中只写 live（不落盘）；非拖动（双击/无障碍）
+    /// 直接持久化。
     private func setTrackMixerRatio(_ ratio: Double,
                                     horizontal: Bool) {
-        if horizontal {
+        if trackMixerDragging {
+            trackMixerLiveRatio = ratio
+            trackMixerLiveHorizontal = horizontal
+        } else if horizontal {
             trackMixerRatioLandscape = ratio
         } else {
             trackMixerRatioPortrait = ratio
         }
     }
 
+    private func commitTrackMixerRatio(horizontal: Bool) {
+        if let live = trackMixerLiveRatio {
+            if horizontal {
+                trackMixerRatioLandscape = live
+            } else {
+                trackMixerRatioPortrait = live
+            }
+        }
+        trackMixerLiveRatio = nil
+    }
+
     private func trackMixerDefaultRatio(horizontal: Bool)
         -> Double {
-        horizontal ? 0.55 : 0.58
+        horizontal ? 0.50 : 0.52
     }
 
     /// 轨道/混音比例有效区间：下限用内容真实最小，
@@ -521,8 +550,11 @@ struct UI2StudioView: View {
     /// 面板高：有效比例 × 总高，与拖动钳制同口径，
     /// 拖多少面板就动多少，无死区。
     private func panelHeight(total: CGFloat) -> CGFloat {
-        total * CGFloat(clampedRatio(
-            panelRatio, panelRatioBounds(total: total)))
+        // 取整到 pt：小数高逐帧变化让整面板文字/Canvas
+        // 每帧重排重绘，拖动抽搐；取整后同 pt 内不重排。
+        (total * CGFloat(clampedRatio(
+            panelLiveRatio ?? panelRatio,
+            panelRatioBounds(total: total)))).rounded()
     }
 
     /// 分屏条：抓取区整宽 × 36（可见胶囊 56×6，
@@ -531,7 +563,8 @@ struct UI2StudioView: View {
     /// （钳进有效区间），无障碍可调。
     private func splitDivider(total: CGFloat) -> some View {
         let bounds = panelRatioBounds(total: total)
-        let effective = clampedRatio(panelRatio, bounds)
+        let effective = clampedRatio(
+            panelLiveRatio ?? panelRatio, bounds)
         return Capsule()
             .fill(DesignTokens.inkSecondary
                 .opacity(splitDragging ? 0.9 : 0.55))
@@ -541,31 +574,45 @@ struct UI2StudioView: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        if splitDragStartRatio == nil {
-                            // 起拖取有效比例，旧持久化值
-                            // 在区间外也不跳变/留死区
-                            splitDragStartRatio = (
-                                effective,
-                                value.translation.height)
-                            splitDragging = true
-                        }
-                        guard let start = splitDragStartRatio
-                        else { return }
-                        let raw = start.ratio + Double(
-                            (value.translation.height
-                             - start.translation)
-                                / max(1, total))
-                        panelRatio = clampedRatio(raw, bounds)
-                        // 到界重锚：冲过头再反向立即跟手
-                        if raw != panelRatio {
-                            splitDragStartRatio = (
-                                panelRatio,
-                                value.translation.height)
+                        // 全程禁隐式动画 + 只写 live 比例
+                        // 不落盘，松手才持久化（抽搐根治）
+                        var txn = Transaction()
+                        txn.animation = nil
+                        withTransaction(txn) {
+                            if splitDragStartRatio == nil {
+                                splitDragStartRatio = (
+                                    effective,
+                                    value.translation.height)
+                                splitDragging = true
+                            }
+                            guard let start =
+                                    splitDragStartRatio
+                            else { return }
+                            let raw = start.ratio + Double(
+                                (value.translation.height
+                                 - start.translation)
+                                    / max(1, total))
+                            let clamped = clampedRatio(
+                                raw, bounds)
+                            panelLiveRatio = clamped
+                            if raw != clamped {
+                                splitDragStartRatio = (
+                                    clamped,
+                                    value.translation.height)
+                            }
                         }
                     }
                     .onEnded { _ in
-                        splitDragStartRatio = nil
-                        splitDragging = false
+                        var txn = Transaction()
+                        txn.animation = nil
+                        withTransaction(txn) {
+                            if let live = panelLiveRatio {
+                                panelRatio = live
+                            }
+                            panelLiveRatio = nil
+                            splitDragStartRatio = nil
+                            splitDragging = false
+                        }
                     })
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded {
@@ -1267,7 +1314,7 @@ extension UI2StudioView {
         let showMixer = !desktop.isHidden(.mixer)
         if showTracks, showMixer, isCompactHeight {
             GeometryReader { geo in
-                let dividerW: CGFloat = 32
+                let dividerW: CGFloat = 24
                 let avail = max(0, geo.size.width - dividerW)
                 // 真实最小宽：轨道工具栏固定件
                 // （轨数+A/B+跟随开关+缩放滑杆）≈330，
@@ -1277,11 +1324,11 @@ extension UI2StudioView {
                 // 布局与拖动共用同一区间无死区。
                 let bounds = trackMixerBounds(
                     avail: avail,
-                    minFirst: 330, minSecond: 200,
-                    hardFirst: 330, hardSecond: 190)
-                let leftW = avail * CGFloat(clampedRatio(
+                    minFirst: 300, minSecond: 240,
+                    hardFirst: 280, hardSecond: 220)
+                let leftW = (avail * CGFloat(clampedRatio(
                     trackMixerStoredRatio(horizontal: true),
-                    bounds))
+                    bounds))).rounded()
                 HStack(spacing: 0) {
                     ProjectView(embedded: true)
                         .frame(width: leftW,
@@ -1303,7 +1350,7 @@ extension UI2StudioView {
             }
         } else if showTracks, showMixer {
             GeometryReader { geo in
-                let dividerH: CGFloat = 32
+                let dividerH: CGFloat = 24
                 let avail = max(0, geo.size.height - dividerH)
                 // 真实最小高：轨道工具栏 44+音轨头 54
                 // +标尺 22+lane 50≈170（旧底线 140 下
@@ -1313,11 +1360,11 @@ extension UI2StudioView {
                 // 376，走比例兜底守硬底线不叠压。
                 let bounds = trackMixerBounds(
                     avail: avail,
-                    minFirst: 170, minSecond: 206,
-                    hardFirst: 129, hardSecond: 31)
-                let topH = avail * CGFloat(clampedRatio(
+                    minFirst: 170, minSecond: 218,
+                    hardFirst: 150, hardSecond: 160)
+                let topH = (avail * CGFloat(clampedRatio(
                     trackMixerStoredRatio(horizontal: false),
-                    bounds))
+                    bounds))).rounded()
                 VStack(spacing: 0) {
                     ProjectView(embedded: true)
                         .frame(height: topH,
@@ -1370,9 +1417,9 @@ extension UI2StudioView {
                 .opacity(trackMixerDragging ? 0.9 : 0.55))
             .frame(width: horizontal ? 6 : 56,
                    height: horizontal ? 56 : 6)
-            .frame(minWidth: horizontal ? 32 : nil,
+            .frame(minWidth: horizontal ? 24 : nil,
                    maxWidth: horizontal ? nil : .infinity,
-                   minHeight: horizontal ? nil : 32,
+                   minHeight: horizontal ? nil : 24,
                    maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
             .gesture(
@@ -1415,6 +1462,8 @@ extension UI2StudioView {
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
+                            commitTrackMixerRatio(
+                                horizontal: horizontal)
                             trackMixerDragStart = nil
                             trackMixerDragging = false
                         }

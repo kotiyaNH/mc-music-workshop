@@ -803,6 +803,7 @@ struct MidiEditorView: View {
     var onRegisterActions: ((String, MidiEditorActions?) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var channelFilter: Int?
     @State private var visibleBars = 4
     @State private var viewStartTick = 0
@@ -813,6 +814,48 @@ struct MidiEditorView: View {
     @State private var exportFailed = false
     @State private var showCloseConfirm = false
     @State private var draftWork: DispatchWorkItem?
+
+    /// 容器尺寸分档（GeometryReader 实测，不看机型）：
+    /// compactPhone = 窄宽手机竖屏（iPhone 17 402pt 含
+    /// 灵动岛安全区后的容器宽），shortHeight = 矮高
+    /// （横屏/小窗）。宽屏/iPad 全走原数值不回退，
+    /// 仅卷帘随可用高放大、chip 触控高统一抬到 36。
+    private struct LayoutMetrics {
+        let width: CGFloat
+        let height: CGFloat
+        let bottomSafeInset: CGFloat
+
+        var compactPhone: Bool { width <= 430 }
+        var shortHeight: Bool { height < 430 }
+        /// 分档切换动画的触发键（拖拽改尺寸时连续量
+        /// 不进键，避免每帧动画追赶出重影）。
+        var tierKey: String {
+            "\(compactPhone)-\(shortHeight)"
+        }
+        var pagePadding: CGFloat { compactPhone ? 10 : 12 }
+        /// 卷帘左侧音高标签槽：窄屏收窄还给音符区
+        /// （C 行标签 10pt 字约 20pt 宽，28 够放）。
+        var gutter: CGFloat { compactPhone ? 28 : 36 }
+        /// 卷帘高：矮高压到 210 保检查器/列表可见；
+        /// 高屏（容器 ≥620，iPhone 17 竖屏约 700+）
+        /// 放大到 320...340，37 行行高 6.5→约 9pt；
+        /// 常规容器维持原 240。
+        var rollHeight: CGFloat {
+            if shortHeight { return 210 }
+            if height >= 620 {
+                return min(340, max(320, height * 0.46))
+            }
+            return 240
+        }
+        /// 底部留白：末行滚出悬浮 Dock/Home 指示条
+        /// 之上（口径同各页 dockClearance，再叠容器
+        /// 自身底部安全区，防父级忽略安全区时双算漏算）。
+        var bottomPadding: CGFloat {
+            (shortHeight ? UI2Landscape.dockClearance
+                         : DesignTokens.dockClearance)
+                + bottomSafeInset
+        }
+    }
 
     init(parsed: CoreParsedMIDI, title: String, songID: String = "",
          onExport: @escaping (Data, String) -> Bool,
@@ -916,38 +959,19 @@ struct MidiEditorView: View {
             ?? state.channels.first ?? 0
 
         // 整页滚动：音符列表与页面共用一根滚动轴，避免嵌套
-        // ScrollView 在 ModuleCard 内高度塌陷/无限展开
+        // ScrollView 在 ModuleCard 内高度塌陷/无限展开。
+        // GeometryReader 只量容器分档（见 LayoutMetrics），
+        // 灵动岛/左右安全区仍由父级与系统避让。
+        GeometryReader { geo in
+        let layout = LayoutMetrics(
+            width: geo.size.width, height: geo.size.height,
+            bottomSafeInset: geo.safeAreaInsets.bottom)
         ScrollView {
         VStack(spacing: 10) {
             // 01 工具
             ModuleCard(number: "01", title: "MIDI 编辑", pal: pal,
                        entranceIndex: 0) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(pal.text)
-                        .keyText()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if state.isDirty {
-                        Circle().fill(pal.green)
-                            .frame(width: 6, height: 6)
-                        Text("未保存")
-                            .font(.system(size: 11))
-                            .foregroundStyle(pal.secondary)
-                    }
-                    chip(pal, "撤销", enabled: state.canUndo) {
-                        state.undo()
-                    }
-                    chip(pal, "重做", enabled: state.canRedo) {
-                        state.redo()
-                    }
-                    chip(pal, "导出保存", filled: true) {
-                        performExport()
-                    }
-                    if onClose != nil {
-                        chip(pal, "关闭") { requestClose() }
-                    }
-                }
+                toolHeader(pal, layout)
                 // 有损重写明示（P1-2）：导出只保留音符层
                 Text("导出为有损重写：仅保留音符/标题/拍号/速度/每通道音色；CC（踏板等）、弯音、歌词、调号、轨名、音量/声像、曲中音色与拍号变化、SysEx 将丢失。原文件不覆盖，另存新曲。")
                     .font(.system(size: 11))
@@ -998,33 +1022,7 @@ struct MidiEditorView: View {
             // 02 卷帘
             ModuleCard(number: "02", title: "钢琴卷帘", pal: pal,
                        entranceIndex: 1) {
-                HStack(spacing: 6) {
-                    Text("点选音符 · 点空白设光标 · 长按空白加音")
-                        .font(.system(size: 11))
-                        .foregroundStyle(pal.secondary)
-                        .keyText()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    chip(pal, "◀ 小节") {
-                        viewStartTick = max(
-                            0, viewStartTick - document.ticksPerBar)
-                    }
-                    chip(pal, "小节 ▶") {
-                        // 不许无限往后翻到空白：最多到末音后一小节
-                        let maxStart = max(
-                            0, state.cachedMaxEndTick
-                                / document.ticksPerBar
-                                * document.ticksPerBar)
-                        viewStartTick = min(
-                            maxStart,
-                            viewStartTick + document.ticksPerBar)
-                    }
-                    chip(pal, "−") { visibleBars = min(16, visibleBars * 2) }
-                    Text("\(visibleBars) 小节")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(pal.secondary)
-                        .fixedSize()
-                    chip(pal, "＋") { visibleBars = max(1, visibleBars / 2) }
-                }
+                rollHeader(pal, document, layout)
                 MidiEditorPianoRoll(
                     notes: visibleNotes,
                     selectedID: state.selectedID,
@@ -1033,6 +1031,8 @@ struct MidiEditorView: View {
                     visibleTicks: document.ticksPerBar * visibleBars,
                     cursorTick: cursorTick,
                     cursorPitch: cursorPitch,
+                    height: layout.rollHeight,
+                    gutter: layout.gutter,
                     pal: pal,
                     onTapNote: { state.select($0.id) },
                     onTapEmpty: { tick, pitch in
@@ -1056,11 +1056,13 @@ struct MidiEditorView: View {
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(pal.text)
                         .keyText()
+                        .lineLimit(layout.compactPhone ? 2 : 1)
                 } else {
                     Text("未选中 · 光标 \(MidiPitchNames.name(cursorPitch)) @ \(barBeat(document, cursorTick)) · 通道 \(addChannel + 1)")
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(pal.secondary)
                         .keyText()
+                        .lineLimit(layout.compactPhone ? 2 : 1)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -1132,7 +1134,8 @@ struct MidiEditorView: View {
                         ForEach(Array(visibleNotes.prefix(300)
                                         .enumerated()),
                                 id: \.element.id) { index, note in
-                            noteRow(pal, document, index, note)
+                            noteRow(pal, document, index, note,
+                                        compact: layout.compactPhone)
                         }
                     }
                     if visibleNotes.count > 300 {
@@ -1143,8 +1146,17 @@ struct MidiEditorView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(.horizontal, layout.pagePadding)
+        .padding(.top, layout.pagePadding)
+        .padding(.bottom, layout.bottomPadding)
         .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .frame(width: geo.size.width, height: geo.size.height)
+        // 分档切换（旋转/改窗跨档）走现有动画闸门：
+        // 减弱动态或优雅动画关时瞬时切换。
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.25)), value: layout.tierKey)
         }
         .confirmationDialog("有未保存改动", isPresented: $showCloseConfirm,
                             titleVisibility: .visible) {
@@ -1187,54 +1199,200 @@ struct MidiEditorView: View {
         }
     }
 
+    /// 01 工具行：窄屏两行（标题/未保存/关闭一行，
+    /// 撤销/重做/导出一行且导出伸展吃满余宽），
+    /// 宽屏维持原单行。接线共用同一批 chip 不分叉。
+    @ViewBuilder
+    private func toolHeader(_ pal: Palette,
+                            _ layout: LayoutMetrics) -> some View {
+        if layout.compactPhone {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    titleLabel(pal)
+                    dirtyBadge(pal)
+                    if onClose != nil {
+                        chip(pal, "关闭") { requestClose() }
+                    }
+                }
+                HStack(spacing: 8) {
+                    editChips(pal, expandExport: true)
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                titleLabel(pal)
+                dirtyBadge(pal)
+                editChips(pal, expandExport: false)
+                if onClose != nil {
+                    chip(pal, "关闭") { requestClose() }
+                }
+            }
+        }
+    }
+
+    private func titleLabel(_ pal: Palette) -> some View {
+        Text(title)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(pal.text)
+            .keyText()
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func dirtyBadge(_ pal: Palette) -> some View {
+        if state.isDirty {
+            Circle().fill(pal.green)
+                .frame(width: 6, height: 6)
+            Text("未保存")
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func editChips(_ pal: Palette,
+                           expandExport: Bool) -> some View {
+        chip(pal, "撤销", enabled: state.canUndo) {
+            state.undo()
+        }
+        chip(pal, "重做", enabled: state.canRedo) {
+            state.redo()
+        }
+        chip(pal, "导出保存", filled: true,
+             expand: expandExport) {
+            performExport()
+        }
+    }
+
+    /// 02 卷帘头：窄屏提示独行、翻页/缩放控件一行
+    /// （两组间 Spacer 撑开），宽屏维持原单行。
+    @ViewBuilder
+    private func rollHeader(_ pal: Palette,
+                            _ document: MidiEditorDocument,
+                            _ layout: LayoutMetrics) -> some View {
+        if layout.compactPhone {
+            VStack(alignment: .leading, spacing: 8) {
+                rollHint(pal)
+                HStack(spacing: 6) {
+                    rollControls(pal, document, spread: true)
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                rollHint(pal)
+                rollControls(pal, document, spread: false)
+            }
+        }
+    }
+
+    private func rollHint(_ pal: Palette) -> some View {
+        Text("点选音符 · 点空白设光标 · 长按空白加音")
+            .font(.system(size: 11))
+            .foregroundStyle(pal.secondary)
+            .keyText()
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func rollControls(_ pal: Palette,
+                              _ document: MidiEditorDocument,
+                              spread: Bool) -> some View {
+        chip(pal, "◀ 小节") {
+            viewStartTick = max(
+                0, viewStartTick - document.ticksPerBar)
+        }
+        chip(pal, "小节 ▶") {
+            // 不许无限往后翻到空白：最多到末音后一小节
+            let maxStart = max(
+                0, state.cachedMaxEndTick
+                    / document.ticksPerBar
+                    * document.ticksPerBar)
+            viewStartTick = min(
+                maxStart,
+                viewStartTick + document.ticksPerBar)
+        }
+        if spread {
+            Spacer(minLength: 4)
+        }
+        chip(pal, "−") { visibleBars = min(16, visibleBars * 2) }
+        Text("\(visibleBars) 小节")
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(pal.secondary)
+            .fixedSize()
+        chip(pal, "＋") { visibleBars = max(1, visibleBars / 2) }
+    }
+
+    /// 音符行：窄屏隐藏序号列、通道/力度缩写
+    /// （CHn / vn），主列（音高/位置/时值）不挤压
+    /// 不溢出；完整信息走无障碍标签。宽屏原样。
     private func noteRow(_ pal: Palette, _ document: MidiEditorDocument,
-                         _ index: Int, _ note: EditableNote) -> some View {
+                         _ index: Int, _ note: EditableNote,
+                         compact: Bool) -> some View {
         let isSelected = note.id == state.selectedID
         return Button {
             state.select(note.id)
             ensureVisible(note.startTick, document)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: compact ? 6 : 8) {
                 if isSelected {
                     Circle().fill(pal.green).frame(width: 6, height: 6)
                 } else {
                     Spacer().frame(width: 6)
                 }
-                Text(String(format: "%04d", index + 1))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(pal.faint)
+                if !compact {
+                    Text(String(format: "%04d", index + 1))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(pal.faint)
+                }
                 Text(MidiPitchNames.name(note.pitch))
                     .font(.system(size: 13,
                                   weight: isSelected ? .bold : .medium))
                     .foregroundStyle(pal.text)
-                    .frame(width: 44, alignment: .leading)
-                Text("通道 \(note.channel + 1)")
+                    .lineLimit(1)
+                    .frame(width: compact ? 38 : 44,
+                           alignment: .leading)
+                Text(compact ? "CH\(note.channel + 1)"
+                             : "通道 \(note.channel + 1)")
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
                 Text(barBeat(document, note.startTick))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(pal.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
                 Spacer(minLength: 4)
                 Text(duration(document, note.durationTicks))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(pal.secondary)
-                Text("力度 \(note.velocity)")
+                    .lineLimit(1)
+                    .fixedSize()
+                Text(compact ? "v\(note.velocity)"
+                             : "力度 \(note.velocity)")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(pal.faint)
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, compact ? 6 : 8)
+            .padding(.vertical, compact ? 9 : 6)
             .background(isSelected ? pal.greenSoft : Color.clear,
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(
+            "音符 \(index + 1)，\(MidiPitchNames.name(note.pitch))，通道 \(note.channel + 1)，\(barBeat(document, note.startTick))，时值 \(duration(document, note.durationTicks))，力度 \(note.velocity)")
     }
 
     /// 玻璃胶囊小按钮（filled = accent 主操作，同安卓 EditorChip）。
+    /// 触控高统一 36（原 30 太小）；expand 时胶囊
+    /// 伸展吃满行内余宽（窄屏导出主操作用）。
     private func chip(_ pal: Palette, _ label: String,
                       enabled: Bool = true, filled: Bool = false,
-                      danger: Bool = false,
+                      danger: Bool = false, expand: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
@@ -1247,7 +1405,8 @@ struct MidiEditorView: View {
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, 10)
-                .frame(minHeight: 30)
+                .frame(maxWidth: expand ? .infinity : nil,
+                       minHeight: 36)
                 .background(filled ? pal.accent : pal.glassFill,
                             in: Capsule())
                 .overlay(Capsule().stroke(
@@ -1306,14 +1465,16 @@ private struct MidiEditorPianoRoll: View {
     let visibleTicks: Int
     let cursorTick: Int
     let cursorPitch: Int
+    /// 画布高/标签槽宽由编辑器按容器分档传入
+    /// （默认原 240/36，宽屏不回退）。
+    var height: CGFloat = 240
+    var gutter: CGFloat = 36
     let pal: Palette
     let onTapNote: (EditableNote) -> Void
     let onTapEmpty: (Int, Int) -> Void
     let onLongPressEmpty: (Int, Int) -> Void
 
     @State private var pressBegan: Date?
-
-    private let gutter: CGFloat = 36
 
     var body: some View {
         let (pitchLo, pitchHi) = pitchRange
@@ -1455,7 +1616,7 @@ private struct MidiEditorPianoRoll: View {
                         }
                     })
         }
-        .frame(height: 240)
+        .frame(height: height)
     }
 
     /// 纵轴：音符范围外扩，至少两个八度；无音符时 C3...C5。

@@ -137,7 +137,7 @@ final class WCMcFolderStore: ObservableObject {
 
     // MARK: 列存档 / 只读扫描
 
-    func refreshSaves() {
+    func refreshSaves(keepStatus: Bool = false) {
         guard let rootURL else { return }
         generation += 1
         let gen = generation
@@ -156,6 +156,31 @@ final class WCMcFolderStore: ObservableObject {
                             "这个文件夹里没找到世界存档。"
                             + "请授权 minecraftWorlds 文件夹"
                             + "或某个存档文件夹本身。", error: true)
+                    } else if !keepStatus {
+                        // 进来时状态汇总提醒
+                        let encrypted = found.filter {
+                            $0.encryptionState == .encrypted
+                        }.count
+                        let plain = found.filter {
+                            $0.encryptionState == .plain
+                        }.count
+                        let mixed = found.filter {
+                            $0.encryptionState == .mixed
+                        }.count
+                        var parts = ["找到 \(found.count) 个存档"]
+                        if encrypted > 0 {
+                            parts.append("网易加密 \(encrypted)")
+                        }
+                        if plain > 0 {
+                            parts.append("明文 \(plain)")
+                        }
+                        if mixed > 0 {
+                            parts.append("混合 \(mixed)")
+                        }
+                        self.setStatus(
+                            parts.joined(separator: " · ")
+                            + "。加密存档点选后自动解密只读识别，"
+                            + "磁盘状态不改。")
                     }
                 case .failure(let error):
                     self.setStatus(
@@ -175,7 +200,12 @@ final class WCMcFolderStore: ObservableObject {
         generation += 1
         let gen = generation
         isBusy = true
-        setStatus("只读识别「\(save.name)」的 playsound 序列…")
+        setStatus("「\(save.name)」进来时是"
+            + "\(save.encryptionState.label)。"
+            + (save.encryptionState == .encrypted
+               || save.encryptionState == .mixed
+               ? "自动解密只读识别中…"
+               : "只读识别 playsound 序列中…"))
         Task.detached(priority: .userInitiated) {
             let result = Result { try WCMcFolder.scan(save: save) }
             await MainActor.run { [weak self] in
@@ -316,6 +346,44 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
+    /// 加密回去 / 解密统一（UI 已弹确认，含进来时状态
+    /// 提醒）。成功后刷新列表徽标，并同步扫描结果状态，
+    /// 不丢已识别的节拍表。
+    func transformEncryption(to target: WCSaveEncryption) {
+        guard let rootURL, let save = selectedSave else { return }
+        generation += 1
+        let gen = generation
+        isBusy = true
+        setStatus(target == .encrypted
+            ? "加密回存档中：先整份备份，再逐文件原子替换…"
+            : "解密存档中：先整份备份，再逐文件原子替换…")
+        Task.detached(priority: .userInitiated) {
+            let result = Result {
+                try WCMcFolder.transformSaveEncryption(
+                    save: save, root: rootURL, to: target)
+            }
+            await MainActor.run { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let receipt):
+                    self.setStatus(receipt.message)
+                    if var scanned = self.scanResult {
+                        scanned.encryptionState =
+                            target == .encrypted
+                            ? .encrypted : .plain
+                        self.scanResult = scanned
+                    }
+                    self.refreshSaves(keepStatus: true)
+                case .failure(let error):
+                    self.setStatus(
+                        error.localizedDescription, error: true)
+                    self.refreshSaves(keepStatus: true)
+                }
+            }
+        }
+    }
+
     private func presentShare(_ urls: [URL]) {
         let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -347,6 +415,8 @@ struct WCMcFolderSection: View {
     private var reduceMotion
     @State private var confirmWriteBack = false
     @State private var confirmRestore = false
+    @State private var confirmEncrypt = false
+    @State private var confirmDecrypt = false
     @State private var copiedPlayCommand = false
     @State private var copyToken = UUID()
     @State private var guideAppeared = false
@@ -367,7 +437,7 @@ struct WCMcFolderSection: View {
                     Text("MC 文件夹")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                    Text("合法授权 · 默认只读 · 不改存档")
+                    Text("合法授权 · 加密自动解密 · 状态明示")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -458,6 +528,40 @@ struct WCMcFolderSection: View {
                 + "原子写入并校验。存档本体一字不改。")
         }
         .confirmationDialog(
+            "加密回存档？",
+            isPresented: $confirmEncrypt,
+            titleVisibility: .visible
+        ) {
+            Button("备份后加密回去") {
+                store.transformEncryption(to: .encrypted)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("存档进来时是"
+                + "\(store.scanResult?.encryptionState.label ?? "未知")。"
+                + "将把 db 数据库文件统一加密为网易格式，"
+                + "改前整份备份、逐文件原子替换并校验，"
+                + "失败自动回滚。LOCK/.log/level.dat 不动。"
+                + "请先完全退出游戏再操作。")
+        }
+        .confirmationDialog(
+            "解密存档？",
+            isPresented: $confirmDecrypt,
+            titleVisibility: .visible
+        ) {
+            Button("备份后解密") {
+                store.transformEncryption(to: .decrypted)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("存档进来时是"
+                + "\(store.scanResult?.encryptionState.label ?? "未知")。"
+                + "将把 db 数据库文件统一解密为明文，"
+                + "改前整份备份、逐文件原子替换并校验，"
+                + "失败自动回滚。解密后网易版可能打不开，"
+                + "国际版可直接打开。请先完全退出游戏。")
+        }
+        .confirmationDialog(
             "恢复上一份导出？",
             isPresented: $confirmRestore,
             titleVisibility: .visible
@@ -483,8 +587,7 @@ struct WCMcFolderSection: View {
                 store.scan(save)
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: save.hasDb
-                          ? "archivebox.fill" : "archivebox")
+                    Image(systemName: save.encryptionState.icon)
                         .foregroundStyle(.white)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(save.name)
@@ -493,10 +596,12 @@ struct WCMcFolderSection: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Text(save.hasDb
-                             ? "点按只读识别 playsound"
+                             ? "进来时：\(save.encryptionState.label)"
+                                + " · 点按自动解密只读识别"
                              : "缺少数据库，无法识别")
                             .font(.system(size: 11))
                             .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
                     }
                     Spacer()
                     if store.selectedSaveID == save.id {
@@ -522,9 +627,9 @@ struct WCMcFolderSection: View {
     /// 新手三步：授权 → 识别改名 → 复制指令播放。
     private var beginnerGuide: some View {
         VStack(alignment: .leading, spacing: 5) {
-            guideStep(1, "授权 minecraftWorlds 文件夹，工坊只读不改存档")
-            guideStep(2, "点一个存档识别音乐，输出前可以改名")
-            guideStep(3, "生成后复制播放指令，进游戏粘贴播放")
+            guideStep(1, "授权 minecraftWorlds 文件夹，进来时加密状态会明示")
+            guideStep(2, "点存档自动解密只读识别，输出前可以改名")
+            guideStep(3, "生成后复制播放指令；需要时一键加密回去")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -585,6 +690,31 @@ struct WCMcFolderSection: View {
                 + "命令方块 \(result.commandBlockCount) 个")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
+            // 进来时状态明示 + 加密回去/解密入口
+            HStack(spacing: 8) {
+                Image(systemName: result.encryptionState.icon)
+                    .foregroundStyle(.white)
+                Text("进来时：\(result.encryptionState.label)")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 4)
+                if result.encryptionState != .encrypted {
+                    actionButton("加密回去", icon: "lock.fill") {
+                        confirmEncrypt = true
+                    }
+                }
+                if result.encryptionState != .plain {
+                    actionButton("解密存档", icon: "lock.open") {
+                        confirmDecrypt = true
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.10),
+                        in: RoundedRectangle(
+                            cornerRadius: 12,
+                            style: .continuous))
             ForEach(result.warnings, id: \.self) { warning in
                 Text(warning)
                     .font(.system(size: 11))
