@@ -1520,27 +1520,36 @@ final class CorePlayer: ObservableObject {
     private func retriggerActiveNotes(at startPosition: Double) {
         guard let parsed else { return }
         let muted = effectiveMuted
-        // 补触发封顶 96 + 同通道同音高去重（留力度
-        // 最大）：黑 MIDI seek/续播落点可有数千活跃
-        // 音，旧版逐个 noteOn 主线程锁风暴且只有最后
-        // 一批活下来（还把即将到来的事件声部挤光）。
-        // 192 声部留一半给落点后事件流。
-        var bestByKey: [Int: CoreNote] = [:]
+        // 补触发封顶 96 + Kestrel 合并：同通道同
+        // 音高同力度重复音合一声部增益相加，其余
+        // 同音高留力度最大。黑 MIDI seek/续播落点
+        // 可有数千活跃音，旧版逐个 noteOn 主线程
+        // 锁风暴且只有最后一批活下来（还把即将
+        // 到来的事件声部挤光）。192 声部留一半
+        // 给落点后事件流。
+        var bestByKey: [Int: (note: CoreNote, count: Int)] = [:]
         for note in parsed.activeNotes(atSeconds: startPosition)
         where !muted.contains(note.channel)
             // 恰在落点开始的音由事件流触发，补触发会双响。
             && note.start < startPosition - 0.0005 {
             let key = note.channel * 128 + note.pitch
-            if let existing = bestByKey[key],
-               existing.velocity >= note.velocity {
-                continue
+            if let existing = bestByKey[key] {
+                if existing.note.velocity == note.velocity {
+                    bestByKey[key] =
+                        (existing.note, existing.count + 1)
+                    continue
+                }
+                if existing.note.velocity > note.velocity {
+                    continue
+                }
             }
-            bestByKey[key] = note
+            bestByKey[key] = (note, 1)
         }
         let selected = bestByKey.values
-            .sorted { $0.velocity > $1.velocity }
+            .sorted { $0.note.velocity > $1.note.velocity }
             .prefix(96)
-        for note in selected {
+        for entry in selected {
+            let note = entry.note
             let pitch = note.channel == 9
                 ? note.pitch
                 : min(127, max(0, note.pitch + transpose))
@@ -1548,7 +1557,8 @@ final class CorePlayer: ObservableObject {
                 channel: note.channel, pitch: pitch,
                 velocity: note.velocity,
                 instrument: instrument(channel: note.channel,
-                                       pitch: note.pitch))
+                                       pitch: note.pitch),
+                gainMultiplier: Float(entry.count))
             // note-off 由事件流在原结束点处理（游标已越过
             // note-on，note-off 事件仍在前方）；被裁音的
             // noteOff 到达时无匹配声部，synth 侧无副作用
@@ -1771,6 +1781,32 @@ final class CorePlayer: ObservableObject {
         var gainDirtyMask = 0
         var panDirtyMask = 0
         var bendDirtyMask = 0
+        // Kestrel 黑 MIDI 合并：同通道同音高同力度
+        // 同时刻重复音先合并成一声部、增益相加，
+        // 密集段少丢声部；合并后只占 1 个预算。
+        var mergeTime = -1.0
+        var mergeChannel = -1
+        var mergePitch = -1
+        var mergeVelocity = -1
+        var mergeCount = 0
+        func flushMerged() {
+            guard mergeCount > 0 else { return }
+            let count = mergeCount
+            mergeCount = 0
+            if noteOnBudget <= 0 { return }
+            noteOnBudget -= 1
+            let pitch = mergeChannel == 9
+                ? mergePitch
+                : min(127, max(0, mergePitch + transpose))
+            synth.noteOn(
+                channel: mergeChannel, pitch: pitch,
+                velocity: mergeVelocity,
+                instrument: instrument(
+                    channel: mergeChannel, pitch: mergePitch),
+                delaySeconds: max(
+                    0, (mergeTime - now) / rateDiv),
+                gainMultiplier: Float(count))
+        }
         while eventIndex < parsed.events.count {
             let event = parsed.events[eventIndex]
             if event.time > horizon { break }
@@ -1778,22 +1814,29 @@ final class CorePlayer: ObservableObject {
             scanned += 1
             eventIndex += 1
             let channel = event.channel
+            let isMergeContinuation =
+                event.kind == 0x90 && event.data2 > 0
+                && !muted.contains(channel)
+                && event.time >= now - 0.09
+                && mergeCount > 0
+                && event.time == mergeTime
+                && channel == mergeChannel
+                && Int(event.data1) == mergePitch
+                && Int(event.data2) == mergeVelocity
+            if isMergeContinuation {
+                mergeCount += 1
+                continue
+            }
+            flushMerged()
             switch event.kind {
             case 0x90 where event.data2 > 0:
                 if muted.contains(channel) { continue }
                 if event.time < now - 0.09 { continue }
-                if noteOnBudget <= 0 { continue }
-                noteOnBudget -= 1
-                let pitch = channel == 9
-                    ? Int(event.data1)
-                    : min(127, max(0, Int(event.data1) + transpose))
-                synth.noteOn(
-                    channel: channel, pitch: pitch,
-                    velocity: Int(event.data2),
-                    instrument: instrument(channel: channel,
-                                           pitch: Int(event.data1)),
-                    delaySeconds: max(
-                        0, (event.time - now) / rateDiv))
+                mergeTime = event.time
+                mergeChannel = channel
+                mergePitch = Int(event.data1)
+                mergeVelocity = Int(event.data2)
+                mergeCount = 1
             case 0x80, 0x90:
                 if muted.contains(channel) { continue }
                 let pitch = channel == 9
@@ -1828,6 +1871,7 @@ final class CorePlayer: ObservableObject {
                 break
             }
         }
+        flushMerged()
         // 批末合并下发（每通道至多一次）
         if programDirtyMask != 0 {
             for channel in 0..<16

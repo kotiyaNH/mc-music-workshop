@@ -1239,286 +1239,27 @@ struct MidiEditorView: View {
             extraToolHeight: extraToolHeight)
         ScrollView {
         VStack(spacing: 10) {
-            // 工具区拍平：面板本身已是卡，内层不再套
-            // 编号模块卡；标题只出现一次（面板头）。
-            // 横屏压缩工具区（D1）：间距收紧给卷帘
-            VStack(alignment: .leading,
-                   spacing: layout.shortHeight ? 4 : 8) {
-                toolHeader(pal, layout)
-                // 有损重写明示（P1-2）：默认一行人话，
-                // 细节按需展开，不再红字墙占屏。
-                Button {
-                    withAnimation(UI2Motion.resolve(
-                        reduceMotion: reduceMotion,
-                        .snappy(duration: 0.25))) {
-                        showExportDetail.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("导出另存新曲，原文件不覆盖")
-                        Image(systemName: showExportDetail
-                              ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.system(size: 11))
-                    .foregroundStyle(pal.secondary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showExportDetail
-                    ? "收起导出说明" : "展开导出说明")
-                if showExportDetail {
-                    Text(exportWarningText(document))
-                        .font(.system(size: 11))
-                        .foregroundStyle(pal.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity,
-                               alignment: .leading)
-                }
-                if let draftRestoredAt = state.draftRestoredAt {
-                    HStack(spacing: 6) {
-                        Text("已恢复未保存草稿（\(draftRestoredAt.formatted(date: .omitted, time: .shortened)) 自动保存）")
-                            .font(.system(size: 11))
-                            .foregroundStyle(pal.secondary)
-                        chip(pal, "放弃草稿") { discardEdits() }
-                        Spacer(minLength: 0)
-                    }
-                }
-                if exportFailed {
-                    Text("导出失败：未保存改动与草稿仍保留，请重试")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(pal.danger)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                channelFilterRow(pal, layout)
-            }
+            toolSection(pal, document, layout)
 
-            // 卷帘拍平直达：无编号头、无套卡边框
-            VStack(alignment: .leading, spacing: 8) {
-                rollHeader(pal, document, layout)
-                if !outsideNotes.isEmpty {
-                    // 范围外音符不静默消失（E2）：计数
-                    // 明示，点按把纵轴居中到范围外音符
-                    Button {
-                        if let target = outsideNotes.first {
-                            pitchCenter = target.pitch
-                        }
-                    } label: {
-                        Text("本页有 \(outsideNotes.count) 个音符在当前音域外（上 \(outsideAbove) · 下 \(outsideBelow)），点此居中查看；也可用音域 ↑↓ 滚动")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(pal.danger)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false,
-                                       vertical: true)
-                            .frame(maxWidth: .infinity,
-                                   alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                ZStack(alignment: .topLeading) {
-                    MidiEditorPianoRoll(
-                        notes: visibleNotes,
-                        selectedID: state.selectedID,
-                        document: document,
-                        viewStartTick: viewStartTick,
-                        visibleTicks: document.ticksPerBar
-                            * visibleBars,
-                        cursorTick: cursorTick,
-                        cursorPitch: cursorPitch,
-                        pitchLo: pitchWindow.lo,
-                        pitchHi: pitchWindow.hi,
-                        height: rollHeight,
-                        gutter: layout.gutter,
-                        pal: pal,
-                        onTapNote: { note in
-                            state.select(note.id)
-                            cursorTick = note.startTick
-                            cursorPitch = note.pitch
-                            engine.audition(
-                                pitch: note.pitch,
-                                channel: note.channel)
-                        },
-                        onTapEmpty: { tick, pitch in
-                            cursorTick = tick
-                            cursorPitch = pitch
-                            state.select(nil)
-                        },
-                        onLongPressEmpty: { tick, pitch in
-                            cursorTick = tick
-                            cursorPitch = pitch
-                            state.addNote(
-                                startTick: tick, pitch: pitch,
-                                channel: addChannel)
-                            engine.audition(
-                                pitch: pitch,
-                                channel: addChannel)
-                        })
-                    if isPlayingSong {
-                        // 播放头叶子：只观察时钟重绘红线，
-                        // 跟随翻页也在叶子内处理（E3）
-                        EditorPlayheadLeaf(
-                            document: document,
-                            viewStartTick: $viewStartTick,
-                            visibleTicks: document.ticksPerBar
-                                * visibleBars,
-                            gutter: layout.gutter,
-                            follow: followPlayhead,
-                            pal: pal)
-                            .frame(height: rollHeight)
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
+            rollSection(
+                pal, document, layout,
+                visibleNotes: visibleNotes,
+                outsideNotes: outsideNotes,
+                outsideAbove: outsideAbove,
+                outsideBelow: outsideBelow,
+                pitchWindow: pitchWindow,
+                rollHeight: rollHeight,
+                addChannel: addChannel)
 
             Divider().opacity(0.35)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("音符检查器")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(pal.text)
-                if let selected {
-                    Text("\(MidiPitchNames.name(selected.pitch))（\(selected.pitch)）· 通道 \(selected.channel + 1) · \(barBeat(document, selected.startTick)) · 时值 \(duration(document, selected.durationTicks)) · 力度 \(selected.velocity)")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(pal.text)
-                        .keyText()
-                        .lineLimit(layout.compactPhone ? 2 : 1)
-                } else {
-                    Text("未选中 · 光标 \(MidiPitchNames.name(cursorPitch)) @ \(barBeat(document, cursorTick)) · 通道 \(addChannel + 1)")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(pal.secondary)
-                        .keyText()
-                        .lineLimit(layout.compactPhone ? 2 : 1)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        let has = selected != nil
-                        chip(pal, "音高 −12", enabled: has) {
-                            transposeAudition(-12)
-                        }
-                        chip(pal, "−1", enabled: has) {
-                            transposeAudition(-1)
-                        }
-                        chip(pal, "＋1", enabled: has) {
-                            transposeAudition(1)
-                        }
-                        chip(pal, "＋12", enabled: has) {
-                            transposeAudition(12)
-                        }
-                        chip(pal, "时值 ½", enabled: has) {
-                            state.scaleSelectedDuration(numerator: 1,
-                                                        denominator: 2)
-                        }
-                        chip(pal, "×2", enabled: has) {
-                            state.scaleSelectedDuration(numerator: 2,
-                                                        denominator: 1)
-                        }
-                        chip(pal, "−格", enabled: has) {
-                            state.resizeSelected(
-                                deltaTicks: -document.gridTicks)
-                        }
-                        chip(pal, "＋格", enabled: has) {
-                            state.resizeSelected(
-                                deltaTicks: document.gridTicks)
-                        }
-                        chip(pal, "◀ 移", enabled: has) {
-                            if state.moveSelected(
-                                deltaTicks: -document.gridTicks) {
-                                auditionSelected()
-                            }
-                        }
-                        chip(pal, "移 ▶", enabled: has) {
-                            if state.moveSelected(
-                                deltaTicks: document.gridTicks) {
-                                auditionSelected()
-                            }
-                        }
-                        chip(pal, "复制", enabled: has) {
-                            if state.duplicateSelected(),
-                               let note = state.selectedNote {
-                                ensureVisible(note.startTick, document)
-                            }
-                        }
-                        chip(pal, "删除", enabled: has, danger: true) {
-                            state.deleteSelected()
-                        }
-                        chip(pal, "＋ 加音", filled: true) {
-                            state.addNote(startTick: cursorTick,
-                                          pitch: cursorPitch,
-                                          channel: addChannel)
-                            ensureVisible(cursorTick, document)
-                            engine.audition(
-                                pitch: cursorPitch,
-                                channel: addChannel)
-                        }
-                    }
-                }
-                // 力度编辑（E1 合并补齐主入口缺失项）：
-                // 步进 chip + 滑杆，松手提交入撤销栈
-                if let selected {
-                    HStack(spacing: 6) {
-                        Text("力度 \(Int(velocityPreview ?? Double(selected.velocity)))")
-                            .font(.system(size: 12,
-                                          design: .monospaced))
-                            .foregroundStyle(pal.text)
-                            .fixedSize()
-                        chip(pal, "−10") {
-                            setVelocity(selected.velocity - 10)
-                        }
-                        chip(pal, "−1") {
-                            setVelocity(selected.velocity - 1)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: {
-                                    velocityPreview
-                                        ?? Double(selected.velocity)
-                                },
-                                set: { velocityPreview = $0 }),
-                            in: 1...127, step: 1) { editing in
-                            if !editing, let preview =
-                                velocityPreview {
-                                velocityPreview = nil
-                                setVelocity(Int(preview.rounded()))
-                            }
-                        }
-                        chip(pal, "＋1") {
-                            setVelocity(selected.velocity + 1)
-                        }
-                        chip(pal, "＋10") {
-                            setVelocity(selected.velocity + 10)
-                        }
-                    }
-                }
-            }
+            inspectorSection(
+                pal, document, layout,
+                selected: selected, addChannel: addChannel)
 
             Divider().opacity(0.35)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("音符列表（本页 \(visibleNotes.count)）")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(pal.text)
-                if visibleNotes.isEmpty {
-                    Text("暂无音符：在卷帘长按空白，或点「＋ 加音」")
-                        .font(.system(size: 12))
-                        .foregroundStyle(pal.secondary)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(visibleNotes
-                                        .prefix(listLimit)
-                                        .enumerated()),
-                                id: \.element.id) { index, note in
-                            noteRow(pal, document, index, note,
-                                        compact: layout.compactPhone)
-                        }
-                    }
-                    if visibleNotes.count > listLimit {
-                        // 超限可达（D8）：分批加载，不再
-                        // 300 之后够不着
-                        chip(pal, "加载更多（还剩 \(visibleNotes.count - listLimit) 个）") {
-                            listLimit += 300
-                        }
-                    }
-                }
-            }
+            noteListSection(
+                pal, document, layout,
+                visibleNotes: visibleNotes)
         }
         .padding(.horizontal, layout.pagePadding)
         .padding(.top, layout.pagePadding)
@@ -1580,6 +1321,339 @@ struct MidiEditorView: View {
         .onChange(of: visibleBars) { _, _ in listLimit = 300 }
         .onChange(of: state.selectedID) { _, _ in
             velocityPreview = nil
+        }
+    }
+
+    /// 工具区（body 拆分防类型检查超时，27.5.0）。
+    @ViewBuilder
+    private func toolSection(
+        _ pal: Palette, _ document: MidiEditorDocument,
+        _ layout: LayoutMetrics
+    ) -> some View {
+        // 工具区拍平：面板本身已是卡，内层不再套
+        // 编号模块卡；标题只出现一次（面板头）。
+        // 横屏压缩工具区（D1）：间距收紧给卷帘
+        VStack(alignment: .leading,
+               spacing: layout.shortHeight ? 4 : 8) {
+            toolHeader(pal, layout)
+            // 有损重写明示（P1-2）：默认一行人话，
+            // 细节按需展开，不再红字墙占屏。
+            Button {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .snappy(duration: 0.25))) {
+                    showExportDetail.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("导出另存新曲，原文件不覆盖")
+                    Image(systemName: showExportDetail
+                          ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(pal.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showExportDetail
+                ? "收起导出说明" : "展开导出说明")
+            if showExportDetail {
+                Text(exportWarningText(document))
+                    .font(.system(size: 11))
+                    .foregroundStyle(pal.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+            }
+            if let draftRestoredAt = state.draftRestoredAt {
+                HStack(spacing: 6) {
+                    Text("已恢复未保存草稿（\(draftRestoredAt.formatted(date: .omitted, time: .shortened)) 自动保存）")
+                        .font(.system(size: 11))
+                        .foregroundStyle(pal.secondary)
+                    chip(pal, "放弃草稿") { discardEdits() }
+                    Spacer(minLength: 0)
+                }
+            }
+            if exportFailed {
+                Text("导出失败：未保存改动与草稿仍保留，请重试")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(pal.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            channelFilterRow(pal, layout)
+        }
+    }
+
+    /// 卷帘区（body 拆分防类型检查超时，27.5.0）。
+    @ViewBuilder
+    private func rollSection(
+        _ pal: Palette, _ document: MidiEditorDocument,
+        _ layout: LayoutMetrics,
+        visibleNotes: [EditableNote],
+        outsideNotes: [EditableNote],
+        outsideAbove: Int, outsideBelow: Int,
+        pitchWindow: (lo: Int, hi: Int),
+        rollHeight: CGFloat, addChannel: Int
+    ) -> some View {
+        // 卷帘拍平直达：无编号头、无套卡边框
+        VStack(alignment: .leading, spacing: 8) {
+            rollHeader(pal, document, layout)
+            if !outsideNotes.isEmpty {
+                // 范围外音符不静默消失（E2）：计数
+                // 明示，点按把纵轴居中到范围外音符
+                Button {
+                    if let target = outsideNotes.first {
+                        pitchCenter = target.pitch
+                    }
+                } label: {
+                    Text("本页有 \(outsideNotes.count) 个音符在当前音域外（上 \(outsideAbove) · 下 \(outsideBelow)），点此居中查看；也可用音域 ↑↓ 滚动")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(pal.danger)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false,
+                                   vertical: true)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            ZStack(alignment: .topLeading) {
+                MidiEditorPianoRoll(
+                    notes: visibleNotes,
+                    selectedID: state.selectedID,
+                    document: document,
+                    viewStartTick: viewStartTick,
+                    visibleTicks: document.ticksPerBar
+                        * visibleBars,
+                    cursorTick: cursorTick,
+                    cursorPitch: cursorPitch,
+                    pitchLo: pitchWindow.lo,
+                    pitchHi: pitchWindow.hi,
+                    height: rollHeight,
+                    gutter: layout.gutter,
+                    pal: pal,
+                    onTapNote: { note in
+                        state.select(note.id)
+                        cursorTick = note.startTick
+                        cursorPitch = note.pitch
+                        engine.audition(
+                            pitch: note.pitch,
+                            channel: note.channel)
+                    },
+                    onTapEmpty: { tick, pitch in
+                        cursorTick = tick
+                        cursorPitch = pitch
+                        state.select(nil)
+                    },
+                    onLongPressEmpty: { tick, pitch in
+                        cursorTick = tick
+                        cursorPitch = pitch
+                        state.addNote(
+                            startTick: tick, pitch: pitch,
+                            channel: addChannel)
+                        engine.audition(
+                            pitch: pitch,
+                            channel: addChannel)
+                    })
+                if isPlayingSong {
+                    // 播放头叶子：只观察时钟重绘红线，
+                    // 跟随翻页也在叶子内处理（E3）
+                    EditorPlayheadLeaf(
+                        document: document,
+                        viewStartTick: $viewStartTick,
+                        visibleTicks: document.ticksPerBar
+                            * visibleBars,
+                        gutter: layout.gutter,
+                        follow: followPlayhead,
+                        pal: pal)
+                        .frame(height: rollHeight)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    /// 音符检查器（body 拆分防类型检查超时，27.5.0）。
+    @ViewBuilder
+    private func inspectorSection(
+        _ pal: Palette, _ document: MidiEditorDocument,
+        _ layout: LayoutMetrics,
+        selected: EditableNote?, addChannel: Int
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("音符检查器")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(pal.text)
+            if let selected {
+                Text("\(MidiPitchNames.name(selected.pitch))（\(selected.pitch)）· 通道 \(selected.channel + 1) · \(barBeat(document, selected.startTick)) · 时值 \(duration(document, selected.durationTicks)) · 力度 \(selected.velocity)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(pal.text)
+                    .keyText()
+                    .lineLimit(layout.compactPhone ? 2 : 1)
+            } else {
+                Text("未选中 · 光标 \(MidiPitchNames.name(cursorPitch)) @ \(barBeat(document, cursorTick)) · 通道 \(addChannel + 1)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(pal.secondary)
+                    .keyText()
+                    .lineLimit(layout.compactPhone ? 2 : 1)
+            }
+            inspectorChips(
+                pal, document,
+                selected: selected, addChannel: addChannel)
+            velocityRow(pal, selected: selected)
+        }
+    }
+
+    /// 检查器操作 chip 行（body 拆分，27.5.0）。
+    @ViewBuilder
+    private func inspectorChips(
+        _ pal: Palette, _ document: MidiEditorDocument,
+        selected: EditableNote?, addChannel: Int
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                let has = selected != nil
+                chip(pal, "音高 −12", enabled: has) {
+                    transposeAudition(-12)
+                }
+                chip(pal, "−1", enabled: has) {
+                    transposeAudition(-1)
+                }
+                chip(pal, "＋1", enabled: has) {
+                    transposeAudition(1)
+                }
+                chip(pal, "＋12", enabled: has) {
+                    transposeAudition(12)
+                }
+                chip(pal, "时值 ½", enabled: has) {
+                    state.scaleSelectedDuration(numerator: 1,
+                                                denominator: 2)
+                }
+                chip(pal, "×2", enabled: has) {
+                    state.scaleSelectedDuration(numerator: 2,
+                                                denominator: 1)
+                }
+                chip(pal, "−格", enabled: has) {
+                    state.resizeSelected(
+                        deltaTicks: -document.gridTicks)
+                }
+                chip(pal, "＋格", enabled: has) {
+                    state.resizeSelected(
+                        deltaTicks: document.gridTicks)
+                }
+                chip(pal, "◀ 移", enabled: has) {
+                    if state.moveSelected(
+                        deltaTicks: -document.gridTicks) {
+                        auditionSelected()
+                    }
+                }
+                chip(pal, "移 ▶", enabled: has) {
+                    if state.moveSelected(
+                        deltaTicks: document.gridTicks) {
+                        auditionSelected()
+                    }
+                }
+                chip(pal, "复制", enabled: has) {
+                    if state.duplicateSelected(),
+                       let note = state.selectedNote {
+                        ensureVisible(note.startTick, document)
+                    }
+                }
+                chip(pal, "删除", enabled: has, danger: true) {
+                    state.deleteSelected()
+                }
+                chip(pal, "＋ 加音", filled: true) {
+                    state.addNote(startTick: cursorTick,
+                                  pitch: cursorPitch,
+                                  channel: addChannel)
+                    ensureVisible(cursorTick, document)
+                    engine.audition(
+                        pitch: cursorPitch,
+                        channel: addChannel)
+                }
+            }
+        }
+    }
+
+    /// 力度编辑行（body 拆分，27.5.0）。
+    @ViewBuilder
+    private func velocityRow(
+        _ pal: Palette, selected: EditableNote?
+    ) -> some View {
+        // 力度编辑（E1 合并补齐主入口缺失项）：
+        // 步进 chip + 滑杆，松手提交入撤销栈
+        if let selected {
+            HStack(spacing: 6) {
+                Text("力度 \(Int(velocityPreview ?? Double(selected.velocity)))")
+                    .font(.system(size: 12,
+                                  design: .monospaced))
+                    .foregroundStyle(pal.text)
+                    .fixedSize()
+                chip(pal, "−10") {
+                    setVelocity(selected.velocity - 10)
+                }
+                chip(pal, "−1") {
+                    setVelocity(selected.velocity - 1)
+                }
+                Slider(
+                    value: Binding(
+                        get: {
+                            velocityPreview
+                                ?? Double(selected.velocity)
+                        },
+                        set: { velocityPreview = $0 }),
+                    in: 1...127, step: 1) { editing in
+                    if !editing, let preview =
+                        velocityPreview {
+                        velocityPreview = nil
+                        setVelocity(Int(preview.rounded()))
+                    }
+                }
+                chip(pal, "＋1") {
+                    setVelocity(selected.velocity + 1)
+                }
+                chip(pal, "＋10") {
+                    setVelocity(selected.velocity + 10)
+                }
+            }
+        }
+    }
+
+    /// 音符列表（body 拆分防类型检查超时，27.5.0）。
+    @ViewBuilder
+    private func noteListSection(
+        _ pal: Palette, _ document: MidiEditorDocument,
+        _ layout: LayoutMetrics,
+        visibleNotes: [EditableNote]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("音符列表（本页 \(visibleNotes.count)）")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(pal.text)
+            if visibleNotes.isEmpty {
+                Text("暂无音符：在卷帘长按空白，或点「＋ 加音」")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.secondary)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(visibleNotes
+                                    .prefix(listLimit)
+                                    .enumerated()),
+                            id: \.element.id) { index, note in
+                        noteRow(pal, document, index, note,
+                                    compact: layout.compactPhone)
+                    }
+                }
+                if visibleNotes.count > listLimit {
+                    // 超限可达（D8）：分批加载，不再
+                    // 300 之后够不着
+                    chip(pal, "加载更多（还剩 \(visibleNotes.count - listLimit) 个）") {
+                        listLimit += 300
+                    }
+                }
+            }
         }
     }
 

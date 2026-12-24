@@ -435,14 +435,20 @@ final class CoreNoteBlockSynth {
 
     func noteOn(channel: Int, pitch: Int, velocity: Int,
                 instrument: CoreNBInstrument,
-                delaySeconds: Double = 0) {
+                delaySeconds: Double = 0,
+                gainMultiplier: Float = 1) {
         // 全部预计算在锁外，锁内只入队/找槽+赋值。
         let ch = min(15, max(0, channel))
         let clampedPitch = min(127, max(0, pitch))
         let freq = Self.frequencyTable[
             min(127, max(0, clampedPitch
                 + instrument.octaveShift * 12))]
-        let amp = Self.velocityTable[min(127, max(0, velocity))]
+        // Kestrel 黑 MIDI 合并：同通道同音高同力度
+        // 同时刻重复音合一声部，增益按重复数相加
+        // （封顶 8 倍防单音爆表，软膝限幅兜底）。
+        let amp = Self.velocityTable[
+            min(127, max(0, velocity))]
+            * min(8, max(1, gainMultiplier))
         let recipe = instrument.recipe
         let h = recipe.harmonics
         // 抗混叠：谐波频率逼近 Nyquist 时渐隐，越界
