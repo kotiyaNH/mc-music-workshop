@@ -176,9 +176,7 @@ struct MixerView: View {
                 // 只开溢出方向的滚动轴：单向溢出时另一
                 // 向不参与手势，不与推子/Pan 抢拖动；
                 // 全放得下时给横轴占位并 scrollDisabled。
-                var axes: Axis.Set = []
-                if !fitsW { _ = axes.insert(.horizontal) }
-                if !fitsH { _ = axes.insert(.vertical) }
+                let axes: Axis.Set = [!fitsW ? .horizontal : [], !fitsH ? .vertical : []].reduce(into: Axis.Set()) { $0.formUnion($1) }
                 ScrollView(axes.isEmpty ? [.horizontal] : axes,
                            showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {
