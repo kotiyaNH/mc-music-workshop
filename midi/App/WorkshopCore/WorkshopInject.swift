@@ -93,20 +93,6 @@ enum WCInjector {
         else {
             throw WCError("存档 CURRENT 指向的 MANIFEST 名不合法")
         }
-        // CURRENT 与 MANIFEST/新表同验：三者状态一致
-        // 才算输出状态属实。
-        if let currentMeta = reader.meta(
-            named: dbPrefix + "CURRENT") {
-            let currentPlain = try plainChecked(
-                currentMeta, maxBytes: WCSaveCrypto.maxCurrentSize)
-            guard String(decoding: currentPlain, as: UTF8.self)
-                .trimmingCharacters(
-                    in: .whitespacesAndNewlines)
-                == manifestName else {
-                throw WCError("注入回校验失败：CURRENT "
-                    + "指向与 MANIFEST 不一致")
-            }
-        }
         guard let manifestMeta = reader.meta(
             named: dbPrefix + manifestName) else {
             throw WCError("存档缺少 MANIFEST 文件")
@@ -668,6 +654,21 @@ enum WCInjector {
             }
             return try WCSaveCrypto.plainData(
                 raw, entryLabel: meta.name, key: key)
+        }
+        // CURRENT 与 MANIFEST/新表同验：三者状态一致
+        // 才算输出状态属实。
+        guard let currentMeta = reader.meta(
+            named: dbPrefix + "CURRENT") else {
+            throw WCError("注入回校验失败：无 CURRENT")
+        }
+        let currentPlain = try plainChecked(
+            currentMeta, maxBytes: WCSaveCrypto.maxCurrentSize)
+        guard String(decoding: currentPlain, as: UTF8.self)
+            .trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            == manifestName else {
+            throw WCError("注入回校验失败：CURRENT "
+                + "指向与 MANIFEST 不一致")
         }
         guard let manifestMeta = reader.meta(
             named: dbPrefix + manifestName) else {
