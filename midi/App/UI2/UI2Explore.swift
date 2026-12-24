@@ -79,6 +79,41 @@ private final class UI2PaletteBox {
     var pending: [String: CoverPalette] = [:]
 }
 
+/// 大卡滚动变换（独立 ViewModifier 拆分）：
+/// 旧版 scrollTransition 闭包内多组三元数值
+/// （Double/CGFloat 混算）叠在 heroCard 大
+/// opaque 类型上，735 行调用点类型推断超时。
+/// 数值在此显式定型，闭包只剩一次 modifier。
+private struct UI2HeroScrollEffect: ViewModifier {
+    let phaseValue: Double
+    let flipEnabled: Bool
+
+    func body(content: Content) -> some View {
+        let distance: Double = abs(phaseValue)
+        let flipDistance: Double = flipEnabled ? distance : 0
+        let opacity: Double = 1 - distance * 0.28
+        let scale: CGFloat = CGFloat(1 - distance * 0.045)
+        let offsetY: CGFloat = CGFloat(distance * 16)
+        let angle: Double = flipEnabled ? phaseValue * -26 : 0
+        let shadowOpacity: Double = 1 - flipDistance * 0.35
+        let shadowRadius: CGFloat = CGFloat(18 - flipDistance * 6)
+        let shadowY: CGFloat = CGFloat(10 - flipDistance * 4)
+        return content
+            .opacity(opacity)
+            .scaleEffect(scale)
+            .offset(y: offsetY)
+            .rotation3DEffect(
+                .degrees(angle),
+                axis: (x: 0, y: 1, z: 0),
+                anchor: .center,
+                perspective: 0.45)
+            .shadow(
+                color: DesignTokens.shadow.opacity(shadowOpacity),
+                radius: shadowRadius,
+                y: shadowY)
+    }
+}
+
 struct UI2ExploreView: View {
     /// 导入回调（空曲库空态动作）；nil 时空态不渲染死按钮。
     var onImport: (() -> Void)? = nil
@@ -732,50 +767,9 @@ extension UI2ExploreView {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: isLandscape ? 18 : 14) {
                     ForEach(filtered) { track in
-                        heroCard(track)
-                            .frame(width: cardWidth,
-                                   height: cardHeight)
-                            .zIndex(track.id == heroID ? 2 : 1)
-                            .scrollTransition(
-                                .interactive, axis: .horizontal
-                            ) { content, phase in
-                                // 缩放+透明+下沉+Y 轴 3D
-                                // 翻转连续变换（变换 GPU
-                                // 直走，不逐帧重栅格模糊层、
-                                // 不新增 blur）；邻卡侧转
-                                // 退后下沉，居中卡转正浮起
-                                // 成焦点。phase 右邻为正、
-                                // 左邻为负，角度取负号使
-                                // 内侧边朝前、外侧边退后
-                                // （coverflow 环绕感），
-                                // 居中 phase=0 恒正面。
-                                // 阴影挂在旋转之后：投影
-                                // 偏移恒向下不随卡转飘，
-                                // 只随 |phase| 轻收半径/浓度。
-                                content
-                                    .opacity(1 - abs(phase.value)
-                                             * 0.28)
-                                    .scaleEffect(
-                                        1 - abs(phase.value) * 0.045)
-                                    .offset(y: abs(phase.value) * 16)
-                                    .rotation3DEffect(
-                                        .degrees(flipEnabled
-                                            ? phase.value * -26 : 0),
-                                        axis: (x: 0, y: 1, z: 0),
-                                        anchor: .center,
-                                        perspective: 0.45)
-                                    .shadow(
-                                        color: DesignTokens.shadow
-                                            .opacity(1 - (flipEnabled
-                                                ? abs(phase.value)
-                                                : 0) * 0.35),
-                                        radius: 18 - (flipEnabled
-                                            ? abs(phase.value)
-                                            : 0) * 6,
-                                        y: 10 - (flipEnabled
-                                            ? abs(phase.value)
-                                            : 0) * 4)
-                            }
+                        carouselCard(track, width: cardWidth,
+                                     height: cardHeight,
+                                     flipEnabled: flipEnabled)
                     }
                 }
                 .scrollTargetLayout()
@@ -824,65 +818,106 @@ extension UI2ExploreView {
         .padding(.bottom, chromeBottomInset)
     }
 
+    /// 单张轮播卡（拆分边界）：frame/zIndex/
+    /// scrollTransition 不再与 heroCard 本体同属
+    /// 一个表达式，推断在各函数边界收口。
+    private func carouselCard(_ track: CoreTrack,
+                              width: CGFloat, height: CGFloat,
+                              flipEnabled: Bool) -> some View {
+        heroCard(track)
+            .frame(width: width, height: height)
+            .zIndex(track.id == heroID ? 2 : 1)
+            .scrollTransition(.interactive,
+                              axis: .horizontal) { content, phase in
+                // 缩放+透明+下沉+Y 轴 3D 翻转连续变换
+                // （GPU 直走，不逐帧重栅格模糊层）；
+                // 数值定型见 UI2HeroScrollEffect。
+                content.modifier(UI2HeroScrollEffect(
+                    phaseValue: phase.value,
+                    flipEnabled: flipEnabled))
+            }
+    }
+
     private func heroCard(_ track: CoreTrack) -> some View {
-        let isCurrent = engine.currentTrack?.id == track.id
-        let melt = palettes[track.id]?.cardBottomMeltColor
+        let isCurrent: Bool = engine.currentTrack?.id == track.id
+        let melt: Color = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
         return ZStack(alignment: .bottomLeading) {
-            // 点按只挂封面层：与播放键/菜单互不叠加不双触发；
-            // 长按走整卡曲目菜单（封面模板菜单让位，
-            // 播放页封面仍可切模板）
-            Button { playOrToggle(track) } label: {
-                CoverArtView(track: track, onPalette: { palette in
-                    receivePalette(palette, for: track.id)
-                }, menuEnabled: false)
-                .equatable()
-                .frame(maxWidth: .infinity,
-                       maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            // 卡顶渐变融进画布：隐藏 chrome 后卡顶上移，
-            // 顶栏色雾够不到卡顶，封面直边切黑底无渐变
-            // （真机实证）；卡内自带顶部羽化与底融同相位。
-            LinearGradient(
-                stops: [
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.55), location: 0),
-                    .init(color: DesignTokens.canvas
-                        .opacity(0.18), location: 0.12),
-                    .init(color: .clear, location: 0.26),
-                ],
-                startPoint: .top, endPoint: .bottom)
-            .allowsHitTesting(false)
+            heroCoverButton(track)
+            heroTopScrim
             cardBottomShade(melt: melt, track: track)
-            VStack(spacing: 0) {
-                cardInfo(track, isCurrent: isCurrent)
-                // 横屏卡高有限：融底曲目行让位给封面
-                // 与标题/播放键（列表模式仍可浏览全队）
-                meltTrackList(anchor: track, queue: filtered,
-                              melt: melt,
-                              limit: isLandscape ? 0 : 3)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity,
-                   alignment: .bottom)
+            heroBottomContent(track, isCurrent: isCurrent,
+                              melt: melt)
             cardMenu(track)
         }
         // 锁提案尺寸：子层（封面/融底）绝不反撑整卡
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous))
-        .overlay(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous)
-            .stroke(DesignTokens.glassStroke,
-                    lineWidth: DesignTokens.glassStrokeWidth)
-            .allowsHitTesting(false))
+        .clipShape(heroCardShape)
+        .overlay(heroCardBorder)
         .contextMenu { trackMenuItems(track) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
             "\(displayTitle(track))，\(formatTime(track.duration))")
+    }
+
+    private var heroCardShape: RoundedRectangle {
+        RoundedRectangle(
+            cornerRadius: DesignTokens.largeCardRadius,
+            style: .continuous)
+    }
+
+    private var heroCardBorder: some View {
+        heroCardShape
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth)
+            .allowsHitTesting(false)
+    }
+
+    /// 点按只挂封面层：与播放键/菜单互不叠加不双触发；
+    /// 长按走整卡曲目菜单（封面模板菜单让位，
+    /// 播放页封面仍可切模板）
+    private func heroCoverButton(_ track: CoreTrack) -> some View {
+        Button { playOrToggle(track) } label: {
+            CoverArtView(track: track, onPalette: { palette in
+                receivePalette(palette, for: track.id)
+            }, menuEnabled: false)
+            .equatable()
+            .frame(maxWidth: .infinity,
+                   maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 卡顶渐变融进画布：隐藏 chrome 后卡顶上移，
+    /// 顶栏色雾够不到卡顶，封面直边切黑底无渐变
+    /// （真机实证）；卡内自带顶部羽化与底融同相位。
+    private var heroTopScrim: some View {
+        LinearGradient(
+            stops: [
+                .init(color: DesignTokens.canvas
+                    .opacity(0.55), location: 0),
+                .init(color: DesignTokens.canvas
+                    .opacity(0.18), location: 0.12),
+                .init(color: .clear, location: 0.26),
+            ],
+            startPoint: .top, endPoint: .bottom)
+        .allowsHitTesting(false)
+    }
+
+    private func heroBottomContent(_ track: CoreTrack,
+                                   isCurrent: Bool,
+                                   melt: Color) -> some View {
+        VStack(spacing: 0) {
+            cardInfo(track, isCurrent: isCurrent)
+            // 横屏卡高有限：融底曲目行让位给封面
+            // 与标题/播放键（列表模式仍可浏览全队）
+            meltTrackList(anchor: track, queue: filtered,
+                          melt: melt,
+                          limit: isLandscape ? 0 : 3)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .bottom)
     }
 
     /// 渐变模糊融底：封面本体再叠一份，只保留下半部
