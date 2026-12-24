@@ -79,25 +79,30 @@ private final class UI2PaletteBox {
     var pending: [String: CoverPalette] = [:]
 }
 
-/// 大卡滚动变换（独立 ViewModifier 拆分）：
-/// 旧版 scrollTransition 闭包内多组三元数值
-/// （Double/CGFloat 混算）叠在 heroCard 大
-/// opaque 类型上，735 行调用点类型推断超时。
-/// 数值在此显式定型，闭包只剩一次 modifier。
-private struct UI2HeroScrollEffect: ViewModifier {
+/// 大卡滚动变换（独立 VisualEffect 拆分）：
+/// scrollTransition 闭包的 content 是
+/// EmptyVisualEffect，不是 View，没有
+/// modifier(_:) 可挂 ViewModifier，闭包须
+/// 直接返回 some VisualEffect。旧版闭包内
+/// 多组三元数值（Double/CGFloat 混算）叠在
+/// heroCard 大 opaque 类型上，735 行调用点
+/// 类型推断超时；数值在此显式定型，闭包
+/// 只剩构造本类型。shadow 不在 VisualEffect
+/// 方法集内，移到 carouselCard 的
+/// scrollTransition 内侧静态挂（居中值
+/// radius 18 / y 10），随整卡透明/缩放/
+/// 翻转一起变换。
+private struct UI2HeroScrollEffect: VisualEffect {
     let phaseValue: Double
     let flipEnabled: Bool
 
-    func body(content: Content) -> some View {
+    func body(content: EmptyVisualEffect)
+        -> some VisualEffect {
         let distance: Double = abs(phaseValue)
-        let flipDistance: Double = flipEnabled ? distance : 0
         let opacity: Double = 1 - distance * 0.28
         let scale: CGFloat = CGFloat(1 - distance * 0.045)
         let offsetY: CGFloat = CGFloat(distance * 16)
         let angle: Double = flipEnabled ? phaseValue * -26 : 0
-        let shadowOpacity: Double = 1 - flipDistance * 0.35
-        let shadowRadius: CGFloat = CGFloat(18 - flipDistance * 6)
-        let shadowY: CGFloat = CGFloat(10 - flipDistance * 4)
         return content
             .opacity(opacity)
             .scaleEffect(scale)
@@ -107,10 +112,6 @@ private struct UI2HeroScrollEffect: ViewModifier {
                 axis: (x: 0, y: 1, z: 0),
                 anchor: .center,
                 perspective: 0.45)
-            .shadow(
-                color: DesignTokens.shadow.opacity(shadowOpacity),
-                radius: shadowRadius,
-                y: shadowY)
     }
 }
 
@@ -826,15 +827,22 @@ extension UI2ExploreView {
                               flipEnabled: Bool) -> some View {
         heroCard(track)
             .frame(width: width, height: height)
+            // shadow 非 VisualEffect 方法，静态挂在
+            // scrollTransition 内侧随整卡一起变换
+            // （原动态值居中 radius 18 / y 10）。
+            .shadow(color: DesignTokens.shadow,
+                    radius: 18, y: 10)
             .zIndex(track.id == heroID ? 2 : 1)
             .scrollTransition(.interactive,
-                              axis: .horizontal) { content, phase in
+                              axis: .horizontal) { _, phase in
                 // 缩放+透明+下沉+Y 轴 3D 翻转连续变换
                 // （GPU 直走，不逐帧重栅格模糊层）；
-                // 数值定型见 UI2HeroScrollEffect。
-                content.modifier(UI2HeroScrollEffect(
+                // content 是 EmptyVisualEffect 无
+                // modifier，直接返回 VisualEffect
+                // 类型，数值定型见 UI2HeroScrollEffect。
+                UI2HeroScrollEffect(
                     phaseValue: phase.value,
-                    flipEnabled: flipEnabled))
+                    flipEnabled: flipEnabled)
             }
     }
 
