@@ -129,6 +129,9 @@ struct UI2ExploreView: View {
     @AppStorage("ui2CollectionMode") private var collectionRaw =
         UI2CollectionMode.tracks.rawValue
     @State private var selectedPlaylistID: String?
+    /// 最近打开的歌单：返回时其卡 zIndex 最高，
+    /// 共享封面/标题缩回途中不被邻卡盖住。
+    @State private var lastPlaylistID: String?
     /// 形态切换方向（单曲<歌单<专辑序向）：内容
     /// 按方向滑入滑出，空间连续不原地淡入。
     @State private var collectionForward = true
@@ -162,6 +165,10 @@ struct UI2ExploreView: View {
     /// filtered 缓存：播放时钟高频发布会重算
     /// body，排序/筛选只在输入变化时重算，不跟帧跑。
     @Namespace private var segmentNS
+    /// 歌单共享元素转场命名空间：歌单卡封面/标题
+    /// 与详情 hero 同 id 同 namespace 一进到底，
+    /// 返回缩回原卡（见 playlistShared）。
+    @Namespace private var playlistNS
     @State private var filteredCache: [CoreTrack] = []
     @State private var filteredComputed = false
     @State private var filteredRevision = 0
@@ -716,6 +723,12 @@ extension UI2ExploreView {
                       max(cardHeight * 1.85, 220))
                 : min(440, geo.size.width * 0.84)
             let sideMargin = max((geo.size.width - cardWidth) / 2, 0)
+            // 3D 翻转闸门：scrollTransition 是滚动
+            // 位置直驱、无动画曲线可 resolve，关
+            // 优雅动画/减弱动态时角度恒 0（其余既有
+            // 缩放/透明/下沉口径不变）。
+            let flipEnabled = UI2Motion.elegantEnabled
+                && !reduceMotion
             ScrollView(.horizontal) {
                 LazyHStack(spacing: isLandscape ? 18 : 14) {
                     ForEach(filtered) { track in
@@ -726,16 +739,42 @@ extension UI2ExploreView {
                             .scrollTransition(
                                 .interactive, axis: .horizontal
                             ) { content, phase in
-                                // 缩放+透明+下沉连续变换
-                                // （变换 GPU 直走，不逐帧
-                                // 重栅格模糊层）；邻卡退后
-                                // 下沉，居中卡浮起成焦点
+                                // 缩放+透明+下沉+Y 轴 3D
+                                // 翻转连续变换（变换 GPU
+                                // 直走，不逐帧重栅格模糊层、
+                                // 不新增 blur）；邻卡侧转
+                                // 退后下沉，居中卡转正浮起
+                                // 成焦点。phase 右邻为正、
+                                // 左邻为负，角度取负号使
+                                // 内侧边朝前、外侧边退后
+                                // （coverflow 环绕感），
+                                // 居中 phase=0 恒正面。
+                                // 阴影挂在旋转之后：投影
+                                // 偏移恒向下不随卡转飘，
+                                // 只随 |phase| 轻收半径/浓度。
                                 content
                                     .opacity(1 - abs(phase.value)
                                              * 0.28)
                                     .scaleEffect(
                                         1 - abs(phase.value) * 0.045)
                                     .offset(y: abs(phase.value) * 16)
+                                    .rotation3DEffect(
+                                        .degrees(flipEnabled
+                                            ? phase.value * -26 : 0),
+                                        axis: (x: 0, y: 1, z: 0),
+                                        anchor: .center,
+                                        perspective: 0.45)
+                                    .shadow(
+                                        color: DesignTokens.shadow
+                                            .opacity(1 - (flipEnabled
+                                                ? abs(phase.value)
+                                                : 0) * 0.35),
+                                        radius: 18 - (flipEnabled
+                                            ? abs(phase.value)
+                                            : 0) * 6,
+                                        y: 10 - (flipEnabled
+                                            ? abs(phase.value)
+                                            : 0) * 4)
                             }
                     }
                 }
@@ -1564,15 +1603,23 @@ extension UI2ExploreView {
     // MARK: 歌单（双列卡 + 大卡融底详情）
 
     private var playlistArea: some View {
+        // 共享元素转场：封面/标题靠 matchedGeometry
+        // 一进到底，整页只做透明交叉——旧
+        // gradientBlurSlide 的整页偏移+模糊会叠在
+        // 飞行元素上双重位移/糊掉封面，故撤下；
+        // 非共享部分（返回钮/曲目行）随交叉淡入。
+        // 动画仍经 UI2Motion.resolve 闸门（下方
+        // .animation 与点按 withAnimation 同曲线），
+        // 关优雅动画/减弱动态时瞬时切换、无飞行。
         Group {
             if let id = selectedPlaylistID,
                let playlist = playlistStore.playlists
                    .first(where: { $0.id == id }) {
                 playlistDetail(playlist)
-                    .transition(.gradientBlurSlide(forward: true))
+                    .transition(.opacity)
             } else {
                 playlistGrid
-                    .transition(.gradientBlurSlide(forward: false))
+                    .transition(.opacity)
             }
         }
         .animation(UI2Motion.resolve(
@@ -1618,41 +1665,89 @@ extension UI2ExploreView {
         return tracks[abs(seed) % tracks.count]
     }
 
+    /// 共享元素标记：歌单卡与详情 hero 的封面/标题
+    /// 同 id（playlist-cover/title-<歌单 id>）同
+    /// playlistNS，切换时 frame 连续插值飞行、
+    /// 返回缩回原卡。无歌单 id（智能列表点按直接
+    /// 播放、无详情）不标记，原样返回。
+    @ViewBuilder
+    private func playlistShared<V: View>(
+        _ view: V, kind: String, playlistID: String?
+    ) -> some View {
+        if let playlistID {
+            view.matchedGeometryEffect(
+                id: "playlist-\(kind)-\(playlistID)",
+                in: playlistNS)
+        } else {
+            view
+        }
+    }
+
     private func collectionCard(
         title: String, subtitle: String,
         track: CoreTrack?, width: CGFloat,
+        matchedPlaylistID: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         let melt = track.flatMap { palettes[$0.id] }?
             .cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
         return Button(action: action) {
+        // 裁剪下放到封面/占位/融底各自身上，不再
+        // 整卡 clipShape：祖先裁剪会把共享转场
+        // 飞行中的封面/标题裁在原卡框内，飞不出去；
+        // 各层自裁圆角与旧整卡裁剪视觉等价。
         ZStack(alignment: .bottom) {
             if let track {
-                CoverArtView(track: track, onPalette: { palette in
-                    receivePalette(palette, for: track.id)
-                }, menuEnabled: false)
-                .equatable()
+                playlistShared(
+                    CoverArtView(track: track,
+                                 onPalette: { palette in
+                        receivePalette(palette, for: track.id)
+                    }, menuEnabled: false)
+                    .equatable()
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: 30,
+                        style: .continuous))
+                    // 阴影挂封面层随共享飞行走，
+                    // 不挂整卡祖先（飞行时影子
+                    // 会被祖先 alpha 拖变形）
+                    .shadow(color: DesignTokens.shadow,
+                            radius: 10, y: 5),
+                    kind: "cover",
+                    playlistID: matchedPlaylistID)
             } else {
-                LinearGradient(
-                    colors: [DesignTokens.cardStrong,
-                             DesignTokens.canvas],
-                    startPoint: .top, endPoint: .bottom)
-                Image(systemName: "music.note.list")
-                    .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .frame(maxWidth: .infinity,
-                           maxHeight: .infinity)
+                ZStack {
+                    LinearGradient(
+                        colors: [DesignTokens.cardStrong,
+                                 DesignTokens.canvas],
+                        startPoint: .top, endPoint: .bottom)
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 40,
+                                      weight: .light))
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
+                }
+                .clipShape(RoundedRectangle(
+                    cornerRadius: 30, style: .continuous))
+                .shadow(color: DesignTokens.shadow,
+                        radius: 10, y: 5)
             }
             cardBottomShade(melt: melt, track: track,
                             start: 0.46)
+                .clipShape(RoundedRectangle(
+                    cornerRadius: 30, style: .continuous))
             VStack(spacing: 5) {
-                Text(title)
-                    .font(DesignTokens.headingFont(20))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
+                playlistShared(
+                    Text(title)
+                        .font(DesignTokens.headingFont(20))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7),
+                    kind: "title",
+                    playlistID: matchedPlaylistID)
                 Text(subtitle)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.88))
@@ -1666,14 +1761,11 @@ extension UI2ExploreView {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
-        .clipShape(RoundedRectangle(
-            cornerRadius: 30, style: .continuous))
         .overlay(RoundedRectangle(
             cornerRadius: 30, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 10, y: 5)
         .contentShape(RoundedRectangle(
             cornerRadius: 30, style: .continuous))
         }
@@ -1724,13 +1816,16 @@ extension UI2ExploreView {
             title: playlist.name,
             subtitle: "\(resolved.0.count) 首歌",
             track: representative(resolved.0, seed: seed),
-            width: width) {
+            width: width,
+            matchedPlaylistID: playlist.id) {
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
                           UI2Motion.pageCurve)) {
+                lastPlaylistID = playlist.id
                 selectedPlaylistID = playlist.id
             }
         }
+        .zIndex(lastPlaylistID == playlist.id ? 2 : 1)
         .contextMenu {
             UI2PlaylistMenuItems(playlist: playlist) { deleted in
                 if selectedPlaylistID == deleted.id {
@@ -1809,9 +1904,20 @@ extension UI2ExploreView {
                 }
                 .ui2StaggerAppear(0)
                 if let first = tracks.first {
-                    detailHero(playlist: playlist, tracks: tracks,
-                               first: first)
-                        .ui2StaggerAppear(1)
+                    // hero 封面取与歌单卡同一张代表
+                    // 封面（同 seed 轮换口径）：共享
+                    // 飞行全程同图，不中途换封面；
+                    // 播放/列表锚点仍是首曲。
+                    // 不挂 ui2StaggerAppear：其模糊/
+                    // 下沉入场会叠在飞行元素上打架。
+                    let seed = (playlistStore.playlists
+                        .firstIndex { $0.id == playlist.id }
+                        ?? 0) + 5
+                    detailHero(
+                        playlist: playlist, tracks: tracks,
+                        first: first,
+                        heroTrack: representative(
+                            tracks, seed: seed) ?? first)
                 } else {
                     emptyCard(icon: "music.note.list",
                               title: "歌单是空的",
@@ -1831,19 +1937,43 @@ extension UI2ExploreView {
 
     private func detailHero(playlist: UI2Playlist,
                             tracks: [CoreTrack],
-                            first: CoreTrack) -> some View {
-        let melt = palettes[first.id]?.cardBottomMeltColor
+                            first: CoreTrack,
+                            heroTrack: CoreTrack) -> some View {
+        let melt = palettes[heroTrack.id]?
+            .cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
+        // 裁剪/阴影下放到封面/融底/列表各层，
+        // 不整 hero clipShape/shadow：祖先裁剪
+        // 会裁掉共享飞行中的封面/标题，祖先阴影
+        // 会被飞行 alpha 拖变形（同歌单卡口径）。
+        let topClip = UnevenRoundedRectangle(
+            topLeadingRadius: DesignTokens.largeCardRadius,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: DesignTokens.largeCardRadius,
+            style: .continuous)
         return ZStack(alignment: .bottomLeading) {
             VStack(spacing: 0) {
                 ZStack(alignment: .bottomLeading) {
-                    CoverArtView(track: first, onPalette: { palette in
-                        receivePalette(palette, for: first.id)
-                    }, menuEnabled: false)
-                    .equatable()
-                    .frame(height: isLandscape ? 190 : 300)
-                    .clipped()
-                    cardBottomShade(melt: melt, track: first)
+                    playlistShared(
+                        CoverArtView(
+                            track: heroTrack,
+                            onPalette: { palette in
+                                receivePalette(
+                                    palette,
+                                    for: heroTrack.id)
+                            }, menuEnabled: false)
+                        .equatable()
+                        .frame(height: isLandscape
+                               ? 190 : 300)
+                        .clipShape(topClip)
+                        .shadow(color: DesignTokens.shadow,
+                                radius: 12, y: 6),
+                        kind: "cover",
+                        playlistID: playlist.id)
+                    cardBottomShade(melt: melt,
+                                    track: heroTrack)
+                        .clipShape(topClip)
                     HStack(alignment: .bottom, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("\(tracks.count) 首歌")
@@ -1851,12 +1981,15 @@ extension UI2ExploreView {
                                               weight: .medium))
                                 .foregroundStyle(
                                     .white.opacity(0.72))
-                            Text(playlist.name)
-                                .font(DesignTokens.titleFont(
-                                    isLandscape ? 26 : 32))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                                .minimumScaleFactor(0.6)
+                            playlistShared(
+                                Text(playlist.name)
+                                    .font(DesignTokens.titleFont(
+                                        isLandscape ? 26 : 32))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.6),
+                                kind: "title",
+                                playlistID: playlist.id)
                         }
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
@@ -1889,18 +2022,24 @@ extension UI2ExploreView {
                 meltTrackList(anchor: first, queue: tracks,
                               melt: melt, limit: tracks.count,
                               playlistID: playlist.id)
+                    .clipShape(UnevenRoundedRectangle(
+                        topLeadingRadius: 0,
+                        bottomLeadingRadius:
+                            DesignTokens.largeCardRadius,
+                        bottomTrailingRadius:
+                            DesignTokens.largeCardRadius,
+                        topTrailingRadius: 0,
+                        style: .continuous))
+                    .shadow(color: DesignTokens.shadow,
+                            radius: 12, y: 6)
             }
         }
-        .clipShape(RoundedRectangle(
-            cornerRadius: DesignTokens.largeCardRadius,
-            style: .continuous))
         .overlay(RoundedRectangle(
             cornerRadius: DesignTokens.largeCardRadius,
             style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
-        .shadow(color: DesignTokens.shadow, radius: 12, y: 6)
     }
 
     // MARK: 融底曲目列表 / 随机钮 / 已导出对勾

@@ -9,6 +9,9 @@ import UIKit
 // 歌单落盘 UserDefaults `playlists.v1`（与安卓同字段口径），
 // 播放走 CorePlayer 队列，批量导出走 WCExporter 逐首真回执
 // 打包 zip 分享，节拍器/参考音走 AVAudioEngine 真发声。
+// 智能推荐只用本地曲库真实信号打分（收藏/最近/从未播放/
+// 与收藏曲的时长·通道·音符相似度）；在线曲库只做用户
+// 粘贴的 MIDI 直链下载导入，不内置任何在线目录与曲目。
 
 struct UI2Playlist: Identifiable, Codable, Equatable {
     var id: String
@@ -172,6 +175,184 @@ enum UI2SmartList: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: 智能推荐（本地真实信号打分）
+
+struct UI2Recommendation: Identifiable {
+    let track: CoreTrack
+    let score: Double
+    let reason: String
+    var id: String { track.id }
+}
+
+/// 只读本地信号：收藏（相似度种子）、最近播放（无收藏时
+/// 作种子 + 刚听过的降权）、从未播放、久未听、与种子曲
+/// 的时长/通道/音符数相似度。不联网、不编造热度。
+/// 候选默认排除收藏曲（收藏是种子不是推荐对象）；全库
+/// 皆收藏时才把收藏曲本身按久未听排。纯函数快照输入，
+/// 视图层决定何时重算，播放后列表不跳行。
+enum UI2Recommender {
+    static let limit = 12
+
+    static func recommendations(
+        tracks: [CoreTrack], favorites: Set<String>,
+        lastPlayed: [String: Double],
+        excludingID: String? = nil, now: Date = Date()
+    ) -> [UI2Recommendation] {
+        guard !tracks.isEmpty else { return [] }
+        let byID = Dictionary(
+            tracks.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let favoriteTracks = tracks.filter {
+            favorites.contains($0.id)
+        }
+        let seedIsFavorite = !favoriteTracks.isEmpty
+        let seed: [CoreTrack] = seedIsFavorite
+            ? favoriteTracks
+            : lastPlayed.sorted { $0.value > $1.value }
+                .prefix(10).compactMap { byID[$0.key] }
+        let seedIDs = Set(seed.map(\.id))
+        let baseProfile = profile(of: seed)
+
+        var candidates = tracks.filter {
+            !favorites.contains($0.id)
+        }
+        if candidates.isEmpty { candidates = tracks }
+        if candidates.count > 1, let excludingID {
+            candidates.removeAll { $0.id == excludingID }
+        }
+
+        let scored = candidates.map { track in
+            score(track, seed: seed, seedIDs: seedIDs,
+                  baseProfile: baseProfile,
+                  seedIsFavorite: seedIsFavorite,
+                  lastPlayed: lastPlayed, now: now)
+        }
+        return Array(scored.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            // 同分定序防抖：从未播放优先，再按 id
+            let aNever = lastPlayed[$0.track.id] == nil
+            let bNever = lastPlayed[$1.track.id] == nil
+            if aNever != bNever { return aNever }
+            return $0.track.id < $1.track.id
+        }.prefix(limit))
+    }
+
+    private struct Profile {
+        var duration: Double?
+        var channels: Double?
+        var notes: Double?
+    }
+
+    private static func profile(of seed: [CoreTrack]) -> Profile {
+        Profile(
+            duration: median(seed.map(\.duration).filter { $0 > 0 }),
+            channels: median(seed.map {
+                Double($0.channelCount)
+            }.filter { $0 > 0 }),
+            notes: median(seed.map {
+                Double($0.noteCount)
+            }.filter { $0 > 0 }))
+    }
+
+    private static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        return sorted.count.isMultiple(of: 2)
+            ? (sorted[mid - 1] + sorted[mid]) / 2
+            : sorted[mid]
+    }
+
+    /// 相似度 0...1：时长/音符数按倍率接近度（min/max），
+    /// 通道数按差值衰减；缺失维度不计入权重。
+    private static func similarity(
+        of track: CoreTrack, profile: Profile
+    ) -> Double? {
+        var weighted = 0.0
+        var weights = 0.0
+        func add(_ weight: Double, _ closeness: Double) {
+            weighted += weight * closeness
+            weights += weight
+        }
+        if let target = profile.duration, track.duration > 0 {
+            add(0.35, min(track.duration, target)
+                / max(track.duration, target))
+        }
+        if let target = profile.channels, track.channelCount > 0 {
+            let diff = abs(Double(track.channelCount) - target)
+            add(0.30, 1 / (1 + diff / 3))
+        }
+        if let target = profile.notes, track.noteCount > 0 {
+            let notes = Double(track.noteCount)
+            add(0.35, min(notes, target) / max(notes, target))
+        }
+        return weights > 0 ? weighted / weights : nil
+    }
+
+    private static func score(
+        _ track: CoreTrack, seed: [CoreTrack],
+        seedIDs: Set<String>, baseProfile: Profile,
+        seedIsFavorite: Bool,
+        lastPlayed: [String: Double], now: Date
+    ) -> UI2Recommendation {
+        // 种子含候选本身（无收藏用最近播放作种子、全库
+        // 皆收藏）时剔除自己再算画像，免自相似灌分。
+        let profile = seedIDs.contains(track.id)
+            ? self.profile(of: seed.filter { $0.id != track.id })
+            : baseProfile
+        let similarityValue = similarity(
+            of: track, profile: profile)
+        // 无种子时相似度取中性值，只让其它信号定序，
+        // 理由文案不声称相似。
+        var score = (similarityValue ?? 0.35) * 55
+        let last = lastPlayed[track.id]
+        let days = last.map {
+            max(0, (now.timeIntervalSince1970 - $0) / 86_400)
+        }
+        let isNewArrival = track.addedAt.map {
+            now.timeIntervalSince($0) <= 14 * 86_400
+        } ?? false
+        if last == nil {
+            score += 18
+            if isNewArrival { score += 6 }
+        } else if let days {
+            score += min(days, 60) / 60 * 18
+            if days < 1 { score -= 25 }
+            else if days < 3 { score -= 12 }
+            else if days < 7 { score -= 5 }
+        }
+        let similar = (similarityValue ?? 0) >= 0.72
+        let similarReason = seedIsFavorite
+            ? "与你的收藏相近" : "与最近听的相近"
+        let reason: String
+        if last == nil, isNewArrival {
+            reason = "新加入，还没听过"
+        } else if last == nil, similar {
+            reason = "还没听过，\(similarReason)"
+        } else if last == nil {
+            reason = "还没听过"
+        } else if let days, similar, days >= 30 {
+            reason = "\(similarReason)，久未听"
+        } else if similar {
+            reason = similarReason
+        } else if let days, days >= 365 {
+            reason = "一年多没听了"
+        } else if let days, days >= 60 {
+            reason = "\(Int(days / 30)) 个月没听了"
+        } else if let days, days >= 30 {
+            reason = "久未听，上次是 \(Int(days)) 天前"
+        } else if let days, days >= 7 {
+            reason = "有些日子没听了"
+        } else if let days, days >= 1 {
+            reason = "最近播放过"
+        } else {
+            reason = "刚听过不久"
+        }
+        return UI2Recommendation(
+            track: track, score: score, reason: reason)
+    }
+}
+
 // MARK: 入口
 
 struct UI2FeaturesEntryButton: View {
@@ -202,12 +383,14 @@ struct UI2FeaturesEntryButton: View {
 }
 
 private enum UI2FeatureTab: String, CaseIterable, Identifiable {
-    case playlists, smart, batch, tools
+    case playlists, smart, recommend, online, batch, tools
     var id: String { rawValue }
     var label: String {
         switch self {
         case .playlists: return "歌单"
         case .smart: return "智能列表"
+        case .recommend: return "智能推荐"
+        case .online: return "在线曲库"
         case .batch: return "批量导出"
         case .tools: return "节拍器·调音器"
         }
@@ -243,6 +426,12 @@ struct UI2FeaturesView: View {
                     .transition(.gradientBlurPop)
             case .smart:
                 smartTab
+                    .transition(.gradientBlurPop)
+            case .recommend:
+                UI2RecommendView()
+                    .transition(.gradientBlurPop)
+            case .online:
+                UI2OnlineLibraryView()
                     .transition(.gradientBlurPop)
             case .batch:
                 UI2BatchExportView()
@@ -1718,5 +1907,622 @@ struct UI2ToolsView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: 智能推荐页（本地信号打分，点按整队播放）
+
+struct UI2RecommendView: View {
+    @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var player: CorePlayer
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    private var isCompactHeight: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    /// 快照列表：进页/刷新/曲库增删时重算。点播写
+    /// lastPlayed、点收藏改 favorites 都不触发重算，
+    /// 列表不跳行、收藏可原地撤销。
+    @State private var items: [UI2Recommendation] = []
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                featureChip("播放全部", true) {
+                    if let first = items.first {
+                        play(first.track)
+                    }
+                }
+                .disabled(items.isEmpty)
+                .opacity(items.isEmpty ? 0.4 : 1)
+                featureChip("刷新", false) { refresh() }
+                Spacer()
+            }
+            if let emptyText {
+                Text(emptyText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+            }
+            ScrollView(.vertical, showsIndicators: false) {
+                if isCompactHeight {
+                    LazyVGrid(columns: [
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8),
+                    ], spacing: 8) {
+                        ForEach(items) { item in
+                            row(item)
+                        }
+                    }
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(items) { item in
+                            row(item)
+                        }
+                    }
+                }
+            }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            .contentMargins(.bottom, 24, for: .scrollContent)
+        }
+        .onAppear { refresh() }
+        .onChange(of: library.tracksRevision) { _, _ in
+            refresh()
+        }
+    }
+
+    private var emptyText: String? {
+        guard items.isEmpty else { return nil }
+        if library.tracks.isEmpty {
+            return library.isLoading
+                ? "正在读取曲库…"
+                : "曲库是空的，先导入 MIDI，"
+                    + "或到「在线曲库」粘贴直链下载。"
+        }
+        return "暂时没有可推荐的曲目。"
+    }
+
+    private func refresh() {
+        let next = UI2Recommender.recommendations(
+            tracks: library.tracks,
+            favorites: library.favorites,
+            lastPlayed: library.lastPlayed,
+            excludingID: player.currentTrack?.id)
+        withAnimation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.32))) {
+            items = next
+        }
+    }
+
+    private func play(_ track: CoreTrack) {
+        let queue = items.map(\.track)
+        guard let index = queue.firstIndex(
+            where: { $0.id == track.id }) else { return }
+        player.setQueue(queue, startAt: index, autoplay: true)
+        library.recordPlayed(track)
+    }
+
+    private func row(_ item: UI2Recommendation) -> some View {
+        let track = item.track
+        let title = library.displayTitle(for: track)
+        return HStack(spacing: 6) {
+            Button {
+                play(track)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 14,
+                                          weight: .semibold))
+                            .foregroundStyle(DesignTokens.ink)
+                            .lineLimit(1)
+                        Text(item.reason)
+                            .font(.system(size: 12,
+                                          weight: .semibold))
+                            .foregroundStyle(DesignTokens.accent)
+                            .lineLimit(1)
+                        Text(track.subtitle(displayTitle: title))
+                            .truncationMode(.middle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(
+                                DesignTokens.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Text("▶")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(
+                    cornerRadius: 16, style: .continuous)
+                    .fill(DesignTokens.cardStrong))
+                .contentShape(RoundedRectangle(
+                    cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .contextMenu {
+                UI2TrackMenuItems(track: track,
+                                  queue: items.map(\.track))
+            }
+            featureChip(
+                library.isFavorite(track)
+                    ? "♥ 已收藏" : "♡ 收藏",
+                library.isFavorite(track)) {
+                library.toggleFavorite(track)
+            }
+        }
+    }
+}
+
+// MARK: 在线曲库（粘贴 MIDI 直链下载导入）
+//
+// 只下载用户粘贴的直链，不内置目录、不预置曲目。
+// 校验：http/https、下载中 64MB 上限熔断、HTTP 状态、
+// 落盘后 MThd 文件头；入库走 library.importFile(at:)
+//（内部再验 MThd/64MB 并按内容哈希去重）。
+
+@MainActor
+final class UI2OnlineImportModel: ObservableObject {
+    enum Phase: Equatable {
+        case idle, downloading, importing
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    /// 已知总长时的下载进度 0...1，未知为 nil（转圈）。
+    @Published private(set) var progress: Double?
+    @Published private(set) var downloadedBytes: Int64 = 0
+    @Published private(set) var status: String?
+    @Published private(set) var statusIsError = false
+
+    private var downloader: UI2MIDIDownloader?
+    private weak var library: CoreLibrary?
+
+    var isBusy: Bool { phase != .idle }
+
+    func start(urlText: String, library: CoreLibrary) {
+        guard !isBusy else { return }
+        let text = urlText.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            fail("先粘贴 MIDI 直链。")
+            return
+        }
+        guard let url = Self.parseURL(text) else {
+            fail("链接格式不对，确认复制完整。")
+            return
+        }
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            fail("链接要以 http:// 或 https:// 开头。")
+            return
+        }
+        guard let host = url.host, !host.isEmpty else {
+            fail("链接不完整，确认复制完整。")
+            return
+        }
+        self.library = library
+        phase = .downloading
+        progress = nil
+        downloadedBytes = 0
+        status = "正在下载…"
+        statusIsError = false
+        let downloader = UI2MIDIDownloader()
+        self.downloader = downloader
+        downloader.onProgress = { [weak self] written, expected in
+            Task { @MainActor in
+                guard let self, self.phase == .downloading
+                else { return }
+                self.downloadedBytes = written
+                self.progress = expected.map {
+                    min(1, Double(written) / Double($0))
+                }
+            }
+        }
+        downloader.onFinish = { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.downloader = nil
+                switch result {
+                case .success(let fileURL):
+                    await self.importDownloaded(fileURL)
+                case .failure(let failure):
+                    self.phase = .idle
+                    self.progress = nil
+                    self.fail(failure.message)
+                }
+            }
+        }
+        downloader.start(url: url)
+    }
+
+    func cancel() {
+        downloader?.cancel()
+    }
+
+    private func fail(_ message: String) {
+        status = message
+        statusIsError = true
+    }
+
+    /// URL(string:) 拒中文/空格路径时百分号编码再试；
+    /// % 手动并入 allowed 集，已编码链接不双重编码。
+    private static func parseURL(_ text: String) -> URL? {
+        if let url = URL(string: text) { return url }
+        let allowed = CharacterSet.urlQueryAllowed
+            .union(CharacterSet(charactersIn: "%"))
+        guard let encoded = text.addingPercentEncoding(
+            withAllowedCharacters: allowed) else {
+            return nil
+        }
+        return URL(string: encoded)
+    }
+
+    private func importDownloaded(_ fileURL: URL) async {
+        // 临时目录整包清掉，不留下载残留
+        defer {
+            try? FileManager.default.removeItem(
+                at: fileURL.deletingLastPathComponent())
+        }
+        guard let library else {
+            phase = .idle
+            progress = nil
+            fail("曲库不可用，请重新打开此页再试。")
+            return
+        }
+        guard Self.hasMIDIHeader(fileURL) else {
+            phase = .idle
+            progress = nil
+            fail("下载到的不是 MIDI 文件，"
+                + "确认是 .mid 直链而不是网页。")
+            return
+        }
+        phase = .importing
+        progress = nil
+        status = "下载完成，正在导入…"
+        statusIsError = false
+        // importFile 同步解析，先让一帧把状态画出来
+        try? await Task.sleep(for: .milliseconds(60))
+        let knownIDs = Set(library.tracks.map(\.id))
+        let track = library.importFile(at: fileURL)
+        // 结果在此页状态里明说，清掉曲库的全局报错，
+        // 免根容器再弹一次同样的 Alert。
+        let libraryError = library.errorMessage
+        library.errorMessage = nil
+        phase = .idle
+        if let track, knownIDs.contains(track.id) {
+            status = "已在曲库中，未重复导入："
+                + library.displayTitle(for: track)
+            statusIsError = false
+        } else if let track {
+            status = "已导入曲库："
+                + library.displayTitle(for: track)
+            statusIsError = false
+        } else {
+            fail(libraryError ?? "导入失败，文件可能已损坏。")
+        }
+    }
+
+    /// MThd 文件头 + 最小头长 14 字节（与入库校验同口径）。
+    /// 扩展名只作文件名参考：无扩展名的 CDN 直链只要
+    /// 文件头是 MThd 照样入库，.mid 扩展名但内容是
+    /// 网页的一律拦下。
+    private static func hasMIDIHeader(_ fileURL: URL) -> Bool {
+        guard let handle = try? FileHandle(
+            forReadingFrom: fileURL) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 14),
+              head.count >= 14 else { return false }
+        return head.prefix(4) == Data("MThd".utf8)
+    }
+}
+
+/// URLSession 下载：进度回调、64MB 熔断、HTTP 状态校验、
+/// 落临时目录（文件名取响应建议名/链接末段，扩展名
+/// 归一为 .mid/.midi 供入库命名）。错误一律人话。
+private struct UI2DownloadFailure: Error {
+    let message: String
+}
+
+private final class UI2MIDIDownloader: NSObject,
+    URLSessionDownloadDelegate {
+    static let maxBytes: Int64 = 64 * 1024 * 1024
+
+    var onProgress: ((Int64, Int64?) -> Void)?
+    var onFinish: ((Result<URL, UI2DownloadFailure>) -> Void)?
+
+    private var session: URLSession?
+    private var task: URLSessionDownloadTask?
+    private var presetFailure: String?
+    private var finished = false
+
+    func start(url: URL) {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
+        let session = URLSession(
+            configuration: config, delegate: self,
+            delegateQueue: nil)
+        self.session = session
+        let task = session.downloadTask(with: url)
+        self.task = task
+        task.resume()
+    }
+
+    func cancel() {
+        presetFailure = "已取消下载。"
+        task?.cancel()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        if totalBytesExpectedToWrite > Self.maxBytes
+            || totalBytesWritten > Self.maxBytes {
+            presetFailure = "文件超过 64MB 上限，已停止下载。"
+            downloadTask.cancel()
+            return
+        }
+        onProgress?(totalBytesWritten,
+                    totalBytesExpectedToWrite > 0
+                        ? totalBytesExpectedToWrite : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        if let http = downloadTask.response
+            as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) {
+            finishFailure(Self.httpMessage(http.statusCode))
+            return
+        }
+        let size = (try? FileManager.default
+            .attributesOfItem(atPath: location.path)[.size]
+            as? Int) ?? nil
+        guard let size, size > 0 else {
+            finishFailure("下载到的文件是空的，"
+                + "确认直链有效。")
+            return
+        }
+        guard Int64(size) <= Self.maxBytes else {
+            finishFailure("文件超过 64MB 上限，"
+                + "已停止下载。")
+            return
+        }
+        let name = Self.fileName(
+            suggested: downloadTask.response?.suggestedFilename,
+            url: downloadTask.currentRequest?.url
+                ?? downloadTask.originalRequest?.url)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "midi-download-\(UUID().uuidString)",
+                isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+            let destination = dir.appendingPathComponent(name)
+            try FileManager.default.moveItem(
+                at: location, to: destination)
+            finish(.success(destination))
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            finishFailure("下载文件保存失败，请重试。")
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        if let error {
+            finishFailure(presetFailure
+                ?? Self.humanMessage(error))
+        } else if !finished {
+            finishFailure("下载未完成，请重试。")
+        }
+        session.finishTasksAndInvalidate()
+    }
+
+    private func finishFailure(_ message: String) {
+        finish(.failure(UI2DownloadFailure(message: message)))
+    }
+
+    private func finish(
+        _ result: Result<URL, UI2DownloadFailure>
+    ) {
+        guard !finished else { return }
+        finished = true
+        onFinish?(result)
+    }
+
+    private static func fileName(
+        suggested: String?, url: URL?
+    ) -> String {
+        var name = suggested ?? url?.lastPathComponent ?? ""
+        name = name.removingPercentEncoding ?? name
+        name = name.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let ext = (name as NSString).pathExtension.lowercased()
+        if ["mid", "midi"].contains(ext) { return name }
+        let stem = (name as NSString).deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (stem.isEmpty ? "下载曲目" : stem) + ".mid"
+    }
+
+    private static func httpMessage(_ code: Int) -> String {
+        switch code {
+        case 403:
+            return "服务器拒绝下载（403），"
+                + "可能需要登录或链接已过期。"
+        case 404:
+            return "链接不存在（404），确认直链无误。"
+        default:
+            return "服务器返回错误（\(code)），下载失败。"
+        }
+    }
+
+    private static func humanMessage(_ error: Error) -> String {
+        switch (error as? URLError)?.code {
+        case .cancelled:
+            return "已取消下载。"
+        case .notConnectedToInternet, .networkConnectionLost:
+            return "网络连接中断，检查网络后重试。"
+        case .timedOut:
+            return "下载超时，检查网络后重试。"
+        case .cannotFindHost, .cannotConnectToHost,
+             .dnsLookupFailed:
+            return "连不上这个地址，确认链接无误。"
+        case .appTransportSecurityRequiresSecureConnection:
+            return "该链接是 http 明文，系统不允许下载，"
+                + "请换 https 直链。"
+        case .secureConnectionFailed,
+             .serverCertificateUntrusted,
+             .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid:
+            return "安全连接失败，服务器证书可能有问题。"
+        default:
+            return "下载失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+struct UI2OnlineLibraryView: View {
+    @EnvironmentObject private var library: CoreLibrary
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @StateObject private var model = UI2OnlineImportModel()
+    @State private var urlText = ""
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("粘贴 MIDI 直链")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DesignTokens.ink)
+                Text("下载后存入曲库，单文件上限 64MB。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                HStack(spacing: 8) {
+                    TextField("https://…/song.mid",
+                              text: $urlText)
+                        .font(.system(size: 14))
+                        .foregroundStyle(DesignTokens.ink)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit { start() }
+                        .disabled(model.isBusy)
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .background(RoundedRectangle(
+                            cornerRadius: 16,
+                            style: .continuous)
+                            .fill(DesignTokens.cardStrong))
+                    actionButton
+                }
+                if model.phase == .downloading {
+                    if let progress = model.progress {
+                        ProgressView(value: progress)
+                            .tint(DesignTokens.accent)
+                    } else {
+                        ProgressView()
+                            .tint(DesignTokens.accent)
+                    }
+                    Text(progressText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(
+                            DesignTokens.inkSecondary)
+                }
+                if let status = model.status {
+                    Text(status)
+                        .font(.system(size: 13,
+                                      weight: .semibold))
+                        .foregroundStyle(model.statusIsError
+                            ? DesignTokens.themed(.red)
+                            : DesignTokens.inkSecondary)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                }
+            }
+            .padding(16)
+            .background(RoundedRectangle(
+                cornerRadius: DesignTokens.cardRadius,
+                style: .continuous)
+                .fill(DesignTokens.card))
+            .overlay(RoundedRectangle(
+                cornerRadius: DesignTokens.cardRadius,
+                style: .continuous)
+                .stroke(DesignTokens.glassStroke,
+                        lineWidth:
+                            DesignTokens.glassStrokeWidth))
+        }
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .contentMargins(.bottom, 24, for: .scrollContent)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.32)), value: model.phase)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.32)), value: model.status)
+        .onDisappear {
+            // 切页签/关 Sheet 取消下载，不留后台任务
+            // 完成后往已销毁视图塞状态（与批量导出同口径）
+            model.cancel()
+        }
+    }
+
+    private var progressText: String {
+        let mb = Double(model.downloadedBytes) / 1_048_576
+        let downloaded = String(format: "已下载 %.1f MB", mb)
+        guard let progress = model.progress else {
+            return downloaded
+        }
+        return downloaded
+            + "（\(Int((progress * 100).rounded()))%）"
+    }
+
+    @ViewBuilder
+    private var actionButton: some View {
+        switch model.phase {
+        case .downloading:
+            Button("取消") { model.cancel() }
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DesignTokens.themed(.red))
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background(Capsule()
+                    .fill(DesignTokens.cardStrong))
+                .buttonStyle(PressScaleButtonStyle())
+        case .idle, .importing:
+            Button(model.phase == .importing
+                   ? "导入中" : "下载导入") { start() }
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DesignTokens.primaryInk)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background(Capsule()
+                    .fill(DesignTokens.primaryFill))
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(model.phase == .importing)
+                .opacity(model.phase == .importing ? 0.5 : 1)
+        }
+    }
+
+    private func start() {
+        model.start(urlText: urlText, library: library)
     }
 }

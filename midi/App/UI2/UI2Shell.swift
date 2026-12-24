@@ -525,8 +525,11 @@ struct UI2DockCoverButton: View {
 
 /// UI2 根视图：Backdrop + 按 tab 切换的内容 +
 /// 悬浮 Dock；内容铺满滚到 Dock 下方渐变模糊透出；
-/// 播放页 fullScreenCover 由父级 showStudio 绑定控制，
-/// Dock 右圆钮点击即置 true。主题跟随设置
+/// 播放页走空间景深模态卡（UI2DepthModalContainer：
+/// 底部弹簧升起、背景缩 0.92 压暗 34%、下拽与左
+/// 边缘右滑关闭），由父级 showStudio 绑定控制，
+/// Dock 右圆钮点击即置 true，studio 内关闭按钮
+/// 改绑定即下拽式退出。主题跟随设置
 /// （App 根 preferredColorScheme），本壳不强制深色：
 /// 画布/文字/玻璃全走 DesignTokens 双态动态色
 /// （深 OLED 近黑白字 / 浅近白底黑字），单色模式
@@ -596,15 +599,21 @@ struct UI2RootView: View {
     }
 
     var body: some View {
-        ZStack {
-            UI2Backdrop()
-            content
-                .ui2StaggerAppear(1)
-            dockLayer
-        }
-        .fullScreenCover(isPresented: $showStudio) {
+        // 空间景深模态：背景 = Backdrop + tab 内容 +
+        // Dock（升起时同步缩 0.92 压暗 34%），前景 =
+        // 播放页卡（下拽/左边缘右滑关闭，见容器注释）；
+        // 不再叠 gradientBlurAppear，升起本身即入场。
+        UI2DepthModalContainer(
+            isPresented: $showStudio,
+            background: {
+                ZStack {
+                    UI2Backdrop()
+                    content
+                        .ui2StaggerAppear(1)
+                    dockLayer
+                }
+            }) {
             studio()
-                .gradientBlurAppear()
         }
         .onChange(of: tab) { _, newTab in
             // 离开曲库清强光，回落播放弱光 / 中性底

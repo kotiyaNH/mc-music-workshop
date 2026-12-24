@@ -25,6 +25,13 @@ enum UI2Motion {
         response: 0.42, dampingFraction: 0.86)
     static let popCurve = Animation.spring(
         response: 0.34, dampingFraction: 0.80)
+    /// 空间景深模态升起/回弹：底部弹簧升起带一点
+    /// 回弹，与页面切换同手感家族、略沉。
+    static let modalCurve = Animation.spring(
+        response: 0.45, dampingFraction: 0.86)
+    /// 景深模态退出：阻尼更高，滑出不回弹过冲。
+    static let modalDismissCurve = Animation.spring(
+        response: 0.38, dampingFraction: 0.92)
     static func staggerDelay(_ index: Int) -> Double {
         Double(min(max(index, 0), 8)) * 0.05
     }
@@ -420,6 +427,524 @@ extension View {
     /// sheet/全屏内容渐变模糊入场（见 GradientBlurAppear）。
     func gradientBlurAppear() -> some View {
         modifier(GradientBlurAppear())
+    }
+}
+
+// MARK: - 空间景深模态卡
+
+/// 空间景深模态参数（单一口径，勿在调用方另写一份）：
+/// 背景内容同步缩到 0.92 + 黑压暗 34% + 圆角，
+/// 前景卡底部弹簧升起；下拽/左边缘右滑 1:1 跟手，
+/// 背景随拖拽进度恢复，侧滑时背景 0.3x 视差。
+enum UI2DepthModal {
+    /// 模态全开时背景缩放
+    static let backgroundScale: CGFloat = 0.92
+    /// 模态全开时背景压暗（黑 overlay 不透明度）
+    static let dimOpacity: Double = 0.34
+    /// 左边缘侧滑起手区宽（pt）：仅此区内右滑关闭，
+    /// 区外横滑/滚动全归前景内容自身，不抢占。
+    static let edgeWidth: CGFloat = 24
+    /// 侧滑视差系数：背景位移速率 = 前景的 0.3x
+    static let parallaxFactor: CGFloat = 0.3
+    /// 方向判定锁定距离（pt）：位移过此值按主导轴
+    /// 锁定下拽/侧滑，锁定后不串轴。
+    static let axisLockDistance: CGFloat = 10
+}
+
+/// 空间景深模态容器：替代 fullScreenCover。
+///
+/// 几何：容器留在系统安全区内（背景页布局零变化），
+/// 用 GeometryReader 的 safeAreaInsets 推全屏尺寸。
+/// 前景卡贴物理底边、顶边内缩 cardTopInset，卡内以
+/// safeAreaInset 把顶部/左右安全区原样还给前景内容
+/// （灵动岛/横屏岛侧避让与全屏时一致，内容高度不变；
+/// 底部不还，前景贴物理底边同旧口径）。键盘安全区
+/// 未忽略，键盘升起前景内容仍被顶起。横屏紧凑高
+/// 时顶内缩收到 8pt
+/// 保内容高，景深主要在拖拽揭示时显现。
+///
+/// 联动：背景缩放/压暗/圆角/视差全是 cardOffset 的
+/// 纯函数（depth = 1 - max(x/宽, y/高)），弹簧升起、
+/// 1:1 拖拽、回弹、退出共用同一派生，天然同步，
+/// 无第二份动画状态。视差位移 = 0.3·dx·(1-dx/宽)：
+/// 起手速率恰 0.3x、两端（dx=0 与 dx=宽）归零，
+/// 与静止/关闭后背景位置连续不跳变。
+///
+/// 手势：整卡下拽走普通 .gesture（子视图的滚动/
+/// 滑杆/分屏拖拽优先，父手势只吃空白区纵向拖）；
+/// 左边缘 24pt 透明条单独吃手势、方向判定二选一
+/// （右滑主导=侧滑关闭，下拽主导=下拽关闭），
+/// 与整卡手势靠子级优先不双触发。锁定瞬间记下
+/// lockTranslation 并扣除，卡片无跳变、速率 1:1
+/// （恒定滞后一个锁定距离）。松手过距离阈值或
+/// 预测落点过阈值（快甩）关闭，否则弹簧回弹。
+///
+/// 无障碍/动效：模态开时背景禁触摸 + accessibility
+/// Hidden、卡片 .isModal + escape 动作关闭；优雅动画
+/// 关或减弱动态时升起/退出/回弹全瞬时（拖拽跟手是
+/// 直接操纵，仍 1:1，不受动效开关影响）。
+struct UI2DepthModalContainer<Background: View,
+                             Foreground: View>: View {
+    @Binding var isPresented: Bool
+    private let background: () -> Background
+    private let foreground: () -> Foreground
+
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    /// 观察优雅动画开关：resolve 读同一口径，
+    /// 开关变化即重渲染（防假开关）。
+    @ObservedObject private var desktop = DesktopStore.shared
+
+    private enum Axis { case undecided, vertical, horizontal }
+    private enum Phase {
+        case idle, presenting, presented, dismissing
+    }
+
+    @State private var mounted = false
+    @State private var phase: Phase = .idle
+    /// 卡片位移：升起 (0,高)→0，下拽 y>0，侧滑 x>0，
+    /// 退出滑到 (0,高) 或 (宽,0)。背景景深由此派生。
+    @State private var cardOffset: CGSize = .zero
+    @State private var dragAxis: Axis = .undecided
+    @State private var lockTranslation: CGSize?
+    /// 拖拽/escape 发起关闭时的退出方向；
+    /// 前景内关闭按钮直接改绑定时默认 .vertical。
+    @State private var pendingDismissAxis: Axis = .vertical
+    /// 升起/退出竞态守卫：快速开关/退出中重开时
+    /// 旧动画完成回调不误卸载新一轮模态。
+    @State private var generation = 0
+
+    init(isPresented: Binding<Bool>,
+         @ViewBuilder background: @escaping () -> Background,
+         @ViewBuilder foreground: @escaping () -> Foreground) {
+        self._isPresented = isPresented
+        self.background = background
+        self.foreground = foreground
+    }
+
+    private var motionEnabled: Bool {
+        !reduceMotion && desktop.config.elegantMotion
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let insets = geo.safeAreaInsets
+            // 全屏尺寸 = 安全区尺寸 + 四边 insets；
+            // 键盘升起时 size 缩、bottom inset 涨，
+            // 和恒定，卡片几何不随键盘跳变。
+            let full = CGSize(
+                width: geo.size.width
+                    + insets.leading + insets.trailing,
+                height: geo.size.height
+                    + insets.top + insets.bottom)
+            let depth = depthProgress(full: full)
+            ZStack(alignment: .topLeading) {
+                // 景深底：背景缩小时露出的边，深色纯黑、
+                // 浅色近白（canvas 双态，状态栏字不被
+                // 黑底吞掉；压暗只作用于背景本体）
+                DesignTokens.canvas
+                    .frame(width: full.width,
+                           height: full.height)
+                    .offset(x: -insets.leading,
+                            y: -insets.top)
+                    .opacity(mounted ? 1 : 0)
+                    .allowsHitTesting(false)
+                backgroundLayer(geo: geo, full: full,
+                                insets: insets, depth: depth)
+                // 压暗层：34% × depth，随拖拽恢复变亮
+                Color.black
+                    .opacity(UI2DepthModal.dimOpacity
+                             * Double(depth))
+                    .frame(width: full.width,
+                           height: full.height)
+                    .offset(x: -insets.leading,
+                            y: -insets.top)
+                    .allowsHitTesting(false)
+                if mounted {
+                    foregroundCard(full: full, insets: insets)
+                }
+            }
+            .frame(width: geo.size.width,
+                   height: geo.size.height,
+                   alignment: .topLeading)
+            .onChange(of: isPresented) { _, presented in
+                if presented {
+                    beginPresent(full: full)
+                } else {
+                    beginDismiss(axis: pendingDismissAxis,
+                                 full: full)
+                }
+            }
+            .onChange(of: full) { _, newFull in
+                // 旋转/分屏改尺寸：退出目标改到新尺寸，
+                // 防卡片没滑出屏就被完成回调卸载跳变
+                guard phase == .dismissing else { return }
+                cardOffset = exitOffset(
+                    axis: pendingDismissAxis, full: newFull)
+            }
+            .onAppear {
+                if isPresented { beginPresent(full: full) }
+            }
+        }
+    }
+
+    // MARK: 背景层（缩放 + 圆角 + 视差）
+
+    private func backgroundLayer(geo: GeometryProxy,
+                                 full: CGSize,
+                                 insets: EdgeInsets,
+                                 depth: CGFloat) -> some View {
+        let scale = 1 - (1 - UI2DepthModal.backgroundScale)
+            * depth
+        // 缩放锚点取物理屏中心（换算到安全区坐标）
+        let anchor = UnitPoint(
+            x: (full.width / 2 - insets.leading)
+                / max(geo.size.width, 1),
+            y: (full.height / 2 - insets.top)
+                / max(geo.size.height, 1))
+        return background()
+            .frame(width: geo.size.width,
+                   height: geo.size.height)
+            // 圆角裁剪恒挂：depth=0 时半径 0、裁剪框
+            // = 全屏，与未裁剪等价，背景页状态不因
+            // 开关模态切换视图身份而重置（滚动位置等）
+            .clipShape(RoundedRectangle(
+                cornerRadius: DesignTokens.cardRadius * depth,
+                style: .continuous)
+                .size(width: full.width, height: full.height)
+                .offset(x: -insets.leading, y: -insets.top))
+            .scaleEffect(scale, anchor: anchor)
+            .offset(x: parallaxOffset(full: full), y: 0)
+            .allowsHitTesting(!mounted)
+            .accessibilityHidden(mounted)
+    }
+
+    /// 景深进度 0（关闭）...1（全开），cardOffset 派生
+    private func depthProgress(full: CGSize) -> CGFloat {
+        guard mounted, full.width > 0, full.height > 0
+        else { return 0 }
+        let progress = max(cardOffset.width / full.width,
+                           cardOffset.height / full.height)
+        return min(max(1 - progress, 0), 1)
+    }
+
+    /// 侧滑视差：0.3·dx·(1-dx/宽)，起手 0.3x 速率、
+    /// 两端归零（见类型注释），下拽时恒 0。
+    private func parallaxOffset(full: CGSize) -> CGFloat {
+        guard full.width > 0 else { return 0 }
+        let dx = min(max(cardOffset.width, 0), full.width)
+        return UI2DepthModal.parallaxFactor * dx
+            * (1 - dx / full.width)
+    }
+
+    // MARK: 前景卡
+
+    /// 卡顶内缩：竖屏取「背景缩进量 + 14」露出缩放后
+    /// 的背景顶边一条（景深可见），但不越过顶部安全区
+    /// 减 6，保前景内容位置/高度与全屏时一致；
+    /// 横屏紧凑高收到 8 保内容高。
+    private func cardTopInset(full: CGSize,
+                              insets: EdgeInsets) -> CGFloat {
+        if verticalSizeClass == .compact { return 8 }
+        let reveal = (1 - UI2DepthModal.backgroundScale)
+            / 2 * full.height + 14
+        return min(max(reveal, 12), max(12, insets.top - 6))
+    }
+
+    private func foregroundCard(full: CGSize,
+                                insets: EdgeInsets)
+        -> some View {
+        let topInset = cardTopInset(full: full, insets: insets)
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: DesignTokens.cardRadius,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: DesignTokens.cardRadius,
+            style: .continuous)
+        return foreground()
+            .frame(width: full.width,
+                   height: max(full.height - topInset, 0))
+            // 把安全区还给前景内容：顶部还 insets.top
+            // 减卡顶内缩（内容顶位置与全屏一致），左右
+            // 全还（横屏灵动岛侧避让），底部不还贴底边
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear
+                    .frame(height: max(insets.top - topInset, 0))
+                    .allowsHitTesting(false)
+            }
+            .safeAreaInset(edge: .leading, spacing: 0) {
+                Color.clear
+                    .frame(width: insets.leading)
+                    .allowsHitTesting(false)
+            }
+            .safeAreaInset(edge: .trailing, spacing: 0) {
+                Color.clear
+                    .frame(width: insets.trailing)
+                    .allowsHitTesting(false)
+            }
+            .background(DesignTokens.canvas)
+            .clipShape(shape)
+            .overlay(shape.stroke(
+                DesignTokens.glassStroke,
+                lineWidth: DesignTokens.glassStrokeWidth)
+                .allowsHitTesting(false))
+            .shadow(color: Color.black.opacity(0.32),
+                    radius: 18, x: 0, y: -2)
+            .overlay(alignment: .leading) {
+                edgeStrip(full: full)
+            }
+            .offset(x: -insets.leading + cardOffset.width,
+                    y: -insets.top + topInset
+                        + cardOffset.height)
+            // 整卡只认下拽（横滑不抢前景内横滑/滚动）；
+            // 普通 .gesture 子级优先，滚动/滑杆/分屏
+            // 拖拽先吃，空白区纵向拖才落到这里
+            .gesture(dragGesture(allowsHorizontal: false,
+                                 full: full))
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) {
+                requestDismiss(axis: .vertical)
+            }
+            .onAppear {
+                if phase == .presenting {
+                    animatePresent(generation: generation)
+                }
+            }
+    }
+
+    /// 左边缘 24pt 起手条：透明、吃手势、方向判定
+    /// 二选一（右滑侧滑关闭 / 下拽下拽关闭）。
+    /// 覆盖卡内左 24pt 的点按（前景左 margin 20，
+    /// 实际只压到内容左缘约 4pt，横屏岛侧全在
+    /// 安全区内不压内容），换侧滑不抢内横滑。
+    private func edgeStrip(full: CGSize) -> some View {
+        Color.clear
+            .frame(width: UI2DepthModal.edgeWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(dragGesture(allowsHorizontal: true,
+                                 full: full))
+            .accessibilityHidden(true)
+    }
+
+    // MARK: 升起 / 退出状态机
+
+    private func beginPresent(full: CGSize) {
+        guard phase == .idle || phase == .dismissing
+        else { return }
+        generation += 1
+        let gen = generation
+        pendingDismissAxis = .vertical
+        dragAxis = .undecided
+        lockTranslation = nil
+        let wasMounted = mounted
+        if !mounted {
+            mounted = true
+            cardOffset = CGSize(width: 0, height: full.height)
+        }
+        // 退出中重开：mounted 仍在，从当前位移滑回
+        phase = .presenting
+        guard motionEnabled else {
+            cardOffset = .zero
+            phase = .presented
+            return
+        }
+        // 新挂载等卡片 onAppear（已以屏下位移上树）
+        // 再起弹簧，起点帧不丢；退出中重开卡片已在
+        // 树上，下一帧直接反向滑回
+        if wasMounted {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    animatePresent(generation: gen)
+                }
+            }
+        }
+    }
+
+    private func animatePresent(generation gen: Int) {
+        guard gen == generation, isPresented, mounted,
+              phase == .presenting else { return }
+        withAnimation(
+            UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                UI2Motion.modalCurve),
+            completionCriteria: .logicallyComplete) {
+            cardOffset = .zero
+        } completion: {
+            guard gen == generation, isPresented
+            else { return }
+            phase = .presented
+        }
+    }
+
+    private func beginDismiss(axis: Axis, full: CGSize) {
+        guard mounted else {
+            phase = .idle
+            return
+        }
+        generation += 1
+        let gen = generation
+        phase = .dismissing
+        dragAxis = .undecided
+        lockTranslation = nil
+        guard motionEnabled else {
+            mounted = false
+            cardOffset = .zero
+            phase = .idle
+            return
+        }
+        withAnimation(
+            UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                UI2Motion.modalDismissCurve),
+            completionCriteria: .logicallyComplete) {
+            cardOffset = exitOffset(axis: axis, full: full)
+        } completion: {
+            guard gen == generation, !isPresented
+            else { return }
+            mounted = false
+            cardOffset = .zero
+            phase = .idle
+        }
+    }
+
+    private func exitOffset(axis: Axis,
+                            full: CGSize) -> CGSize {
+        axis == .horizontal
+            ? CGSize(width: full.width, height: 0)
+            : CGSize(width: 0, height: full.height)
+    }
+
+    /// 拖拽/escape 发起关闭：记方向后改绑定，
+    /// onChange 统一走 beginDismiss（与前景内关闭
+    /// 按钮改绑定同一出口，方向默认下拽）。
+    private func requestDismiss(axis: Axis) {
+        guard isPresented else { return }
+        pendingDismissAxis = axis
+        isPresented = false
+    }
+
+    // MARK: 拖拽（下拽 + 左边缘侧滑，方向判定）
+
+    private func dragGesture(allowsHorizontal: Bool,
+                             full: CGSize) -> some Gesture {
+        // global 坐标：卡片跟手移动时 translation 不
+        // 因自身位移反馈抖动，1:1 干净
+        DragGesture(
+            minimumDistance: allowsHorizontal ? 8 : 12,
+            coordinateSpace: .global)
+            .onChanged { value in
+                handleDragChanged(value,
+                                  allowsHorizontal:
+                                    allowsHorizontal,
+                                  full: full)
+            }
+            .onEnded { value in
+                handleDragEnded(value, full: full)
+            }
+    }
+
+    private func handleDragChanged(
+        _ value: DragGesture.Value,
+        allowsHorizontal: Bool,
+        full: CGSize) {
+        // 升起/退出动画中不接拖拽，防位移跳变
+        guard phase == .presented else { return }
+        let t = value.translation
+        if dragAxis == .undecided {
+            guard let axis = lockAxis(
+                translation: t,
+                allowsHorizontal: allowsHorizontal)
+            else { return }
+            dragAxis = axis
+            lockTranslation = t
+        }
+        guard let lock = lockTranslation else { return }
+        // 扣除锁定瞬间位移：无跳变、速率 1:1，
+        // 反向拖过起点钳 0 不越过静止位
+        switch dragAxis {
+        case .vertical:
+            cardOffset = CGSize(
+                width: 0,
+                height: min(max(t.height - lock.height, 0),
+                            full.height))
+        case .horizontal:
+            cardOffset = CGSize(
+                width: min(max(t.width - lock.width, 0),
+                           full.width),
+                height: 0)
+        case .undecided:
+            break
+        }
+    }
+
+    /// 方向判定：主导轴须明显占优（1.2 倍）才锁定；
+    /// 位移已大仍含糊时按占优轴硬锁，不无限等待。
+    /// 整卡手势 allowsHorizontal=false，横向永不锁定
+    /// （前景内横滑/滚动不被抢）；上拖/左拖不锁定。
+    private func lockAxis(translation t: CGSize,
+                          allowsHorizontal: Bool) -> Axis? {
+        let dx = t.width
+        let dy = t.height
+        let distance = UI2DepthModal.axisLockDistance
+        if allowsHorizontal, dx > distance,
+           dx > abs(dy) * 1.2 {
+            return .horizontal
+        }
+        if dy > distance, dy > abs(dx) * 1.2 {
+            return .vertical
+        }
+        if max(dx, dy) > distance * 2.4 {
+            if allowsHorizontal, dx >= dy, dx > 0 {
+                return .horizontal
+            }
+            if dy > 0 { return .vertical }
+        }
+        return nil
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value,
+                                 full: CGSize) {
+        let axis = dragAxis
+        let lock = lockTranslation ?? .zero
+        dragAxis = .undecided
+        lockTranslation = nil
+        guard phase == .presented, axis != .undecided
+        else { return }
+        // 预测落点含速度：快甩小位移也可关闭
+        let predicted = CGSize(
+            width: value.predictedEndTranslation.width
+                - lock.width,
+            height: value.predictedEndTranslation.height
+                - lock.height)
+        let shouldDismiss: Bool
+        switch axis {
+        case .vertical:
+            let threshold = min(
+                max(full.height * 0.16, 96), 168)
+            shouldDismiss = cardOffset.height > threshold
+                || (cardOffset.height > 36
+                    && predicted.height > full.height * 0.45)
+        case .horizontal:
+            shouldDismiss = cardOffset.width
+                    > full.width * 0.30
+                || (cardOffset.width > 36
+                    && predicted.width > full.width * 0.55)
+        case .undecided:
+            shouldDismiss = false
+        }
+        if shouldDismiss {
+            requestDismiss(axis: axis)
+        } else {
+            // 回弹：优雅动画关/减弱动态时瞬时归位
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                UI2Motion.modalCurve)) {
+                cardOffset = .zero
+            }
+        }
     }
 }
 
