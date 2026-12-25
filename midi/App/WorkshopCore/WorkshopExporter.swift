@@ -93,23 +93,10 @@ enum WCExporter {
             "# \(base) 停止",
             "scoreboard players set #play \(objective) 0",
         ].joined(separator: "\n") + "\n"
-        var tickLines: [String] = [
-            "# \(base) 每 tick 调度（tick.json 注册，勿手动运行）",
-            "execute if score #play \(objective) "
-                + "matches 1 run scoreboard players "
-                + "add #t \(objective) 1",
-        ]
-        tickLines.reserveCapacity(commands.count + 2)
-        for item in commands {
-            tickLines.append(
-                "execute if score #t \(objective) "
-                + "matches \(item.tick) run \(item.command)")
-        }
-        tickLines.append(
-            "execute if score #t \(objective) matches "
-            + "\(duration + 1) run scoreboard players "
-            + "set #play \(objective) 0")
-        let tickText = tickLines.joined(separator: "\n") + "\n"
+        let tickEntries = WCMcFolder.bucketedTickEntries(
+            base: base, objective: objective,
+            events: commands.map { ($0.tick, $0.command) },
+            duration: duration)
         let manifest: [String: Any] = [
             "format_version": 2,
             "header": [
@@ -138,9 +125,10 @@ enum WCExporter {
             WCZip.Entry(
                 name: "functions/\(base).mcfunction",
                 data: Data(startText.utf8)),
-            WCZip.Entry(
-                name: "functions/\(base)_tick.mcfunction",
-                data: Data(tickText.utf8)),
+        ] + tickEntries.map {
+            WCZip.Entry(name: $0.name,
+                        data: Data($0.text.utf8))
+        } + [
             WCZip.Entry(
                 name: "functions/\(base)_stop.mcfunction",
                 data: Data(stopText.utf8)),
@@ -165,7 +153,8 @@ enum WCExporter {
         cancel: WCCancelToken? = nil
     ) throws -> WCReceipt {
         let estimate = WCEngine.estimate(song, opt)
-        if let limitError = estimate.limitError {
+        if !kind.isFunctionKind,
+           let limitError = estimate.limitError {
             throw WCError(limitError)
         }
         guard estimate.events > 0 else {

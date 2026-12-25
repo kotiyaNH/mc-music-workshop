@@ -680,6 +680,23 @@ enum WCInjector {
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
         let root = String(dbPrefix.dropLast("db/".count))
+        // 加密/命令开关与塔注入同口径：副本按所选
+        // 加密状态变换 db、level.dat 命令开关关时
+        // patch 打开，不然回执成功进游戏播不了。
+        let detection = try WCSaveCrypto.detect(
+            reader: reader, dbPrefix: dbPrefix)
+        let level = probeLevelDat(reader)
+        var notes: [String] = []
+        if let w = level.warning { notes.append(w) }
+        if level.commandsEnabled == false {
+            notes.append("存档命令开关原为关，已在副本打开")
+        }
+        if let detected = level.syntax,
+           detected != opt.syntax {
+            notes.append("存档探测为\(detected.label)，"
+                + "函数按所选\(opt.syntax.label)生成，"
+                + "无声请换语法重试")
+        }
         let packDir = root + "behavior_packs/mcw_" + base + "/"
         let registerNames = [
             root + "world_behavior_packs.json",
@@ -714,8 +731,22 @@ enum WCInjector {
                 continue
             }
             if meta.name.hasSuffix("/") { continue }
-            let data = try reader.entryData(
+            guard meta.rawSize <= 256 * 1024 * 1024 else {
+                throw WCError("存档内文件过大"
+                    + "（\(meta.name)），无法注入")
+            }
+            var data = try reader.entryData(
                 meta, maxBytes: max(meta.rawSize, 1))
+            if meta.name == level.entryName,
+               let patched = level.patchedData {
+                data = patched
+            } else {
+                data = try WCSaveCrypto.transform(
+                    data, entryName: meta.name,
+                    dbPrefix: dbPrefix,
+                    to: opt.saveEncryption,
+                    key: detection.key)
+            }
             try stage(meta.name, data)
         }
         // 行为包条目：从生成的 .mcpack 读出逐条写入
@@ -731,12 +762,18 @@ enum WCInjector {
         // 注册：已有列表保留并去重追加本包
         for name in registerNames {
             var list: [[String: Any]] = []
-            if let meta = reader.meta(named: name),
-               let data = try? reader.entryData(
-                   meta, maxBytes: 4 * 1024 * 1024),
-               let parsed = try? JSONSerialization
-                   .jsonObject(with: data),
-               let array = parsed as? [[String: Any]] {
+            if let meta = reader.meta(named: name) {
+                // 解析失败绝不静默注销原有行为包
+                let data = try reader.entryData(
+                    meta, maxBytes: 4 * 1024 * 1024)
+                guard let parsed = try? JSONSerialization
+                        .jsonObject(with: data),
+                      let array = parsed
+                        as? [[String: Any]] else {
+                    throw WCError("存档行为包注册文件"
+                        + "解析失败，已拒绝注入"
+                        + "（怕注销存档原有行为包）")
+                }
                 list = array.filter {
                     ($0["pack_id"] as? String) != packUUID
                 }
@@ -782,8 +819,9 @@ enum WCInjector {
             url: outputURL, byteCount: byteCount,
             syntax: opt.syntax, blocks: 0, events: events,
             sizeX: 0, sizeY: 0, sizeZ: 0,
-            warning: "进世界输入 /function \(base) 播放"
-                + "（停止加 _stop）",
+            warning: (["进世界输入 /function \(base) 播放"
+                + "（停止加 _stop）"] + notes)
+                .joined(separator: "；"),
             verified: true)
     }
 

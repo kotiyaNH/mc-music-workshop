@@ -947,6 +947,54 @@ enum WCMcFolder {
     /// - <base>.mcfunction：启动函数副本（手动
     ///   放进已有行为包时用，须同放 _tick/_stop
     ///   并在 tick.json 注册，包内已齐）。
+
+    /// 分桶调度：每 20 tick 一桶子函数，tick 函数
+    /// 只 dispatch 当前桶。大曲若全表扫描，每 tick
+    /// 要跑几万条 execute 判断，游戏必卡/截断。
+    static func bucketedTickEntries(
+        base: String, objective: String,
+        events: [(tick: Int, command: String)],
+        duration: Int
+    ) -> [(name: String, text: String)] {
+        let bucketSize = 20
+        var buckets: [Int: [String]] = [:]
+        for event in events {
+            buckets[event.tick / bucketSize, default: []]
+                .append("execute if score #t \(objective) "
+                    + "matches \(event.tick) run "
+                    + event.command)
+        }
+        var tickLines: [String] = [
+            "# \(base) 每 tick 调度（tick.json 注册，勿手动运行）",
+            "execute if score #play \(objective) "
+                + "matches 1 run scoreboard players "
+                + "add #t \(objective) 1",
+        ]
+        for bucket in buckets.keys.sorted() {
+            let lo = bucket * bucketSize
+            let hi = lo + bucketSize - 1
+            tickLines.append(
+                "execute if score #play \(objective) "
+                + "matches 1 if score #t \(objective) "
+                + "matches \(lo)..\(hi) run function "
+                + "\(base)_b\(bucket)")
+        }
+        tickLines.append(
+            "execute if score #t \(objective) matches "
+            + "\(duration + 1) run scoreboard players "
+            + "set #play \(objective) 0")
+        var entries: [(name: String, text: String)] = [(
+            "functions/\(base)_tick.mcfunction",
+            tickLines.joined(separator: "\n") + "\n")]
+        for bucket in buckets.keys.sorted() {
+            entries.append((
+                "functions/\(base)_b\(bucket).mcfunction",
+                (buckets[bucket] ?? [])
+                    .joined(separator: "\n") + "\n"))
+        }
+        return entries
+    }
+
     static func makeExportFiles(
         result: WCMcScanResult, outputName: String
     ) throws -> [(fileName: String, data: Data)] {
@@ -988,13 +1036,7 @@ enum WCMcFolder {
             "# \(commentSafe(base)) 停止",
             "scoreboard players set #play \(objective) 0",
         ].joined(separator: "\n") + "\n"
-        var tickLines: [String] = [
-            "# \(commentSafe(base)) 每 tick 调度"
-                + "（tick.json 注册，勿手动运行）",
-            "execute if score #play \(objective) "
-                + "matches 1 run scoreboard players "
-                + "add #t \(objective) 1",
-        ]
+        var bucketEvents: [(tick: Int, command: String)] = []
         for event in result.events {
             var command = commentSafe(event.command)
                 .trimmingCharacters(in: .whitespaces)
@@ -1002,16 +1044,12 @@ enum WCMcFolder {
                 command = String(command.dropFirst())
             }
             guard !command.isEmpty else { continue }
-            tickLines.append(
-                "execute if score #t \(objective) "
-                + "matches \(event.tick) run \(command)")
+            bucketEvents.append((event.tick, command))
         }
-        tickLines.append(
-            "execute if score #t \(objective) matches "
-            + "\(result.durationTicks + 1) run "
-            + "scoreboard players set #play "
-            + "\(objective) 0")
-        let tickText = tickLines.joined(separator: "\n") + "\n"
+        let tickEntries = bucketedTickEntries(
+            base: base, objective: objective,
+            events: bucketEvents,
+            duration: result.durationTicks)
         let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
         let manifest: [String: Any] = [
             "format_version": 2,
@@ -1038,9 +1076,10 @@ enum WCMcFolder {
             WCZip.Entry(
                 name: "functions/\(base).mcfunction",
                 data: Data(startText.utf8)),
-            WCZip.Entry(
-                name: "functions/\(base)_tick.mcfunction",
-                data: Data(tickText.utf8)),
+        ] + tickEntries.map {
+            WCZip.Entry(name: $0.name,
+                        data: Data($0.text.utf8))
+        } + [
             WCZip.Entry(
                 name: "functions/\(base)_stop.mcfunction",
                 data: Data(stopText.utf8)),

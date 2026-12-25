@@ -1324,6 +1324,22 @@ extension UI2ExploreView {
         // swipeActions 承载，此处不重复挂（双挂
         // 会叠手势、动作重复出现）
         .contextMenu { trackMenuItems(track) }
+        // 可见 ··· 入口：删除/收藏/重命名不只靠
+        // 滑动+长按（新用户找不到）
+        .overlay(alignment: .trailing) {
+            Menu {
+                trackMenuItems(track)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Circle())
+                    .expandedTouchTarget(
+                        horizontal: 4, vertical: 4)
+            }
+            .accessibilityLabel("曲目菜单")
+        }
     }
 }
 

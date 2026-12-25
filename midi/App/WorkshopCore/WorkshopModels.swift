@@ -298,6 +298,11 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// 格式建议语法（仅自动档采用）。
+    /// 函数类不建塔，不受塔布局上限约束。
+    var isFunctionKind: Bool {
+        self == .functionPack || self == .injectFunctionSave
+    }
+
     var suggestedSyntax: WCCommandSyntax {
         self == .mcworld ? .international : .netease
     }

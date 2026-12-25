@@ -2034,14 +2034,12 @@ struct UI2WorkshopView: View {
 
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("存出成功才记记录。")
+            Text("选一种格式导出，存出成功才记记录。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
-            // 存档区置顶：识别/改名/播放指令/生成
-            // 不再埋在导出格式下方找不到（真机反馈）
-            WCMcFolderSection(outputFocus: $focusedField,
-                             session: session)
-            saveEncryptionSelector
+            // 状态行在导出卡内：失败/拦截/播放指令
+            // 不再埋到页面最底部像没反应
+            statusLine
             if session.isExporting {
                 Text("导出中…")
                     .font(.system(size: 14, weight: .bold))
@@ -2092,6 +2090,10 @@ struct UI2WorkshopView: View {
                 }
                 exportHint
             }
+            saveEncryptionSelector
+            // MC 存档区在格式下方：存档转函数入口
+            WCMcFolderSection(outputFocus: $focusedField,
+                             session: session)
         }
     }
 
@@ -2185,10 +2187,13 @@ struct UI2WorkshopView: View {
             }
     }
 
-    private var exportDisabled: Bool {
+    private func exportDisabled(
+        _ kind: WCExportKind
+    ) -> Bool {
         session.song == nil || isParsing
             || session.estimate == nil
-            || session.estimate?.isOverLimit == true
+            || (!kind.isFunctionKind
+                && session.estimate?.isOverLimit == true)
             || (session.estimate?.events ?? 0) == 0
     }
 
@@ -2261,8 +2266,8 @@ struct UI2WorkshopView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .disabled(exportDisabled)
-        .opacity(exportDisabled ? 0.45 : 1)
+        .disabled(exportDisabled(kind))
+        .opacity(exportDisabled(kind) ? 0.45 : 1)
     }
 
     /// 导出落点：唯一子目录 + 真文件名，分享面板里

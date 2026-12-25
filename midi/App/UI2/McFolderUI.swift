@@ -468,7 +468,10 @@ final class WCMcFolderStore: ObservableObject {
                         + "输入播放指令即可按节拍播放。"
                         + triple.1,
                         error: !triple.2)
-                    self.presentShare(triple.0)
+                    // 自检不过不分享坏包，差异摆在状态行
+                    if triple.2 {
+                        self.presentShare(triple.0)
+                    }
                 case .failure(let error):
                     self.setStatus(
                         "生成失败：\(error.localizedDescription)",

@@ -320,7 +320,8 @@ final class WCWorkshopSession: ObservableObject {
             setStatus("正在估算命令数，等估算完成再导出。", .warning)
             return
         }
-        if let limitError = estimate.limitError {
+        if !kind.isFunctionKind,
+           let limitError = estimate.limitError {
             setStatus(limitError, .error)
             return
         }
@@ -361,7 +362,8 @@ final class WCWorkshopSession: ObservableObject {
             setStatus("正在估算命令数，等估算完成再注入。", .warning)
             return
         }
-        if let limitError = estimate.limitError {
+        if !kind.isFunctionKind,
+           let limitError = estimate.limitError {
             setStatus(limitError, .error)
             return
         }
