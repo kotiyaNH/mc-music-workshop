@@ -1181,3 +1181,134 @@ struct GlassSegmented<T: Hashable>: View {
         }
     }
 }
+
+// MARK: - 悬浮顶栏（首页口径，全 App 统一）
+
+/// 首页顶栏分段：中间玻璃胶囊、选中深色实心
+/// 胶囊液态滑动、段宽恒定不跳变（同
+/// UI2Explore 单曲/歌单/专辑）。页面顶栏分段
+/// 一律用它，禁止整宽撑满分段条。
+struct FloatingTopSegmented<T: Hashable>: View {
+    let options: [(value: T, title: String)]
+    @Binding var selection: T
+    /// 单段宽（竖屏口径，横屏 ×0.85）。
+    var segmentWidth: CGFloat = 64
+    var fontSize: CGFloat = 16
+    var landscape: Bool = false
+    @Namespace private var ns
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.value) { option in
+                Button {
+                    selection = option.value
+                } label: {
+                    Text(option.title)
+                        .font(.system(
+                            size: landscape
+                                ? fontSize - 2 : fontSize,
+                            weight: selection == option.value
+                                ? .bold : .semibold))
+                        .foregroundStyle(
+                            selection == option.value
+                                ? Color.white
+                                : DesignTokens.ink)
+                        .lineLimit(1)
+                        .frame(
+                            width: DesignTokens.scaled(
+                                segmentWidth,
+                                landscape: landscape),
+                            height: landscape ? 40 : 48)
+                        .scaleEffect(
+                            selection == option.value
+                                ? 1.04 : 1)
+                        .background {
+                            if selection == option.value {
+                                Capsule()
+                                    .fill(Color.black
+                                        .opacity(0.72))
+                                    .matchedGeometryEffect(
+                                        id: "floatingTopSegment",
+                                        in: ns)
+                            }
+                        }
+                        .contentShape(Capsule())
+                        .expandedTouchTarget(
+                            vertical: landscape ? 2 : 0)
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(
+                    selection == option.value
+                        ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .liquidGlassSurface(in: Capsule(),
+                            interactive: true, clear: true)
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       UI2Motion.popCurve),
+                   value: selection)
+        .sensoryFeedback(.selection, trigger: selection)
+    }
+}
+
+/// 首页顶栏圆钮面：48 玻璃圆（横屏 ×0.85），
+/// Button/Menu 共用同一张脸，左右对等。
+struct FloatingTopCircleLabel: View {
+    let systemImage: String
+    var landscape: Bool = false
+    var filled: Bool = false
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: landscape ? 15 : 17,
+                          weight: .semibold))
+            .foregroundStyle(filled
+                ? DesignTokens.primaryInk
+                : DesignTokens.ink)
+            .frame(
+                width: DesignTokens.scaled(
+                    DesignTokens.roundButtonSize,
+                    landscape: landscape),
+                height: DesignTokens.scaled(
+                    DesignTokens.roundButtonSize,
+                    landscape: landscape))
+            .background {
+                if filled {
+                    Circle().fill(DesignTokens.primaryFill)
+                }
+            }
+            .liquidGlassSurface(in: Circle(),
+                                interactive: true,
+                                clear: !filled)
+            .contentShape(Circle())
+            .expandedTouchTarget(
+                horizontal: landscape ? 2 : 0,
+                vertical: landscape ? 2 : 0)
+    }
+}
+
+/// 顶栏中间标题胶囊：无分段页（设置/工具）
+/// 标题收进与分段同高的玻璃胶囊真居中，
+/// 不再左大标题 + 整宽实底条。
+struct FloatingTopTitleCapsule: View {
+    let title: String
+    var landscape: Bool = false
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: landscape ? 14 : 16,
+                          weight: .bold))
+            .foregroundStyle(DesignTokens.ink)
+            .lineLimit(1)
+            .padding(.horizontal, 20)
+            .frame(height: landscape ? 48 : 56)
+            .liquidGlassSurface(in: Capsule(),
+                                interactive: true,
+                                clear: true)
+    }
+}

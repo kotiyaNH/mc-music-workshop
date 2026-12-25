@@ -585,11 +585,12 @@ struct UI2WorkshopView: View {
 
     private var topBar: some View {
         ZStack {
-            GlassSegmented(
+            FloatingTopSegmented(
                 options: [(0, "流水线"), (1, "记录")],
-                selection: $tab)
-                .fixedSize(horizontal: true,
-                           vertical: false)
+                selection: $tab,
+                segmentWidth: 72,
+                fontSize: 15,
+                landscape: isCompactHeight)
             HStack {
                 topRoundButton(
                     "info.circle",

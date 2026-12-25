@@ -768,19 +768,19 @@ internal fun Ui2WorkshopPanel(
                         }
                         zipFile
                     } else {
-                        val fn = files[1]
+                        val fn = files[0]
                         File(dir, fn.fileName).apply {
                             writeBytes(fn.bytes)
                         }
                     }
                 }
                 status = if (withBeatTableZip) {
-                    "已生成节拍表与函数文件（zip），" +
-                        "解压后把 .mcfunction 放进行为包 " +
-                        "functions 文件夹即可导入。"
+                    "已生成行为包与节拍表（zip），" +
+                        "解压后把 .mcpack 导入游戏并在" +
+                        "世界行为包里启用。"
                 } else {
-                    "已生成函数文件，把它放进行为包 " +
-                        "functions 文件夹后进游戏输入播放指令。"
+                    "已生成行为包，把 .mcpack 导入游戏" +
+                        "并启用后进世界输入播放指令。"
                 }
                 statusError = false
                 onExport(out, out.name)
@@ -2231,17 +2231,19 @@ internal fun Ui2WorkshopPanel(
                                     )
                                 }
                                 Text(
-                                    "将生成 $base-节拍表.json 与 " +
-                                        "$base.mcfunction",
+                                    "将生成 $base.mcpack 行为包" +
+                                        "（含函数与调度）与节拍表。" +
+                                        "函数名只用小写字母/数字/" +
+                                        "下划线，中文名自动换安全名。",
                                     color = Color.White.copy(
                                         alpha = 0.65f,
                                     ),
                                     fontSize = 11.sp,
                                 )
                                 Text(
-                                    "播放指令（把 .mcfunction " +
-                                        "放进行为包 functions " +
-                                        "文件夹后，进游戏输入）",
+                                    "播放指令（先把 .mcpack 导入" +
+                                        "游戏并在世界行为包里启用，" +
+                                        "进世界后输入）",
                                     color = Color.White.copy(
                                         alpha = 0.8f,
                                     ),

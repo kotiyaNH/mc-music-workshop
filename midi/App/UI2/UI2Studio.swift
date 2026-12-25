@@ -522,6 +522,17 @@ struct UI2StudioView: View {
                     .layoutPriority(2)
                     .fixedSize(horizontal: false,
                                vertical: true)
+                    // 底组整块下移到底边距与首页 Dock
+                    // 对等（物理底 12）：只 offset 不改
+                    // 布局高，封面位置原地不动。现口径
+                    // 安全区内 +8/6 离物理底 42/27，
+                    // 比首页多 30/17，下移补齐差值。
+                    .offset(y: max(0,
+                        DesignTokens.windowBottomSafeInset
+                            + (isCompactHeight ? 6 : 8)
+                            - DesignTokens.scaled(
+                                DesignTokens.dockBottomInset,
+                                landscape: isCompactHeight)))
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.scaled(
@@ -1064,6 +1075,11 @@ struct UI2StudioView: View {
                     .foregroundStyle(
                         DesignTokens.inkSecondary)
                     .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(height: buttonSize)
+                    .liquidGlassSurface(in: Capsule(),
+                                        interactive: true,
+                                        clear: true)
             }
             Spacer()
             Color.clear.frame(width: buttonSize,

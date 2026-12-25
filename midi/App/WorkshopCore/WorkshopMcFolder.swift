@@ -837,27 +837,88 @@ enum WCMcFolder {
 
     // MARK: 转换文件（节拍表 JSON + .mcfunction）
 
-    /// 输出名净化：用户改名后用它作文件名与函数名，
-    /// 非法字符换下划线，防路径穿越。
+    /// 输出名净化 = 游戏函数名净化：基岩/网易版
+    /// 函数名只认小写字母、数字、下划线、连字符，
+    /// 中文/大写/点号文件名游戏直接报「没有找到
+    /// 函数」。旧版只换路径非法字符，自动名=存档名
+    /// （常为中文）原样进函数名，真机必失败且自检
+    /// 查不出。现严格净化：小写化、非法字符换
+    /// 下划线、全被换掉（纯中文名）时用 fallback
+    /// 加原名短哈希防多首撞名。
     static func sanitizeOutputName(
         _ raw: String, fallback: String
     ) -> String {
-        let invalid = CharacterSet(
-            charactersIn: "\\/:*?\"<>|@[],;'{}()`$&!")
-            .union(.controlCharacters)
-            .union(.whitespacesAndNewlines)
-        var cleaned = raw.unicodeScalars.map {
-            invalid.contains($0) ? "_" : String($0)
-        }.joined()
+        var cleaned = ""
+        for scalar in raw.lowercased().unicodeScalars {
+            let v = scalar.value
+            if (97...122).contains(v)
+                || (48...57).contains(v)
+                || v == 95 || v == 45 {
+                cleaned.unicodeScalars.append(scalar)
+            } else {
+                cleaned.append("_")
+            }
+        }
         while cleaned.contains("__") {
-            cleaned = cleaned.replacingOccurrences(of: "__", with: "_")
+            cleaned = cleaned.replacingOccurrences(
+                of: "__", with: "_")
         }
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "._"))
-        if cleaned.count > 60 {
-            cleaned = String(cleaned.prefix(60))
-                .trimmingCharacters(in: CharacterSet(charactersIn: "._"))
+        cleaned = cleaned.trimmingCharacters(
+            in: CharacterSet(charactersIn: "_-"))
+        if cleaned.count > 48 {
+            cleaned = String(cleaned.prefix(48))
+                .trimmingCharacters(
+                    in: CharacterSet(charactersIn: "_-"))
         }
-        return cleaned.isEmpty ? fallback : cleaned
+        // 纯数字/数字开头或全空：函数名不可靠，
+        // 退 fallback + 原名哈希（同名同哈希，
+        // 不同中文名不撞）。
+        let hasLetter = cleaned.unicodeScalars.contains {
+            (97...122).contains($0.value)
+        }
+        if !hasLetter {
+            return fallback + "_" + shortHash(raw)
+        }
+        if let first = cleaned.unicodeScalars.first,
+           (48...57).contains(first.value) {
+            cleaned = "m_" + cleaned
+        }
+        return cleaned
+    }
+
+    /// 原名短哈希（FNV-1a 32 位，6 位十六进制）：
+    /// 中文名退 fallback 时区分不同曲目、计分板
+    /// 目标名与包 UUID 派生共用。
+    static func shortHash(_ text: String) -> String {
+        var hash: UInt32 = 0x811c_9dc5
+        for byte in text.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 0x0100_0193
+        }
+        return String(format: "%06x", hash & 0xFF_FFFF)
+    }
+
+    /// 由种子派生稳定 UUID（同名同包，重复导入
+    /// 覆盖同一行为包，不堆一堆同名包）。
+    static func stableUUID(seed: String) -> String {
+        var bytes: [UInt8] = []
+        var state: UInt32 = 0x811c_9dc5
+        for i in 0..<16 {
+            for byte in seed.utf8 {
+                state ^= UInt32(byte) &+ UInt32(i)
+                state = state &* 0x0100_0193
+                state ^= state >> 13
+            }
+            bytes.append(UInt8(truncatingIfNeeded: state >> 8))
+        }
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let hex = bytes.map { String(format: "%02x", $0) }
+        return hex[0..<4].joined() + "-"
+            + hex[4..<6].joined() + "-"
+            + hex[6..<8].joined() + "-"
+            + hex[8..<10].joined() + "-"
+            + hex[10..<16].joined()
     }
 
     private struct BeatTable: Codable {
@@ -872,10 +933,20 @@ enum WCMcFolder {
         var events: [WCMcPlaysoundEvent]
     }
 
-    /// 生成两个文件：节拍表 JSON（工坊工程口径）+
-    /// .mcfunction（函数名随输出名，命令可直接播放；
-    /// tick 以注释标注，整表按节拍调度需配合
-    /// scoreboard/schedule，文件头已明说）。
+    /// 生成可直接进游戏播放的行为包 + 节拍表：
+    /// - <base>.mcpack：行为包（manifest +
+    ///   functions/<base>.mcfunction 启动 +
+    ///   <base>_tick 每 tick 调度 + <base>_stop
+    ///   停止 + tick.json）。导入游戏、在世界
+    ///   行为包里启用后输入 /function <base>
+    ///   即按节拍播放。旧版只给裸 .mcfunction，
+    ///   游戏只加载已启用行为包 functions/ 里的
+    ///   函数，裸文件放哪都报「没有找到函数」；
+    ///   且全部命令同 tick 执行根本不是音乐。
+    /// - <base>-节拍表.json：工坊工程口径。
+    /// - <base>.mcfunction：启动函数副本（手动
+    ///   放进已有行为包时用，须同放 _tick/_stop
+    ///   并在 tick.json 注册，包内已齐）。
     static func makeExportFiles(
         result: WCMcScanResult, outputName: String
     ) throws -> [(fileName: String, data: Data)] {
@@ -896,40 +967,90 @@ enum WCMcFolder {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let json = try encoder.encode(table)
 
-        // 注释行内容来自存档名/警告（可含换行）：
-        // 不净化会被注入成函数文件里的真命令。
         func commentSafe(_ text: String) -> String {
             text.replacingOccurrences(of: "\n", with: " ")
                 .replacingOccurrences(of: "\r", with: " ")
         }
-        var lines: [String] = [
-            "# \(commentSafe(base))",
-            "# 函数名：\(commentSafe(base))",
+        // 计分板目标名 ≤16 字符：mcw_ + 哈希 6 位。
+        let objective = "mcw_" + shortHash(base)
+        let startText = [
+            "# \(commentSafe(base)) 启动：/function \(base)",
             "# 来源存档：\(commentSafe(result.saveName))"
                 + "（只读识别，未改存档）",
             "# playsound \(result.playsoundCount) 音 · "
-                + "序列 \(result.sequenceCount) 条 · "
-                + "时长 \(result.durationTicks) tick",
-            "# 直接运行本函数会同时播放全部命令；"
-                + "按 tick 节拍播放请用节拍表 JSON 调度。",
+                + "时长 \(result.durationTicks) tick · "
+                + "停止：/function \(base)_stop",
+            "scoreboard objectives add \(objective) dummy",
+            "scoreboard players set #t \(objective) -1",
+            "scoreboard players set #play \(objective) 1",
+        ].joined(separator: "\n") + "\n"
+        let stopText = [
+            "# \(commentSafe(base)) 停止",
+            "scoreboard players set #play \(objective) 0",
+        ].joined(separator: "\n") + "\n"
+        var tickLines: [String] = [
+            "# \(commentSafe(base)) 每 tick 调度"
+                + "（tick.json 注册，勿手动运行）",
+            "execute if score #play \(objective) "
+                + "matches 1 run scoreboard players "
+                + "add #t \(objective) 1",
         ]
-        for warning in result.warnings {
-            lines.append("# 注意：\(commentSafe(warning))")
-        }
-        var currentSequence = 0
         for event in result.events {
-            if event.sequence != currentSequence {
-                currentSequence = event.sequence
-                lines.append("")
-                lines.append("# 序列 \(currentSequence)")
+            var command = commentSafe(event.command)
+                .trimmingCharacters(in: .whitespaces)
+            if command.hasPrefix("/") {
+                command = String(command.dropFirst())
             }
-            lines.append("# tick \(event.tick)")
-            lines.append(commentSafe(event.command))
+            guard !command.isEmpty else { continue }
+            tickLines.append(
+                "execute if score #t \(objective) "
+                + "matches \(event.tick) run \(command)")
         }
-        let functionText = lines.joined(separator: "\n") + "\n"
+        tickLines.append(
+            "execute if score #t \(objective) matches "
+            + "\(result.durationTicks + 1) run "
+            + "scoreboard players set #play "
+            + "\(objective) 0")
+        let tickText = tickLines.joined(separator: "\n") + "\n"
+        let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
+        let manifest: [String: Any] = [
+            "format_version": 2,
+            "header": [
+                "name": "MC音乐工坊 · \(base)",
+                "description": "函数播放：/function \(base)"
+                    + "（\(result.playsoundCount) 音）",
+                "uuid": stableUUID(seed: "header:" + base),
+                "version": [1, 0, 0],
+                "min_engine_version": [1, 21, 0],
+            ],
+            "modules": [[
+                "type": "data",
+                "uuid": stableUUID(seed: "module:" + base),
+                "version": [1, 0, 0],
+            ]],
+        ]
+        let manifestData = try JSONSerialization.data(
+            withJSONObject: manifest,
+            options: [.prettyPrinted, .sortedKeys])
+        let pack = try WCZip.write(entries: [
+            WCZip.Entry(name: "manifest.json",
+                        data: manifestData),
+            WCZip.Entry(
+                name: "functions/\(base).mcfunction",
+                data: Data(startText.utf8)),
+            WCZip.Entry(
+                name: "functions/\(base)_tick.mcfunction",
+                data: Data(tickText.utf8)),
+            WCZip.Entry(
+                name: "functions/\(base)_stop.mcfunction",
+                data: Data(stopText.utf8)),
+            WCZip.Entry(name: "functions/tick.json",
+                        data: Data(tickJSON.utf8)),
+        ])
         return [
+            ("\(base).mcpack", pack),
             ("\(base)-节拍表.json", json),
-            ("\(base).mcfunction", Data(functionText.utf8)),
+            ("\(base).mcfunction", Data(startText.utf8)),
         ]
     }
 

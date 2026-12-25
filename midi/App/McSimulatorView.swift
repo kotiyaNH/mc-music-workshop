@@ -254,13 +254,28 @@ struct McSimulatorModule: View {
             // 都 nil 时渲染占位 + 退出按钮，绝不空白被困。
             if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("MC 模拟器 · 全屏")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(pal.text)
-                        Spacer()
-                        pill("退出全屏") { showFull = false }
+                    ZStack {
+                        FloatingTopTitleCapsule(
+                            title: "MC 模拟器 · 全屏")
+                        HStack {
+                            Color.clear.frame(
+                                width: DesignTokens
+                                    .roundButtonSize,
+                                height: 1)
+                            Spacer(minLength: 0)
+                            Button {
+                                showFull = false
+                            } label: {
+                                FloatingTopCircleLabel(
+                                    systemImage: "xmark")
+                            }
+                            .buttonStyle(
+                                PressScaleButtonStyle())
+                            .accessibilityLabel("退出全屏")
+                        }
                     }
+                    .frame(height: DesignTokens
+                        .capsulePrimaryHeight)
                     tower3D(sim, full: true)
                     HStack(spacing: 8) {
                         pill("按按钮", primary: true) {

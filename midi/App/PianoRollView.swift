@@ -42,7 +42,6 @@ struct PianoRollView: View {
             VStack(spacing: 0) {
                 toolbar(pal: pal, parsed: parsed,
                         showVelocity: showVelocity)
-                Divider()
                 if parsed.channels.isEmpty {
                     Text("这首曲目没有音符通道，换一首播放。")
                         .font(.system(size: 13))
@@ -241,7 +240,6 @@ struct PianoRollView: View {
             .padding(.vertical, 4)
         }
         .frame(maxWidth: .infinity)
-        .background(pal.headerBG)
     }
 
     private func zoomControls(pal: Palette, flexible: Bool) -> some View {

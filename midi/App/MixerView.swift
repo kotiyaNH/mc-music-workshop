@@ -168,8 +168,6 @@ struct MixerView: View {
                 }
                 .padding(.horizontal, DesignTokens.dawMargin)
                 .frame(minHeight: embedded ? 30 : 36)
-                .background(pal.headerBG)
-                Divider()
                 if parsed.channels.isEmpty {
                     Text("这首曲目没有音符通道，换一首播放。")
                         .font(.system(size: 13))

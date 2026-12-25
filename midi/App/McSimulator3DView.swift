@@ -72,19 +72,28 @@ struct McSimulator3DModule: View {
             // B1：优先打开时快照；都 nil 时占位+退出。
             if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("工坊 3D 漫游 · 全屏")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(pal.text)
-                        Spacer()
-                        Button("退出全屏") { showFull = false }
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(pal.text)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(pal.barGlass, in: Capsule())
-                            .expandedTouchTarget(vertical: 6)
+                    ZStack {
+                        FloatingTopTitleCapsule(
+                            title: "工坊 3D 漫游 · 全屏")
+                        HStack {
+                            Color.clear.frame(
+                                width: DesignTokens
+                                    .roundButtonSize,
+                                height: 1)
+                            Spacer(minLength: 0)
+                            Button {
+                                showFull = false
+                            } label: {
+                                FloatingTopCircleLabel(
+                                    systemImage: "xmark")
+                            }
+                            .buttonStyle(
+                                PressScaleButtonStyle())
+                            .accessibilityLabel("退出全屏")
+                        }
                     }
+                    .frame(height: DesignTokens
+                        .capsulePrimaryHeight)
                     McSimulator3DContent(sim: sim, resetKey: resetKey,
                                          pal: pal, full: true)
                 }

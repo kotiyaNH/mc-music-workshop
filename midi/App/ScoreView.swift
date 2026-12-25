@@ -227,8 +227,6 @@ private struct ScoreContent: View, Equatable {
                 .padding(.vertical, 4)
             }
             .frame(maxWidth: .infinity)
-            .background(pal.headerBG)
-            Divider()
             // D6 矮面板/横屏不硬裁：谱面内容高下限
             // 134（线距 7 时双谱 14×7=98 + 上下
             // 各 18 呼吸）；可用高不足时纵滚够得着

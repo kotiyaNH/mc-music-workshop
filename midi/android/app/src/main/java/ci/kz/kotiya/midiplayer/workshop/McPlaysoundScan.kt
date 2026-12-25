@@ -1,6 +1,9 @@
 package ci.kz.kotiya.midiplayer.workshop
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.util.Locale
 import kotlin.math.abs
 
@@ -700,27 +703,74 @@ object McPlaysoundScan {
     // ---------------------------------------------------------------
 
     /**
-     * 输出名净化（与 iOS 同口径）：非法字符换下划线、
-     * trim、去前导点、截 60 字，空则用 fallback。
+     * 输出名净化 = 游戏函数名净化（与 iOS 同口径）：
+     * 只认小写字母/数字/下划线/连字符，中文/大写
+     * 游戏报「没有找到函数」；纯中文名退 fallback
+     * 加原名短哈希防撞名。
      */
     fun sanitizeOutputName(raw: String, fallback: String): String {
-        val invalid = "\\/:*?\"<>|"
-        var cleaned = raw.map { c ->
-            if (c in invalid || c.isISOControl()) '_' else c
-        }.joinToString("").trim()
-        while (cleaned.startsWith(".")) cleaned = cleaned.drop(1)
-        if (cleaned.length > 60) cleaned = cleaned.take(60)
-        return cleaned.ifEmpty { fallback }
+        var cleaned = raw.lowercase(Locale.ROOT).map { c ->
+            if (c in 'a'..'z' || c in '0'..'9' ||
+                c == '_' || c == '-') c else '_'
+        }.joinToString("")
+        while (cleaned.contains("__")) {
+            cleaned = cleaned.replace("__", "_")
+        }
+        cleaned = cleaned.trim('_', '-')
+        if (cleaned.length > 48) {
+            cleaned = cleaned.take(48).trim('_', '-')
+        }
+        if (cleaned.none { it in 'a'..'z' }) {
+            return fallback + "_" + shortHash(raw)
+        }
+        if (cleaned.first() in '0'..'9') cleaned = "m_$cleaned"
+        return cleaned
     }
 
-    /** 播放指令：函数文件放进行为包 functions 后进游戏输入。 */
+    fun shortHash(text: String): String {
+        var hash = 0x811c9dc5.toInt()
+        for (byte in text.toByteArray(Charsets.UTF_8)) {
+            hash = hash xor (byte.toInt() and 0xFF)
+            hash *= 0x01000193
+        }
+        return "%06x".format(hash and 0xFFFFFF)
+    }
+
+    fun stableUUID(seed: String): String {
+        val bytes = ByteArray(16)
+        var state = 0x811c9dc5.toInt()
+        for (i in 0 until 16) {
+            for (byte in seed.toByteArray(Charsets.UTF_8)) {
+                state = state xor
+                    ((byte.toInt() and 0xFF) + i)
+                state *= 0x01000193
+                state = state xor (state ushr 13)
+            }
+            bytes[i] = (state ushr 8).toByte()
+        }
+        bytes[6] = ((bytes[6].toInt() and 0x0F) or 0x40).toByte()
+        bytes[8] = ((bytes[8].toInt() and 0x3F) or 0x80).toByte()
+        val hex = bytes.joinToString("") {
+            "%02x".format(it.toInt() and 0xFF)
+        }
+        return hex.substring(0, 8) + "-" +
+            hex.substring(8, 12) + "-" +
+            hex.substring(12, 16) + "-" +
+            hex.substring(16, 20) + "-" +
+            hex.substring(20, 32)
+    }
+
+    /** 播放指令：行为包启用后进游戏输入。 */
     fun playCommand(outputName: String): String =
         "/function ${sanitizeOutputName(outputName, "playsound")}"
 
     /**
-     * 生成两个文件（顺序与 iOS 一致）：节拍表 JSON +
-     * .mcfunction。函数名随输出名，tick 以注释标注，
-     * 文件头明说直接运行会同时播放全部命令。
+     * 生成行为包 .mcpack + 节拍表 + 启动函数副本
+     * （与 iOS 同口径）：包内 manifest +
+     * functions/<base>.mcfunction 启动 +
+     * <base>_tick 每 tick 调度 + <base>_stop +
+     * tick.json。旧版裸 .mcfunction 游戏不加载、
+     * 全部命令同 tick 执行，必播放失败。
      */
     fun makeExportFiles(
         result: ScanResult,
@@ -728,38 +778,93 @@ object McPlaysoundScan {
     ): List<ExportFile> {
         val base = sanitizeOutputName(outputName, "playsound")
         val json = beatTableJson(result, base)
-        val lines = mutableListOf(
-            "# $base",
-            "# 函数名：$base",
-            "# 来源存档：${result.saveName}（只读识别，未改存档）",
+        fun commentSafe(text: String) =
+            text.replace("\n", " ").replace("\r", " ")
+        val objective = "mcw_" + shortHash(base)
+        val startText = listOf(
+            "# ${commentSafe(base)} 启动：/function $base",
+            "# 来源存档：${commentSafe(result.saveName)}" +
+                "（只读识别，未改存档）",
             "# playsound ${result.playsoundCount} 音 · " +
-                "序列 ${result.sequenceCount} 条 · " +
-                "时长 ${result.durationTicks} tick",
-            "# 直接运行本函数会同时播放全部命令；" +
-                "按 tick 节拍播放请用节拍表 JSON 调度。",
+                "时长 ${result.durationTicks} tick · " +
+                "停止：/function ${base}_stop",
+            "scoreboard objectives add $objective dummy",
+            "scoreboard players set #t $objective -1",
+            "scoreboard players set #play $objective 1",
+        ).joinToString("\n") + "\n"
+        val stopText = listOf(
+            "# ${commentSafe(base)} 停止",
+            "scoreboard players set #play $objective 0",
+        ).joinToString("\n") + "\n"
+        val tickLines = mutableListOf(
+            "# ${commentSafe(base)} 每 tick 调度" +
+                "（tick.json 注册，勿手动运行）",
+            "execute if score #play $objective " +
+                "matches 1 run scoreboard players " +
+                "add #t $objective 1",
         )
-        for (warning in result.warnings) {
-            lines.add("# 注意：$warning")
-        }
-        var currentSequence = 0
         for (event in result.events) {
-            if (event.sequence != currentSequence) {
-                currentSequence = event.sequence
-                lines.add("")
-                lines.add("# 序列 $currentSequence")
+            var command = commentSafe(event.command).trim()
+            if (command.startsWith("/")) {
+                command = command.drop(1)
             }
-            lines.add("# tick ${event.tick}")
-            lines.add(event.command)
+            if (command.isEmpty()) continue
+            tickLines.add(
+                "execute if score #t $objective " +
+                    "matches ${event.tick} run $command",
+            )
         }
-        val functionText = lines.joinToString("\n") + "\n"
+        tickLines.add(
+            "execute if score #t $objective matches " +
+                "${result.durationTicks + 1} run " +
+                "scoreboard players set #play " +
+                "$objective 0",
+        )
+        val tickText = tickLines.joinToString("\n") + "\n"
+        val manifest = """
+            {
+              "format_version": 2,
+              "header": {
+                "name": "MC音乐工坊 · $base",
+                "description": "函数播放：/function $base（${result.playsoundCount} 音）",
+                "uuid": "${stableUUID("header:$base")}",
+                "version": [1, 0, 0],
+                "min_engine_version": [1, 21, 0]
+              },
+              "modules": [{
+                "type": "data",
+                "uuid": "${stableUUID("module:$base")}",
+                "version": [1, 0, 0]
+              }]
+            }
+        """.trimIndent() + "\n"
+        val packBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zip ->
+                fun entry(name: String, text: String) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(text.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+                entry("manifest.json", manifest)
+                entry("functions/$base.mcfunction", startText)
+                entry("functions/${base}_tick.mcfunction", tickText)
+                entry("functions/${base}_stop.mcfunction", stopText)
+                entry(
+                    "functions/tick.json",
+                    "{\"values\":[\"${base}_tick\"]}\n",
+                )
+            }
+            baos.toByteArray()
+        }
         return listOf(
+            ExportFile("$base.mcpack", packBytes),
             ExportFile(
                 "$base-节拍表.json",
                 json.toByteArray(Charsets.UTF_8),
             ),
             ExportFile(
                 "$base.mcfunction",
-                functionText.toByteArray(Charsets.UTF_8),
+                startText.toByteArray(Charsets.UTF_8),
             ),
         )
     }
@@ -1132,24 +1237,25 @@ object McPlaysoundScanSelfCheck {
             val files = McPlaysoundScan.makeExportFiles(
                 result, "测试/曲:目",
             )
-            expect(files.size == 2) { "应生成两个文件" }
-            expect(files[1].fileName == "测试_曲_目.mcfunction") {
-                "函数文件名净化不对：${files[1].fileName}"
+            expect(files.size == 3) { "应生成三个文件" }
+            expect(files[0].fileName.endsWith(".mcpack") &&
+                files[0].fileName.startsWith("playsound_")) {
+                "函数文件名净化不对：${files[0].fileName}"
             }
-            val fnText = String(files[1].bytes, Charsets.UTF_8)
-            expect(fnText.contains("# 函数名：测试_曲_目") &&
-                fnText.contains("# tick 4") &&
-                fnText.contains("playsound note.bell")) {
+            val fnText = String(files[2].bytes, Charsets.UTF_8)
+            expect(fnText.contains("scoreboard players set #play") &&
+                String(files[0].bytes, Charsets.UTF_8)
+                    .contains("functions/tick.json")) {
                 "函数文件内容不对"
             }
-            val json = String(files[0].bytes, Charsets.UTF_8)
+            val json = String(files[1].bytes, Charsets.UTF_8)
             expect(json.contains("\"playsoundCount\" : 4") &&
                 json.contains("\"sound\" : \"note.harp\"")) {
                 "节拍表 JSON 不对"
             }
             expect(
-                McPlaysoundScan.playCommand("测试/曲:目") ==
-                    "/function 测试_曲_目",
+                McPlaysoundScan.playCommand("测试/曲:目")
+                    .startsWith("/function playsound_"),
             ) { "播放指令不对" }
             passed.add("函数文件+节拍表生成")
 

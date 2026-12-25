@@ -597,49 +597,30 @@ struct UI2FeaturesView: View {
         // 后再加外层 padding，顶栏左右叠成 40）
         .padding(.horizontal, DesignTokens.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            GradientBlurScrim(
+                edge: .top,
+                height: isCompactHeight ? 100 : 150,
+                strength: 0.85)
+                .ignoresSafeArea(.container, edges: .top)
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
-            // 横屏头单行：标题+页签 chip 横滚+关闭，
-            // 不占两行高度（390 屏高下省约 50）；
-            // chip 不换行、标题单行截断。
-            Group {
-                if isCompactHeight {
-                    HStack(spacing: 12) {
-                        Text("歌单与工具")
-                            .font(.system(size: 18,
-                                          weight: .heavy))
-                            .foregroundStyle(DesignTokens.ink)
-                            .lineLimit(1)
-                            .fixedSize()
-                        featureTabChips
-                        closeButton
-                    }
-                    .padding(.horizontal, DesignTokens.margin)
-                    .padding(.top, DesignTokens.scaled(
-                        DesignTokens.topBarInset,
-                        landscape: true))
-                    .padding(.bottom, 8)
-                } else {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text("歌单与工具")
-                                .font(.system(size: 22,
-                                              weight: .heavy))
-                                .foregroundStyle(
-                                    DesignTokens.ink)
-                            Spacer()
-                            closeButton
-                        }
-                        featureTabChips
-                    }
-                    .padding(.horizontal, DesignTokens.margin)
-                    .padding(.top, DesignTokens.topBarInset)
-                    .padding(.bottom, 8)
-                }
+            // 悬浮顶栏（首页口径）：左玻璃圆关闭钮
+            // + 页签收进一颗可横滚玻璃胶囊，无整宽
+            // 实底、无标题行占高，内容从栏下透出。
+            HStack(spacing: 12) {
+                closeButton
+                featureTabCapsule
             }
+            .frame(height: DesignTokens.scaled(
+                DesignTokens.capsulePrimaryHeight,
+                landscape: isCompactHeight))
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.top, DesignTokens.scaled(
+                DesignTokens.topBarInset,
+                landscape: isCompactHeight))
+            .padding(.bottom, 8)
             .frame(maxWidth: .infinity)
-            // D2：顶栏必须有不透明背景，滚动内容滑到
-            // 栏下不与标题/chip 叠字（与页面画布同色）。
-            .background(DesignTokens.canvas)
         }
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -702,30 +683,65 @@ struct UI2FeaturesView: View {
         }
     }
 
-    private var featureTabChips: some View {
+    /// 页签胶囊：6 页签收进一颗悬浮玻璃胶囊
+    /// 横滚，选中深色实心（同首页分段），
+    /// 不再一排实底 chip。
+    private var featureTabCapsule: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 2) {
                 ForEach(UI2FeatureTab.allCases) { item in
-                    featureChip(item.label, tab == item) {
+                    Button {
                         tab = item
+                    } label: {
+                        Text(item.label)
+                            .font(.system(
+                                size: isCompactHeight
+                                    ? 13 : 14,
+                                weight: tab == item
+                                    ? .bold : .semibold))
+                            .foregroundStyle(tab == item
+                                ? Color.white
+                                : DesignTokens.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(height: isCompactHeight
+                                   ? 40 : 48)
+                            .background {
+                                if tab == item {
+                                    Capsule()
+                                        .fill(Color.black
+                                            .opacity(0.72))
+                                }
+                            }
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityAddTraits(
+                        tab == item ? .isSelected : [])
                 }
             }
+            .padding(4)
         }
+        .liquidGlassSurface(in: Capsule(),
+                            interactive: true, clear: true)
         .scrollEdgeGradientBlur(axis: .horizontal,
                                 leading: 24, trailing: 24)
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       UI2Motion.popCurve),
+                   value: tab)
     }
 
     private var closeButton: some View {
-        Button("关闭") { onClose() }
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(DesignTokens.ink)
-            .padding(.horizontal, DesignTokens.margin)
-            .frame(height: DesignTokens
-                .capsuleSecondaryHeight)
-            .liquidGlassSurface(in: Capsule(),
-                                interactive: true)
-            .buttonStyle(PressScaleButtonStyle())
+        Button {
+            onClose()
+        } label: {
+            FloatingTopCircleLabel(
+                systemImage: "xmark",
+                landscape: isCompactHeight)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("关闭歌单与工具")
     }
 
     private func playQueue(_ queue: [CoreTrack],
@@ -1145,14 +1161,19 @@ func featureChip(_ title: String, _ selected: Bool,
             .lineLimit(1)
             .foregroundStyle(
                 danger ? DesignTokens.danger
-                    : selected ? DesignTokens.primaryInk
+                    : selected ? Color.white
                     : DesignTokens.ink)
             .padding(.horizontal, 14)
             .frame(height: DesignTokens
                 .capsuleSecondaryHeight)
-            .background(Capsule().fill(
-                selected ? DesignTokens.primaryFill
-                    : DesignTokens.cardStrong))
+            .background {
+                if selected {
+                    Capsule().fill(Color.black.opacity(0.72))
+                }
+            }
+            .liquidGlassSurface(in: Capsule(),
+                                interactive: true,
+                                clear: true)
             .contentShape(Capsule())
     }
     .buttonStyle(PressScaleButtonStyle())

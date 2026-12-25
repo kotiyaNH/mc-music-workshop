@@ -253,22 +253,43 @@ struct UI2SettingsSheet: View {
             }
         }
         }
+        .overlay(alignment: .top) {
+            GradientBlurScrim(
+                edge: .top,
+                height: isLandscape ? 100 : 140,
+                strength: 0.85)
+                .ignoresSafeArea(.container, edges: .top)
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
-            HStack {
-                Text(anchor.title)
-                    .font(DesignTokens.titleFont(
-                        isLandscape ? 22 : 30))
-                    .foregroundStyle(DesignTokens.ink)
-                Spacer()
-                WhiteCircleButton(
-                    systemImage: "checkmark",
-                    size: DesignTokens.scaled(
-                        DesignTokens.roundButtonSize,
-                        landscape: isLandscape)) {
-                    dismiss()
+            // 悬浮顶栏（首页口径）：标题收进中间
+            // 玻璃胶囊、右玻璃圆钮，无整宽实底、
+            // 无分割线，内容从栏下色雾透出。
+            ZStack {
+                FloatingTopTitleCapsule(
+                    title: anchor.title,
+                    landscape: isLandscape)
+                HStack {
+                    Color.clear
+                        .frame(width: DesignTokens.scaled(
+                            DesignTokens.roundButtonSize,
+                            landscape: isLandscape),
+                               height: 1)
+                    Spacer(minLength: 0)
+                    Button {
+                        dismiss()
+                    } label: {
+                        FloatingTopCircleLabel(
+                            systemImage: "checkmark",
+                            landscape: isLandscape,
+                            filled: true)
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel("完成并关闭设置")
                 }
-                .accessibilityLabel("完成并关闭设置")
             }
+            .frame(height: DesignTokens.scaled(
+                DesignTokens.capsulePrimaryHeight,
+                landscape: isLandscape))
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.scaled(
                 DesignTokens.topBarInset,
@@ -276,19 +297,6 @@ struct UI2SettingsSheet: View {
             .padding(.bottom, 8)
             .frame(maxWidth: isLandscape ? 980 : 680)
             .frame(maxWidth: .infinity)
-            // D2：顶栏加背景材质（.bar 随深浅自适应），
-            // 设置内容滚到栏下只透模糊、不与标题叠字；
-            // 背景向上延伸进状态栏区不留透字缝。
-            .background {
-                Rectangle().fill(.bar)
-                    .ignoresSafeArea(.container, edges: .top)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(DesignTokens.glassStroke)
-                    .frame(height: 0.5)
-                    .allowsHitTesting(false)
-            }
         }
         .background(DesignTokens.canvas)
         // D7：重命名输入框键盘上方「完成」条

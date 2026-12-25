@@ -368,6 +368,43 @@ final class WCMcFolderStore: ObservableObject {
                 let base = WCMcFolder.sanitizeOutputName(
                     name, fallback: "playsound")
                 var problems: [String] = []
+                // 函数名合法性：游戏只认小写字母/
+                // 数字/下划线/连字符，中文名必报
+                // 「没有找到函数」，自检必须拦。
+                let nameLegal = base.unicodeScalars
+                    .allSatisfy {
+                        (97...122).contains($0.value)
+                            || (48...57).contains($0.value)
+                            || $0.value == 95
+                            || $0.value == 45
+                    } && base.unicodeScalars.first.map {
+                        (97...122).contains($0.value)
+                    } == true
+                if !nameLegal {
+                    problems.append(
+                        "函数名 \(base) 不合法，游戏找不到")
+                }
+                // 行为包必须在且非空：裸 .mcfunction
+                // 游戏不加载，自检按包验不按裸文件验。
+                if let packURL = urls.first(where: {
+                    $0.lastPathComponent == "\(base).mcpack"
+                }), let packData = try? Data(
+                    contentsOf: packURL),
+                   packData.count > 200 {
+                    let packText = String(
+                        decoding: packData, as: UTF8.self)
+                    for needle in [
+                        "manifest.json",
+                        "functions/\(base).mcfunction",
+                        "functions/\(base)_tick.mcfunction",
+                        "functions/tick.json",
+                    ] where !packText.contains(needle) {
+                        problems.append(
+                            "行为包缺 \(needle)")
+                    }
+                } else {
+                    problems.append("回读不到 \(base).mcpack")
+                }
                 let functionURL = urls.first {
                     $0.lastPathComponent == "\(base).mcfunction"
                 }
@@ -375,27 +412,9 @@ final class WCMcFolderStore: ObservableObject {
                    let text = try? String(
                        contentsOf: functionURL,
                        encoding: .utf8) {
-                    let commands = text.split(
-                        separator: "\n").map(String.init)
-                        .filter {
-                            !$0.hasPrefix("#")
-                                && !$0.trimmingCharacters(
-                                    in: .whitespaces).isEmpty
-                        }
-                    let playsoundLines = commands.filter {
-                        $0.lowercased().contains("playsound")
-                    }.count
-                    if commands.count
-                        != scanResult.playsoundCount {
-                        problems.append(
-                            "命令数 \(commands.count)≠识别 "
-                            + "\(scanResult.playsoundCount)")
-                    }
-                    if playsoundLines
-                        != scanResult.playsoundCount {
-                        problems.append(
-                            "playsound 行 \(playsoundLines)≠识别 "
-                            + "\(scanResult.playsoundCount)")
+                    if !text.contains(
+                        "scoreboard players set #play") {
+                        problems.append("启动函数缺播放开关")
                     }
                 } else {
                     problems.append("回读不到 \(base).mcfunction")
@@ -423,8 +442,8 @@ final class WCMcFolderStore: ObservableObject {
                 let check = problems.isEmpty
                     ? "自检通过：\(scanResult.playsoundCount) 音 · "
                         + "\(scanResult.sequenceCount) 段 · "
-                        + "播放指令 /function \(base) "
-                        + "与文件名一致。"
+                        + "行为包齐全 · 播放指令 "
+                        + "/function \(base)。"
                     : "自检差异：" + problems.joined(
                         separator: "；")
                 return (urls, check, problems.isEmpty)
@@ -443,11 +462,10 @@ final class WCMcFolderStore: ObservableObject {
                 case .success(let triple):
                     self.exportSelfCheck = triple.1
                     self.exportSelfCheckPassed = triple.2
-                    self.setStatus("已生成节拍表与函数文件，"
-                        + "分享出去即可。把 .mcfunction "
-                        + "放进行为包 functions 文件夹后，"
-                        + "点上面「一键复制命令」复制"
-                        + "播放指令，进游戏输入即可播放。"
+                    self.setStatus("已生成行为包，"
+                        + "把 .mcpack 导入游戏、在世界"
+                        + "设置的行为包里启用，进世界后"
+                        + "输入播放指令即可按节拍播放。"
                         + triple.1,
                         error: !triple.2)
                     self.presentShare(triple.0)
@@ -865,15 +883,18 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
-                Text("将生成 \(base)-节拍表.json 与 "
-                    + "\(base).mcfunction")
+                Text("将生成 \(base).mcpack 行为包"
+                    + "（含函数与调度）与节拍表。"
+                    + "函数名只用小写字母/数字/"
+                    + "下划线，中文名自动换安全名。")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(2)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("播放指令：把 .mcfunction 放进行为包 "
-                    + "functions 文件夹后，进游戏输入这条指令播放")
+                Text("播放指令：先把 .mcpack 导入游戏"
+                    + "并在世界行为包里启用，进世界后"
+                    + "输入这条指令播放")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
                     .multilineTextAlignment(.leading)

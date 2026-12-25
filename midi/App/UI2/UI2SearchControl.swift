@@ -81,19 +81,10 @@ struct UI2SearchSoundView: View {
     /// 与横屏网格是两个容器，旋转换容器时靠它
     /// 恢复滚到同一行，不回顶部（见 resultList）。
     @State private var scrolledTrackID: String?
-    /// 顶栏横竖布局：AnyLayout 切换不换子视图
-    /// 身份，搜索框旋转时不重建、焦点与键盘
-    /// 不丢（旧版横/竖两棵树，旋转即收键盘）。
-    private var topBarLayout: AnyLayout {
-        isLandscape
-            ? AnyLayout(HStackLayout(spacing: 12))
-            : AnyLayout(VStackLayout(spacing: 8))
-    }
     @State private var batchDeleteConfirm = false
     @State private var batchShareURLs: [URL]?
     @ObservedObject private var playlistStore =
         UI2PlaylistStore.shared
-    @Namespace private var segmentNS
 
     private enum Segment: Hashable { case search, soundFonts }
 
@@ -153,58 +144,50 @@ struct UI2SearchSoundView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            GradientBlurScrim(
+                edge: .top,
+                height: isLandscape ? 120 : 210,
+                strength: 0.85)
+                .ignoresSafeArea(.container, edges: .top)
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
-            // 横屏：双段+搜索框并排一行、筛选栏
-            // 第二行；竖屏：分段撑满/搜索框/筛选
-            // 三行。同一棵树经 AnyLayout 切横竖
-            // （topBarLayout），搜索框身份不变，
-            // 旋转不丢焦点不收键盘；分段控件本身
-            // 横竖两款（固定宽/撑满）可换，无状态。
-            VStack(spacing: 8) {
-                topBarLayout {
-                    if isLandscape {
-                        GlassSegmented(
-                            options: [
-                                (Segment.search, "曲库搜索"),
-                                (Segment.soundFonts,
-                                 "音色库")],
-                            selection: $segment)
-                    } else {
-                        fullWidthSegmented
-                    }
-                    if segment == .search {
-                        searchField
-                            .transition(.gradientBlurPop)
-                    } else if isLandscape {
+            // 悬浮顶栏（首页口径）：左圆钮 + 中间
+            // 玻璃胶囊分段 + 右圆钮，无整宽实底、
+            // 无分割线；搜索框与筛选胶囊同为悬浮
+            // 玻璃，内容从栏下色雾里透出。
+            VStack(spacing: 10) {
+                ZStack {
+                    FloatingTopSegmented(
+                        options: [
+                            (Segment.search, "曲库搜索"),
+                            (Segment.soundFonts, "音色库")],
+                        selection: $segment,
+                        segmentWidth: 88,
+                        fontSize: 15,
+                        landscape: isLandscape)
+                    HStack {
+                        multiSelectCircle
                         Spacer(minLength: 0)
+                        sortCircle
                     }
                 }
+                .frame(height: DesignTokens.scaled(
+                    DesignTokens.capsulePrimaryHeight,
+                    landscape: isLandscape))
                 if segment == .search {
-                    sortFilterBar
+                    searchField
+                        .transition(.gradientBlurPop)
+                    filterCapsule
                         .transition(.gradientBlurPop)
                 }
             }
-            .padding(.top, isLandscape
-                ? DesignTokens.scaled(
-                    DesignTokens.topBarInset,
-                    landscape: true)
-                : DesignTokens.topBarInset)
+            .padding(.top, DesignTokens.scaled(
+                DesignTokens.topBarInset,
+                landscape: isLandscape))
             .padding(.bottom, 8)
             .padding(.horizontal, DesignTokens.margin)
             .frame(maxWidth: .infinity)
-            // D2：顶栏加背景材质（.bar 随深浅自适应），
-            // 列表滚到栏下只透模糊、不与标题/胶囊叠字；
-            // 背景向上延伸进状态栏区，顶边不留透字缝。
-            .background {
-                Rectangle().fill(.bar)
-                    .ignoresSafeArea(.container, edges: .top)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(DesignTokens.glassStroke)
-                    .frame(height: 0.5)
-                    .allowsHitTesting(false)
-            }
             .animation(UI2Motion.resolve(
                 reduceMotion: searchReduceMotion,
                 .easeInOut(duration: 0.3)),
@@ -327,50 +310,71 @@ struct UI2SearchSoundView: View {
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
-    /// 竖屏撑满分段：两段等宽吃满页边距内宽，
-    /// 选中滑块 matchedGeometry 滑动（同
-    /// GlassSegmented 视觉口径，段宽撑满）。
-    private var fullWidthSegmented: some View {
-        HStack(spacing: 2) {
-            ForEach([(Segment.search, "曲库搜索"),
-                     (Segment.soundFonts, "音色库")],
-                    id: \.0) { option in
-                Button {
-                    withAnimation(UI2Motion.resolve(
-                        reduceMotion: searchReduceMotion,
-                        .snappy(duration: 0.25))) {
-                        segment = option.0
-                    }
-                } label: {
-                    Text(option.1)
-                        .font(.system(size: 14,
-                                      weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity,
-                               minHeight: DesignTokens
-                                   .capsuleSecondaryHeight - 8)
-                        .background {
-                            if segment == option.0 {
-                                Color.clear
-                                    .liquidSelectionSlider()
-                                    .matchedGeometryEffect(
-                                        id: "searchSegment",
-                                        in: segmentNS)
-                            }
-                        }
-                        .contentShape(Capsule())
-                        // 视觉 38 高，命中扩到 44
-                        .expandedTouchTarget(vertical: 3)
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                .accessibilityAddTraits(
-                    segment == option.0 ? .isSelected : [])
-            }
+    /// 左圆钮：多选开关（音色段隐藏占位保
+    /// 左右对等，分段居中位置不跳）。
+    private var multiSelectCircle: some View {
+        Button {
+            selecting.toggle()
+            if !selecting { selectedIDs = [] }
+        } label: {
+            FloatingTopCircleLabel(
+                systemImage: selecting
+                    ? "xmark" : "checkmark.circle",
+                landscape: isLandscape,
+                filled: selecting)
         }
-        .padding(4)
-        .frame(maxWidth: .infinity)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .buttonStyle(PressScaleButtonStyle())
+        .opacity(segment == .search ? 1 : 0)
+        .allowsHitTesting(segment == .search)
+        .accessibilityLabel(selecting ? "完成多选" : "多选")
+        .accessibilityHidden(segment != .search)
+    }
+
+    /// 右圆钮：排序菜单（音色段隐藏占位）。
+    private var sortCircle: some View {
+        Menu {
+            Picker("排序", selection: Binding(
+                get: { sortKey },
+                set: { sortKeyRaw = $0.rawValue })) {
+                ForEach(SortKey.allCases, id: \.self) {
+                    Text($0.label).tag($0)
+                }
+            }
+            Divider()
+            Button {
+                sortAscending.toggle()
+            } label: {
+                Label(sortAscending ? "升序" : "降序",
+                      systemImage: sortAscending
+                          ? "arrow.up" : "arrow.down")
+            }
+        } label: {
+            FloatingTopCircleLabel(
+                systemImage: "arrow.up.arrow.down",
+                landscape: isLandscape)
+        }
+        .opacity(segment == .search ? 1 : 0)
+        .allowsHitTesting(segment == .search)
+        .accessibilityLabel(
+            "排序，当前\(sortKey.label)"
+            + (sortAscending ? "升序" : "降序"))
+        .accessibilityHidden(segment != .search)
+    }
+
+    /// 筛选胶囊组：全部/收藏/未命名收进一颗
+    /// 悬浮玻璃胶囊（同首页分段），不再一排
+    /// 实底 chip 占死一行。
+    private var filterCapsule: some View {
+        FloatingTopSegmented(
+            options: FilterKind.allCases.map {
+                (value: $0, title: $0.label)
+            },
+            selection: Binding(
+                get: { filterKind },
+                set: { filterRaw = $0.rawValue }),
+            segmentWidth: 76,
+            fontSize: 14,
+            landscape: isLandscape)
     }
 
     // MARK: 干净列表（46pt 封面 + displayTitle）
@@ -495,97 +499,6 @@ struct UI2SearchSoundView: View {
     }
 
     // MARK: 排序 / 筛选 / 多选栏
-
-    @ViewBuilder
-    private var sortFilterBar: some View {
-        // SE 窄宽筛选+排序+多选总宽溢出：竖屏
-        // 横滑不压缩截断（旧 Spacer 挤压各胶囊）；
-        // 横屏宽裕不横滑、不撑高顶栏，命中扩张
-        // 落在顶栏行距/底距内
-        if isLandscape {
-            sortFilterRow
-        } else {
-            ScrollView(.horizontal,
-                       showsIndicators: false) {
-                sortFilterRow.frame(height: 44)
-            }
-        }
-    }
-
-    private var sortFilterRow: some View {
-        HStack(spacing: 8) {
-            ForEach(FilterKind.allCases, id: \.self) { kind in
-                Button {
-                    filterRaw = kind.rawValue
-                } label: {
-                    Text(kind.label)
-                        .font(.system(size: 13, weight:
-                            filterKind == kind
-                                ? .bold : .medium))
-                        .foregroundStyle(filterKind == kind
-                            ? DesignTokens.primaryInk
-                            : DesignTokens.ink)
-                        .padding(.horizontal, 14)
-                        .frame(height: isLandscape ? 30 : 34)
-                        .background(filterKind == kind
-                            ? DesignTokens.primaryFill
-                            : DesignTokens.cardStrong,
-                            in: Capsule())
-                        .contentShape(Capsule())
-                        // 视觉 34/横 30，命中扩到 44
-                        .expandedTouchTarget(
-                            vertical: isLandscape ? 7 : 5)
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                .accessibilityAddTraits(
-                    filterKind == kind ? .isSelected : [])
-            }
-            Menu {
-                Picker("排序", selection: Binding(
-                    get: { sortKey },
-                    set: { sortKeyRaw = $0.rawValue })) {
-                    ForEach(SortKey.allCases, id: \.self) {
-                        Text($0.label).tag($0)
-                    }
-                }
-                Divider()
-                Button {
-                    sortAscending.toggle()
-                } label: {
-                    Label(sortAscending ? "升序" : "降序",
-                          systemImage: sortAscending
-                              ? "arrow.up" : "arrow.down")
-                }
-            } label: {
-                Label(sortKey.label
-                      + (sortAscending ? " ↑" : " ↓"),
-                      systemImage: "arrow.up.arrow.down")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .padding(.horizontal, 12)
-                    .frame(height: isLandscape ? 30 : 34)
-                    .liquidGlassSurface(in: Capsule())
-                    .contentShape(Capsule())
-                    .expandedTouchTarget(
-                        vertical: isLandscape ? 7 : 5)
-            }
-            Button {
-                selecting.toggle()
-                if !selecting { selectedIDs = [] }
-            } label: {
-                Text(selecting ? "完成" : "多选")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .padding(.horizontal, 12)
-                    .frame(height: isLandscape ? 30 : 34)
-                    .liquidGlassSurface(in: Capsule())
-                    .contentShape(Capsule())
-                    .expandedTouchTarget(
-                        vertical: isLandscape ? 7 : 5)
-            }
-            .buttonStyle(PressScaleButtonStyle())
-        }
-    }
 
     private var batchBar: some View {
         HStack(spacing: 14) {
