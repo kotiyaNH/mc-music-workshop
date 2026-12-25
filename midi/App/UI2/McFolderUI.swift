@@ -963,8 +963,8 @@ struct WCMcFolderSection: View {
                 store.generateAndShare()
             } label: {
                 Label(store.scanResult == nil
-                        ? "生成并分享（先导入存档识别）"
-                        : "生成并分享",
+                        ? "生成行为包文件（先导入存档识别）"
+                        : "生成行为包文件（不注入存档）",
                       systemImage: "square.and.arrow.up")
                     .font(.system(size: 14, weight: .bold))
                     .lineLimit(1)
