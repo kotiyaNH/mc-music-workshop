@@ -1445,7 +1445,7 @@ extension UI2ExploreView {
     /// 弧面落差：半径 520 的圆弧，中心最高、两侧下沉；
     /// 倾斜同半径（±118pt 约 13°，不再 21° 歪字）。
     private func arcDrop(_ x: CGFloat) -> CGFloat {
-        x * x / (2 * 520)
+        x * x / (2 * 1040)
     }
 
     /// 选中项恒居中：位置按与选中项的相对序排，
@@ -1481,7 +1481,7 @@ extension UI2ExploreView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .scaleEffect(selected ? 1.08 : 1)
-        .rotationEffect(.radians(Double(x / 520)))
+        .rotationEffect(.radians(Double(x / 1040)))
         .offset(x: x,
                 y: (isLandscape ? -24 : -38) + arcDrop(x))
         .accessibilityLabel(item.label)
@@ -1522,7 +1522,7 @@ extension UI2ExploreView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .scaleEffect(selected ? 1.08 : 1)
-        .rotationEffect(.radians(Double(x / 520)))
+        .rotationEffect(.radians(Double(x / 1040)))
         .offset(x: x,
                 y: (isLandscape ? 6 : 0) + arcDrop(x))
         .accessibilityLabel(item.label)
@@ -1531,14 +1531,14 @@ extension UI2ExploreView {
 
     /// 刻度弧带：双层标签下方，中心刻度高亮加长。
     private func dialTicks(spacing: CGFloat) -> some View {
-        ForEach(-12...12, id: \.self) { step in
+        ForEach(-8...8, id: \.self) { step in
             let x = CGFloat(step) * spacing / 4.4 + dialOffset * 0.6
             let center = step == 0
             Capsule()
                 .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
                 .frame(width: center ? 2 : 1.5,
                        height: center ? 13 : 7)
-                .rotationEffect(.radians(Double(x / 520)))
+                .rotationEffect(.radians(Double(x / 1040)))
                 .offset(x: x, y: (isLandscape ? 26 : 34) + arcDrop(x))
         }
     }
