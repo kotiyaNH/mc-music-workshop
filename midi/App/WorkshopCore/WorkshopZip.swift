@@ -508,20 +508,45 @@ final class WCZipReader {
         case 0:
             data = payload
         case 8:
-            do {
-                data = try WCZip.inflateRaw(
-                    payload, expectedSize: meta.rawSize,
-                    maxBytes: maxBytes)
-            } catch {
-                // 有些打包工具写的 deflate 流与中央目录
-                // 长度对不上（流式写入/尾部填充），
-                // 按未知长度重解，最终由下面 CRC 判定
-                // 真伪，解错了 CRC 必不过。
-                data = try WCZip.inflateRaw(
-                    payload, expectedSize: nil,
-                    allowHighRatio: true,
-                    maxBytes: maxBytes)
+            // 兼容三种包装：raw deflate（标准 zip）、
+            // zlib 头尾、gzip 头；长度对不上时按未知
+            // 长度重解。最终由下面 CRC 判定真伪。
+            var candidates: [Data] = [payload]
+            if payload.count > 6 {
+                candidates.append(payload.subdata(
+                    in: 2..<(payload.count - 4)))
             }
+            if payload.count > 18,
+               payload[payload.startIndex] == 0x1F,
+               payload[payload.startIndex + 1] == 0x8B {
+                candidates.append(payload.subdata(
+                    in: 10..<(payload.count - 8)))
+            }
+            var decoded: Data?
+            for candidate in candidates {
+                if let exact = try? WCZip.inflateRaw(
+                    candidate, expectedSize: meta.rawSize,
+                    maxBytes: maxBytes) {
+                    decoded = exact
+                    break
+                }
+                if let loose = try? WCZip.inflateRaw(
+                    candidate, expectedSize: nil,
+                    allowHighRatio: true,
+                    maxBytes: maxBytes),
+                   loose.count == meta.rawSize {
+                    decoded = loose
+                    break
+                }
+            }
+            guard let decoded else {
+                throw WCError(
+                    "存档条目 \(meta.name) 解压失败"
+                    + "（压缩 \(meta.compSize) 字节 / "
+                    + "原始 \(meta.rawSize) 字节），"
+                    + "存档可能已损坏")
+            }
+            data = decoded
         default:
             throw WCError("zip 压缩方法不支持（\(meta.method)）")
         }

@@ -788,14 +788,27 @@ struct UI2DepthModalContainer<Background: View,
             phase = .presented
             return
         }
-        // 新挂载等卡片 onAppear（已以屏下位移上树）
-        // 再起弹簧，起点帧不丢；退出中重开卡片已在
-        // 树上，下一帧直接反向滑回
-        if wasMounted {
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    animatePresent(generation: gen)
-                }
+        // 下一帧直接起弹簧，不单靠卡片 onAppear：
+        // 前景首帧重活（大曲面板）时 onAppear 可能
+        // 迟到/被吞，卡片停在屏下、背景压暗像卡死
+        // （真机实证）。onAppear 仍可触发，animate
+        // 自带 phase 守卫不会重复跑。
+        _ = wasMounted
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                animatePresent(generation: gen)
+            }
+        }
+        // 看门狗：1.2 秒还没 presented 直接落位，
+        // 绝不留压暗背景+无卡片的卡死界面
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 1.2) {
+            MainActor.assumeIsolated {
+                guard gen == generation, isPresented,
+                      mounted, phase == .presenting
+                else { return }
+                cardOffset = .zero
+                phase = .presented
             }
         }
     }
