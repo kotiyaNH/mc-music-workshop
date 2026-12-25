@@ -1023,7 +1023,9 @@ enum WCMcFolder {
                 "execute @a[scores={\(objective)p=1,"
                 + "\(objective)=\(lo)}] ~ ~ ~ titleraw "
                 + "@a actionbar {\"rawtext\":[{\"text\":"
-                + "\"♪ \(title)\\n\(bar) \(pct)%\"}]}")
+                + "\"♪ \(title)\\n\(bar) \(pct)% "
+                + "剩余 \(mmss(duration - lo)) / "
+                + "共 \(mmss(duration))\"}]}")
         }
         tickLines.append(
             "scoreboard players set "
