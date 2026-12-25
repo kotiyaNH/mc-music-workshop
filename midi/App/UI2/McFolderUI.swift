@@ -1099,7 +1099,7 @@ struct WCMcFolderSection: View {
             }
             HStack(spacing: 8) {
                 actionButton(
-                    "按\(session.saveEncryption.label)导出存档",
+                    "按\(session.saveEncryption.label)导出存档副本（不注入）",
                     icon: "archivebox") {
                     store.exportArchive(
                         target: session.saveEncryption)
