@@ -27,7 +27,6 @@ final class WCMcFolderStore: ObservableObject {
     /// 导入前就常显预填默认名，用户先改的名
     /// 不被识别覆盖（只覆盖自动填的名）。
     @Published var outputName = "playsound"
-    @Published var customCommand = ""
     private var autoOutputName: String?
     private var outputNameEdited = false
     /// 用户编辑输出名时调用（区分自动预填与手动改动）。
@@ -346,20 +345,7 @@ final class WCMcFolderStore: ObservableObject {
     func generateAndShare() {
         guard let scanResult else { return }
         guard let gen = beginOperation() else { return }
-        // 自定义指令决定函数名：/function xxx 用 xxx，
-        // /mid 1 这类用 mid_1；留空用输出名称
-        let cmd = customCommand.trimmingCharacters(
-            in: .whitespaces)
-        let name: String
-        if cmd.isEmpty {
-            name = outputName
-        } else if cmd.hasPrefix("/function ") {
-            name = String(cmd.dropFirst(10))
-        } else {
-            name = cmd.trimmingCharacters(
-                in: CharacterSet(charactersIn: "/"))
-                .replacingOccurrences(of: " ", with: "_")
-        }
+        let name = outputName
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> ([URL], String, Bool) in
                 let files = try WCMcFolder.makeExportFiles(
@@ -876,7 +862,7 @@ struct WCMcFolderSection: View {
     private var outputNameAndCommand: some View {
         let base = WCMcFolder.sanitizeOutputName(
             store.outputName, fallback: "playsound")
-        let playCommand = store.customCommand.isEmpty ? "/function \(base)" : store.customCommand
+        let playCommand = "/function \(base)"
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("输出名称（可重命名，文件名与函数名随改）")
@@ -917,7 +903,7 @@ struct WCMcFolderSection: View {
                     .lineLimit(2)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("播放指令（可自定义，留空用默认）：先把 .mcpack 导入游戏"
+                Text("播放指令（改上面输出名称即可自定义）：先把 .mcpack 导入游戏"
                     + "并在世界行为包里启用，进世界后"
                     + "输入这条指令播放")
                     .font(.system(size: 11, weight: .bold))
@@ -925,18 +911,18 @@ struct WCMcFolderSection: View {
                     .multilineTextAlignment(.leading)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        TextField(playCommand, text: $store.customCommand)
+                        Text(playCommand)
                             .font(.system(size: 13, weight: .semibold,
                                           design: .monospaced))
                             .foregroundStyle(.white)
-                            .autocorrectionDisabled()
+                            .textSelection(.enabled)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
                         copyCommandButton(playCommand)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField(playCommand, text: $store.customCommand)
+                        Text(playCommand)
                             .font(.system(size: 13, weight: .semibold,
                                           design: .monospaced))
                             .foregroundStyle(.white)
