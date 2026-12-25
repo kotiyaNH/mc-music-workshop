@@ -1088,7 +1088,7 @@ enum WCMcFolder {
                     + "（\(result.playsoundCount) 音）",
                 "uuid": stableUUID(seed: "header:" + base),
                 "version": [1, 0, 0],
-                "min_engine_version": [1, 21, 0],
+                "min_engine_version": [1, 16, 0],
             ],
             "modules": [[
                 "type": "data",
