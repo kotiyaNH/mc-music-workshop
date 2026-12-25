@@ -746,7 +746,7 @@ struct WCMcFolderSection: View {
                     Text("MC 存档")
                         .font(DesignTokens.headingFont(17))
                         .foregroundStyle(.white)
-                    Text("压缩包导入 · 加密存档自动解密")
+                    Text("播存档里扫到的歌，不是工坊选曲")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -1108,7 +1108,7 @@ struct WCMcFolderSection: View {
             Button {
                 store.injectAndExport()
             } label: {
-                Label("注入函数并导出存档",
+                Label("注入存档里的歌并导出",
                       systemImage: "square.and.arrow.down")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.black)
