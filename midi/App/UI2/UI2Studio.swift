@@ -284,12 +284,20 @@ struct UI2StudioView: View {
                 // 面板硬封顶：内容最小高（编辑卡等）
                 // 曾撑爆 VStack 把播控顶出屏外只露半圆。
                 // 预留进度+播控+间距，面板只拿余量。
+                // 真机修复：旧预留竖 153 恰等于
+                // 名义高（进度49+播控76+距28），
+                // 进度时间字行高实际约 52，总高超
+                // 容器后 VStack 居中溢出、播控半切
+                // 屏外。现进度定高 52、播控定高 76、
+                // 预留竖 168（余量 12）/横 76
+                // （行高 60+距 8+余量 8），播控
+                // 完整保留不半露。
                 GeometryReader { geo in
                 VStack(spacing: isCompactHeight ? 8 : 14) {
                     panelBlock
                         .frame(height: max(120,
                             geo.size.height
-                            - (isCompactHeight ? 68 : 153)))
+                            - (isCompactHeight ? 76 : 168)))
                         .clipped()
                     if isCompactHeight {
                         HStack(spacing: 16) {
@@ -301,10 +309,13 @@ struct UI2StudioView: View {
                                 .fixedSize(horizontal: true,
                                            vertical: false)
                         }
+                        .frame(height: 60)
                     } else {
                         UI2SeekLeaf(seekDrag: $seekDrag,
                                     accent: DesignTokens.accent)
+                            .frame(height: 52)
                         controls
+                            .frame(height: 76)
                     }
                 }
                 }
@@ -319,7 +330,7 @@ struct UI2StudioView: View {
                 VStack(spacing: 8) {
                     panelBlock
                         .frame(height: max(100,
-                            geo.size.height - 128))
+                            geo.size.height - 136))
                         .clipped()
                     HStack(spacing: 16) {
                         UI2SeekLeaf(
@@ -353,24 +364,40 @@ struct UI2StudioView: View {
                         total: geo.size.height)
                     let remaining = geo.size.height
                         - panelH - splitReserve
+                    // 可选件按累计真实高逐级撤（真机
+                    // 修复）：工具栏 52+距10=62、标题
+                    // 50+距10=60、次级 44+距10=54。
+                    // 旧阈值各自独立判，remaining=124
+                    // 时三件同显需 176，VStack 溢出
+                    // 把播控/工具栏顶出屏外半切重影。
+                    // 编辑面板内已有歌名，标题行恒撤
+                    // 防同名两遍（真机录屏）。
+                    let showToolbar = remaining >= 62
+                    let showTitle = panel != .editor
+                        && remaining >= 122
+                    let showSecondary = remaining
+                        >= (panel == .editor ? 116 : 176)
                     VStack(spacing: 10) {
                         header
                         panelBlock.frame(height: panelH)
+                            .clipped()
                         splitDivider(
                             total: geo.size.height)
-                        if remaining >= 124 {
+                        if showTitle {
                             titleRow
                                 .transition(.gradientBlurPop)
                         }
                         UI2SeekLeaf(
                             seekDrag: $seekDrag,
                             accent: DesignTokens.accent)
+                            .frame(height: 52)
                         controls
-                        if remaining >= 178 {
+                            .frame(height: 76)
+                        if showSecondary {
                             secondaryControls
                                 .transition(.gradientBlurPop)
                         }
-                        if remaining >= 62 {
+                        if showToolbar {
                             toolbar
                                 .transition(.gradientBlurPop)
                         }
@@ -442,9 +469,10 @@ struct UI2StudioView: View {
     }
 
     /// 半屏固定件底线：顶栏 44 + 分屏条 36 +
-    /// 进度 49 + 播控 76 + 行距 50。面板上限 =
-    /// 总高 - 此值，底部进度+播控永不被挤没。
-    private var splitReserve: CGFloat { 255 }
+    /// 进度定高 52 + 播控定高 76 + 行距 40 +
+    /// 余量 8 = 256。面板上限 = 总高 - 此值，
+    /// 底部进度+播控完整不半切。
+    private var splitReserve: CGFloat { 256 }
 
     /// 比例有效区间（单一钳制口径）：布局与拖动
     /// 共用同一组上下限。旧版拖动钳 0.32...0.86、
@@ -1187,12 +1215,24 @@ extension UI2StudioView {
                 // 卡是卡套卡且吃掉四边空间（混音横屏
                 // 一屏看全更需要满宽）；其余面板保留。
                 .background {
-                    if panel != .tracksMixer {
+                    // 不透明底先行（真机修复）：旧版
+                    // 只有 cardStrong 白 12%，封面
+                    // 环境光整片透进面板叠文字。
+                    // 现 panelOpaque 铺满再叠提亮，
+                    // 音轨段同样铺底防透（无圆角卡层）。
+                    ZStack {
                         RoundedRectangle(
-                            cornerRadius:
-                                DesignTokens.cardRadius,
+                            cornerRadius: panel == .tracksMixer
+                                ? 0 : DesignTokens.cardRadius,
                             style: .continuous)
-                            .fill(DesignTokens.cardStrong)
+                            .fill(DesignTokens.panelOpaque)
+                        if panel != .tracksMixer {
+                            RoundedRectangle(
+                                cornerRadius:
+                                    DesignTokens.cardRadius,
+                                style: .continuous)
+                                .fill(DesignTokens.cardStrong)
+                        }
                     }
                 }
                 .overlay {
@@ -1237,8 +1277,11 @@ extension UI2StudioView {
                     .font(DesignTokens.headingFont(17))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                // 横屏半屏标题行已撤，曲名收进面板头
-                if panelExpanded || isCompactHeight,
+                // 横屏半屏标题行已撤，曲名收进面板头；
+                // 编辑面板内工具行已有歌名，此处恒
+                // 不再重复（真机录屏同名两遍）
+                if panel != .editor,
+                   panelExpanded || isCompactHeight,
                    let track {
                     Text(library.displayTitle(for: track))
                         .font(.system(size: 12, weight: .medium))

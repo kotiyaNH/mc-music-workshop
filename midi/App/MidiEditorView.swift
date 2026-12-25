@@ -1261,10 +1261,19 @@ struct MidiEditorView: View {
                 pal, document, layout,
                 visibleNotes: visibleNotes)
         }
+        // 内容定宽（真机左位移修复）：竖滚
+        // ScrollView 不约束内容宽，通道/卷帘头
+        // 横滚行的固有宽（fixedSize 胶囊串）
+        // 把整页撑得比面板宽，左锚定溢出右侧
+        // 被裁，视觉上整面板左移、右露底。
+        // 定宽 = 容器宽 - 双边页距，横滚行在
+        // 定宽内自滚，左右边距恒等。
+        .frame(width: max(0, geo.size.width
+                          - layout.pagePadding * 2),
+               alignment: .topLeading)
         .padding(.horizontal, layout.pagePadding)
         .padding(.top, layout.pagePadding)
         .padding(.bottom, layout.bottomPadding)
-        .frame(maxWidth: .infinity, alignment: .top)
         }
         .frame(width: geo.size.width, height: geo.size.height)
         // 分档切换（旋转/改窗跨档）走现有动画闸门：

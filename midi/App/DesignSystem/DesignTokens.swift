@@ -47,6 +47,16 @@ enum DesignTokens {
         dark: UIColor.white.withAlphaComponent(0.12),
         light: UIColor(red: 236 / 255, green: 238 / 255,
                        blue: 241 / 255, alpha: 1))
+    /// 面板不透明底（真机修复）：cardStrong 深色
+    /// 仅白 12%，叠在封面环境光上大面积透出、
+    /// 文字与封面叠读。工作室面板内容区先铺此
+    /// 不透明底（深 #17181C / 浅同 cardStrong），
+    /// 再叠 cardStrong 提亮，封面零透出。
+    static let panelOpaque = adaptive(
+        dark: UIColor(red: 23 / 255, green: 24 / 255,
+                      blue: 28 / 255, alpha: 1),
+        light: UIColor(red: 236 / 255, green: 238 / 255,
+                       blue: 241 / 255, alpha: 1))
     /// 玻璃极细高光内描边：深白 18% / 浅黑 12%
     static let glassStroke = adaptive(
         dark: UIColor.white.withAlphaComponent(0.18),
