@@ -332,7 +332,8 @@ final class WCMcFolderStore: ObservableObject {
                     "\(base)-注入函数.\(ext)")
                 try WCArchiveImport.exportArchive(
                     save: entry, to: dest)
-                return (dest, base)
+                let grownKB = pack.data.count / 1024
+                return (dest, "\(base)|\(grownKB)")
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation
@@ -340,8 +341,14 @@ final class WCMcFolderStore: ObservableObject {
                 self.isBusy = false
                 switch result {
                 case .success(let pair):
-                    self.setStatus("已注入并导出存档，"
-                        + "进世界输入 /function \(pair.1) 播放。")
+                    let parts = pair.1.split(separator: "|")
+                    let fn = parts.first.map(String.init) ?? ""
+                    let kb = parts.count > 1
+                        ? String(parts[1]) : "0"
+                    self.setStatus("注入成功并已导出存档，"
+                        + "文件增长约 \(kb) KB。进世界输入 "
+                        + "/function \(fn) 开始播放，输入 "
+                        + "/function \(fn)_stop 停止。")
                     self.presentShare([pair.0])
                 case .failure(let error):
                     self.setStatus("注入导出失败："
