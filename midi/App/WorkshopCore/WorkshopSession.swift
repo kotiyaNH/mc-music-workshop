@@ -114,9 +114,9 @@ final class WCWorkshopSession: ObservableObject {
     @Published var structureName: String = "mystructure:音乐" {
         didSet { refreshDerived() }
     }
-    @Published var inventoryPreset = WCInventoryPreset() {
-        didSet { refreshDerived() }
-    }
+    /// 预置方块不影响估算/预览：改它绝不 refreshDerived，
+    /// 否则 estimate 置空重算、顶部统计塌陷，整卡漂移。
+    @Published var inventoryPreset = WCInventoryPreset()
 
     // MARK: 派生状态（估算/预览/样例）
 

@@ -1542,7 +1542,7 @@ struct UI2WorkshopView: View {
                 blockGrid
                 backpackGrid
                 HStack(spacing: 10) {
-                    Text("数量 \(session.inventoryPreset.count)")
+                    Text(session.inventoryPreset.activeItem.map { "\(WCInventoryPreset.label(for: $0.blockId)) 数量 \($0.count)" } ?? "数量")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                     Spacer()
@@ -1615,18 +1615,26 @@ struct UI2WorkshopView: View {
     /// 方块可视化网格：图标+名称，选中强调色描边。
     private var blockGrid: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("预置方块")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.8))
+            HStack {
+                Text("预置方块（可多选）")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                Spacer()
+                Text("已选 \(session.inventoryPreset.items.count) 种")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
             LazyVGrid(columns: Array(
                 repeating: GridItem(.flexible(), spacing: 8),
                 count: 5), spacing: 8) {
                 ForEach(WCInventoryPreset.hiddenBlocks) { block in
                     let selected =
-                        session.inventoryPreset.blockId == block.id
+                        session.inventoryPreset.isSelected(block.id)
+                    let item = session.inventoryPreset.items
+                        .first { $0.blockId == block.id }
                     Button {
                         var preset = session.inventoryPreset
-                        preset.blockId = block.id
+                        preset.toggle(blockId: block.id)
                         session.inventoryPreset = preset.validated()
                     } label: {
                         VStack(spacing: 5) {
@@ -1645,7 +1653,21 @@ struct UI2WorkshopView: View {
                                 .minimumScaleFactor(0.75)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .frame(height: 58)
+                        .overlay(alignment: .topTrailing) {
+                            if let item {
+                                Text("格\(item.slot)")
+                                    .font(.system(size: 9,
+                                                  weight: .bold,
+                                                  design: .monospaced))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(DesignTokens.accentOnDark,
+                                                in: Capsule())
+                                    .padding(4)
+                            }
+                        }
                         .background(selected ? Color.white
                                     : Color.black.opacity(0.28),
                                     in: RoundedRectangle(
@@ -1689,12 +1711,14 @@ struct UI2WorkshopView: View {
     private var backpackGrid: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("背包格 \(session.inventoryPreset.slot)")
+                Text(session.inventoryPreset.activeItem.map {
+                    "编辑：\(WCInventoryPreset.label(for: $0.blockId))"
+                        + " · 格 \($0.slot)"
+                } ?? "未选方块")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.8))
                 Spacer()
-                Text(session.inventoryPreset.slot < 9
-                     ? "快捷栏" : "背包区")
+                Text("点空格移动编辑项")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.6))
             }
@@ -1703,11 +1727,14 @@ struct UI2WorkshopView: View {
                 count: 9), spacing: 5) {
                 ForEach(Array(9..<36) + Array(0..<9),
                         id: \.self) { slot in
-                    let selected =
-                        session.inventoryPreset.slot == slot
+                    let occupant =
+                        session.inventoryPreset.item(atSlot: slot)
+                    let selected = occupant != nil
+                    let isActive = occupant?.blockId
+                        == session.inventoryPreset.activeBlockId
                     Button {
                         var preset = session.inventoryPreset
-                        preset.slot = slot
+                        preset.tapSlot(slot)
                         session.inventoryPreset = preset.validated()
                     } label: {
                         ZStack {
@@ -1717,9 +1744,9 @@ struct UI2WorkshopView: View {
                                              style: .continuous)
                                 .fill(selected ? Color.white
                                       : Color.black.opacity(0.28))
-                            if selected {
+                            if let occupant {
                                 Image(systemName: blockIcon(
-                                    session.inventoryPreset.blockId))
+                                    occupant.blockId))
                                     .font(.system(size: 13,
                                                   weight: .bold))
                                     .foregroundStyle(.black)
@@ -1734,10 +1761,13 @@ struct UI2WorkshopView: View {
                         .aspectRatio(1, contentMode: .fit)
                         .overlay(RoundedRectangle(
                             cornerRadius: 8, style: .continuous)
-                            .stroke(slot < 9
-                                    ? Color.white.opacity(0.4)
-                                    : Color.white.opacity(0.14),
-                                    lineWidth: slot < 9 ? 1 : 0.5))
+                            .stroke(isActive
+                                    ? DesignTokens.accentOnDark
+                                    : (slot < 9
+                                       ? Color.white.opacity(0.4)
+                                       : Color.white.opacity(0.14)),
+                                    lineWidth: isActive ? 2
+                                        : (slot < 9 ? 1 : 0.5)))
                         .contentShape(RoundedRectangle(
                             cornerRadius: 8, style: .continuous))
                     }
@@ -1757,17 +1787,19 @@ struct UI2WorkshopView: View {
     private var countStepper: some View {
         HStack(spacing: 0) {
             stepperButton("minus", label: "背包数量减少",
-                          disabled: session.inventoryPreset.count <= 1) {
+                          disabled: (session.inventoryPreset.activeItem?.count ?? 1) <= 1) {
                 var preset = session.inventoryPreset
-                preset.count -= 1
+                preset.setActiveCount(
+                    (preset.activeItem?.count ?? 1) - 1)
                 session.inventoryPreset = preset.validated()
             }
             Divider().frame(height: 20)
                 .overlay(Color.white.opacity(0.2))
             stepperButton("plus", label: "背包数量增加",
-                          disabled: session.inventoryPreset.count >= 64) {
+                          disabled: (session.inventoryPreset.activeItem?.count ?? 1) >= 64) {
                 var preset = session.inventoryPreset
-                preset.count += 1
+                preset.setActiveCount(
+                    (preset.activeItem?.count ?? 1) + 1)
                 session.inventoryPreset = preset.validated()
             }
         }

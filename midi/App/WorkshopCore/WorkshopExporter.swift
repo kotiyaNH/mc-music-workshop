@@ -343,9 +343,10 @@ enum WCExporter {
 
     private static func writePresetItem(
         _ w: WCNbtWriter, opt: WCOptions,
+        item: WCInventoryPreset.Item,
         size: (Int, Int, Int), slot: Int
     ) {
-        let preset = opt.inventoryPreset
+        let preset = item
         w.compoundStart("Block")
         w.tStr("name", preset.blockId)
         w.compoundStart("states")
@@ -406,9 +407,13 @@ enum WCExporter {
         existingItems: [Int: [UInt8]] = [:]
     ) {
         w.listStart("Inventory", elemType: 10, count: 36)
+        let presetBySlot = Dictionary(
+            opt.inventoryPreset.items.map { ($0.slot, $0) },
+            uniquingKeysWith: { first, _ in first })
         for slot in 0..<36 {
-            if slot == opt.inventoryPreset.slot {
-                writePresetItem(w, opt: opt, size: size, slot: slot)
+            if let item = presetBySlot[slot] {
+                writePresetItem(w, opt: opt, item: item,
+                                size: size, slot: slot)
             } else if let raw = existingItems[slot] {
                 w.raw(raw)
             } else {

@@ -103,6 +103,11 @@ struct UI2StudioView: View {
     @State private var editorTrack: CoreTrack?
     @State private var editorParsed: CoreParsedMIDI?
     @State private var editorStatus: String?
+    /// 播放页曲目改名（长按歌名）：与曲库共用
+    /// UI2TrackActions，改名落文件、收藏/歌单/最近
+    /// 迁移、当前曲重载保进度，导出标题随新名重载。
+    @StateObject private var trackActions =
+        UI2TrackActionController()
 
     private enum PanelDetent: String, CaseIterable {
         case half, medium, full
@@ -177,6 +182,7 @@ struct UI2StudioView: View {
         }
         .foregroundStyle(DesignTokens.ink)
         .tint(DesignTokens.accent)
+        .ui2TrackActions(trackActions)
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        .easeInOut(
@@ -663,12 +669,13 @@ struct UI2StudioView: View {
                             .smallCardRadius,
                         style: .continuous))
             }
-            Text(track.map {
-                library.displayTitle(for: $0)
-            } ?? "未在播放")
-                .font(DesignTokens.titleFont(20))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            titleRenameMenu(
+                Text(track.map {
+                    library.displayTitle(for: $0)
+                } ?? "未在播放")
+                    .font(DesignTokens.titleFont(20))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7))
             Spacer(minLength: 8)
             favoriteButton
             editButton
@@ -1145,15 +1152,35 @@ struct UI2StudioView: View {
 
     /// 歌名一行 + 收藏 + 编辑入口（曲目信息小字只在
     /// 顶栏，不再重复）。
+
+    /// 歌名长按菜单：改名入口（播放页此前无改名，
+    /// 只能回曲库长按）。
+    @ViewBuilder
+    private func titleRenameMenu(
+        _ content: some View) -> some View {
+        content.contextMenu {
+            if let track {
+                Button {
+                    trackActions.requestRename(
+                        track,
+                        title: library.displayTitle(for: track))
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
+            }
+        }
+    }
+
     private var titleRow: some View {
         HStack(alignment: .center, spacing: 12) {
-            Text(track.map {
-                library.displayTitle(for: $0)
-            } ?? "未在播放")
-                .font(DesignTokens.titleFont(
-                    isCompactHeight ? 22 : 26))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            titleRenameMenu(
+                Text(track.map {
+                    library.displayTitle(for: $0)
+                } ?? "未在播放")
+                    .font(DesignTokens.titleFont(
+                        isCompactHeight ? 22 : 26))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7))
             Spacer(minLength: 8)
             favoriteButton
             editButton

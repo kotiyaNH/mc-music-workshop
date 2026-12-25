@@ -330,27 +330,101 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
 /// 背包预置方块：导出世界/注入存档时把隐藏方块放进玩家背包。
 /// 默认关闭；关闭时导出字节与无此功能时一致。
 struct WCInventoryPreset: Equatable, Sendable {
+    /// 单个预置项：一种方块占一个背包格，各自数量。
+    struct Item: Equatable, Sendable, Identifiable {
+        var blockId: String
+        var slot: Int
+        var count: Int
+        var id: String { blockId }
+    }
+
     var enabled = false
-    var blockId = "minecraft:structure_block"
-    var slot = 0
-    var count = 1
+    /// 多选集合（唯一状态源）：切换方块只增删本集合，
+    /// 已选永不被新选清除。顺序=选中顺序。
+    var items: [Item] = [Item(blockId: "minecraft:structure_block",
+                              slot: 0, count: 1)]
+    /// 当前编辑项（数量步进/背包格移动作用于它）。
+    var activeBlockId = "minecraft:structure_block"
     var structureName = ""
 
     init(enabled: Bool = false,
-         blockId: String = "minecraft:structure_block",
-         slot: Int = 0, count: Int = 1, structureName: String = "") {
+         items: [Item] = [Item(blockId: "minecraft:structure_block",
+                               slot: 0, count: 1)],
+         activeBlockId: String = "minecraft:structure_block",
+         structureName: String = "") {
         self.enabled = enabled
-        let trimmed = blockId.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.blockId = trimmed.isEmpty
-            ? "minecraft:structure_block" : trimmed
-        self.slot = min(max(slot, 0), 35)
-        self.count = min(max(count, 1), 64)
+        var seenBlocks = Set<String>()
+        var usedSlots = Set<Int>()
+        var cleaned: [Item] = []
+        for raw in items {
+            let id = raw.blockId
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !seenBlocks.contains(id) else { continue }
+            seenBlocks.insert(id)
+            var slot = min(max(raw.slot, 0), 35)
+            if usedSlots.contains(slot) {
+                slot = (0..<36).first { !usedSlots.contains($0) } ?? slot
+            }
+            usedSlots.insert(slot)
+            cleaned.append(Item(blockId: id, slot: slot,
+                                count: min(max(raw.count, 1), 64)))
+        }
+        self.items = cleaned
+        self.activeBlockId = cleaned.contains {
+            $0.blockId == activeBlockId
+        } ? activeBlockId : (cleaned.first?.blockId ?? "")
         self.structureName = String(structureName.prefix(128))
     }
 
+    /// 兼容旧单选口径：首个选中项（无选中时给默认占位）。
+    var blockId: String { items.first?.blockId ?? "minecraft:structure_block" }
+    var slot: Int { items.first?.slot ?? 0 }
+    var count: Int { items.first?.count ?? 1 }
+    var activeItem: Item? {
+        items.first { $0.blockId == activeBlockId } ?? items.first
+    }
+    func isSelected(_ blockId: String) -> Bool {
+        items.contains { $0.blockId == blockId }
+    }
+    func item(atSlot slot: Int) -> Item? {
+        items.first { $0.slot == slot }
+    }
+
+    /// 点方块：未选则累积加入（自动占首个空格并设为编辑项），
+    /// 已选则只移除它本身，其余选中原样保留。
+    mutating func toggle(blockId: String) {
+        if let index = items.firstIndex(where: { $0.blockId == blockId }) {
+            items.remove(at: index)
+            if activeBlockId == blockId {
+                activeBlockId = items.first?.blockId ?? ""
+            }
+        } else {
+            let used = Set(items.map(\.slot))
+            let free = (0..<36).first { !used.contains($0) } ?? 0
+            items.append(Item(blockId: blockId, slot: free, count: 1))
+            activeBlockId = blockId
+        }
+    }
+
+    /// 点背包格：格上有方块=切为编辑项；空格=把编辑项移到该格。
+    mutating func tapSlot(_ slot: Int) {
+        if let occupant = item(atSlot: slot) {
+            activeBlockId = occupant.blockId
+        } else if let index = items.firstIndex(
+            where: { $0.blockId == activeBlockId }) {
+            items[index].slot = slot
+        }
+    }
+
+    mutating func setActiveCount(_ count: Int) {
+        guard let index = items.firstIndex(
+            where: { $0.blockId == activeBlockId }) else { return }
+        items[index].count = min(max(count, 1), 64)
+    }
+
     func validated() -> WCInventoryPreset {
-        WCInventoryPreset(enabled: enabled, blockId: blockId,
-                          slot: slot, count: count,
+        WCInventoryPreset(enabled: enabled, items: items,
+                          activeBlockId: activeBlockId,
                           structureName: structureName)
     }
 
@@ -465,8 +539,9 @@ struct WCOptions: Equatable, Sendable {
             .map { "\($0)=\(soundOverrides[$0]?.rawValue ?? "")" }
             .joined(separator: ",")
         let preset = inventoryPreset.enabled
-            ? "\(inventoryPreset.blockId)|\(inventoryPreset.slot)"
-                + "|\(inventoryPreset.count)"
+            ? inventoryPreset.items
+                .map { "\($0.blockId)|\($0.slot)|\($0.count)" }
+                .joined(separator: ";")
                 + "|\(inventoryPreset.structureName)"
             : "-"
         let layer = layerEnabled ? layerSound.rawValue : "-"
