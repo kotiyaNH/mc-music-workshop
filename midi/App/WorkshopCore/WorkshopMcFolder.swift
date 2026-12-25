@@ -134,6 +134,8 @@ struct WCMcScanResult: Sendable {
     var durationTicks: Int
     var events: [WCMcPlaysoundEvent]
     var warnings: [String]
+    /// 存档已有行为包函数名（冲突检查用）
+    var existingFunctionNames: [String] = []
 }
 
 /// 加密状态变换回执。
@@ -573,6 +575,27 @@ enum WCMcFolder {
                 + "损坏或过大，已跳过。")
         }
 
+        // 扫存档已有函数名，输出名冲突当场可查
+        var existingFunctions: [String] = []
+        let packsDir = save.url.appendingPathComponent(
+            "behavior_packs", isDirectory: true)
+        if let packs = try? FileManager.default
+            .contentsOfDirectory(at: packsDir,
+                includingPropertiesForKeys: nil) {
+            for pack in packs {
+                let fnDir = pack.appendingPathComponent(
+                    "functions", isDirectory: true)
+                if let fns = try? FileManager.default
+                    .contentsOfDirectory(at: fnDir,
+                        includingPropertiesForKeys: nil) {
+                    existingFunctions += fns
+                        .filter { $0.pathExtension
+                            == "mcfunction" }
+                        .map { $0.deletingPathExtension()
+                            .lastPathComponent }
+                }
+            }
+        }
         let (events, sequenceCount, seqWarnings) =
             buildSequences(blocks)
         warnings.append(contentsOf: seqWarnings)
@@ -584,7 +607,8 @@ enum WCMcFolder {
             sequenceCount: sequenceCount,
             durationTicks: events.map(\.tick).max() ?? 0,
             events: events,
-            warnings: warnings)
+            warnings: warnings,
+            existingFunctionNames: existingFunctions)
     }
 
     private static func readBounded(

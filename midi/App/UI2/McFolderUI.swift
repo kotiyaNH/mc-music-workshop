@@ -903,6 +903,18 @@ struct WCMcFolderSection: View {
                     .lineLimit(2)
             }
             VStack(alignment: .leading, spacing: 6) {
+                if let existing = store.scanResult?
+                    .existingFunctionNames,
+                   existing.contains(base) {
+                    Text("冲突：存档里已有同名函数 \(base)，"
+                        + "生成会覆盖它。换个输出名称可避开。")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.orange)
+                } else if store.scanResult != nil {
+                    Text("已扫存档已有函数，无同名冲突。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
                 Text("播放指令（改上面输出名称即可自定义）：先把 .mcpack 导入游戏"
                     + "并在世界行为包里启用，进世界后"
                     + "输入这条指令播放")
