@@ -300,8 +300,16 @@ final class WCMcFolderStore: ObservableObject {
                 guard !manifestUUID.isEmpty else {
                     throw WCError("行为包清单缺 UUID")
                 }
-                for regName in ["world_behavior_packs.json",
-                    "netease_world_behavior_packs.json"] {
+                // 只写一份注册：双写网易会双开包，
+                // tick 跑两遍时钟翻倍。已有网易文件
+                // 写网易，否则写标准名。
+                let regNames = fm.fileExists(atPath:
+                    copy.appendingPathComponent(
+                    "netease_world_behavior_packs.json")
+                    .path)
+                    ? ["netease_world_behavior_packs.json"]
+                    : ["world_behavior_packs.json"]
+                for regName in regNames {
                     let reg = copy.appendingPathComponent(regName)
                     var list: [[String: Any]] = []
                     if let data = try? Data(contentsOf: reg),
