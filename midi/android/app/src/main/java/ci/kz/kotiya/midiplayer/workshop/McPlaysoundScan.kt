@@ -869,6 +869,103 @@ object McPlaysoundScan {
         )
     }
 
+    /** 当前曲目直导：命令列表组装成扫描结果走同一行为包生成。 */
+    fun songResult(
+        title: String,
+        events: List<Pair<Int, String>>,
+    ): ScanResult = ScanResult(
+        saveName = title,
+        encryptionState = McSaveEncryptionState.PLAIN,
+        commandBlockCount = 0,
+        playsoundCount = events.size,
+        sequenceCount = 1,
+        durationTicks = events.maxOfOrNull { it.first } ?: 0,
+        events = events.mapIndexed { i, (tick, cmd) ->
+            Event(i, tick, cmd, "", null, null, 0, 0, 0, 0, 0)
+        },
+        warnings = emptyList(),
+    )
+
+    /**
+     * 选存档注入函数：拷贝存档 zip，行为包写进
+     * behavior_packs/mcw_<base>/ 并注册
+     * world_behavior_packs.json，原存档不动。
+     * 空条目原样拷贝（Zip 流处理 0 字节条目）。
+     */
+    fun injectFunctionIntoSaveZip(
+        save: File,
+        out: File,
+        result: ScanResult,
+        outputName: String,
+    ) {
+        val base = sanitizeOutputName(outputName, "playsound")
+        val packDir = "behavior_packs/mcw_$base/"
+        val packFiles = makeExportFiles(result, outputName)
+        // 从 mcpack 解出包内文件
+        val inner = mutableMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(
+            packFiles[0].bytes.inputStream(),
+        ).use { zip ->
+            var e = zip.nextEntry
+            while (e != null) {
+                inner[e.name] = zip.readBytes()
+                e = zip.nextEntry
+            }
+        }
+        var registration: String? = null
+        var worldRoot = ""
+        java.util.zip.ZipInputStream(save.inputStream()).use { zip ->
+            var e = zip.nextEntry
+            while (e != null) {
+                if (e.name.endsWith("level.dat")) {
+                    worldRoot = e.name.removeSuffix("level.dat")
+                }
+                if (e.name == worldRoot + "world_behavior_packs.json" ||
+                    e.name.endsWith("/world_behavior_packs.json")
+                ) {
+                    registration = zip.readBytes()
+                        .toString(Charsets.UTF_8)
+                }
+                e = zip.nextEntry
+            }
+        }
+        val uuid = stableUUID("header:$base")
+        val regEntry =
+            "{\"pack_id\":\"$uuid\",\"version\":[1,0,0]}"
+        val regText = when {
+            registration == null -> "[$regEntry]\n"
+            registration!!.contains(uuid) -> registration!!
+            registration!!.trim().endsWith("]") ->
+                registration!!.trim().dropLast(1)
+                    .let { if (it.endsWith("[")) it + regEntry
+                           else "$it,$regEntry" } + "]\n"
+            else -> throw IllegalStateException(
+                "存档行为包注册文件损坏，已拒绝注入",
+            )
+        }
+        java.util.zip.ZipOutputStream(out.outputStream()).use { zip ->
+            fun put(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            java.util.zip.ZipInputStream(save.inputStream()).use { zin ->
+                var e = zin.nextEntry
+                while (e != null) {
+                    val skip = e.name.startsWith(worldRoot + packDir) ||
+                        e.name == worldRoot + "world_behavior_packs.json"
+                    if (!skip) put(e.name, zin.readBytes())
+                    e = zin.nextEntry
+                }
+            }
+            for ((name, bytes) in inner) {
+                put(worldRoot + packDir + name, bytes)
+            }
+            put(worldRoot + "world_behavior_packs.json",
+                regText.toByteArray(Charsets.UTF_8))
+        }
+    }
+
     /** 节拍表 JSON：字段与 iOS BeatTable 一致，键按字母序。 */
     private fun beatTableJson(result: ScanResult, base: String): String {
         val sb = StringBuilder()

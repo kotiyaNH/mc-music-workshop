@@ -492,6 +492,14 @@ object MusicExporter {
         }
     }
 
+    /** 当前曲目直导函数：去重后 (tick, playsound命令) 列表。 */
+    fun functionEvents(
+        song: MidiSong,
+        opt: ExportOptions,
+    ): List<Pair<Int, String>> =
+        dedupCommands(effectiveNotes(song, opt), opt.syntax)
+            .map { it.tick to it.command }
+
     private fun buildBlocks(song: MidiSong, opt: ExportOptions): List<CmdBlock> {
         val notes = effectiveNotes(song, opt)
         val commands = dedupCommands(notes, opt.syntax)

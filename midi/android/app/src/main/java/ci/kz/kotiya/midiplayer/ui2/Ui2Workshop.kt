@@ -138,6 +138,8 @@ private enum class Ui2ExportKind(val label: String, val desc: String) {
         "结构方块加载进已有存档",
     ),
     INJECT("注入存档副本", "原存档不动"),
+    FUNCTION_PACK("函数行为包 .mcpack", "当前曲目直导，进世界 /function 播放"),
+    INJECT_FUNCTION("选存档注入函数", "函数直接注入存档副本"),
 }
 
 private data class Ui2Step(
@@ -582,6 +584,12 @@ internal fun Ui2WorkshopPanel(
         mutableStateOf<Map<String, String>>(emptyMap())
     }
     var copiedPlayCommand by remember { mutableStateOf<String?>(null) }
+    var archiveCustomCommands by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    var pendingInjectKind by remember {
+        mutableStateOf(Ui2ExportKind.INJECT)
+    }
     LaunchedEffect(archivePick) {
         val pick = archivePick ?: return@LaunchedEffect
         archiveBusy = true
@@ -1013,7 +1021,11 @@ internal fun Ui2WorkshopPanel(
             statusError = true
             return false
         }
-        if (estimate?.overLimit == true) {
+        // 函数类不受塔布局上限拦截（与 iOS 同口径）
+        if (estimate?.overLimit == true &&
+            kind != Ui2ExportKind.FUNCTION_PACK &&
+            kind != Ui2ExportKind.INJECT_FUNCTION
+        ) {
             status = "导出超限：${estimate?.overLimitReason}，" +
                 "关多音色叠加、静音部分声部或换布局再导"
             statusError = true
@@ -1056,6 +1068,13 @@ internal fun Ui2WorkshopPanel(
             Ui2ExportKind.INJECT -> MusicExporter.sanitizeFileBase(
                 saveFile?.nameWithoutExtension ?: title, "存档",
             ) + "-注入音乐-$tag.zip"
+            Ui2ExportKind.FUNCTION_PACK ->
+                McPlaysoundScan.sanitizeOutputName(title, "playsound") +
+                    ".mcpack"
+            Ui2ExportKind.INJECT_FUNCTION ->
+                MusicExporter.sanitizeFileBase(
+                    saveFile?.nameWithoutExtension ?: title, "存档",
+                ) + "-注入函数-$tag.zip"
         }
         val options = optionsFor(side).copy(
             syntax = eff,
@@ -1156,6 +1175,44 @@ internal fun Ui2WorkshopPanel(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
+                        Ui2ExportKind.FUNCTION_PACK -> {
+                            val result = McPlaysoundScan.songResult(
+                                title,
+                                MusicExporter.functionEvents(
+                                    current, options,
+                                ),
+                            )
+                            val bytes = McPlaysoundScan
+                                .makeExportFiles(result, title)[0].bytes
+                            receipt = MusicExporter.writeAtomically(
+                                cacheFile, bytes, checkCancelled,
+                            )
+                            injectNote = "已生成函数行为包，进游戏" +
+                                "导入并在世界行为包里启用，输入 " +
+                                McPlaysoundScan.playCommand(title) +
+                                " 播放，停止加 _stop"
+                        }
+                        Ui2ExportKind.INJECT_FUNCTION -> {
+                            val save = saveFile
+                                ?: throw IllegalArgumentException("没有选存档")
+                            require(save.isFile && save.canRead()) {
+                                "存档不存在或不可读"
+                            }
+                            val result = McPlaysoundScan.songResult(
+                                title,
+                                MusicExporter.functionEvents(
+                                    current, options,
+                                ),
+                            )
+                            McPlaysoundScan.injectFunctionIntoSaveZip(
+                                save, cacheFile, result, title,
+                            )
+                            injectNote = "函数已注入存档副本，进世界" +
+                                "输入 " +
+                                McPlaysoundScan.playCommand(title) +
+                                " 播放，停止加 _stop（原存档不动）"
+                            receipt = MusicExporter.receiptOf(cacheFile)
+                        }
                         Ui2ExportKind.INJECT -> {
                             val save = saveFile
                                 ?: throw IllegalArgumentException("没有选存档")
@@ -1250,7 +1307,9 @@ internal fun Ui2WorkshopPanel(
                     "SHA ${finalReceipt.shortSha}（已回读校验）"
                 statusError = false
                 if (directImportMc &&
-                    kind != Ui2ExportKind.STRUCTURE
+                    kind != Ui2ExportKind.STRUCTURE &&
+                    kind != Ui2ExportKind.FUNCTION_PACK &&
+                    kind != Ui2ExportKind.INJECT_FUNCTION
                 ) {
                     val result = withContext(Dispatchers.IO) {
                         if (kind == Ui2ExportKind.MCWORLD) {
@@ -1422,7 +1481,7 @@ internal fun Ui2WorkshopPanel(
                         consumedSavePick = pick.second
                         pendingInject = null
                         expanded = 5
-                        if (!startExport(Ui2ExportKind.INJECT, saveFile)) {
+                        if (!startExport(pendingInjectKind, saveFile)) {
                             // 语法/混音警告拦截：保留重试入口，
                             // 看完警告点"按警告继续注入"免重选存档
                             injectRetry = saveFile
@@ -2016,7 +2075,10 @@ internal fun Ui2WorkshopPanel(
                                                 Ui2.InnerRadius,
                                             )
                                             .clickable(enabled = !exporting) {
-                                                if (kind == Ui2ExportKind.INJECT) {
+                                                if (kind == Ui2ExportKind.INJECT ||
+                                                    kind == Ui2ExportKind.INJECT_FUNCTION
+                                                ) {
+                                                    pendingInjectKind = kind
                                                     // 先选存档文件、回来
                                                     // 自动导（警告在
                                                     // startExport 内）
@@ -2148,10 +2210,15 @@ internal fun Ui2WorkshopPanel(
                                     McPlaysoundScan.sanitizeOutputName(
                                         outputName, "playsound",
                                     )
+                                val customCommand =
+                                    archiveCustomCommands[entry.dir.path]
+                                        ?: ""
                                 val playCommand =
-                                    McPlaysoundScan.playCommand(
-                                        outputName,
-                                    )
+                                    customCommand.ifEmpty {
+                                        McPlaysoundScan.playCommand(
+                                            outputName,
+                                        )
+                                    }
                                 Text(
                                     "${scanned.playsoundCount} 音 · " +
                                         "${scanned.sequenceCount} " +
@@ -2241,7 +2308,7 @@ internal fun Ui2WorkshopPanel(
                                     fontSize = 11.sp,
                                 )
                                 Text(
-                                    "播放指令（先把 .mcpack 导入" +
+                                    "播放指令（可自定义，留空用默认；先把 .mcpack 导入" +
                                         "游戏并在世界行为包里启用，" +
                                         "进世界后输入）",
                                     color = Color.White.copy(
@@ -2252,12 +2319,48 @@ internal fun Ui2WorkshopPanel(
                                 )
                                 // 窄窗指令与复制钮纵排，长函数名
                                 // 换行不截断
-                                Text(
-                                    playCommand,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .clip(Ui2.InnerRadius)
+                                        .background(
+                                            Color.White.copy(alpha = 0.14f),
+                                        )
+                                        .heightIn(min = 48.dp)
+                                        .padding(
+                                            horizontal = 12.dp,
+                                            vertical = 10.dp,
+                                        ),
+                                ) {
+                                    if (customCommand.isEmpty()) {
+                                        Text(
+                                            playCommand,
+                                            color = Color.White.copy(
+                                                alpha = 0.5f,
+                                            ),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = customCommand,
+                                        onValueChange = { value ->
+                                            archiveCustomCommands =
+                                                archiveCustomCommands +
+                                                (entry.dir.path to value)
+                                            copiedPlayCommand = null
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        cursorBrush = SolidColor(
+                                            Color.White,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                                 Ui2GhostButton(
                                     if (copiedPlayCommand ==
                                         playCommand
@@ -2335,7 +2438,7 @@ internal fun Ui2WorkshopPanel(
                             Modifier.fillMaxWidth(),
                             enabled = !exporting,
                         ) {
-                            if (startExport(Ui2ExportKind.INJECT, save)) {
+                            if (startExport(pendingInjectKind, save)) {
                                 injectRetry = null
                             }
                         }
@@ -3319,6 +3422,8 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
         Ui2ExportKind.MCWORLD -> Color(0xFF3E7CB1) to "世界"
         Ui2ExportKind.STRUCTURE -> Color(0xFF9B8EC4) to "结构"
         Ui2ExportKind.INJECT -> Color(0xFFD9822B) to "注入"
+        Ui2ExportKind.FUNCTION_PACK -> Color(0xFF2E7D6B) to "函数"
+        Ui2ExportKind.INJECT_FUNCTION -> Color(0xFF7D2E5A) to "注函"
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(modifier) {
