@@ -47,7 +47,7 @@
 - 名称：TinySoundFont（单头文件 `tsf.h`）。
 - 作者：Bernhard Schelling，Copyright (C) 2017-2025；基于 Steve Folta 的 SFZero，Copyright (C) 2012。
 - 用途：安卓端 SF2 音色库合成发声。
-- 引入方式：构建工作流按固定提交下载、校验 SHA-256 后编译；本项目以 `midi/scripts/patch_tsf_mmap.py` 对其作 mmap 零拷贝采样补丁。
+- 引入方式：构建工作流按固定提交下载、校验 SHA-256 后编译；本项目以 `midi/android/scripts/patch_tsf_mmap.py` 对其作 mmap 零拷贝采样补丁。
 - 许可证：MIT。完整许可文本已列入安卓应用“许可证”窗口；复制或再分发时须保留版权声明与许可声明。
 
 ### 3.2 AndroidX、Jetpack Compose 与 Material

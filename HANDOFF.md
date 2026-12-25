@@ -2,13 +2,20 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-25 · v27.8.0 当前曲目直导函数包 + 仓库清理批（build98）
+
+- 背景：kotiya 问函数导入怎么用、生成按钮在哪（藏在识别后、界面看不懂），拍板重写逻辑并加当前曲目直接导出函数包；同批全盘熟悉仓库更新老旧文件。
+- 函数逻辑重写：导出格式新增「函数行为包 .mcpack」（WCExportKind.functionPack，批量导出同步可选），当前曲目经 effectiveNotes+dedupCommands 与塔导出同一链生成计分板调度包，导入启用后 /function 函数名播放，回执带播放指令。MC 存档区顺序重排为导入→识别→生成→播放四步，生成按钮常显（未识别置灰写明原因），删重复生成钮。
+- 仓库清理：README 版本/函数口径更新、AGENT_HANDOVER 快照重写（旧签名红线已推翻、推送/preflight 现行口径，踩坑保留）、NOTICE 路径修正、HANDOFF 顶部状态修正、安卓 versionName 与 iOS 对齐且 preflight 加断言、.gitignore 补 apk/keystore/p12/mcpack 等防误提交、删死代码约 700 行（Theme 旧组件、双端 LibrarySyncCard、UI2FeaturesEntryButton、安卓弃用 moveTrack、InterfaceStyleSync 假接线）。
+- 版本：iOS 27.7.0/97 → 27.8.0/98，安卓 27.8.0/vc64。安卓新签名 workflow 与 release.yml 仍未推送、未带入本批。
+
 ## 2026-12-25 · v27.7.0 悬浮顶栏统一 + 函数播放修复批（build97）
 
 - 背景：kotiya 真机截图定版——搜索页整宽实底顶栏全部去掉、改首页悬浮玻璃胶囊样式（左圆钮+中间胶囊分段+右圆钮），凡有此类顶部一律改；播放页封面不动、封面下整块底边距与首页 Dock 对等（原离物理底 42、首页 12，多 30）；游戏中输入 /function 报「没有找到函数」播放失败且自检查不到。
 - 顶栏：新增共享 FloatingTopSegmented/FloatingTopCircleLabel/FloatingTopTitleCapsule（GlassComponents，同首页几何：胶囊 56、圆钮 48、选中黑胶囊）。搜索页去 .bar 实底+分割线+整宽分段，左多选圆钮/中曲库搜索·音色库胶囊/右排序圆钮，筛选收进玻璃胶囊组；设置页去 .bar+分割线，标题胶囊居中+右玻璃对勾圆；歌单与工具去 canvas 实底，左玻璃关闭圆+页签横滚玻璃胶囊，featureChip 实底改玻璃/选中黑胶囊；工坊分段升主胶囊档；模拟器/3D 全屏头改标题胶囊+右关闭圆；混音/五线谱/卷帘工具栏去 headerBG 整宽底+Divider（画布部件底色保留）；播放页顶栏曲目信息套玻璃胶囊（行高不变封面不动），底组整块 offset 下移补齐与首页底距差（只 offset 不改布局，封面原地不动）。
 - 函数播放根因三条：①旧版只导出裸 .mcfunction，游戏只加载已启用行为包 functions/ 里的函数，裸文件必报没有找到函数；②自动输出名=存档名（中文），净化只换路径非法字符，中文/大写函数名游戏不认；③全部命令同 tick 执行、无调度，即使找到也不是音乐。自检只数行数/查文件存在，三条全查不到。
 - 函数修复（iOS+安卓同步）：净化严格化（小写、仅 [a-z0-9_-]，纯中文名退 playsound+原名哈希防撞）；导出真行为包 .mcpack（manifest 稳定 UUID + functions/<名>.mcfunction 启动 + <名>_tick 计分板每 tick 调度 + <名>_stop + tick.json）+ 节拍表 + 启动函数副本；自检改验函数名合法性与行为包结构；UI 文案改「导入 .mcpack 并在世界行为包启用后输入指令」。
-- 版本：iOS 27.6.9/96 → 27.7.0/97。安卓代码同步未构建（本批先 iOS 真机验，安卓随下批出包）。
+- 版本：iOS 27.6.9/96 → 27.7.0/97。安卓已构建成功但仍是 debug 包（新签名 workflow 未落地），随下批出正式包。
 
 ## 2026-12-25 · v27.6.9 全面审查修复批（build96）
 
@@ -18,9 +25,9 @@ MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部
   - **重命名/同步/音色**：`UI2TrackActions` 改用 `wantsPlayback`，当前曲重命名交由 `loadInternal` 原地替换队列槽位、保住 `queueIndex` 与睡眠定时；`CoreLibrary.renameFile` 清除旧别名并迁移 `mixerPerTrackV1`；`WorkshopUI` 监听 `.coreLibraryTrackRenamed` 更新 `selectedTrackID` 不再误报删除；`LibrarySyncStore` 收藏/音色/别名在 `setUnlessBlocked` 成功后才写入 `applied` 标记防误生成删除墓碑；`CoreSoundFontCatalog.finishDownload` 错误/取消/HTTP 失败补调 `invokeBackgroundCompletionIfIdle()`；`SoundFontView` 失败同时写入 `catalog.errorMessage`。
   - **播放/核心**：`CorePlayer.transpose` 按注释约定落盘恢复（`playbackTransposeV1`）；`CoreSynth.resetAfterMediaServicesReset` 补调 `teardownReverb()`；`MidiEditorDocument.tick(atSeconds:)` 防 `NaN`/溢出；`WCEngine.formatPitch` 仅对小数非科学计数法去尾零；`WorkshopSession` 语法警告确认指纹剔除 `saveEncryption` 防注入 probe 回填重复拦截；`WCOptions.fingerprint` 对预置方块排序；`MIDIPlayerApp` 通知回调切回 `@MainActor` 消除并发隔离告警。
   - **显示/布局**：`ScoreView` 高面板左边距/顶部留白自适应并封顶谱号/拍号/调号字号、空轨提示居中，彻底消除重叠；`UI2Studio` `miniTitleRow` 封面增加宽度上限避免挤扁歌名、`absorbBlank` 在半屏放得下 mini 时不再误锁收起钮、底栏改为安全区内正边距不压 Home Indicator、`backdrop` 补 `.drawingGroup()`、混音单段阈值与 `MixerView` 对齐；`SettingsUI` 移除负底部 padding 并修复低对比度硬编码色（`UI2Features` 同步）；`WorkshopUI` 预置方块网格改自适应列+高 66+选中图标下移避免「格XX」压图标、`countStepper` 无选中禁用 `+`、`compactPipeline`/`recordsList` 改 `.safeAreaInset` 避让 Dock、`helpSheet` 可滚动、`recordRow` 日期防压缩、SE 顶雾降至 148；`McFolderUI` 指令栏与加密行改 `ViewThatFits` 适配 SE；`MixerView` 窄条圆角改 8、滑块改圆角 4 并隐藏窄宽重叠刻度；`McSimulatorView`/`McSimulator3DView` `fullPreview` 移入 `onDismiss`、背景 `.ignoresSafeArea()`、修正「回 05 模拟器」文案；`UI2SearchControl` 横屏网格补 `.scrollTargetLayout()`。
-- 版本：iOS `27.6.8/95` → `27.6.9/96`。待云端 Xcode 26 构建验证并上传至 Google 云盘 `文档交付`。
+- 版本：iOS `27.6.8/95` → `27.6.9/96`。已构建成功（Groundbox run 51768722722）、IPA 已验私发。
 
-## 2026-12-25 · v27.6.8 修复批（build95，未推送、未构建）
+## 2026-12-25 · v27.6.8 修复批（build95，已推已发正式版）
 
 - 背景：真机导出步预置方块选择漂移、不能多选，选下一个上一个消失；播放页无改音乐名入口。
 - 漂移根因：inventoryPreset didSet 触发 refreshDerived，estimate 置空重算、顶部统计区塌陷，整卡内容位移。预置不影响估算/预览，断开该刷新；方块格定高 58，选中只换色+格号徽标不重排。

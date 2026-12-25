@@ -1,9 +1,10 @@
 # AGENT_HANDOVER
 
-## 1. 当前进度快照
-- 最终目标：MC音乐工坊双端App，MIDI播放+转MC基岩版命令方块音乐。iOS单页原生Liquid Glass，安卓多窗口Win11桌面，功能同步形态按平台。
-- 已完成已验证：27.2.9双端构建成功交包。iOS Groundbox #62 1m6s，安卓GH #54 4m22s，提交1ec7e03。包在~/workspace/mc-takeover-20261223/packages/MC音乐工坊-27.2.9.ipa/.apk。
-- 未完成：清理批未提交（删17文件，git status见下）；头图已生成docs/*.webp未接入README；正式Release未发（用户2026-12-24已同意发）；iOS下一版分屏条/独立时钟/SF2异步/状态栏色雾进行中未提交。
+## 1. 当前进度快照（2026-12-25 晚更新）
+- 最终目标：MC音乐工坊双端App，MIDI播放+转MC基岩版音乐（命令方块塔/函数行为包）。iOS单页原生Liquid Glass，安卓多窗口Win11桌面，功能同步形态按平台。本仓由旁聊「MC音乐工坊」(2887d9f9) 负责，主聊天不管本仓。
+- 现行版本：iOS 27.7.0/build97 已推 main(25fa025) 双端构建成功、IPA 私发真机验中；正式 Release v27.6.8（iOS 27.6.8 未签名 + 安卓 27.6.0），新版正式发布须 kotiya 真机验后批准。
+- 27.7.0 内容：全 App 悬浮顶栏统一（去整宽实底改首页玻璃胶囊）、播放页底组与首页 Dock 底距对等、函数导出改真行为包 .mcpack 计分板按节拍调度（裸 .mcfunction 游戏不加载/中文函数名不合法/全命令同 tick 三根因已修，iOS 安卓同步）。
+- 未完成：安卓新签名 workflow + release.yml 本地未推送（安卓 CI 现仍出 debug 包）；当前曲目直导函数包与仓库清理批进行中。
 
 ## 2. 实现方案与原生能力地图
 - 核心链路：midi/现行整合版，包名ci.kz.kotiya.midiplayer。安卓Kotlin/Compose midi/android/，iOS SwiftUI最低iOS26 midi/App/。推前preflight.sh full全过才触发构建，CI只出包。
@@ -12,9 +13,9 @@
 - 被迫非原生：自研音符盒合成（MC音色映射无原生）；CompactSwitch/CompactSlider自绘（iOS26系统Toggle/Slider把手过大，SharedControls.swift）；安卓窗口系统自绘（Compose无桌面窗口原生）。
 
 ## 3. 依赖配置命令
-- 版本：27.2.9安卓vc56 midi/android/app/build.gradle.kts，iOS build61 midi/project.yml MARKETING_VERSION/CURRENT_PROJECT_VERSION。
-- 环境变量：无真实密钥入仓。SSH推送~/.ssh/id_ed25519，443端口ssh://git@ssh.github.com/kotiyaNH/mc-music-workshop.git。Codemagic经custom.codemagic连接器，key不入文档。
-- 命令：source ~/workspace/tools/env.sh；~/workspace/mc-takeover-20261223/preflight.sh full；git push上述SSH远端HEAD:main。推前fetch核对防并行冲突，禁强推。
+- 版本：iOS midi/project.yml MARKETING_VERSION/CURRENT_PROJECT_VERSION；安卓 midi/android/app/build.gradle.kts versionName 须与 iOS 对齐、versionCode 单调递增（preflight 已断言）。
+- 环境变量：无真实密钥入仓。安卓新签名私钥只进 GitHub Secrets + 安全备份，永不进仓库（旧签名私钥曾明文在公开仓，kotiya 2026-12-25 拍板换新签名、断覆盖也换；发安卓版前提醒先导出同步包，卸载清本地数据）。
+- 命令：推前 bash midi/scripts/preflight.sh 全过才触发构建（入仓版，期望版本默认值随升版同步改）；本机 git push 无凭据，走 GitHub 连接器 push-files 快照推送（只带本批文件，勿带未推送的安卓 workflow/release.yml）；构建 iOS Groundbox、安卓 GH Actions，Codemagic 免费分钟耗尽仅备用不擅自付费。
 
 ## 4. 踩坑复盘
 - Swift类型推断超时UI2Features.swift:730/800：大VStack+字符串拼接+条件frame。死路：只拆一处。生效：拆子视图+显式类型+frame挂VStack。
@@ -31,18 +32,18 @@
 - Quirks：Linux无Apple SDK，swiftc parse只抓语法不抓SwiftUI API签名，靠Groundbox首跑；长拼接警告是推断超时前兆。
 
 ## 5. 红线
-- 安卓固定签名midi/signing/勿换，换了无法覆盖升级。证书SHA256 236884eb...d4de。
+- 安卓新签名：私钥只进 Secrets+安全备份不进仓；旧签名已废弃勿找回。换签名断覆盖升级，发版提醒导出同步包。
 - soundfonts-v1 Release勿删，音色按需下载源。
 - 管理App包永不公开（本仓MC不涉及）。
 - 没改功能一端不构建不涨版。
-- 正式发布须用户同意，不发预发行（本批已同意27.2.9）。
+- 正式发布须用户同意，不发预发行。
 - HANDOFF.md仓库根倒序时间线每批记一笔。
 - Workaround：Compact控件、15fps节流待独立时钟、SF2同步加载待异步。
 
 ## 6. 接手必做
-1. 自检：git status；preflight.sh full须绿。
-2. 动手前查：midi/App/UI2/、midi/android shell/ui2、SharedControls、preflight已知翻车grep，确认无现成原生再扩展。
-3. 下一步：提交清理+头图接入README发正式Release v27.2.9带双包；完成iOS分屏条批构建交包；真机验发热/直导MC网易存档根。
+1. 自检：git status（注意未推送的安卓 workflow/release.yml 不是你的改动，勿顺手带上、勿硬重置）；bash midi/scripts/preflight.sh 须绿。
+2. 动手前查：midi/App/UI2/、midi/android shell/ui2、SharedControls、preflight已知翻车grep，确认无现成原生再扩展；每批干完 HANDOFF.md 顶部记一笔。
+3. UI 改动先预览获同意再推；构建一次成功，失败查根因加 preflight 闸门，不拿 CI 试错。
 
 ## 原生优先补充（2026-12-24 kotiya定）
 - 堵住一报错就弃用原生：撞墙先查原生能力清单+隐藏怪癖，原生能用只是避开写法，严禁偷装第三方或写Hack。

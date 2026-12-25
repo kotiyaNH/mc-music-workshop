@@ -2937,107 +2937,6 @@ enum SupabaseLibrarySync {
 
 // MARK: - 07 玻璃卡 UI（编号模块 / 黑白灰玻璃；只回调，接线由调用方决定）
 
-/// 同步面板卡：01 导出同步包 / 02 导入合并 / 03 云端同步（可选）。
-/// cloudEnabled 为 false 时 03 置灰并说明未配置，不假装可用。
-/// 文件选择/分享/落盘由调用方在回调里接现有 DocumentPicker/分享流。
-struct LibrarySyncCard: View {
-    let pal: Palette
-    let statusText: String
-    let cloudEnabled: Bool
-    let onExport: () -> Void
-    let onImport: () -> Void
-    let onCloudSync: () -> Void
-    /// 损坏闸门状态：置位时卡内直接给出恢复出口
-    /// 并禁用导出/导入/云同步（旧版恢复函数零 UI
-    /// 调用，损坏即永久死锁只能卸载）。
-    @State private var corruptGateActive =
-        LibrarySyncStore.isCorruptGateActive
-    var onRecovered: () -> Void = {}
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Layout.gap) {
-            Text("曲库同步")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(pal.text)
-            Text("无账号：同步包文件双端互导，或自备云端。收藏、播放列表、"
-                 + "别名与播放记忆按时间合并，删除也会同步。")
-                .font(.system(size: 12))
-                .foregroundStyle(pal.secondary)
-            if corruptGateActive {
-                LibrarySyncCorruptRecoveryView(
-                    pal: pal, onRecovered: onRecovered)
-            }
-            moduleRow(number: "01", title: "导出同步包",
-                      subtitle: "生成 JSON 文件，传到另一台设备导入",
-                      enabled: !corruptGateActive,
-                      action: onExport)
-            moduleRow(number: "02", title: "导入并合并",
-                      subtitle: "新者胜、删除墓碑生效，不覆盖较新的本机数据",
-                      enabled: !corruptGateActive,
-                      action: onImport)
-            moduleRow(number: "03", title: "云端同步（可选）",
-                      subtitle: cloudEnabled
-                          ? "拉取合并后回推"
-                          : "未配置 Supabase 地址/密钥/同步码，不联网",
-                      enabled: cloudEnabled && !corruptGateActive,
-                      action: onCloudSync)
-            if !statusText.isEmpty {
-                Text(statusText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(pal.secondary)
-            }
-        }
-        .padding(16)
-        .background(pal.cardFill, in: RoundedRectangle(cornerRadius: 26))
-        .overlay(
-            RoundedRectangle(cornerRadius: 26)
-                .stroke(
-                    LinearGradient(
-                        colors: [pal.glassHighlight, pal.border],
-                        startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1))
-        .onReceive(NotificationCenter.default.publisher(
-            for: .librarySyncCorruptGateChanged)) { _ in
-            corruptGateActive =
-                LibrarySyncStore.isCorruptGateActive
-        }
-    }
-
-    private func moduleRow(number: String, title: String,
-                           subtitle: String, enabled: Bool,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Text(number)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(enabled ? pal.text : pal.faint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(enabled ? pal.text : pal.faint)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(pal.secondary)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer()
-                Text("›")
-                    .font(.system(size: 18))
-                    .foregroundStyle(enabled ? pal.secondary : pal.faint)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(pal.glassFill,
-                        in: RoundedRectangle(cornerRadius: 14))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(pal.border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-    }
-}
 
 /// 同步状态损坏恢复出口（自带最小视图，数据止血）：
 /// 闸门未置位时不占位；置位时给出「从备份恢复」与
@@ -3046,7 +2945,6 @@ struct LibrarySyncCard: View {
 ///   LibrarySyncCorruptRecoveryView {
 ///       library.reloadAfterSyncImport()
 ///   }
-/// LibrarySyncCard 已内嵌本视图，接卡即自动有出口。
 struct LibrarySyncCorruptRecoveryView: View {
     let pal: Palette?
     let onRecovered: () -> Void

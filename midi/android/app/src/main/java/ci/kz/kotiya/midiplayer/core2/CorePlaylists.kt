@@ -302,31 +302,6 @@ class CorePlaylistStore(context: Context) {
     }
 
     /**
-     * 旧下标版移动（全量表下标）：展示层下标是可见表下标，
-     * 歌单含缺失曲时两者错位、会移错曲。新调用一律用
-     * trackId + 可见表版；此版仅为旧调用方编译兼容保留。
-     */
-    @Deprecated(
-        "下标是全量表下标，与可见表错位会移错曲；" +
-            "改用 moveTrack(playlistId, trackId, visibleTrackIds, delta)",
-    )
-    fun moveTrack(playlistId: String, from: Int, to: Int): Boolean =
-        mutate { current ->
-            val target = current.firstOrNull { it.id == playlistId }
-                ?: return@mutate null
-            if (from !in target.trackIds.indices ||
-                to !in target.trackIds.indices || from == to
-            ) {
-                return@mutate null
-            }
-            val ids = target.trackIds.toMutableList()
-            ids.add(to, ids.removeAt(from))
-            current.map {
-                if (it.id == playlistId) it.copy(trackIds = ids) else it
-            }
-        }
-
-    /**
      * 曲目文件改名/恢复改名：全部歌单 trackIds 里的旧 id
      * 原位换新 id（保序）；新 id 已在同一歌单时只删旧 id
      * 去重，不出现同一首两条。无引用时不落盘返回 true。

@@ -628,10 +628,6 @@ struct WCMcFolderSection: View {
 
             beginnerGuide
 
-            // 改名与播放指令常显：导入前就能改名、
-            // 看到并复制指令，不藏到识别后。
-            outputNameAndCommand
-
             // 压缩包导入是唯一入口：网易 MC 文件夹
             // 不暴露给「文件」，选不到存档目录。
             Button {
@@ -679,6 +675,11 @@ struct WCMcFolderSection: View {
                 scanSummary(result)
                     .transition(.gradientBlurPop)
             }
+
+            // 输出名/生成/播放指令在导入识别之后：
+            // 顺序与四步一致，生成按钮常显（未识别
+            // 时置灰并写明原因，不藏按钮）。
+            outputNameAndCommand
 
             if let status = store.status {
                 Text(status)
@@ -798,12 +799,13 @@ struct WCMcFolderSection: View {
         }
     }
 
-    /// 新手三步：导入压缩包 → 识别改名 → 复制指令播放。
+    /// 四步说清：导入 → 识别 → 生成 → 进游戏播放。
     private var beginnerGuide: some View {
         VStack(alignment: .leading, spacing: 5) {
-            guideStep(1, "导入存档压缩包（.zip / .mcworld），加密/明文自动识别")
-            guideStep(2, "点存档自动解密只读识别，输出前可以改名")
-            guideStep(3, "生成后复制播放指令；需要时一键加密回去")
+            guideStep(1, "点下面「导入存档压缩包」，选带音乐的存档")
+            guideStep(2, "点存档，等它识别出多少音")
+            guideStep(3, "点「生成并分享」，拿到行为包 .mcpack")
+            guideStep(4, "把行为包导入游戏并启用，进世界输入播放指令")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -936,6 +938,25 @@ struct WCMcFolderSection: View {
                         .foregroundStyle(.white)
                 }
             }
+            Button {
+                store.generateAndShare()
+            } label: {
+                Label(store.scanResult == nil
+                        ? "生成并分享（先导入存档识别）"
+                        : "生成并分享",
+                      systemImage: "square.and.arrow.up")
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.white, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .disabled(store.isBusy || store.scanResult == nil)
+            .opacity(store.scanResult == nil ? 0.45 : 1)
             if let check = store.exportSelfCheck {
                 Text(check)
                     .font(.system(size: 12, weight: .semibold))
@@ -1056,10 +1077,6 @@ struct WCMcFolderSection: View {
                     .multilineTextAlignment(.leading)
             }
             HStack(spacing: 8) {
-                actionButton("生成并分享",
-                             icon: "square.and.arrow.up") {
-                    store.generateAndShare()
-                }
                 actionButton(
                     "按\(session.saveEncryption.label)导出存档",
                     icon: "archivebox") {

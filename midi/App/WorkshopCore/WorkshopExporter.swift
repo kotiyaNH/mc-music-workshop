@@ -1,6 +1,7 @@
 import Foundation
 
-/// 导出器：.mcstructure / 网易平坦世界 zip / 国际 .mcworld。
+/// 导出器：.mcstructure / 网易平坦世界 zip / 国际 .mcworld /
+/// 函数行为包 .mcpack（当前曲目直接导出，计分板按节拍调度）。
 /// 命令语法一律按 opt.syntax（调用方已按三档解析），
 /// 本层绝不覆盖用户选择。注入在 WorkshopInject.swift。
 enum WCExporter {
@@ -53,6 +54,103 @@ enum WCExporter {
                           onProgress: onProgress, cancel: cancel)
     }
 
+
+    /// 函数行为包：当前曲目音符经 effectiveNotes +
+    /// dedupCommands（与塔导出同一条链、同一语法口径）
+    /// 生成计分板调度函数包。导入游戏、在世界行为包
+    /// 启用后 /function <函数名> 按节拍播放，
+    /// /function <函数名>_stop 停止。函数名严格净化
+    /// （中文曲名退 playsound+哈希，游戏才找得到）。
+    static func buildFunctionPack(
+        song: WCSong, opt: WCOptions,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> Data {
+        onProgress(0.05, "生成函数调度…")
+        let notes = WCEngine.effectiveNotes(song, opt)
+        let commands = WCEngine.dedupCommands(
+            notes, syntax: opt.syntax)
+        try cancel?.check()
+        guard !commands.isEmpty else {
+            throw WCError("当前没有可导出的命令：检查声部静音"
+                + "是否把声部全关了。")
+        }
+        let base = WCMcFolder.sanitizeOutputName(
+            opt.title.isEmpty ? song.title : opt.title,
+            fallback: "playsound")
+        let objective = "mcw_" + WCMcFolder.shortHash(base)
+        let duration = commands.map(\.tick).max() ?? 0
+        let startText = [
+            "# \(base) 启动：/function \(base)",
+            "# MC音乐工坊导出 · \(commands.count) 音 · "
+                + "时长 \(duration) tick · "
+                + "停止：/function \(base)_stop",
+            "scoreboard objectives add \(objective) dummy",
+            "scoreboard players set #t \(objective) -1",
+            "scoreboard players set #play \(objective) 1",
+        ].joined(separator: "\n") + "\n"
+        let stopText = [
+            "# \(base) 停止",
+            "scoreboard players set #play \(objective) 0",
+        ].joined(separator: "\n") + "\n"
+        var tickLines: [String] = [
+            "# \(base) 每 tick 调度（tick.json 注册，勿手动运行）",
+            "execute if score #play \(objective) "
+                + "matches 1 run scoreboard players "
+                + "add #t \(objective) 1",
+        ]
+        tickLines.reserveCapacity(commands.count + 2)
+        for item in commands {
+            tickLines.append(
+                "execute if score #t \(objective) "
+                + "matches \(item.tick) run \(item.command)")
+        }
+        tickLines.append(
+            "execute if score #t \(objective) matches "
+            + "\(duration + 1) run scoreboard players "
+            + "set #play \(objective) 0")
+        let tickText = tickLines.joined(separator: "\n") + "\n"
+        let manifest: [String: Any] = [
+            "format_version": 2,
+            "header": [
+                "name": "MC音乐工坊 · \(base)",
+                "description": "函数播放：/function \(base)"
+                    + "（\(commands.count) 音）",
+                "uuid": WCMcFolder.stableUUID(
+                    seed: "header:" + base),
+                "version": [1, 0, 0],
+                "min_engine_version": [1, 21, 0],
+            ],
+            "modules": [[
+                "type": "data",
+                "uuid": WCMcFolder.stableUUID(
+                    seed: "module:" + base),
+                "version": [1, 0, 0],
+            ]],
+        ]
+        let manifestData = try JSONSerialization.data(
+            withJSONObject: manifest,
+            options: [.prettyPrinted, .sortedKeys])
+        onProgress(0.8, "打包行为包…")
+        return try WCZip.write(entries: [
+            WCZip.Entry(name: "manifest.json",
+                        data: manifestData),
+            WCZip.Entry(
+                name: "functions/\(base).mcfunction",
+                data: Data(startText.utf8)),
+            WCZip.Entry(
+                name: "functions/\(base)_tick.mcfunction",
+                data: Data(tickText.utf8)),
+            WCZip.Entry(
+                name: "functions/\(base)_stop.mcfunction",
+                data: Data(stopText.utf8)),
+            WCZip.Entry(
+                name: "functions/tick.json",
+                data: Data(
+                    "{\"values\":[\"\(base)_tick\"]}\n".utf8)),
+        ])
+    }
+
     // MARK: - 对外入口（落盘真回执版）
 
     /// 导出到 destination（原子落盘 + 回读校验），返回真回执。
@@ -77,6 +175,18 @@ enum WCExporter {
         let data: Data
         var warning: String?
         switch kind {
+        case .functionPack:
+            let reader = try WCZipReader(url: url)
+            defer { reader.close() }
+            let names = reader.entries.map(\.name)
+            guard names.contains("manifest.json"),
+                  names.contains("functions/tick.json"),
+                  names.contains(where: {
+                      $0.hasPrefix("functions/")
+                          && $0.hasSuffix("_tick.mcfunction")
+                  }) else {
+                throw WCError("导出回读校验失败：行为包结构不全")
+            }
         case .structure:
             data = try buildStructure(song: song, opt: opt,
                                       onProgress: onProgress,
@@ -95,6 +205,16 @@ enum WCExporter {
                 onProgress: onProgress, cancel: cancel)
             data = built.data
             warning = built.warning
+        case .functionPack:
+            data = try buildFunctionPack(
+                song: song, opt: opt,
+                onProgress: onProgress, cancel: cancel)
+            warning = "把 .mcpack 导入游戏、在世界行为包里"
+                + "启用后，输入 /function "
+                + WCMcFolder.sanitizeOutputName(
+                    opt.title.isEmpty ? song.title : opt.title,
+                    fallback: "playsound")
+                + " 播放（停止加 _stop）。"
         case .injectSave:
             throw WCError("注入存档请走 WCInjector.inject")
         }

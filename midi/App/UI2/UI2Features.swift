@@ -506,33 +506,6 @@ enum UI2Recommender {
 
 // MARK: 入口
 
-struct UI2FeaturesEntryButton: View {
-    @State private var open = false
-
-    var body: some View {
-        Button {
-            open = true
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "music.note.list")
-                Text("歌单 · 工具")
-                    .font(.system(size: 13, weight: .bold))
-            }
-            .foregroundStyle(DesignTokens.ink)
-            .padding(.horizontal, 14)
-            .frame(height: DesignTokens
-                .capsuleSecondaryHeight)
-            .liquidGlassSurface(in: Capsule(), interactive: true)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .sheet(isPresented: $open) {
-            UI2FeaturesView(onClose: { open = false })
-                .gradientBlurAppear()
-                .presentationBackground(DesignTokens.canvas)
-        }
-    }
-}
 
 private enum UI2FeatureTab: String, CaseIterable, Identifiable {
     case playlists, smart, recommend, online, batch, tools
@@ -1238,7 +1211,7 @@ struct UI2BatchExportView: View {
         style != .follow && syntax != kind.suggestedSyntax
     }
     private var kinds: [WCExportKind] {
-        [.structure, .flatWorld, .mcworld]
+        [.structure, .flatWorld, .mcworld, .functionPack]
     }
     /// 选中里仍在曲库的数目（删曲后 selected 留旧 id，
     /// 显示/按钮一律按此数，不报假数、不落空）

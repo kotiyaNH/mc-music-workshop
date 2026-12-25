@@ -12,8 +12,8 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.7.0}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-97}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.0}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-98}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -137,8 +137,11 @@ ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/proje
 echo "project.yml: MARKETING_VERSION=$ACTUAL_MARKETING_VERSION CURRENT_PROJECT_VERSION=$ACTUAL_BUILD_NUMBER（期望 $EXPECTED_MARKETING_VERSION / $EXPECTED_BUILD_NUMBER）"
 [ "$ACTUAL_MARKETING_VERSION" = "$EXPECTED_MARKETING_VERSION" ] || bad "MARKETING_VERSION=$ACTUAL_MARKETING_VERSION != 期望 $EXPECTED_MARKETING_VERSION（升版时同步改本脚本默认值或传 EXPECTED_MARKETING_VERSION）"
 [ "$ACTUAL_BUILD_NUMBER" = "$EXPECTED_BUILD_NUMBER" ] || bad "CURRENT_PROJECT_VERSION=$ACTUAL_BUILD_NUMBER != 期望 $EXPECTED_BUILD_NUMBER（升版时同步改本脚本默认值或传 EXPECTED_BUILD_NUMBER）"
-# 安卓 versionName 仅提示不断言（安卓线独立升版节奏，归安卓线核对）
-grep -h 'versionName' midi/android/app/build.gradle.kts || warn "读不到安卓 versionName"
+# 安卓 versionName 必须与 iOS MARKETING_VERSION 对齐
+# （27.7.0 前安卓落后一档没人拦，装上看旧版号）
+ANDROID_VERSION=$(grep -E 'versionName' midi/android/app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+echo "安卓 versionName=$ANDROID_VERSION（须与 iOS $ACTUAL_MARKETING_VERSION 对齐）"
+[ "$ANDROID_VERSION" = "$ACTUAL_MARKETING_VERSION" ] || bad "安卓 versionName=$ANDROID_VERSION != iOS $ACTUAL_MARKETING_VERSION，双端版本号未对齐"
 
 echo; echo "总耗时 $(( $(date +%s)-START ))s  模式=$MODE"
 if [ "$FAIL" -ne 0 ]; then echo "结论: 未通过，禁止触发构建，先修上面 FAIL"; exit 1; fi
