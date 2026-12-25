@@ -210,18 +210,18 @@ final class WCMcFolderStore: ObservableObject {
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else {
-                    if case .success(let url) = result {
+                    if case .success(let pair) = result {
                         try? FileManager.default.removeItem(
-                            at: url.deletingLastPathComponent())
+                            at: pair.0.deletingLastPathComponent())
                     }
                     return
                 }
                 self.isBusy = false
                 switch result {
-                case .success(let url):
-                    self.setStatus("已按当前状态（\(state.label)）"
-                        + "打包存档，分享出去即可导入游戏。")
-                    self.presentShare([url])
+                case .success(let pair):
+                    self.setStatus(pair.1
+                        + "已打包存档，分享出去即可导入游戏。")
+                    self.presentShare([pair.0])
                 case .failure(let error):
                     self.setStatus("打包导出失败："
                         + error.localizedDescription, error: true)
@@ -419,8 +419,8 @@ final class WCMcFolderStore: ObservableObject {
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else {
-                    if case .success(let urls) = result,
-                       let first = urls.first {
+                    if case .success(let triple) = result,
+                       let first = triple.0.first {
                         try? FileManager.default.removeItem(
                             at: first.deletingLastPathComponent())
                     }
