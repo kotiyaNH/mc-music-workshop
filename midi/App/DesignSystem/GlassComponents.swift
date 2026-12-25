@@ -647,7 +647,7 @@ struct UI2DepthModalContainer<Background: View,
                 .offset(x: -insets.leading, y: -insets.top))
             .scaleEffect(scale, anchor: anchor)
             .offset(x: parallaxOffset(full: full), y: 0)
-            .allowsHitTesting(!mounted)
+            .allowsHitTesting(!(mounted && depth > 0.5))
             .accessibilityHidden(mounted)
     }
 
@@ -769,6 +769,9 @@ struct UI2DepthModalContainer<Background: View,
     // MARK: 升起 / 退出状态机
 
     private func beginPresent(full: CGSize) {
+        // 状态机自愈：旧 phase 可能是回调失效留下的
+        // 僵尸态，没挂载就强制复位，不被守卫吞掉
+        if !mounted { phase = .idle }
         guard phase == .idle || phase == .dismissing
         else { return }
         generation += 1
@@ -804,8 +807,7 @@ struct UI2DepthModalContainer<Background: View,
         DispatchQueue.main.asyncAfter(
             deadline: .now() + 1.2) {
             MainActor.assumeIsolated {
-                guard gen == generation, isPresented,
-                      mounted, cardOffset != .zero
+                guard isPresented, mounted, cardOffset != .zero
                 else { return }
                 cardOffset = .zero
                 phase = .presented

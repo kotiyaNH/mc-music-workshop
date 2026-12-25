@@ -275,7 +275,12 @@ struct UI2StudioView: View {
             PlaybackSettingsPersistence.shared.attach(engine)
             migratePanelDetent()
         }
-        .task(id: library.tracks.first?.id) { ensureLoaded() }
+        .task(id: library.tracks.first?.id) {
+            // 先升起后加载：首帧同步解析大曲会堵
+            // 主线程，模态弹簧与看门狗都排不进去
+            try? await Task.sleep(for: .milliseconds(400))
+            ensureLoaded()
+        }
         .task(id: track?.id) { await refreshPalette() }
     }
 
