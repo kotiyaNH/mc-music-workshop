@@ -303,16 +303,11 @@ final class WCMcFolderStore: ObservableObject {
                 // 只写一份注册：双写网易会双开包，
                 // tick 跑两遍时钟翻倍。已有网易文件
                 // 写网易，否则写标准名。
-                var regNames =
-                    ["netease_world_behavior_packs.json"]
-                if fm.fileExists(atPath:
-                    copy.appendingPathComponent(
-                    "world_behavior_packs.json").path) {
-                    // 已有标准文件时同步更新防旧注册残留，
-                    // 但移除本包条目只留网易一份防双开
-                    regNames.append(
-                        "world_behavior_packs.json")
-                }
+                // 双写注册：网易认哪个文件未定，
+                // 单写实测函数找不到，恢复双写。
+                let regNames =
+                    ["world_behavior_packs.json",
+                     "netease_world_behavior_packs.json"]
                 for regName in regNames {
                     let reg = copy.appendingPathComponent(regName)
                     var list: [[String: Any]] = []
@@ -328,11 +323,9 @@ final class WCMcFolderStore: ObservableObject {
                     list.removeAll {
                         ($0["pack_id"] as? String)
                             == manifestUUID }
-                    if regName.hasPrefix("netease") {
-                        list.append(
-                            ["pack_id": manifestUUID,
-                             "version": [1, 0, 0]])
-                    }
+                    list.append(
+                        ["pack_id": manifestUUID,
+                         "version": [1, 0, 0]])
                     let out = try JSONSerialization.data(
                         withJSONObject: list,
                         options: [.prettyPrinted])
