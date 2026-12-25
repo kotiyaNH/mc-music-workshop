@@ -584,9 +584,6 @@ internal fun Ui2WorkshopPanel(
         mutableStateOf<Map<String, String>>(emptyMap())
     }
     var copiedPlayCommand by remember { mutableStateOf<String?>(null) }
-    var archiveCustomCommands by remember {
-        mutableStateOf<Map<String, String>>(emptyMap())
-    }
     var pendingInjectKind by remember {
         mutableStateOf(Ui2ExportKind.INJECT)
     }
@@ -796,6 +793,56 @@ internal fun Ui2WorkshopPanel(
                 throw e
             } catch (e: Exception) {
                 status = "生成失败：${e.message ?: "未知错误"}"
+                statusError = true
+            } finally {
+                archiveBusy = false
+            }
+        }
+    }
+    fun injectAndExportArchive(
+        entry: McArchiveImport.SaveEntry,
+    ) {
+        if (archiveBusy) return
+        val scanned = archiveScans[entry.dir.path] ?: return
+        if (scanned.playsoundCount == 0) return
+        archiveBusy = true
+        val outputName = archiveOutputNames[entry.dir.path]
+            ?: entry.name
+        scope.launch {
+            try {
+                val pair = withContext(Dispatchers.IO) {
+                    val dir = File(
+                        context.cacheDir, "exports",
+                    ).apply { mkdirs() }
+                    val base = McPlaysoundScan
+                        .sanitizeOutputName(
+                            outputName, "playsound",
+                        )
+                    val tmp = File(dir, "$base-注入前.zip")
+                    McArchiveImport.repackage(entry.dir, tmp)
+                    val out = File(dir, "$base-注入函数.zip")
+                    McPlaysoundScan.injectFunctionIntoSaveZip(
+                        tmp, out, scanned, outputName,
+                    )
+                    val grownKB = ((out.length() -
+                        tmp.length()).coerceAtLeast(0) / 1024)
+                    tmp.delete()
+                    out to grownKB
+                }
+                val base = McPlaysoundScan.sanitizeOutputName(
+                    outputName, "playsound",
+                )
+                status = "注入成功并已导出存档，文件增长约 " +
+                    "${pair.second} KB。进世界输入 " +
+                    "/function $base 开始播放，输入 " +
+                    "/function ${base}_stop 停止。"
+                statusError = false
+                onExport(pair.first, pair.first.name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "注入导出失败：" +
+                    (e.message ?: "未知错误")
                 statusError = true
             } finally {
                 archiveBusy = false
@@ -1158,7 +1205,7 @@ internal fun Ui2WorkshopPanel(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
-                        Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK, Ui2ExportKind.INJECT_FUNCTION -> {
+                        Ui2ExportKind.FLAT_ZIP -> {
                             val bytes = MusicExporter.buildFlatWorldZip(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
@@ -1207,10 +1254,18 @@ internal fun Ui2WorkshopPanel(
                             McPlaysoundScan.injectFunctionIntoSaveZip(
                                 save, cacheFile, result, title,
                             )
-                            injectNote = "函数已注入存档副本，进世界" +
-                                "输入 " +
-                                McPlaysoundScan.playCommand(title) +
-                                " 播放，停止加 _stop（原存档不动）"
+                            val grownKB = ((cacheFile.length() -
+                                save.length()).coerceAtLeast(0) /
+                                1024)
+                            val baseName = McPlaysoundScan
+                                .sanitizeOutputName(
+                                    title, "playsound",
+                                )
+                            injectNote = "注入成功并已导出存档，" +
+                                "文件增长约 $grownKB KB。" +
+                                "进世界输入 /function $baseName " +
+                                "开始播放，输入 " +
+                                "/function ${baseName}_stop 停止。"
                             receipt = MusicExporter.receiptOf(cacheFile)
                         }
                         Ui2ExportKind.INJECT -> {
@@ -2178,7 +2233,7 @@ internal fun Ui2WorkshopPanel(
                             // 窄窗/大字体按钮全纵排整宽，
                             // 不挤压截断尾字
                             Ui2GhostButton(
-                                "按进来状态打包导出",
+                                "导出存档副本（不注入）",
                                 Modifier.fillMaxWidth(),
                             ) {
                                 archiveAction(entry, "repackage")
@@ -2210,15 +2265,10 @@ internal fun Ui2WorkshopPanel(
                                     McPlaysoundScan.sanitizeOutputName(
                                         outputName, "playsound",
                                     )
-                                val customCommand =
-                                    archiveCustomCommands[entry.dir.path]
-                                        ?: ""
                                 val playCommand =
-                                    customCommand.ifEmpty {
-                                        McPlaysoundScan.playCommand(
-                                            outputName,
-                                        )
-                                    }
+                                    McPlaysoundScan.playCommand(
+                                        outputName,
+                                    )
                                 Text(
                                     "${scanned.playsoundCount} 音 · " +
                                         "${scanned.sequenceCount} " +
@@ -2248,7 +2298,7 @@ internal fun Ui2WorkshopPanel(
                                     )
                                 }
                                 Text(
-                                    "输出名称（文件名与函数名）",
+                                    "输出名称（改这里自定义指令）",
                                     color = Color.White.copy(
                                         alpha = 0.8f,
                                     ),
@@ -2308,9 +2358,7 @@ internal fun Ui2WorkshopPanel(
                                     fontSize = 11.sp,
                                 )
                                 Text(
-                                    "播放指令（可自定义，留空用默认；先把 .mcpack 导入" +
-                                        "游戏并在世界行为包里启用，" +
-                                        "进世界后输入）",
+                                    "播放指令（改上面输出名称即可自定义）",
                                     color = Color.White.copy(
                                         alpha = 0.8f,
                                     ),
@@ -2331,34 +2379,11 @@ internal fun Ui2WorkshopPanel(
                                             vertical = 10.dp,
                                         ),
                                 ) {
-                                    if (customCommand.isEmpty()) {
-                                        Text(
-                                            playCommand,
-                                            color = Color.White.copy(
-                                                alpha = 0.5f,
-                                            ),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = customCommand,
-                                        onValueChange = { value ->
-                                            archiveCustomCommands =
-                                                archiveCustomCommands +
-                                                (entry.dir.path to value)
-                                            copiedPlayCommand = null
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        cursorBrush = SolidColor(
-                                            Color.White,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
+                                    Text(
+                                        playCommand,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                 }
                                 Ui2GhostButton(
@@ -2377,8 +2402,25 @@ internal fun Ui2WorkshopPanel(
                                         copyPlayCommand(playCommand)
                                     }
                                 }
+                                Ui2PrimaryButton(
+                                    "注入函数并导出存档",
+                                    Modifier.fillMaxWidth(),
+                                    enabled =
+                                        scanned.playsoundCount > 0 &&
+                                            !archiveBusy,
+                                ) {
+                                    injectAndExportArchive(entry)
+                                }
+                                Text(
+                                    "一步完成：函数写进存档副本并" +
+                                        "打包导出，原存档不动。",
+                                    color = Color.White.copy(
+                                        alpha = 0.65f,
+                                    ),
+                                    fontSize = 11.sp,
+                                )
                                 Ui2GhostButton(
-                                    "生成函数文件（.mcfunction）",
+                                    "生成行为包文件（不注入存档）",
                                     Modifier.fillMaxWidth(),
                                     enabled =
                                         scanned.playsoundCount > 0,
@@ -3450,7 +3492,7 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
             val ink = Color(0xFF22303E)
             val lw = 3f
             when (kind) {
-                Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK, Ui2ExportKind.INJECT_FUNCTION -> {
+                Ui2ExportKind.FLAT_ZIP -> {
                     // 压缩包拉链齿
                     for (i in 0 until 4) {
                         val y = h * (0.18f + i * 0.11f)

@@ -829,7 +829,7 @@ object McPlaysoundScan {
                 "description": "函数播放：/function $base（${result.playsoundCount} 音）",
                 "uuid": "${stableUUID("header:$base")}",
                 "version": [1, 0, 0],
-                "min_engine_version": [1, 21, 0]
+                "min_engine_version": [1, 16, 0]
               },
               "modules": [{
                 "type": "data",
@@ -913,6 +913,7 @@ object McPlaysoundScan {
             }
         }
         var registration: String? = null
+        var neteaseRegistration: String? = null
         var worldRoot = ""
         java.util.zip.ZipInputStream(save.inputStream()).use { zip ->
             var e = zip.nextEntry
@@ -920,8 +921,15 @@ object McPlaysoundScan {
                 if (e.name.endsWith("level.dat")) {
                     worldRoot = e.name.removeSuffix("level.dat")
                 }
-                if (e.name == worldRoot + "world_behavior_packs.json" ||
-                    e.name.endsWith("/world_behavior_packs.json")
+                if (e.name.endsWith(
+                        "netease_world_behavior_packs.json",
+                    )
+                ) {
+                    neteaseRegistration = zip.readBytes()
+                        .toString(Charsets.UTF_8)
+                } else if (e.name.endsWith(
+                        "world_behavior_packs.json",
+                    )
                 ) {
                     registration = zip.readBytes()
                         .toString(Charsets.UTF_8)
@@ -932,6 +940,17 @@ object McPlaysoundScan {
         val uuid = stableUUID("header:$base")
         val regEntry =
             "{\"pack_id\":\"$uuid\",\"version\":[1,0,0]}"
+        fun buildReg(existing: String?): String = when {
+            existing == null -> "[$regEntry]\n"
+            existing.contains(uuid) -> existing
+            existing.trim().endsWith("]") ->
+                existing.trim().dropLast(1)
+                    .let { if (it.endsWith("[")) it + regEntry
+                           else "$it,$regEntry" } + "]\n"
+            else -> throw IllegalStateException(
+                "存档行为包注册文件损坏，已拒绝注入",
+            )
+        }
         val regText = when {
             registration == null -> "[$regEntry]\n"
             registration!!.contains(uuid) -> registration!!
@@ -953,7 +972,9 @@ object McPlaysoundScan {
                 var e = zin.nextEntry
                 while (e != null) {
                     val skip = e.name.startsWith(worldRoot + packDir) ||
-                        e.name == worldRoot + "world_behavior_packs.json"
+                        e.name == worldRoot + "world_behavior_packs.json" ||
+                        e.name == worldRoot +
+                            "netease_world_behavior_packs.json"
                     if (!skip) put(e.name, zin.readBytes())
                     e = zin.nextEntry
                 }
@@ -963,6 +984,12 @@ object McPlaysoundScan {
             }
             put(worldRoot + "world_behavior_packs.json",
                 regText.toByteArray(Charsets.UTF_8))
+            if (neteaseRegistration != null) {
+                put(worldRoot +
+                    "netease_world_behavior_packs.json",
+                    buildReg(neteaseRegistration)
+                        .toByteArray(Charsets.UTF_8))
+            }
         }
     }
 
