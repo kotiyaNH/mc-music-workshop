@@ -658,9 +658,15 @@ struct UI2DepthModalContainer<Background: View,
             style: .continuous)
         return foreground()
             .frame(width: full.width, height: full.height)
-            // 把安全区还给前景内容：顶部/左右全还
-            // （灵动岛/横屏岛侧避让与全屏一致），
-            // 底部不还，内容贴物理底边
+            // 把安全区四边全还给前景内容：底部也还
+            // （旧版不还底，内容贴物理底边靠手算
+            // padding 抵消，胶囊组贴底被切真机实证；
+            // 现系统自动扣底部 inset，背景仍全屏）
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear
+                    .frame(height: insets.bottom)
+                    .allowsHitTesting(false)
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear
                     .frame(height: insets.top)

@@ -254,225 +254,164 @@ struct UI2StudioView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - 主内容
+    // MARK: - 主内容（真布局，根治手工预留）
 
-    /// 底部贴边口径：模态卡已贴物理底边且不还底部
-    /// 安全区，内容框底边即物理底边；内层再
-    /// ignoresSafeArea(.bottom) 会按底部 safe inset
-    /// 二次扩张、把工具栏胶囊顶出屏外截断一半。
-    /// 故先实测该 inset 并等量加进底部 padding
-    /// 抵消扩张，工具栏恒完整落在物理底边上方
-    /// 14pt（横屏 8pt），与机型 inset 无关。
+    /// 架构口径（2026-12-25 根治）：底部固定区
+    /// （进度/播控/次级/胶囊组）以自然高占位，
+    /// 模态容器把四边安全区全还给内容，系统自动
+    /// 扣底部 inset；面板只占 VStack 剩余空间。
+    /// 不再手算预留常数决定面板高——旧 153/168/
+    /// 256 预留算术反复翻车（半切/安全区/重影）。
+    /// 半屏拖动只改裁剪高：面板内容按中间区全高
+    /// 布局冻结，拖动不触发内容重排/Canvas 重绘。
     private var studioContent: some View {
-        GeometryReader { geo in
-            studioContentBody(
-                bottomSafeInset: geo.safeAreaInsets.bottom)
-                .frame(width: geo.size.width,
-                       height: geo.size.height)
+        VStack(spacing: isCompactHeight ? 8 : 10) {
+            if !panelExpanded {
+                header
+            }
+            studioMiddle
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+            studioBottomBar
+        }
+        .padding(.horizontal, DesignTokens.margin)
+        .padding(.top, isCompactHeight ? 6 : 10)
+        // 底距在安全区之上：胶囊组底边距安全区
+        // 上沿 8pt，Home 指示条区由系统 inset 扣。
+        .padding(.bottom, 8)
+        .frame(maxWidth: isCompactHeight ? .infinity : 720)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transaction { txn in
+            if splitDragging || trackMixerDragging {
+                txn.animation = nil
+            }
         }
     }
 
-    private func studioContentBody(
-        bottomSafeInset: CGFloat) -> some View {
-        Group {
-            if panel != .none, panelExpanded {
-                // 全屏：面板占满，标题收进面板头一行，
-                // 只留进度+播控，不再三处重复标题挤轨道区。
-                // 横屏进度与播控同行，面板内容拿到
-                // 240+ 高，混音通道条（最小 200）整条
-                // 可见不用纵滚。
-                // 面板硬封顶：内容最小高（编辑卡等）
-                // 曾撑爆 VStack 把播控顶出屏外只露半圆。
-                // 预留进度+播控+间距，面板只拿余量。
-                // 真机修复：旧预留竖 153 恰等于
-                // 名义高（进度49+播控76+距28），
-                // 进度时间字行高实际约 52，总高超
-                // 容器后 VStack 居中溢出、播控半切
-                // 屏外。现进度定高 52、播控定高 76、
-                // 预留竖 168（余量 12）/横 76
-                // （行高 60+距 8+余量 8），播控
-                // 完整保留不半露。
-                GeometryReader { geo in
-                VStack(spacing: isCompactHeight ? 8 : 14) {
+    @ViewBuilder
+    private var studioMiddle: some View {
+        if panel != .none, panelExpanded {
+            panelBlock
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .clipped()
+        } else if panel != .none, isCompactHeight {
+            panelBlock
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .clipped()
+        } else if panel != .none {
+            // 半屏：中间区一次量高，面板裁剪高 =
+            // 比例 × 中间区高；内容按中间区全高
+            // 布局，拖动只动裁剪框不重排内容。
+            GeometryReader { geo in
+                let bounds = panelRatioBounds(
+                    total: geo.size.height)
+                let ratio = clampedRatio(
+                    panelLiveRatio ?? panelRatio, bounds)
+                VStack(spacing: 0) {
                     panelBlock
-                        .frame(height: max(120,
-                            geo.size.height
-                            - (isCompactHeight ? 76 : 168)))
+                        .frame(height: geo.size.height,
+                               alignment: .top)
+                        .frame(
+                            height: (geo.size.height
+                                * CGFloat(ratio)).rounded(),
+                            alignment: .top)
                         .clipped()
-                    if isCompactHeight {
-                        HStack(spacing: 16) {
-                            UI2SeekLeaf(
-                                seekDrag: $seekDrag,
-                                accent: DesignTokens.accent)
-                                .frame(maxWidth: .infinity)
-                            controls
-                                .fixedSize(horizontal: true,
-                                           vertical: false)
-                        }
-                        .frame(height: 60)
-                    } else {
-                        UI2SeekLeaf(seekDrag: $seekDrag,
-                                    accent: DesignTokens.accent)
-                            .frame(height: 52)
-                        controls
-                            .frame(height: 76)
-                    }
+                    splitDivider(total: geo.size.height)
+                    Spacer(minLength: 0)
                 }
-                }
-            } else if panel != .none, isCompactHeight {
-                // 横屏半屏：面板全宽占上（轨道/卷帘吃满
-                // 横向宽度），底部两紧凑行——进度与播控
-                // 同行、AB/变速/移调与工具栏同行，标题
-                // 收进面板头（见 panelHeader），收起钮
-                // 也在面板头。390 高下固定件约 128，
-                // 面板仍有 210+，不像竖屏分屏被压到 109。
-                GeometryReader { geo in
-                VStack(spacing: 8) {
-                    panelBlock
-                        .frame(height: max(100,
-                            geo.size.height - 136))
-                        .clipped()
-                    HStack(spacing: 16) {
+            }
+        } else if isCompactHeight {
+            GeometryReader { geo in
+                let side = min(
+                    geo.size.height,
+                    max(150, geo.size.width * 0.38))
+                HStack(alignment: .center, spacing: 20) {
+                    coverBlock(side: side)
+                    VStack(spacing: 8) {
+                        titleRow
                         UI2SeekLeaf(
                             seekDrag: $seekDrag,
                             accent: DesignTokens.accent)
-                            .frame(maxWidth: .infinity)
-                        // 播控按自然宽单行，剩余全给进度条
                         controls
-                            .fixedSize(horizontal: true,
-                                       vertical: false)
-                    }
-                    HStack(spacing: 12) {
                         secondaryControls
-                            .fixedSize(horizontal: true,
-                                       vertical: false)
                         toolbar
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                }
-            } else if panel != .none {
-                // 半屏分屏：中间分屏条拖动自分配面板/
-                // 底部空间（轨道想大就往下拉）。面板
-                // 拉大后底部先撤 AB/变速/移调、再撤
-                // 标题+工具栏，只留进度+播控——切换到
-                // 音轨状态用不上的不占地方。
-                GeometryReader { geo in
-                    // 底部可选件按剩余空间逐级撤：面板
-                    // 高度连续变化不跳变，空间不够先撤
-                    // AB/变速/移调，再撤标题，最后工具栏
-                    let panelH = panelHeight(
-                        total: geo.size.height)
-                    let remaining = geo.size.height
-                        - panelH - splitReserve
-                    // 可选件按累计真实高逐级撤（真机
-                    // 修复）：工具栏 52+距10=62、标题
-                    // 50+距10=60、次级 44+距10=54。
-                    // 旧阈值各自独立判，remaining=124
-                    // 时三件同显需 176，VStack 溢出
-                    // 把播控/工具栏顶出屏外半切重影。
-                    // 编辑面板内已有歌名，标题行恒撤
-                    // 防同名两遍（真机录屏）。
-                    let showToolbar = remaining >= 62
-                    let showTitle = panel != .editor
-                        && remaining >= 122
-                    let showSecondary = remaining
-                        >= (panel == .editor ? 116 : 176)
-                    VStack(spacing: 10) {
-                        header
-                        panelBlock.frame(height: panelH)
-                            .clipped()
-                        splitDivider(
-                            total: geo.size.height)
-                        if showTitle {
-                            titleRow
-                                .transition(.gradientBlurPop)
-                        }
-                        UI2SeekLeaf(
-                            seekDrag: $seekDrag,
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+            }
+        } else {
+            coverBlock()
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+        }
+    }
+
+    /// 底部固定区：自然高占位，永不被面板挤压。
+    @ViewBuilder
+    private var studioBottomBar: some View {
+        if panel != .none, panelExpanded, isCompactHeight {
+            HStack(spacing: 16) {
+                UI2SeekLeaf(seekDrag: $seekDrag,
                             accent: DesignTokens.accent)
-                            .frame(height: 52)
-                        controls
-                            .frame(height: 76)
-                        if showSecondary {
-                            secondaryControls
-                                .transition(.gradientBlurPop)
-                        }
-                        if showToolbar {
-                            toolbar
-                                .transition(.gradientBlurPop)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-            } else if isCompactHeight {
-                // 横屏播放页：封面左、标题/进度/播控/
-                // 次级/工具栏右栏纵排，顶栏通栏。封面
-                // 边长按可用高与宽钳制（小屏 SE 横屏
-                // 667×375 也不溢出），右栏固定件约
-                // 286 高，390 屏高内完整放下不滚动。
-                VStack(spacing: 8) {
-                    header
-                    GeometryReader { geo in
-                        let side = min(
-                            geo.size.height,
-                            max(150, geo.size.width * 0.38))
-                        HStack(alignment: .center,
-                               spacing: 20) {
-                            coverBlock(side: side)
-                                .transition(
-                                    .gradientBlurPop)
-                            VStack(spacing: 8) {
-                                titleRow
-                                UI2SeekLeaf(
-                                    seekDrag: $seekDrag,
-                                    accent: DesignTokens
-                                        .accent)
-                                controls
-                                secondaryControls
-                                toolbar
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .frame(maxWidth: .infinity,
-                               maxHeight: .infinity)
-                    }
-                }
-            } else {
-                VStack(spacing: 14) {
-                    header
-                    coverBlock()
-                        .transition(.gradientBlurPop)
-                    titleRow
-                    UI2SeekLeaf(seekDrag: $seekDrag,
-                                accent: DesignTokens.accent)
+                    .frame(maxWidth: .infinity)
+                controls
+                    .fixedSize(horizontal: true,
+                               vertical: false)
+            }
+        } else if panel != .none, panelExpanded {
+            VStack(spacing: 10) {
+                UI2SeekLeaf(seekDrag: $seekDrag,
+                            accent: DesignTokens.accent)
+                    .frame(height: 52)
+                controls.frame(height: 76)
+            }
+        } else if panel != .none, isCompactHeight {
+            VStack(spacing: 8) {
+                HStack(spacing: 16) {
+                    UI2SeekLeaf(
+                        seekDrag: $seekDrag,
+                        accent: DesignTokens.accent)
+                        .frame(maxWidth: .infinity)
                     controls
+                        .fixedSize(horizontal: true,
+                                   vertical: false)
+                }
+                HStack(spacing: 12) {
                     secondaryControls
+                        .fixedSize(horizontal: true,
+                                   vertical: false)
                     toolbar
                 }
             }
+        } else if panel != .none {
+            VStack(spacing: 10) {
+                if panel != .editor {
+                    titleRow
+                }
+                UI2SeekLeaf(seekDrag: $seekDrag,
+                            accent: DesignTokens.accent)
+                    .frame(height: 52)
+                controls.frame(height: 76)
+                secondaryControls
+                toolbar
+            }
+        } else if isCompactHeight {
+            EmptyView()
+        } else {
+            VStack(spacing: 14) {
+                titleRow
+                UI2SeekLeaf(seekDrag: $seekDrag,
+                            accent: DesignTokens.accent)
+                controls
+                secondaryControls
+                toolbar
+            }
         }
-        // 横向安全区（灵动岛侧）由系统安全区避让，
-        // 这里只加常规边距；横屏放宽 720 上限吃满
-        // 宽度、上下边距收紧给内容让高。
-        .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, isCompactHeight ? 6 : 10)
-        // 底部 padding = 贴边距 + 实测 bottom inset，
-        // 与下方 ignoresSafeArea 的扩张等量抵消
-        // （见 studioContent 注释），胶囊不截断
-        .padding(.bottom, (isCompactHeight ? 8 : 14)
-                 + bottomSafeInset)
-        .frame(maxWidth: isCompactHeight ? .infinity : 720)
-        .frame(maxWidth: .infinity)
-        // 播控贴物理底边（同 Dock 口径），
-        // 不再安全区+16 靠上留大黑条
-        .ignoresSafeArea(.container, edges: .bottom)
     }
-
-    /// 半屏固定件底线：顶栏 44 + 分屏条 36 +
-    /// 进度定高 52 + 播控定高 76 + 行距 40 +
-    /// 余量 8 = 256。面板上限 = 总高 - 此值，
-    /// 底部进度+播控完整不半切。
-    private var splitReserve: CGFloat { 256 }
 
     /// 比例有效区间（单一钳制口径）：布局与拖动
     /// 共用同一组上下限。旧版拖动钳 0.32...0.86、
@@ -591,23 +530,13 @@ struct UI2StudioView: View {
 
     private func panelRatioBounds(total: CGFloat)
         -> ClosedRange<Double> {
-        // 面板至少 160（极矮时底线让步）、至多
-        // 总高减固定件底线；下限同旧版 min(220, 40%)
-        let maxPanel = max(160, total - splitReserve)
-        return ratioBounds(
+        // total = 中间区高（已扣顶栏与底部固定区
+        // 自然高）；面板下限 160、上限留分屏条
+        // 36，其余全由布局推导，无预留常数。
+        ratioBounds(
             avail: total,
             minFirst: min(220, total * 0.4),
-            minSecond: total - maxPanel)
-    }
-
-    /// 面板高：有效比例 × 总高，与拖动钳制同口径，
-    /// 拖多少面板就动多少，无死区。
-    private func panelHeight(total: CGFloat) -> CGFloat {
-        // 取整到 pt：小数高逐帧变化让整面板文字/Canvas
-        // 每帧重排重绘，拖动抽搐；取整后同 pt 内不重排。
-        (total * CGFloat(clampedRatio(
-            panelLiveRatio ?? panelRatio,
-            panelRatioBounds(total: total)))).rounded()
+            minSecond: 36)
     }
 
     /// 分屏条：抓取区整宽 × 36（可见胶囊 56×6，
@@ -625,10 +554,14 @@ struct UI2StudioView: View {
             .frame(maxWidth: .infinity, minHeight: 36)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                // global 坐标：分屏条随面板裁剪高移动，
+                // local 坐标 translation 被自身位移反馈
+                // 抵消→面板高振荡抽搐闪烁（真机根因）。
+                DragGesture(minimumDistance: 0,
+                            coordinateSpace: .global)
                     .onChanged { value in
                         // 全程禁隐式动画 + 只写 live 比例
-                        // 不落盘，松手才持久化（抽搐根治）
+                        // 不落盘，松手才持久化
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
@@ -656,15 +589,28 @@ struct UI2StudioView: View {
                         }
                     }
                     .onEnded { _ in
+                        // 松手吸附：拖到顶档进全屏，
+                        // 其余动画落到当前比例。
+                        let live = panelLiveRatio
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
-                            if let live = panelLiveRatio {
-                                panelRatio = live
-                            }
                             panelLiveRatio = nil
                             splitDragStartRatio = nil
                             splitDragging = false
+                        }
+                        if let live, live >= 0.88 {
+                            withAnimation(UI2Motion.resolve(
+                                reduceMotion: reduceMotion,
+                                .snappy(duration: 0.3))) {
+                                panelExpanded = true
+                            }
+                        } else if let live {
+                            withAnimation(UI2Motion.resolve(
+                                reduceMotion: reduceMotion,
+                                .snappy(duration: 0.25))) {
+                                panelRatio = live
+                            }
                         }
                     })
             .simultaneousGesture(
@@ -1579,7 +1525,8 @@ extension UI2StudioView {
                    maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0,
+                            coordinateSpace: .global)
                     .onChanged { value in
                         let delta = horizontal
                             ? value.translation.width
