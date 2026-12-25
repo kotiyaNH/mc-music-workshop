@@ -989,28 +989,28 @@ enum WCMcFolder {
         var buckets: [Int: [String]] = [:]
         for event in events {
             buckets[event.tick / bucketSize, default: []]
-                .append("execute @a[c=1,scores={\(objective)="
+                .append("execute @a[scores={\(objective)="
                     + "\(event.tick)}] ~ ~ ~ "
                     + event.command)
         }
         var tickLines: [String] = [
             "# \(base) 每 tick 调度（tick.json 注册，勿手动运行）",
-            "execute @a[c=1,scores={\(objective)p=1}] ~ ~ ~ "
-                + "scoreboard players add @s "
+            "scoreboard players add "
+                + "@a[scores={\(objective)p=1}] "
                 + "\(objective) 1",
         ]
         for bucket in buckets.keys.sorted() {
             let lo = bucket * bucketSize
             let hi = lo + bucketSize - 1
             tickLines.append(
-                "execute @a[c=1,scores={\(objective)p=1,"
+                "execute @a[scores={\(objective)p=1,"
                 + "\(objective)=\(lo)..\(hi)}] ~ ~ ~ "
                 + "function \(base)_b\(bucket)")
         }
         tickLines.append(
-            "execute @a[c=1,scores={\(objective)="
-            + "\(duration + 1)}] ~ ~ ~ scoreboard "
-            + "players set @s \(objective)p 0")
+            "scoreboard players set "
+            + "@a[scores={\(objective)="
+            + "\(duration + 1)..}] \(objective)p 0")
         var entries: [(name: String, text: String)] = [(
             "functions/\(base)_tick.mcfunction",
             tickLines.joined(separator: "\n") + "\n")]
@@ -1068,6 +1068,7 @@ enum WCMcFolder {
         let stopText = [
             "# \(commentSafe(base)) 停止",
             "scoreboard players set @a \(objective)p 0",
+            "stopsound @a",
         ].joined(separator: "\n") + "\n"
         var bucketEvents: [(tick: Int, command: String)] = []
         for event in result.events {
@@ -1079,13 +1080,27 @@ enum WCMcFolder {
             guard !command.isEmpty else { continue }
             let parsed = parsePlaysound(command)
             if !parsed.sound.isEmpty {
-                let vol = min(max(parsed.volume ?? 1, 0), 1)
-                let pitch = min(max(parsed.pitch ?? 1, 0), 2)
-                command = "execute @a ~ ~1.62 ~ playsound "
-                    + "\(parsed.sound) @a ~~~ "
-                    + "\(vol) \(pitch)"
+                let vol = min(max(parsed.volume ?? 1, 0), 1) * 0.6
+                let pitch = min(max(parsed.pitch ?? 1, 0.01), 256)
+                command = "execute @a ~ ~ ~ playsound "
+                    + "\(parsed.sound) @s ~ ~ ~ "
+                    + "\(vol) \(pitch) \(vol)"
             }
             bucketEvents.append((event.tick, command))
+        }
+        // 同 tick 去重+限流：脉冲推断会把大量音挤在
+        // 同一 tick，全放爆音震脑；同命令只留一条，
+        // 每 tick 最多 24 条。
+        var seen = Set<String>()
+        var perTick: [Int: Int] = [:]
+        bucketEvents = bucketEvents.filter { e in
+            let key = "\(e.tick)|\(e.command)"
+            guard seen.insert(key).inserted else {
+                return false }
+            perTick[e.tick, default: 0] += 1
+            return perTick[e.tick]! <= 24
+        }
+        if false {
         }
         let tickEntries = bucketedTickEntries(
             base: base, objective: objective,
