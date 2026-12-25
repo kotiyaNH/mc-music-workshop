@@ -1429,10 +1429,10 @@ struct MidiEditorView: View {
                         * visibleBars,
                     cursorTick: cursorTick,
                     cursorPitch: cursorPitch,
-                    pitchLo: pitchWindow.lo,
-                    pitchHi: pitchWindow.hi,
                     height: rollHeight,
                     gutter: layout.gutter,
+                    pitchLo: pitchWindow.lo,
+                    pitchHi: pitchWindow.hi,
                     pal: pal,
                     onTapNote: { note in
                         state.select(note.id)

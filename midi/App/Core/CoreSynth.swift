@@ -344,6 +344,9 @@ final class CoreNoteBlockSynth {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default)
+            // 48kHz 优先（硬件不支持时系统回退，
+            // 后续按 session.sampleRate 实际值建节点）
+            try session.setPreferredSampleRate(48_000)
             // 20ms 缓冲：播放非实时演奏，唤醒减半省电
             try session.setPreferredIOBufferDuration(0.02)
             try session.setActive(true)
@@ -755,12 +758,13 @@ final class CoreNoteBlockSynth {
     // MARK: 渲染（音频线程）
 
     /// 软膝限幅：|x|<=0.72 直通（小信号零失真），
-    /// 以上 C1 连续渐近 0.98，永不硬削波；除法只
-    /// 在超膝帧执行（旧 tanhf 逐帧全算且上限>1）。
+    /// 以上 C1 连续渐近 -1dB（0.891），永不硬
+    /// 削波且留真峰余量；除法只在超膝帧执行
+    /// （旧 tanhf 逐帧全算且上限>1）。
     @inline(__always)
     private func softLimit(_ x: Float) -> Float {
         let knee: Float = 0.72
-        let ceiling: Float = 0.98
+        let ceiling: Float = 0.891
         let magnitude = abs(x)
         if magnitude <= knee { return x }
         let head = ceiling - knee
