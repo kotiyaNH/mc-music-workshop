@@ -1126,21 +1126,20 @@ enum WCMcFolder {
         // 同 tick 去重+限流：脉冲推断会把大量音挤在
         // 同一 tick，全放爆音震脑；同命令只留一条，
         // 每 tick 最多 24 条。
-        var seen = Set<String>()
+        // 摊开不删音：同 tick 超过 24 的顺延到
+        // 后续 tick，音数守恒、时长随之拉长。
+        bucketEvents.sort { $0.tick < $1.tick }
         var perTick: [Int: Int] = [:]
-        bucketEvents = bucketEvents.filter { e in
-            let key = "\(e.tick)|\(e.command)"
-            guard seen.insert(key).inserted else {
-                return false }
-            perTick[e.tick, default: 0] += 1
-            return perTick[e.tick]! <= 24
-        }
-        if false {
+        bucketEvents = bucketEvents.map { e in
+            var t = e.tick
+            while perTick[t, default: 0] >= 24 { t += 1 }
+            perTick[t, default: 0] += 1
+            return (tick: t, command: e.command)
         }
         let tickEntries = bucketedTickEntries(
             base: base, objective: objective,
             events: bucketEvents,
-            duration: mainSeq.map(\.tick).max() ?? 0,
+            duration: bucketEvents.map(\.tick).max() ?? 0,
             displayName: result.saveName)
         let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
         let manifest: [String: Any] = [
