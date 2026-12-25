@@ -387,6 +387,7 @@ struct UI2ExploreView: View {
                               height: isLandscape ? 96 : 160,
                               strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
             // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
