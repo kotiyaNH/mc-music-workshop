@@ -1088,11 +1088,21 @@ enum WCMcFolder {
             "scoreboard players set @a \(objective)p 0",
             "stopsound @a",
         ].joined(separator: "\n") + "\n"
-        // 只播最大一条序列：多序列同播乱音叠加。
+        // 相同序列只留一份（备份副本去重），
+        // 不同序列全保留：只播最大一条会丢歌。
         let bySeq = Dictionary(grouping: result.events,
                                by: \.sequence)
-        let mainSeq = bySeq.values.max {
-            $0.count < $1.count } ?? []
+        var seqSeen = Set<String>()
+        var mainSeq: [WCMcPlaysoundEvent] = []
+        for seq in bySeq.values.sorted(
+            by: { $0.count > $1.count }) {
+            let sig = seq.map {
+                "\($0.tick)|\($0.command)"
+            }.joined(separator: ";")
+            guard seqSeen.insert(sig).inserted
+            else { continue }
+            mainSeq.append(contentsOf: seq)
+        }
         var bucketEvents: [(tick: Int, command: String)] = []
         for event in mainSeq {
             var command = commentSafe(event.command)
