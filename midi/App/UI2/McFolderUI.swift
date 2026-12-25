@@ -24,7 +24,10 @@ final class WCMcFolderStore: ObservableObject {
     @Published private(set) var archiveRoot: URL?
     @Published private(set) var archiveName: String?
     /// 输出前改名：文件名与函数名随它走。
-    @Published var outputName = ""
+    /// 导入前就常显预填默认名，用户先改的名
+    /// 不被识别覆盖（只覆盖自动填的名）。
+    @Published var outputName = "playsound"
+    private var autoOutputName: String?
     /// 函数导出后回读自检结果（UI 明示通过/差异）。
     @Published private(set) var exportSelfCheck: String?
     @Published private(set) var exportSelfCheckPassed = false
@@ -291,7 +294,12 @@ final class WCMcFolderStore: ObservableObject {
         selectedSaveID = save.id
         scanResult = nil
         exportSelfCheck = nil
-        outputName = save.name
+        if outputName.isEmpty
+            || outputName == "playsound"
+            || outputName == autoOutputName {
+            outputName = save.name
+            autoOutputName = save.name
+        }
         setStatus("「\(save.name)」进来时是"
             + "\(save.encryptionState.label)。"
             + (save.encryptionState == .encrypted
@@ -432,7 +440,11 @@ final class WCMcFolderStore: ObservableObject {
                     self.exportSelfCheck = triple.1
                     self.exportSelfCheckPassed = triple.2
                     self.setStatus("已生成节拍表与函数文件，"
-                        + "分享出去即可。" + triple.1,
+                        + "分享出去即可。把 .mcfunction "
+                        + "放进行为包 functions 文件夹后，"
+                        + "点上面「一键复制命令」复制"
+                        + "播放指令，进游戏输入即可播放。"
+                        + triple.1,
                         error: !triple.2)
                     self.presentShare(triple.0)
                 case .failure(let error):
@@ -597,6 +609,10 @@ struct WCMcFolderSection: View {
             }
 
             beginnerGuide
+
+            // 改名与播放指令常显：导入前就能改名、
+            // 看到并复制指令，不藏到识别后。
+            outputNameAndCommand
 
             // 压缩包导入是唯一入口：网易 MC 文件夹
             // 不暴露给「文件」，选不到存档目录。
@@ -815,13 +831,111 @@ struct WCMcFolderSection: View {
         }
     }
 
-    private func scanSummary(
-        _ result: WCMcScanResult
-    ) -> some View {
+    /// 输出名 + 播放指令常显区：导入前按默认名
+    /// 显示，改名后文件名/函数名/指令实时随改；
+    /// 生成后自检结果同区显示。
+    private var outputNameAndCommand: some View {
         let base = WCMcFolder.sanitizeOutputName(
             store.outputName, fallback: "playsound")
         let playCommand = "/function \(base)"
         return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("输出名称（可重命名，文件名与函数名随改）")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                TextField("输出名称", text: $store.outputName)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.14),
+                                in: RoundedRectangle(
+                                    cornerRadius: 12,
+                                    style: .continuous))
+                    .autocorrectionDisabled()
+                    .focused(outputFocus, equals: .outputName)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        outputFocus.wrappedValue = nil
+                    }
+                Text("将生成 \(base)-节拍表.json 与 "
+                    + "\(base).mcfunction")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(2)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("播放指令：把 .mcfunction 放进行为包 "
+                    + "functions 文件夹后，进游戏输入这条指令播放")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 8) {
+                    Text(playCommand)
+                        .font(.system(size: 13, weight: .semibold,
+                                      design: .monospaced))
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                    Button {
+                        copyPlayCommand(playCommand)
+                    } label: {
+                        Label(copiedPlayCommand
+                                ? "已复制" : "一键复制命令",
+                              systemImage: copiedPlayCommand
+                                ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color.white, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .expandedTouchTarget(vertical: 5)
+                    .scaleEffect(copiedPlayCommand ? 1.05 : 1)
+                    .animation(popAnimation,
+                               value: copiedPlayCommand)
+                    .accessibilityLabel("一键复制播放指令")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.14),
+                            in: RoundedRectangle(
+                                cornerRadius: 12,
+                                style: .continuous))
+                .onChange(of: store.outputName) { _, _ in
+                    copiedPlayCommand = false
+                }
+                if copiedPlayCommand {
+                    Text("已复制，进游戏粘贴输入即可播放。")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            if let check = store.exportSelfCheck {
+                Text(check)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(store.exportSelfCheckPassed
+                        ? .white
+                        : DesignTokens.themed(hex: 0xFF9D94))
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.08),
+                    in: RoundedRectangle(
+                        cornerRadius: 16, style: .continuous))
+    }
+
+    private func scanSummary(
+        _ result: WCMcScanResult
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text("\(result.playsoundCount.formatted()) 音 · "
                 + "\(result.sequenceCount) 段 · "
                 + "共 \(result.durationTicks.formatted()) 步 · "
@@ -866,86 +980,6 @@ struct WCMcFolderSection: View {
                 Text(warning)
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
-                    .multilineTextAlignment(.leading)
-            }
-            // 输出前改名：文件名与函数名随改
-            VStack(alignment: .leading, spacing: 5) {
-                Text("输出名称（文件名与函数名）")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
-                TextField("输出名称", text: $store.outputName)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.14),
-                                in: RoundedRectangle(
-                                    cornerRadius: 12,
-                                    style: .continuous))
-                    .autocorrectionDisabled()
-                    .focused(outputFocus, equals: .outputName)
-                    .submitLabel(.done)
-                    .onSubmit {
-                        outputFocus.wrappedValue = nil
-                    }
-                Text("将生成 \(base)-节拍表.json 与 "
-                    + "\(base).mcfunction")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(2)
-            }
-            // 播放指令明示 + 一键复制，改名实时跟随
-            VStack(alignment: .leading, spacing: 6) {
-                Text("播放指令（把 .mcfunction 放进行为包 "
-                    + "functions 文件夹后，进游戏输入）")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
-                HStack(spacing: 8) {
-                    Text(playCommand)
-                        .font(.system(size: 13, weight: .semibold,
-                                      design: .monospaced))
-                        .foregroundStyle(.white)
-                        .textSelection(.enabled)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity,
-                               alignment: .leading)
-                    Button {
-                        copyPlayCommand(playCommand)
-                    } label: {
-                        Label(copiedPlayCommand ? "已复制" : "复制",
-                              systemImage: copiedPlayCommand
-                                ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 12, weight: .bold))
-                            .lineLimit(1)
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Color.white, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .expandedTouchTarget(vertical: 5)
-                    .scaleEffect(copiedPlayCommand ? 1.05 : 1)
-                    .animation(popAnimation,
-                               value: copiedPlayCommand)
-                    .accessibilityLabel("复制播放指令")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color.white.opacity(0.14),
-                            in: RoundedRectangle(
-                                cornerRadius: 12,
-                                style: .continuous))
-                .onChange(of: store.outputName) { _, _ in
-                    copiedPlayCommand = false
-                }
-            }
-            if let check = store.exportSelfCheck {
-                Text(check)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(store.exportSelfCheckPassed
-                        ? .white
-                        : DesignTokens.themed(hex: 0xFF9D94))
                     .multilineTextAlignment(.leading)
             }
             HStack(spacing: 8) {

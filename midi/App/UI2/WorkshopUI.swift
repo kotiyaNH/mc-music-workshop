@@ -349,8 +349,8 @@ struct UI2WorkshopView: View {
         .overlay(alignment: .top) {
             GradientBlurScrim(
                 edge: .top,
-                height: isCompactHeight ? 96 : 160,
-                strength: 0.85)
+                height: isCompactHeight ? 110 : 190,
+                strength: 0.95)
                 .ignoresSafeArea(.container, edges: .top)
         }
         .overlay(alignment: .top) { topBar }
@@ -564,12 +564,13 @@ struct UI2WorkshopView: View {
     // MARK: 顶栏玻璃浮层（同歌单页：分段居中浮层
     // + 两侧圆钮，浮在内容上方不占死高度）
 
-    /// 浮层占高：顶距 10 + 胶囊 56 + 底呼吸 8；
-    /// 内容首行按此留白，滚动时从浮层下滚过。
+    /// 浮层占高：顶距 10 + 胶囊 56 + 底呼吸 24；
+    /// 内容首行按此留白，首卡标题不被浮层压住，
+    /// 滚动时从浮层下滚过（色雾渐变保可读）。
     private var topOverlayClearance: CGFloat {
         DesignTokens.scaled(
             DesignTokens.topBarInset
-                + DesignTokens.capsulePrimaryHeight + 8,
+                + DesignTokens.capsulePrimaryHeight + 24,
             landscape: isCompactHeight)
     }
 
@@ -636,15 +637,31 @@ struct UI2WorkshopView: View {
 
     private var pipeline: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            // 卡片正常间距：旧版 Wallet 负间距 -12
-            // 让 01-06 卡互相压住（真机 NG），
-            // 展开卡内容也被下一张卡/Dock 压。
-            VStack(spacing: 12) {
-                ForEach(UI2WorkshopStep.allCases) { step in
+            // 回归原来的 Wallet 堆叠样式：负间距
+            // 叠卡、展开卡置顶层。展开卡底部多留
+            // 堆叠量内边距，内容不被下一张卡压；
+            // Dock 避让靠下方 safeAreaInset。
+            VStack(spacing: -22) {
+                ForEach(Array(UI2WorkshopStep.allCases
+                    .enumerated()), id: \.element.id) {
+                    index, step in
                     stepCard(step)
+                        .scaleEffect(step == expanded
+                            ? 1 : 0.985, anchor: .top)
+                        .offset(y: step == expanded ? 0 : 4)
+                        .zIndex(step == expanded
+                            ? 100 : Double(index))
                 }
                 statusLine
+                    .padding(.top, 34)
             }
+            // 堆叠卡切换统一柔和弹簧：展开顶层上浮、
+            // 其余下沉让位，内容连贯不硬切不闪。
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .spring(response: 0.45,
+                        dampingFraction: 0.85)),
+                value: expanded)
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
             .padding(.bottom, 16)
@@ -792,7 +809,8 @@ struct UI2WorkshopView: View {
             Button {
                 withAnimation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
-                    .snappy(duration: 0.32))) {
+                    .spring(response: 0.45,
+                            dampingFraction: 0.85))) {
                     stepRaw = step.rawValue
                 }
             } label: {
@@ -861,8 +879,9 @@ struct UI2WorkshopView: View {
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, isCompactHeight ? 18 : 24)
-                .transition(.gradientBlurPop)
+                .padding(.bottom, isCompactHeight ? 18 : 46)
+                .transition(.opacity.combined(
+                    with: .offset(y: 14)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
