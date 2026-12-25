@@ -282,8 +282,14 @@ final class CoreSoundFontCatalog: ObservableObject {
                             forCoreID: meta.coreID),
                           item.isDownloadable,
                           !item.isDownloaded else { continue }
-                    if self.downloadTasks[item.id] != nil {
-                        // 同库重复在途任务只留先认领的一条
+                    if self.downloadTasks[item.id] != nil
+                        || self.downloadGenerations[item.id]
+                            != nil {
+                        // 本进程已对该库有过动作（新下载/
+                        // 取消/ staging 校验中）：旧在途
+                        // 任务一律取消，绝不覆盖代际把
+                        // 校验中的 staging 误杀、也不把
+                        // 用户已取消的下载复活成下载中。
                         task.cancel()
                         continue
                     }
@@ -636,6 +642,15 @@ final class CoreSoundFontCatalog: ObservableObject {
         httpStatus: Int?, error: Error?, moveError: Error?,
         usedResumeData: Bool, allowResumeRetry: Bool
     ) {
+        // 杀进程期间后台下载完成、重开后 delegate
+        // 直接投递完成回调时，本进程还没认领过该库
+        // （代际为空）：认领这个代际继续校验落盘，
+        // 不能当过期回调把下完的整库删掉逼重下。
+        // 本进程已取消/删除时，代际已被推进为
+        // generation+1，不走这条认领路。
+        if downloadGenerations[item.id] == nil {
+            downloadGenerations[item.id] = generation
+        }
         guard downloadGenerations[item.id] == generation else {
             if let stagedURL {
                 try? FileManager.default.removeItem(at: stagedURL)
@@ -647,14 +662,20 @@ final class CoreSoundFontCatalog: ObservableObject {
 
         if let error {
             let urlError = error as? URLError
+            let newResumeData = (error as NSError).userInfo[
+                NSURLSessionDownloadTaskResumeData] as? Data
             if urlError?.code == .cancelled {
+                // 系统取消（划掉 App/后台回收）同样带
+                // resume data：不存下来重试就得从零下
+                // 整库，按钮也翻不成「继续下载」。
+                if let newResumeData {
+                    saveResumeData(newResumeData, for: item)
+                }
                 downloadStates[item.id] = CoreSoundFontDownloadState(
                     progress: progress, isDownloading: false,
                     errorMessage: nil)
                 return
             }
-            let newResumeData = (error as NSError).userInfo[
-                NSURLSessionDownloadTaskResumeData] as? Data
             if let newResumeData {
                 saveResumeData(newResumeData, for: item)
             } else if usedResumeData && allowResumeRetry {
@@ -672,6 +693,10 @@ final class CoreSoundFontCatalog: ObservableObject {
             return
         }
         if let httpStatus, !(200..<300).contains(httpStatus) {
+            // HTTP 错误时旧 resume data 已失效：留着
+            // 重试会拿同一份续传数据反复撞同一错误，
+            // 清掉让重试从头下。
+            saveResumeData(nil, for: item)
             downloadStates[item.id] = CoreSoundFontDownloadState(
                 progress: progress, isDownloading: false,
                 errorMessage: "下载失败（服务器返回 HTTP \(httpStatus)），"
@@ -679,6 +704,7 @@ final class CoreSoundFontCatalog: ObservableObject {
             return
         }
         guard let stagedURL else {
+            saveResumeData(nil, for: item)
             downloadStates[item.id] = CoreSoundFontDownloadState(
                 progress: progress, isDownloading: false,
                 errorMessage: "下载失败："
@@ -808,6 +834,7 @@ final class CoreSoundFontCatalog: ObservableObject {
         downloadStates[item.id] = CoreSoundFontDownloadState(
             progress: downloadStates[item.id]?.progress ?? 0,
             isDownloading: false, errorMessage: nil)
+        invokeBackgroundCompletionIfIdle()
     }
 
     /// 删除已下载文件（下载中先取消并清续传）；选中回退由
@@ -833,6 +860,7 @@ final class CoreSoundFontCatalog: ObservableObject {
                     downloadURL.lastPathComponent))
         }
         reload()
+        invokeBackgroundCompletionIfIdle()
     }
 
     // MARK: 导入 / 删除自定义库
@@ -921,7 +949,7 @@ final class CoreSoundFontCatalog: ObservableObject {
         let ext = source.pathExtension.lowercased()
         if ext == "sf3" {
             return ImportOutcome(itemID: nil, notice:
-                "不支持 SF3 音色库（Ogg 压缩采样），请换 SF2 格式。")
+                "不支持 SF3 音色库，请换 SF2 格式的音色库。")
         }
         if ext == "dls" {
             return ImportOutcome(itemID: nil, notice:
@@ -940,7 +968,7 @@ final class CoreSoundFontCatalog: ObservableObject {
                   Array(head[8..<12]) == Array("sfbk".utf8)
             else {
                 return ImportOutcome(itemID: nil, notice:
-                    "这不是有效的 SF2 音色库（文件头校验失败）。")
+                    "这不是有效的 SF2 音色库，文件内容不对。")
             }
             let sourceSize = (try? FileManager.default
                 .attributesOfItem(atPath: source.path))?[.size]
@@ -1238,6 +1266,14 @@ struct SoundFontView: View {
                     return
                 }
                 engine.setSoundFont(id: coreID)
+                // 同 App 层口径：偏好仍存真实乐器而模式
+                // 被未下载降级时，下载完成切回
+                if engine.soundMode == .noteBlock,
+                   UserDefaults.standard.string(
+                       forKey: "playbackSoundModeV1")
+                       == CoreSoundMode.soundFont.rawValue {
+                    engine.setSoundMode(.soundFont)
+                }
             }
         }
         .confirmationDialog(
@@ -1601,7 +1637,13 @@ struct SoundFontView: View {
                         + error.localizedDescription
                 }
             case .success(let urls):
-                guard let url = urls.first else { return }
+                guard let url = urls.first else {
+                    catalog.errorMessage =
+                        "音色库导入失败：没有拿到所选文件，"
+                        + "请重新选择（若文件在 iCloud，"
+                        + "先下载到本地再导入）"
+                    return
+                }
                 // 导入哈希去重+拷贝走后台，大库不卡
                 // 主线程；导入后同样后台校验再选用
                 Task { @MainActor in
@@ -1664,7 +1706,7 @@ struct SoundFontView: View {
             Image(systemName: "trash")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(
-                    DesignTokens.themed(hex: 0xE5484D))
+                    DesignTokens.danger)
                 .frame(width: 34, height: 34)
                 .background(DesignTokens.cardStrong,
                             in: Circle())
@@ -1742,7 +1784,7 @@ struct SoundFontView: View {
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(
-                            DesignTokens.themed(hex: 0xE5484D))
+                            DesignTokens.danger)
                         .fixedSize(horizontal: false,
                                    vertical: true)
                 }

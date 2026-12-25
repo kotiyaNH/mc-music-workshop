@@ -14,6 +14,14 @@ import UniformTypeIdentifiers
 // CoreParsedMIDI 转 WCSong，估算/预览/导出/注入/记录
 // 全走 WCWorkshopSession，预览/模拟器吃 WCPreview。
 
+/// 工坊导出步输入框焦点身份（标题/结构名/
+/// MC 存档输出名称共用）：焦点状态由工坊页
+/// 持有并下传，旋转换布局树后可恢复焦点
+/// （见 UI2WorkshopView.focusedField）。
+enum UI2WorkshopField: Hashable {
+    case title, structureName, outputName
+}
+
 /// CoreParsedMIDI -> WCSong：gameTick = 5 + round(秒*20)，
 /// 音色按音符时刻该通道 program 分组（鼓通道固定鼓组），
 /// 与 WCNote 约定一致。program 中途切换按 events 时间线
@@ -183,21 +191,21 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
                 + "不强制固定；跟随格式为自动档。不匹配只警告，"
                 + "再点一次导出按你的选择继续。"
         case .voices:
-            return "逐通道静音/音量/覆盖音符盒音色；多音色叠加"
-                + "给每个非鼓音符再叠一层；混音台带入默认关，"
-                + "显式开才带入静音/独奏/音量/移调。"
+            return "逐个通道调静音、音量和音符盒音色；多音色"
+                + "叠加会给每个非鼓音符再叠一层；混音台设置"
+                + "默认不带入，手动打开才带入。"
         case .layout:
-            return "紧凑满铺占地小塔更矮；螺旋外观好看。边长自动"
-                + "按曲长放大，塔高不超上限；手动边长太小时导出"
-                + "也会自动放大。命令方块上限 150k，超限拦截。"
+            return "紧凑满铺占地小、塔更矮；螺旋更好看。边长会"
+                + "按曲长自动放大，塔高不超上限；手动边长太小"
+                + "时导出也会自动放大。命令方块最多 15 万个。"
         case .simulator:
-            return "等距塔与导出同一布局数据一一对应，只渲染表面"
-                + "块；模拟器逐 tick 点亮发声，3D 可第一人称漫游"
-                + "点选方块看命令。"
+            return "预览的塔和导出结果一模一样，只显示表面方块；"
+                + "模拟器会一步步点亮发声，3D 里可以走进去，"
+                + "点方块看它的命令。"
         case .export:
-            return "网易世界 zip / 结构文件 / 注入存档副本 / 国际"
-                + " .mcworld。注入只读原存档、生成副本另存。分享"
-                + "面板真正存出才记导出记录。"
+            return "可以导出网易世界压缩包、结构文件、国际版"
+                + " .mcworld，也可以把音乐写进存档的副本——"
+                + "原存档不会动。真正保存成功才记导出记录。"
         }
     }
 }
@@ -240,6 +248,14 @@ struct UI2WorkshopView: View {
     @State private var recordedReceiptIDs: Set<UUID> = []
     /// 混音台警告确认指纹：同 kind+同设置再点才放行。
     @State private var mixerConfirmedKey: String?
+    /// 导出步两输入框焦点：竖屏层叠卡与横屏
+    /// 分栏是两棵树，旋转换树焦点被系统收掉；
+    /// 记最近焦点+丢失时刻，旋转后 0.5s 内
+    /// 恢复（主动点完成收键盘后旋转不复活，
+    /// 见 body onChange(isCompactHeight)）。
+    @FocusState private var focusedField: UI2WorkshopField?
+    @State private var lastFocusedField: UI2WorkshopField?
+    @State private var focusLostAt: Date?
 
     private var expanded: UI2WorkshopStep {
         UI2WorkshopStep(rawValue: stepRaw) ?? .song
@@ -342,8 +358,37 @@ struct UI2WorkshopView: View {
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.34)), value: isCompactHeight)
+        .onChange(of: focusedField) { _, field in
+            if let field {
+                lastFocusedField = field
+                focusLostAt = nil
+            } else {
+                focusLostAt = Date()
+            }
+        }
+        .onChange(of: isCompactHeight) { _, _ in
+            // 旋转换树丢焦点则恢复：焦点还在或
+            // 刚丢（<0.5s，与旋转同一事务）才算
+            // 旋转所致；主动收键盘后旋转不复活。
+            guard let field = focusedField
+                    ?? lastFocusedField else { return }
+            if focusedField == nil {
+                guard let lost = focusLostAt,
+                      Date().timeIntervalSince(lost) < 0.5
+                else { return }
+            }
+            DispatchQueue.main.async {
+                focusedField = field
+            }
+        }
         // 不铺不透明画布：根 Backdrop 环境光/壁纸透出
         .onAppear {
+            // 落盘页签/模拟器模式失效值归一，防分段
+            // 控件无选中、内容与标题对不上
+            if tab != 0, tab != 1 { tab = 0 }
+            if simulatorMode != 0, simulatorMode != 1 {
+                simulatorMode = 0
+            }
             loadEffective()
             // 离开期间混音台改动不触发本页 onChange，
             // 回工坊时按常驻开关重同步，防导出带旧混音；
@@ -532,8 +577,10 @@ struct UI2WorkshopView: View {
             // 固定尺寸不溢出（几何残留）
             .layoutPriority(-1)
             Spacer(minLength: 4)
+            // SE 窄宽短标签：长标签 fixedSize 挤压
+            // 左侧标题截断，短标签还标题约 28pt
             GlassSegmented(
-                options: [(0, "工坊流水线"), (1, "导出记录")],
+                options: [(0, "流水线"), (1, "记录")],
                 selection: $tab)
                 .fixedSize(horizontal: true,
                            vertical: false)
@@ -595,6 +642,9 @@ struct UI2WorkshopView: View {
             .padding(.bottom, DesignTokens.dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        // 滑内容交互式收键盘（导出标题/结构名/
+        // 输出名称输入时），配合完成条
+        .scrollDismissesKeyboard(.interactively)
     }
 
     /// 横屏流水线左右分栏：左栏 6 步常驻可选
@@ -620,6 +670,7 @@ struct UI2WorkshopView: View {
                 .frame(width: railW)
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
+                .scrollDismissesKeyboard(.interactively)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 14) {
                         stepCard(expanded)
@@ -631,6 +682,7 @@ struct UI2WorkshopView: View {
                 .frame(maxWidth: .infinity)
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
+                .scrollDismissesKeyboard(.interactively)
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 8)
@@ -780,6 +832,9 @@ struct UI2WorkshopView: View {
                                 .foregroundStyle(.white.opacity(0.7))
                                 .frame(width: 30, height: 24)
                                 .contentShape(Rectangle())
+                                // 视觉 30×24，命中扩到 44×44
+                                .expandedTouchTarget(
+                                    horizontal: 7, vertical: 10)
                         }
                         .buttonStyle(PressScaleButtonStyle())
                         .accessibilityLabel("\(step.title)说明")
@@ -859,7 +914,9 @@ struct UI2WorkshopView: View {
         case .song:
             return effectiveTrack.map {
                 library.displayTitle(for: $0)
-            } ?? "曲库是空的，先导入 MIDI"
+            } ?? (library.isLoading
+                  ? "正在加载曲库…"
+                  : "曲库是空的，先导入 MIDI")
         case .syntax:
             return session.commandStyle.label
         case .voices:
@@ -879,7 +936,7 @@ struct UI2WorkshopView: View {
         case .simulator:
             if let preview = session.preview {
                 return "塔 \(preview.sizeX)×\(preview.sizeZ) · "
-                    + "\(preview.blocks.count) 块，与导出一一对应"
+                    + "\(preview.blocks.count.formatted()) 块，与导出一一对应"
             }
             return "选曲解析后生成塔形"
         case .export:
@@ -941,7 +998,9 @@ struct UI2WorkshopView: View {
     private var songContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             if library.tracks.isEmpty {
-                Text("曲库是空的。用左下角 + 导入 MIDI 后回来选曲。")
+                Text(library.isLoading
+                     ? "正在加载曲库…"
+                     : "曲库是空的。用左下角 + 导入 MIDI 后回来选曲。")
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.75))
             } else {
@@ -966,6 +1025,9 @@ struct UI2WorkshopView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                // LazyVStack：80 行只建可见行，
+                // 不再展开选曲整表建行卡顿
+                LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(songListTracks) { track in
                     Button {
                         selectedTrackID = track.id
@@ -1003,6 +1065,14 @@ struct UI2WorkshopView: View {
                     }
                     .buttonStyle(PressScaleButtonStyle())
                 }
+                }
+            }
+            if library.tracks.count > 80 {
+                Text("曲库共 \(library.tracks.count) 首，这里只列前 "
+                     + "80 首（已选曲恒在列）；其余先在曲库"
+                     + "播放，再用「跟随当前播放」选它。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.65))
             }
             if isParsing {
                 Label("正在解析 MIDI…", systemImage: "hourglass")
@@ -1018,7 +1088,7 @@ struct UI2WorkshopView: View {
                     .buttonStyle(PressScaleButtonStyle())
             } else if let song = session.song {
                 Text("\(song.channels.count) 个声部 · "
-                     + "\(song.notes.count) 个音符")
+                     + "\(song.notes.count.formatted()) 个音符")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -1046,11 +1116,14 @@ struct UI2WorkshopView: View {
                             Text(style.label)
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
+                            // SE 窄宽命令样例换行不截断
                             Text(syntaxSnippet(style))
                                 .font(.system(size: 11,
                                               design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.6))
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false,
+                                           vertical: true)
                         }
                         Spacer()
                     }
@@ -1092,6 +1165,12 @@ struct UI2WorkshopView: View {
     private var voicesContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let song = session.song {
+                if song.channels.isEmpty {
+                    Text("这首曲目没有可显示的声部"
+                         + "（无音符通道），换一首再导出。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
                 ForEach(song.channels) { channel in
                     channelRow(channel)
                 }
@@ -1115,6 +1194,8 @@ struct UI2WorkshopView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .tint(DesignTokens.accentOnDark)
+            // 五 chip 总宽超 SE 卡内宽：横滑不压缩
+            ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach([WCSound.harp, .bell, .guitar, .bass, .flute]) {
                     sound in
@@ -1136,11 +1217,15 @@ struct UI2WorkshopView: View {
                                     : Color.white.opacity(0.14),
                                 in: Capsule())
                             .contentShape(Capsule())
+                            // 视觉约 34 高，命中扩到 44
+                            .expandedTouchTarget(vertical: 5)
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .disabled(!session.layerEnabled)
                     .opacity(session.layerEnabled ? 1 : 0.45)
                 }
+            }
+            .frame(height: 44)
             }
             Divider().overlay(Color.white.opacity(0.18))
             Toggle("带入混音台设置（静音/独奏/音量/移调）",
@@ -1175,10 +1260,20 @@ struct UI2WorkshopView: View {
         let volume = session.channelVolumes[channel.channel] ?? 1
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text("通道 \(channel.channel + 1)")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 64, alignment: .leading)
+                // 音符数移入通道标签下方固定槽：
+                // 不再随音色菜单宽度左右移位/挤压
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("通道 \(channel.channel + 1)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(channel.noteCount.formatted()) 音符")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(width: 68, alignment: .leading)
                 Menu {
                     ForEach(WCSound.allCases) { sound in
                         Button {
@@ -1218,10 +1313,9 @@ struct UI2WorkshopView: View {
                     .padding(.vertical, 7)
                     .background(Color.white.opacity(0.14),
                                 in: Capsule())
+                    // 菜单胶囊视觉约 32 高，命中扩到 44
+                    .expandedTouchTarget(vertical: 6)
                 }
-                Text("\(channel.noteCount) 音符")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
                 Spacer()
                 Button {
                     session.toggleMute(channel: channel.channel)
@@ -1257,6 +1351,8 @@ struct UI2WorkshopView: View {
                     .tint(DesignTokens.accentOnDark)
                     .controlSize(.small)
                     .disabled(mixerApplies)
+                    .accessibilityLabel(
+                        "第 \(channel.channel + 1) 通道音量")
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.75))
@@ -1341,6 +1437,7 @@ struct UI2WorkshopView: View {
                 .tint(DesignTokens.accentOnDark)
                 .controlSize(.small)
                 .disabled(session.autoSide)
+                .accessibilityLabel("塔底边长")
                 .opacity(session.autoSide ? 0.35 : 1)
             if session.autoSide {
                 Text("自动边长中，关掉「自动」才能手动拖。")
@@ -1352,8 +1449,8 @@ struct UI2WorkshopView: View {
                     statBox("\(estimate.sizeY) 层", "塔高")
                     statBox("\(estimate.sizeX)×\(estimate.sizeZ)",
                             "占地")
-                    statBox("\(estimate.events)", "音符命令")
-                    statBox("\(estimate.blocks)", "方块总数")
+                    statBox("\(estimate.events.formatted())", "音符命令")
+                    statBox("\(estimate.blocks.formatted())", "方块总数")
                 }
                 Text("方块总数 = 音符命令 + 3（启动/停止/复位）。")
                     .font(.system(size: 11))
@@ -1386,13 +1483,15 @@ struct UI2WorkshopView: View {
                     library.displayTitle(for: $0)
                 } ?? "留空用曲目标题",
                 text: $session.title,
-                hint: "留空自动用曲目标题")
+                hint: "留空自动用曲目标题",
+                focus: .title)
             workshopField(
                 label: "结构名（命名空间:名称）",
                 placeholder: "mystructure:音乐",
                 text: $session.structureName,
                 hint: structureNameHint,
-                isError: !structureNameValid)
+                isError: !structureNameValid,
+                focus: .structureName)
             Toggle("导出世界时预置隐藏方块到背包",
                    isOn: presetBinding(
                     get: { $0.enabled },
@@ -1443,7 +1542,7 @@ struct UI2WorkshopView: View {
     private func workshopField(
         label: String, placeholder: String,
         text: Binding<String>, hint: String,
-        isError: Bool = false
+        isError: Bool = false, focus: UI2WorkshopField
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
@@ -1454,6 +1553,9 @@ struct UI2WorkshopView: View {
                 .foregroundStyle(.white)
                 .tint(DesignTokens.accentOnDark)
                 .autocorrectionDisabled()
+                .focused($focusedField, equals: focus)
+                .submitLabel(.done)
+                .onSubmit { focusedField = nil }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
                 .background(Color.black.opacity(0.28),
@@ -1572,7 +1674,9 @@ struct UI2WorkshopView: View {
                         session.inventoryPreset = preset.validated()
                     } label: {
                         ZStack {
-                            RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
+                            // 背包格约 29pt，圆角 16 近圆；
+                            // 指定圆角 8 保方格感
+                            RoundedRectangle(cornerRadius: 8,
                                              style: .continuous)
                                 .fill(selected ? Color.white
                                       : Color.black.opacity(0.28))
@@ -1592,13 +1696,13 @@ struct UI2WorkshopView: View {
                         }
                         .aspectRatio(1, contentMode: .fit)
                         .overlay(RoundedRectangle(
-                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
+                            cornerRadius: 8, style: .continuous)
                             .stroke(slot < 9
                                     ? Color.white.opacity(0.4)
                                     : Color.white.opacity(0.14),
                                     lineWidth: slot < 9 ? 1 : 0.5))
                         .contentShape(RoundedRectangle(
-                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
+                            cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel("背包格 \(slot)")
@@ -1913,7 +2017,7 @@ struct UI2WorkshopView: View {
                 }
                 exportHint
             }
-            WCMcFolderSection()
+            WCMcFolderSection(outputFocus: $focusedField)
         }
     }
 
@@ -2326,9 +2430,27 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 10)
-            .padding(.bottom, DesignTokens.dockClearance)
+            // 横屏底距走横屏物理口径（旧版恒竖屏
+            // 84 推导，横屏末行多留一截空白）
+            .padding(.bottom, isCompactHeight
+                     ? UI2Landscape.dockClearance
+                     : DesignTokens.dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// 导出记录日期随系统区域（旧版写死 zh_CN）；
+    /// 非今年带年份，免去年记录与今年混淆。
+    private func recordDateText(_ date: Date) -> String {
+        let sameYear = Calendar.current.isDate(
+            date, equalTo: Date(), toGranularity: .year)
+        return sameYear
+            ? date.formatted(
+                .dateTime.month().day().hour().minute())
+            : date.formatted(
+                .dateTime.year().month().day()
+                    .hour().minute())
     }
 
     private func recordRow(_ record: WCExportRecord)
@@ -2348,9 +2470,7 @@ struct UI2WorkshopView: View {
                         DesignTokens.inkSecondary)
             }
             Spacer()
-            Text(record.date.formatted(
-                .dateTime.month().day().hour().minute()
-                    .locale(Locale(identifier: "zh_CN"))))
+            Text(recordDateText(record.date))
                 .font(.system(size: 11,
                               design: .monospaced))
                 .foregroundStyle(
@@ -2413,7 +2533,9 @@ struct UI2WorkshopView: View {
                 .lineSpacing(4)
             Spacer()
         }
-        .padding(DesignTokens.margin)
+        .padding(.horizontal, DesignTokens.margin)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
         .background(DesignTokens.canvas)

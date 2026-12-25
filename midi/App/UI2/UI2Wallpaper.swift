@@ -393,6 +393,7 @@ struct UI2WallpaperSettingsSection: View {
             Slider(value: Binding(get: { value }, set: set),
                    in: 0...100, step: 1)
                 .tint(DesignTokens.accent)
+                .accessibilityLabel(title)
                 .disabled(!store.hasImage)
         }
         .opacity(store.hasImage ? 1 : 0.55)

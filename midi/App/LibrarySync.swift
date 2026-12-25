@@ -636,7 +636,7 @@ enum LibrarySyncCodec {
         // 不产出自己 decode 不回、云端存了也拉不回的包。
         guard data.count <= LibrarySyncProtocol.maxPackageBytes else {
             throw LibrarySyncError.message(
-                "同步包超过 2 MB 上限（\(data.count) 字节），"
+                "同步包超过 2 MB 上限（\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))），"
                     + "已拒绝导出/保存。请清理过期条目后重试。")
         }
         return String(decoding: data, as: UTF8.self)
@@ -822,7 +822,7 @@ enum LibrarySyncCodec {
             raw = try JSONDecoder().decode(
                 LibrarySyncPackage.self, from: Data(text.utf8))
         } catch {
-            throw LibrarySyncError.message("同步包不是有效的 JSON，或字段类型不对。")
+            throw LibrarySyncError.message("同步包文件损坏或格式不对，请重新导出再导入。")
         }
         guard raw.schema == LibrarySyncProtocol.schema else {
             throw LibrarySyncError.message("这不是 MC 音乐工坊的曲库同步包。")

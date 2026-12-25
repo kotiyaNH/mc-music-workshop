@@ -372,10 +372,20 @@ struct UI2StaggerAppear: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .blur(radius: shown ? 0 : 6)
-            .offset(y: shown ? 0 : 18)
+        // 已播 key 重建（切 tab 销毁重建）或动效关
+        // 时首帧即呈现：旧版 shown 初值恒 false，
+        // onAppear 才翻 true，重建闪一帧透明/模糊，
+        // 与「只首入播」口径相悖。首入时 playedKeys
+        // 尚无此 key（onAppear 内才写入且同事务
+        // 翻 shown），入场动画不受影响。
+        let instant = reduceMotion
+            || !UI2Motion.elegantEnabled
+        let visible = shown || instant
+            || Self.playedKeys.contains(playKey)
+        return content
+            .opacity(visible ? 1 : 0)
+            .blur(radius: visible ? 0 : 6)
+            .offset(y: visible ? 0 : 18)
             .onAppear {
                 if Self.playedKeys.contains(playKey) {
                     shown = true
@@ -425,11 +435,15 @@ struct GradientBlurAppear: ViewModifier {
     private var reduceMotion
 
     func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .blur(radius: shown ? 0 : 8)
-            .scaleEffect(shown ? 1 : 0.98)
-            .offset(y: shown ? 0 : 16)
+        // 动效关时首帧即呈现，不闪一帧透明等
+        // onAppear 翻 shown（同 UI2StaggerAppear）。
+        let visible = shown || reduceMotion
+            || !UI2Motion.elegantEnabled
+        return content
+            .opacity(visible ? 1 : 0)
+            .blur(radius: visible ? 0 : 8)
+            .scaleEffect(visible ? 1 : 0.98)
+            .offset(y: visible ? 0 : 16)
             .onAppear {
                 withAnimation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
@@ -674,11 +688,15 @@ struct UI2DepthModalContainer<Background: View,
             topTrailingRadius: topRadius,
             style: .continuous)
         return foreground()
-            .frame(width: full.width, height: full.height)
             // 把安全区四边全还给前景内容：底部也还
             // （旧版不还底，内容贴物理底边靠手算
             // padding 抵消，胶囊组贴底被切真机实证；
-            // 现系统自动扣底部 inset，背景仍全屏）
+            // 现系统自动扣底部 inset，背景仍全屏）。
+            // 四边 inset 必须挂在 frame(full) 内侧：
+            // 挂外侧时内容已被定死全屏尺寸，inset
+            // 无处收缩、整组失效（胶囊组贴底被切
+            // 即此因）；内侧先扣四边、再定全屏框，
+            // 内容恰落回安全区尺寸，背景仍贴四边。
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Color.clear
                     .frame(height: insets.bottom)
@@ -699,6 +717,7 @@ struct UI2DepthModalContainer<Background: View,
                     .frame(width: insets.trailing)
                     .allowsHitTesting(false)
             }
+            .frame(width: full.width, height: full.height)
             .background(DesignTokens.canvas)
             .clipShape(shape)
             // 描边/阴影随 reveal 淡入：静止全屏时
@@ -915,10 +934,19 @@ struct UI2DepthModalContainer<Background: View,
             return .vertical
         }
         if max(dx, dy) > distance * 2.4 {
-            if allowsHorizontal, dx >= dy, dx > 0 {
+            // 硬锁也须主导轴占优（按绝对值比）：
+            // 旧版只比带符号值，上滑中右漂 25pt
+            // （dy=-40）会被硬锁成侧滑关闭、左滑
+            // 中下漂会被硬锁成下拽关闭，角度判反。
+            // 45° 对角（dx=dy）边条优先侧滑、
+            // 整卡（不许横）落下拽，不无限等待。
+            if allowsHorizontal, dx > 0,
+               dx >= abs(dy) {
                 return .horizontal
             }
-            if dy > 0 { return .vertical }
+            if dy > 0, dy >= abs(dx) {
+                return .vertical
+            }
         }
         return nil
     }
@@ -1106,11 +1134,12 @@ struct GlassSegmented<T: Hashable>: View {
         HStack(spacing: 2) {
             ForEach(options, id: \.value) { option in
                 Button {
-                    withAnimation(UI2Motion.resolve(
-                        reduceMotion: reduceMotion,
-                        .snappy(duration: 0.25))) {
-                        selection = option.value
-                    }
+                    // 动画单源：下方 .animation(value:
+                    // selection) 统一驱动滑块，点按与
+                    // 程序改选（隐藏模块自动切段等）
+                    // 同曲线；旧版只有点按包
+                    // withAnimation，程序改选滑块硬跳。
+                    selection = option.value
                 } label: {
                     // 标签单行不换行：被挤时整段固定宽，
                     // 让外层标题截断，不竖排两字
@@ -1145,6 +1174,10 @@ struct GlassSegmented<T: Hashable>: View {
         }
         .padding(4)
         .liquidGlassSurface(in: Capsule(), interactive: true)
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .snappy(duration: 0.25)),
+                   value: selection)
         }
     }
 }

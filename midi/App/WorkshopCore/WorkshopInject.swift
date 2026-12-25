@@ -52,8 +52,10 @@ enum WCInjector {
         _ reader: WCZipReader
     ) throws -> String {
         if reader.meta(named: "db/CURRENT") != nil { return "db/" }
+        // 必须以 "/db/CURRENT" 结尾：裸 hasSuffix 会把
+        // "adb/CURRENT" 这类无关目录误认成数据库。
         if let found = reader.entries.first(
-            where: { $0.name.hasSuffix("db/CURRENT") }) {
+            where: { $0.name.hasSuffix("/db/CURRENT") }) {
             return String(found.name.dropLast("CURRENT".count))
         }
         throw WCError("存档里找不到 db/CURRENT，不是世界存档")
@@ -562,6 +564,15 @@ enum WCInjector {
                         newManifest, target: outputEncryption,
                         key: outputKey))
             } else if entryNeedsTransform(entry) {
+                // 变换要整条驻内存：非存活旧表可任意大，
+                // 超表上限明确拒绝，不拿 1GB 条目把
+                // 内存吃满崩掉（存活表扫描同为 256MB）。
+                guard entry.rawSize
+                        <= WCLevelDb.maxTableBytes else {
+                    throw WCError(
+                        "存档数据库文件 \(entry.name) 过大"
+                            + "（超过 256MB），无法注入。")
+                }
                 let raw = try reader.entryData(
                     entry, maxBytes: max(entry.rawSize, 1))
                 try writeGenerated(

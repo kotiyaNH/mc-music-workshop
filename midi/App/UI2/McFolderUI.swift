@@ -273,14 +273,14 @@ final class WCMcFolderStore: ObservableObject {
                     self.scanResult = scanned
                     if scanned.playsoundCount == 0 {
                         self.setStatus(
-                            "识别完成：\(scanned.commandBlockCount) "
+                            "识别完成：\(scanned.commandBlockCount.formatted()) "
                             + "个命令方块里没有 playsound。",
                             error: true)
                     } else {
                         self.setStatus(
                             "识别完成：\(scanned.playsoundCount) 音 · "
-                            + "\(scanned.sequenceCount) 条序列 · "
-                            + "\(scanned.durationTicks) tick。"
+                            + "\(scanned.sequenceCount) 段 · "
+                            + "共 \(scanned.durationTicks) 步。"
                             + "输出前可改名。")
                     }
                 case .failure(let error):
@@ -410,6 +410,9 @@ final class WCMcFolderStore: ObservableObject {
 // MARK: - 界面（导出步深色卡内，白字）
 
 struct WCMcFolderSection: View {
+    /// 输出名称焦点由工坊页持有下传：本区随
+    /// 旋转换布局树重建，焦点状态放本区会丢。
+    var outputFocus: FocusState<UI2WorkshopField?>.Binding
     @ObservedObject private var store = WCMcFolderStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -453,7 +456,7 @@ struct WCMcFolderSection: View {
                     Text("MC 存档")
                         .font(DesignTokens.headingFont(17))
                         .foregroundStyle(.white)
-                    Text("压缩包导入 · 加密自动解密 · 状态明示")
+                    Text("压缩包导入 · 加密存档自动解密")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.65))
                 }
@@ -486,7 +489,7 @@ struct WCMcFolderSection: View {
             if let archiveName = store.archiveName {
                 HStack(spacing: 8) {
                     Text("当前来源：压缩包「\(archiveName)」"
-                        + "（沙盒解压副本，原包不动）")
+                        + "（临时解压的副本，原包不动）")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.8))
                         .lineLimit(1)
@@ -500,8 +503,8 @@ struct WCMcFolderSection: View {
             } else {
                 Text("把存档文件夹压缩成 zip，或直接用 "
                     + ".mcworld 文件，点上面导入即可。"
-                    + "网易版文件夹不暴露给「文件」，"
-                    + "选择器里找不到存档目录是正常的。")
+                    + "网易版存档文件夹在「文件」里看不到，"
+                    + "选文件时找不到存档目录是正常的。")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -680,10 +683,10 @@ struct WCMcFolderSection: View {
             store.outputName, fallback: "playsound")
         let playCommand = "/function \(base)"
         return VStack(alignment: .leading, spacing: 10) {
-            Text("\(result.playsoundCount) 音 · "
-                + "\(result.sequenceCount) 条序列 · "
-                + "\(result.durationTicks) tick · "
-                + "命令方块 \(result.commandBlockCount) 个")
+            Text("\(result.playsoundCount.formatted()) 音 · "
+                + "\(result.sequenceCount) 段 · "
+                + "共 \(result.durationTicks.formatted()) 步 · "
+                + "命令方块 \(result.commandBlockCount.formatted()) 个")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
             // 当前状态实况明示 + 加密回去/解密入口
@@ -711,6 +714,15 @@ struct WCMcFolderSection: View {
                         in: RoundedRectangle(
                             cornerRadius: 12,
                             style: .continuous))
+            if result.playsoundCount == 0 {
+                Text("没识别到 playsound 音乐：生成与复制"
+                     + "指令已禁用。确认选的是带音乐的存档，"
+                     + "或换一个存档再识别。")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(
+                        DesignTokens.themed(hex: 0xFF9D94))
+                    .multilineTextAlignment(.leading)
+            }
             ForEach(result.warnings, id: \.self) { warning in
                 Text(warning)
                     .font(.system(size: 11))
@@ -732,6 +744,11 @@ struct WCMcFolderSection: View {
                                     cornerRadius: 12,
                                     style: .continuous))
                     .autocorrectionDisabled()
+                    .focused(outputFocus, equals: .outputName)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        outputFocus.wrappedValue = nil
+                    }
                 Text("将生成 \(base)-节拍表.json 与 "
                     + "\(base).mcfunction")
                     .font(.system(size: 11))

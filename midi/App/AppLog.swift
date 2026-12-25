@@ -64,9 +64,12 @@ enum AppLog {
         // install 前积压的环形缓冲补落盘（锁内入队保序）
         let backlog = ring
         writer.async { backlog.forEach { appendLine($0, to: file) } }
-        lock.unlock()
-
+        // handler 安装也在锁内：旧版解锁后才装，
+        // 并发 install 的第二个调用见 installed
+        // 直接返回、以为已装完，崩溃 handler 实际
+        // 还没挂上，窗口期崩溃丢日志。
         installCrashHandlers()
+        lock.unlock()
         let version = Bundle.main.infoDictionary?[
             "CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?[
@@ -154,7 +157,10 @@ enum AppLog {
 
     /// 落盘文件大小（未 install 时为 0）。
     static var fileSizeBytes: Int64 {
-        guard let url = logFileURL,
+        lock.lock()
+        let url = logFileURL
+        lock.unlock()
+        guard let url,
               let size = try? FileManager.default
                   .attributesOfItem(atPath: url.path)[.size]
                   as? NSNumber
@@ -167,8 +173,11 @@ enum AppLog {
     static func exportURL() throws -> URL {
         install()
         flush()
+        lock.lock()
+        let logFile = logFileURL
+        lock.unlock()
         var text = ""
-        if let file = logFileURL {
+        if let file = logFile {
             let rotated = URL(fileURLWithPath: file.path + ".1")
             if let old = try? String(
                 contentsOf: rotated, encoding: .utf8) {

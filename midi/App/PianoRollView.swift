@@ -13,19 +13,73 @@ struct PianoRollView: View {
     @State private var pxPerSecond: Double = 70
     @State private var follow = true
     @State private var manualStart: Double = 0
-    @State private var showVelocity = true
+    /// 力度条显隐：nil=自动（半屏/矮高默认关，
+    /// 见 effectiveVelocity），用户拨开关后记
+    /// 显式选择、旋转/展开不再被自动覆盖。
+    @State private var showVelocityOverride: Bool?
+    @Environment(\.verticalSizeClass)
+    private var vSizeClass
+
+    /// 半屏默认关力度条：容器总高 <340（竖屏
+    /// 半屏面板）或横屏紧凑高时，52 高力度条
+    /// 把卷帘行高压到音符成细线；关掉后卷帘
+    /// 吃满全高保行高。用户显式拨开则尊重。
+    private func effectiveVelocity(
+        totalHeight: CGFloat) -> Bool {
+        if let showVelocityOverride {
+            return showVelocityOverride
+        }
+        return vSizeClass != .compact
+            && totalHeight >= 340
+    }
 
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         if let parsed = engine.parsed {
+            GeometryReader { outer in
+            let showVelocity = effectiveVelocity(
+                totalHeight: outer.size.height)
             VStack(spacing: 0) {
-                toolbar(pal: pal, parsed: parsed)
+                toolbar(pal: pal, parsed: parsed,
+                        showVelocity: showVelocity)
                 Divider()
+                if parsed.channels.isEmpty {
+                    Text("这首曲目没有音符通道，换一首播放。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(pal.secondary)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .padding(.horizontal,
+                                 DesignTokens.dawMargin)
+                        .padding(.vertical, 10)
+                }
                 GeometryReader { geo in
                     let keysWidth: CGFloat = geo.size.width < 560 ? 44 : 58
-                    let rollWidth = max(80, geo.size.width - keysWidth)
-                    let velocityHeight: CGFloat = showVelocity ? 52 : 0
-                    let rollHeight = max(60, geo.size.height - velocityHeight)
+                    // 下限只防负宽：旧下限 80 在窄容器
+                    // 反把卷帘顶出边框被裁
+                    let rollWidth = max(
+                        24, geo.size.width - keysWidth)
+                    // 行高保底：力度条高随可用高收
+                    // （52 封顶、约占 20%），且给卷帘
+                    // 留至少 96；可用高 <124 时力度条
+                    // 收到 0 不把卷帘顶出容器被裁
+                    // （旧版 rollHeight 下限 60+力度
+                    // 52，矮高时总高超容器硬裁底部）。
+                    // 卷帘高 = 可用高-力度高，总高恒
+                    // 等于容器，行高=卷帘高/音高行数。
+                    let rawVelocityHeight: CGFloat = showVelocity
+                        ? min(52, max(0, min(
+                            max(28, geo.size.height * 0.2),
+                            geo.size.height - 96)))
+                        : 0
+                    // 力度条不足 20 高直接收零，卷帘
+                    // 吃满（几 pt 的力度条只剩一条线）
+                    let velocityHeight: CGFloat =
+                        rawVelocityHeight >= 20
+                        ? rawVelocityHeight : 0
+                    let showVelocityBar = velocityHeight > 0
+                    let rollHeight = max(
+                        0, geo.size.height - velocityHeight)
                     let visibleSeconds = Double(rollWidth) / pxPerSecond
                     let rawStart = viewportStart(position: playbackClock.position,
                                                  duration: engine.duration,
@@ -39,7 +93,7 @@ struct PianoRollView: View {
                         VStack(spacing: 0) {
                             PianoKeysView(range: range, width: keysWidth,
                                           height: rollHeight, pal: pal)
-                            if showVelocity {
+                            if showVelocityBar {
                                 Text("力度")
                                     .font(.system(size: 9))
                                     .foregroundStyle(pal.faint)
@@ -63,7 +117,7 @@ struct PianoRollView: View {
                                            duration: engine.duration, pal: pal)
                                 .equatable()
                                 .frame(width: rollWidth, height: rollHeight)
-                                if showVelocity {
+                                if showVelocityBar {
                                     VelocityCanvas(parsed: parsed,
                                                    songKey: songKey(parsed),
                                                    start: start,
@@ -81,24 +135,42 @@ struct PianoRollView: View {
                         }
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0).onEnded { value in
-                            if abs(value.translation.width) < 6 {
+                            // 轴向门：纵拖（想滚面板/下拽关闭）
+                            // 不误 seek/平移；点按双轴都小才
+                            // seek，横向主导才平移。旧版只看
+                            // |dx|<6，纵拖几十 pt 照样 seek。
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if hypot(dx, dy) < 6 {
                                 engine.seek(to: start
-                                    + Double(value.location.x) / pxPerSecond)
-                            } else if !follow {
-                                manualStart = max(0, start
-                                    - Double(value.translation.width)
+                                    + Double(value.startLocation.x)
                                     / pxPerSecond)
+                            } else if !follow, abs(dx) >= abs(dy) {
+                                manualStart = max(0, start
+                                    - Double(dx) / pxPerSecond)
                             }
                         })
                     }
                 }
+                // 画布左右 DAW 边距 16 与工具栏文字
+                // 对齐（旧版画布贴边、边框 inset 4，
+                // 工具栏却在 16 处，左右三条线）；
+                // 底留 8。圆角走 smallCardRadius
+                // 令牌（旧字面量 14），画布裁同圆角
+                // 音符不戳出框角。
+                .clipShape(RoundedRectangle(
+                    cornerRadius: DesignTokens.smallCardRadius))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 14)
+                    RoundedRectangle(
+                        cornerRadius:
+                            DesignTokens.smallCardRadius)
                         .stroke(pal.border, lineWidth: 1)
-                        .padding(4)
                         .allowsHitTesting(false)
                 }
+                .padding(.horizontal, DesignTokens.dawMargin)
+                .padding(.bottom, 8)
                 .moduleEntrance(1)
+            }
             }
             } else {
             EmptySongView()
@@ -121,7 +193,13 @@ struct PianoRollView: View {
         return (low, max(high, min(127, low + 23)))
     }
 
-    private func toolbar(pal: Palette, parsed: CoreParsedMIDI) -> some View {
+    private func toolbar(pal: Palette, parsed: CoreParsedMIDI,
+                         showVelocity: Bool) -> some View {
+        // 开关写显式覆盖：自动档下拨动即记选择，
+        // 之后半屏/全屏切换不再被自动改回。
+        let velocityBinding = Binding(
+            get: { showVelocity },
+            set: { showVelocityOverride = $0 })
         // 窄屏两行：旧版一行塞标题+选轨+说明+双开关+滑杆，
         // 手机上必然溢出截断。ViewThatFits 按实际宽度选版式，
         // 宽屏一行不浪费高度，窄屏自动两行完整显示。
@@ -132,13 +210,14 @@ struct PianoRollView: View {
                 }
                 TrackPicker()
                 Spacer(minLength: 8)
-                CompactSwitch(label: "力度条", isOn: $showVelocity,
+                CompactSwitch(label: "力度条",
+                                  isOn: velocityBinding,
                                   tint: pal.controlTint).fixedSize()
                 CompactSwitch(label: "跟随", isOn: $follow,
                                   tint: pal.controlTint).fixedSize()
                 zoomControls(pal: pal, flexible: false)
             }
-            .padding(.horizontal, Layout.page)
+            .padding(.horizontal, DesignTokens.dawMargin)
             .frame(minHeight: 36)
             .fixedSize(horizontal: true, vertical: false)
             VStack(spacing: 2) {
@@ -150,14 +229,14 @@ struct PianoRollView: View {
                     TrackPicker().layoutPriority(1)
                     Spacer(minLength: 2)
                     CompactSwitch(label: "力度条",
-                                  isOn: $showVelocity,
+                                  isOn: velocityBinding,
                                   tint: pal.controlTint).fixedSize()
                     CompactSwitch(label: "跟随", isOn: $follow,
                                   tint: pal.controlTint).fixedSize()
                 }
                 zoomControls(pal: pal, flexible: true)
             }
-            .padding(.horizontal, Layout.page)
+            .padding(.horizontal, DesignTokens.dawMargin)
             .padding(.vertical, 4)
         }
         .frame(maxWidth: .infinity)
@@ -170,6 +249,7 @@ struct PianoRollView: View {
                 .font(.system(size: 11)).foregroundStyle(pal.secondary)
             CompactSlider(value: $pxPerSecond, range: 15...260,
                           tint: pal.controlTint)
+                .accessibilityLabel("卷帘缩放")
                 .frame(width: flexible ? nil : 84)
                 .frame(maxWidth: flexible ? .infinity : nil)
             Image(systemName: "plus.magnifyingglass")
@@ -245,7 +325,12 @@ struct PianoKeysView: View {
         .background(pal.headerBG)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onEnded { value in
-            let row = Int(value.location.y / max(1, rowH))
+            // 点按才试听且认按下位置：旧版纵拖松手
+            // 按落点音高试听，滑过键盘必误响。
+            guard hypot(value.translation.width,
+                        value.translation.height) < 12
+            else { return }
+            let row = Int(value.startLocation.y / max(1, rowH))
             let pitch = range.high - row
             if (0...127).contains(pitch) {
                 engine.audition(pitch: pitch, channel: channel)

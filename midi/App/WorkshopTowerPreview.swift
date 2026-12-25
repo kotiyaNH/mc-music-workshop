@@ -201,7 +201,7 @@ struct WorkshopTowerPreview: View {
                 Spacer()
                 Text(estimate == nil && preview == nil
                      ? "选曲解析后显示"
-                     : "\(sizeX)×\(sizeY)×\(sizeZ) 格 · \(blocks) 块"
+                     : "\(sizeX)×\(sizeY)×\(sizeZ) 格 · \(blocks.formatted()) 块"
                         + (layerEnabled ? " · 叠加开" : ""))
                     .font(.system(size: 11))
                     .foregroundStyle(pal.secondary)
@@ -219,7 +219,7 @@ struct WorkshopTowerPreview: View {
         parts.append("结构预览："
             + (layout == .spiral ? "螺旋" : "紧凑满铺"))
         parts.append("尺寸 \(sizeX) 乘 \(sizeY) 乘 \(sizeZ) 格")
-        parts.append("命令方块 \(blocks) 块")
+        parts.append("命令方块 \(blocks.formatted()) 块")
         parts.append("橙色首块、青色连锁、红色按钮")
         return parts.joined(separator: "，")
     }

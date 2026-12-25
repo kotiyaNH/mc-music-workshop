@@ -94,13 +94,14 @@ private enum SettingsPresentation: Identifiable {
 /// 点回收站/日志看到的是设置。现按锚点滚动到
 /// 对应分组，诊断锚点自动展开日志。
 enum UI2SettingsAnchor {
-    case top, trashSync, diagnostics
+    case top, trashSync, diagnostics, help
 
     var title: String {
         switch self {
         case .top: return "设置"
         case .trashSync: return "回收站与同步"
         case .diagnostics: return "诊断日志"
+        case .help: return "使用说明"
         }
     }
     var scrollID: String? {
@@ -108,6 +109,7 @@ enum UI2SettingsAnchor {
         case .top: return nil
         case .trashSync: return "settings-trash-sync"
         case .diagnostics: return "settings-diagnostics"
+        case .help: return "settings-about"
         }
     }
 }
@@ -183,7 +185,7 @@ struct UI2SettingsSheet: View {
                     if let statusText {
                         Text(statusText)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(DesignTokens.themed(hex: 0x1F8A4C))
+                            .foregroundStyle(DesignTokens.success)
                     }
                     if isLandscape {
                         // 横屏双列分组：手动分列（网格按行
@@ -194,6 +196,7 @@ struct UI2SettingsSheet: View {
                                 appearanceGroup
                                 syntaxGroup
                                 aboutGroup
+                                    .id("settings-about")
                             }
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
@@ -214,7 +217,12 @@ struct UI2SettingsSheet: View {
                 }
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, 8)
-                .padding(.bottom, 24)
+                // 底距物理口径：距物理屏底 24
+                // （刘海机扣安全区、SE 不被压边，
+                // 旧固定 24 两机型物理距离不一）
+                .padding(.bottom, DesignTokens
+                    .physicalBottomPadding(
+                        24, landscape: isLandscape))
                 .frame(maxWidth: isLandscape ? 980 : 680,
                        alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -225,6 +233,7 @@ struct UI2SettingsSheet: View {
             }
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
+            .scrollDismissesKeyboard(.interactively)
         .task {
             // 锚点直达：等 Sheet 呈现+分组布局后滚动；
             // 诊断入口先展开日志再滚，落点即日志区。
@@ -240,6 +249,11 @@ struct UI2SettingsSheet: View {
                 reduceMotion: reduceMotion,
                 .easeInOut(duration: 0.35))) {
                 proxy.scrollTo(scrollID, anchor: .top)
+            }
+            // 帮助锚点直达说明 Sheet，不让用户
+            // 再在关于区找「使用说明」行。
+            if anchor == .help {
+                presentation = .help
             }
         }
         }
@@ -474,6 +488,7 @@ struct UI2SettingsSheet: View {
         modulesGroup
         libraryGroup
         aboutGroup
+            .id("settings-about")
         diagnosticsGroup
             .id("settings-diagnostics")
     }
@@ -544,8 +559,10 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.inkTertiary)
             }
             .foregroundStyle(destructive
-                             ? DesignTokens.themed(hex: 0xE5484D) : DesignTokens.ink)
+                             ? DesignTokens.danger : DesignTokens.ink)
             .contentShape(Rectangle())
+            // 文字行视觉约 20 高，命中扩到 44
+            .expandedTouchTarget(vertical: 12)
         }
         .buttonStyle(PressScaleButtonStyle())
     }
@@ -572,6 +589,8 @@ struct UI2SettingsSheet: View {
                                     : DesignTokens.cardStrong,
                                 in: Capsule())
                             .contentShape(Capsule())
+                            // 视觉约 35 高，命中扩到 44
+                            .expandedTouchTarget(vertical: 5)
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityAddTraits(
@@ -579,6 +598,7 @@ struct UI2SettingsSheet: View {
                             ? .isSelected : [])
                 }
             }
+            .frame(height: 44)
         }
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
     }
@@ -625,7 +645,7 @@ struct UI2SettingsSheet: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(DesignTokens.ink)
                     Spacer()
-                    Text("\(Int(desktop.config.blurPercent))%")
+                    Text("\(Int(desktop.config.blurPercent.rounded()))%")
                         .font(.system(size: 13, design: .monospaced))
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
@@ -634,6 +654,7 @@ struct UI2SettingsSheet: View {
                     set: { desktop.setBlurPercent($0) }),
                        in: 0...100, step: 1)
                     .tint(DesignTokens.accent)
+                    .accessibilityLabel("窗口模糊")
                 Text("0% 关闭，默认 25%")
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.inkSecondary)
@@ -664,8 +685,10 @@ struct UI2SettingsSheet: View {
                 HStack(spacing: 6) {
                     ForEach(Array(swatches.enumerated()),
                             id: \.offset) { _, color in
+                        // 色点 16：SE 双卡内宽放得下
+                        // 4 点+对勾（旧 20 溢出卡宽）
                         Circle().fill(color)
-                            .frame(width: 20, height: 20)
+                            .frame(width: 16, height: 16)
                             .overlay(Circle().stroke(
                                 DesignTokens.glassStroke,
                                 lineWidth:
@@ -685,7 +708,7 @@ struct UI2SettingsSheet: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(DesignTokens.ink)
             }
-            .padding(14)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             // 嵌在分组卡内：靠更实一档底色分层，
             // 不再同色卡套卡 + 描边硬撑；选中才描边
@@ -756,7 +779,7 @@ struct UI2SettingsSheet: View {
                 ($0, $0.label)
             }, selection: $engine.loopMode)
             chipRow(options: CorePlayer.speeds.map {
-                ($0, String(format: "%.2g×", $0))
+                ($0, speedText($0))
             }, selection: Binding(get: { engine.rate },
                                    set: { engine.setRate($0) }))
             Stepper("移调：\(engine.transpose > 0 ? "+" : "")"
@@ -781,7 +804,8 @@ struct UI2SettingsSheet: View {
                     }
                 })
                     .tint(DesignTokens.accent)
-                Text("\(Int((previewMasterVolume ?? engine.masterVolume) * 100))%")
+                    .accessibilityLabel("主音量")
+                Text("\(Int(((previewMasterVolume ?? engine.masterVolume) * 100).rounded()))%")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .frame(width: 42, alignment: .trailing)
@@ -862,15 +886,23 @@ struct UI2SettingsSheet: View {
                     }
                     Spacer()
                     if kind != .settings {
-                        Button(isModuleHidden(kind)
-                               ? "恢复" : "隐藏") {
+                        Button {
                             setModuleHidden(
                                 kind, hidden: !isModuleHidden(kind))
+                        } label: {
+                            Text(isModuleHidden(kind)
+                                 ? "恢复" : "隐藏")
+                                .font(.system(size: 13,
+                                              weight: .semibold))
+                                .foregroundStyle(
+                                    isModuleHidden(kind)
+                                        ? DesignTokens.ink
+                                        : DesignTokens.themed(
+                                            hex: 0xE5484D))
+                                // 文字按钮命中扩到 44 高
+                                .expandedTouchTarget(
+                                    horizontal: 8, vertical: 13)
                         }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isModuleHidden(kind)
-                                         ? DesignTokens.ink
-                                         : DesignTokens.themed(hex: 0xE5484D))
                         .buttonStyle(PressScaleButtonStyle())
                     }
                 }
@@ -958,7 +990,9 @@ struct UI2SettingsSheet: View {
         group("曲库文件", icon: "folder",
               color: DesignTokens.themed(hex: 0xC25E10)) {
             if library.tracks.isEmpty {
-                Text("曲库是空的，导入 MIDI 后在这里管理。")
+                Text(library.isLoading
+                     ? "正在加载曲库…"
+                     : "曲库是空的，导入 MIDI 后在这里管理。")
                     .font(.system(size: 13))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
@@ -984,23 +1018,27 @@ struct UI2SettingsSheet: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    // 重命名图标化：SE 行宽还给曲名，
+                    // 与删除钮同 44×44 命中
                     Button {
                         renameText = library.displayTitle(for: track)
                         presentation = .rename(track)
                     } label: {
-                        Text("重命名")
-                            .font(.system(size: 13,
+                        Image(systemName: "pencil")
+                            .font(.system(size: 16,
                                           weight: .semibold))
                             .foregroundStyle(DesignTokens.ink)
-                            .expandedTouchTarget(horizontal: 6,
-                                                 vertical: 13)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel(
+                        "重命名 \(library.displayTitle(for: track))")
                     Button(role: .destructive) {
                         presentation = .delete(track)
                     } label: {
                         Image(systemName: "trash")
-                            .foregroundStyle(DesignTokens.themed(hex: 0xE5484D))
+                            .foregroundStyle(DesignTokens.danger)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -1013,6 +1051,14 @@ struct UI2SettingsSheet: View {
             // 下方同步包行，入口永不落空）。
             Color.clear.frame(height: 1)
                 .id("settings-trash-sync")
+            if trashFiles.isEmpty {
+                Divider().overlay(DesignTokens.glassStroke)
+                Text(library.isLoading
+                     ? "回收站：正在加载…"
+                     : "回收站是空的，删除的曲目会先到这里，可恢复。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
             if !trashFiles.isEmpty {
                 Divider().overlay(DesignTokens.glassStroke)
                 Text("回收站（\(trashFiles.count) 首）")
@@ -1160,13 +1206,38 @@ struct UI2SettingsSheet: View {
                         + error.localizedDescription
                 }
             case .success(let urls):
-                guard let url = urls.first else { return }
+                guard let url = urls.first else {
+                    syncStatus = "同步包导入失败：没有拿到"
+                        + "所选文件，请重新选择（若文件在 "
+                        + "iCloud，先下载到本地再导入）"
+                    return
+                }
+                // 选到压缩包走探包分流（与分享导入
+                // 同口径），包内同步包照样能导入。
+                if ["zip", "mcworld", "mcpack",
+                    "mcaddon", "7z", "rar"].contains(
+                    url.pathExtension.lowercased()) {
+                    Task { @MainActor in
+                        await SharedArchiveImporter.handle(
+                            url: url, library: library,
+                            catalog: catalog) { message in
+                            syncStatus = message
+                        }
+                    }
+                    return
+                }
                 do {
+                    // 与根容器/分享导入同口径：先 reload
+                    // 防目录过期；可移植音色 id 是旧口径
+                    // legacyID，传 Core id 会让每轨音色
+                    // 全部对不上、同步往返丢音色指定。
+                    catalog.reload()
                     library.flushMemory()
                     let report = try LibrarySyncStore.importJSON(
                         try readLibrarySyncFile(at: url),
                         tracks: library.tracks,
-                        localFontIDs: Set(catalog.items.map(\.id)))
+                        localFontIDs: Set(
+                            catalog.items.map(\.legacyID)))
                     library.reloadAfterSyncImport()
                     syncStatus = report.summaryText
                 } catch {
@@ -1256,6 +1327,8 @@ struct UI2SettingsSheet: View {
                           systemImage: "doc.text.magnifyingglass")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
+                        .expandedTouchTarget(horizontal: 6,
+                                             vertical: 13)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 Button {
@@ -1264,6 +1337,8 @@ struct UI2SettingsSheet: View {
                     Label("导出", systemImage: "square.and.arrow.up")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(DesignTokens.ink)
+                        .expandedTouchTarget(horizontal: 6,
+                                             vertical: 13)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 Button(role: .destructive) {
@@ -1271,7 +1346,9 @@ struct UI2SettingsSheet: View {
                 } label: {
                     Label("清空", systemImage: "trash")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(DesignTokens.themed(hex: 0xE5484D))
+                        .foregroundStyle(DesignTokens.danger)
+                        .expandedTouchTarget(horizontal: 6,
+                                             vertical: 13)
                 }
                 .buttonStyle(PressScaleButtonStyle())
             }
@@ -1297,10 +1374,8 @@ struct UI2SettingsSheet: View {
                 }
                 .scrollEdgeGradientBlur(top: 28, bottom: 36)
                 .frame(height: isLandscape ? 140 : 240)
-                .padding(12)
-                .background(DesignTokens.card,
-                            in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
-                                                 style: .continuous))
+                // 去内卡：日志直接落在分组卡上，
+                // 不再同色卡套卡（旧 padding+card 底）
             }
         }
     }
@@ -1346,7 +1421,7 @@ struct UI2SettingsSheet: View {
             }
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    helpLine("导入", "左下角 + 导入 .mid/.midi、"
+                    helpLine("导入", "左下角「…」导入 .mid/.midi、"
                              + ".sf2 音色或同步包。")
                     helpLine("播放", "点大卡白色播放键；右下圆形封面"
                              + "打开全屏播放与工作室。")
@@ -1413,7 +1488,7 @@ struct UI2OnboardingView: View {
 
     private let tiles: [Tile] = [
         Tile(id: 0, icon: "music.note.list", title: "导入 MIDI",
-             detail: "左下角 + 导入曲目，封面按曲目内容自动生成。"),
+             detail: "左下角「…」导入曲目，封面按曲目内容自动生成。"),
         Tile(id: 1, icon: "play.circle.fill", title: "播放",
              detail: "右下圆形封面打开全屏播放、音轨、卷帘与混音。"),
         Tile(id: 2, icon: "cube.box.fill", title: "MC 工坊",
@@ -1442,7 +1517,7 @@ struct UI2OnboardingView: View {
                             isLandscape ? 26 : 34))
                         .foregroundStyle(DesignTokens.ink)
                 }
-                .padding(.top, isLandscape ? 2 : 18)
+                .padding(.top, 10)
 
                 if isLandscape {
                     // 横屏五磁贴单行：原两行堆叠总高
@@ -1489,7 +1564,7 @@ struct UI2OnboardingView: View {
             }
             .frame(maxWidth: isLandscape ? 860 : .infinity)
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, isLandscape ? 10 : 24)
+            .padding(.bottom, 12)
         }
     }
 

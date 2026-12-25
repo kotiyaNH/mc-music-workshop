@@ -574,6 +574,14 @@ struct LyricsChordsView: View {
     @State private var lastTriggerKey = ""
     @State private var analysisGeneration = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var vSizeClass
+
+    /// 横屏紧凑档（iPhone 横屏 verticalSizeClass
+    /// =.compact）：各段间距/大字/行高收一档，
+    /// 半屏横屏一屏能同时看到和弦+进行+歌词头。
+    private var compactHeight: Bool {
+        vSizeClass == .compact
+    }
 
     init(parsed: CoreParsedMIDI?, position: Double, pal: Palette,
          moduleNumber: String = "01", isPlaying: Bool = true,
@@ -634,6 +642,13 @@ struct LyricsChordsView: View {
         return cachedAnalysis ?? .empty
     }
 
+    /// 后台分析未回（有曲但缓存空）：空态文案
+    /// 说「正在分析」，不误报无歌词/无和弦。
+    private var isAnalyzing: Bool {
+        providedAnalysis == nil
+            && cachedAnalysis == nil && parsed != nil
+    }
+
     /// 后台算强指纹 + 分析，回主线程刷新（W5）。
     /// 强指纹与缓存一致（同曲重进面板）直接复用，
     /// 不重分析；代际校验防切歌后旧结果覆盖新曲。
@@ -643,6 +658,11 @@ struct LyricsChordsView: View {
         if trigger != lastTriggerKey {
             lastTriggerKey = trigger
             cachedAnalysis = nil
+            // 强指纹必须随分析一起清：旧版只清分析，
+            // 同内容曲目切走再切回（trigger 先变 nil
+            // 再变回）时强指纹命中复用分支返回空分析，
+            // cachedAnalysis 永不回填、永久「正在分析」。
+            cachedStrongKey = ""
         }
         analysisGeneration += 1
         let generation = analysisGeneration
@@ -676,18 +696,26 @@ struct LyricsChordsView: View {
         // 卡：ModuleCard 圆角卡内再套玻璃块），三段
         // 只留小标题 + 内容直接铺在面板上；moduleNumber
         // 参数保留兼容调用方，不再显示编号。
-        VStack(alignment: .leading, spacing: 18) {
+        // 和弦进行条上移到歌词上方：旧版排在全部
+        // 歌词行之后，几十行歌词把进行条顶到滚动
+        // 末尾，跟随居中时根本看不见；现当前和弦
+        // →进行条→歌词，进行条定高不随内容跳。
+        // 叶子边距由调用方叶子层统一垫 dawMargin
+        // 16，本视图内三段左缘齐平不再叠加边距
+        // （叠加会成 32 与其它面板不对齐）。
+        VStack(alignment: .leading,
+               spacing: compactHeight ? 10 : 18) {
             flatSection("当前和弦") {
                 currentChordBlock(analysis: analysis,
                                   currentSegment: currentSegment,
                                   currentMerged: currentMerged)
             }
-            flatSection("同步歌词") {
-                lyricsBlock(analysis: analysis, currentLine: currentLine)
-            }
             flatSection("和弦进行") {
                 progressionBlock(analysis: analysis,
                                  currentMerged: currentMerged)
+            }
+            flatSection("同步歌词") {
+                lyricsBlock(analysis: analysis, currentLine: currentLine)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -699,9 +727,11 @@ struct LyricsChordsView: View {
         _ title: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading,
+               spacing: compactHeight ? 5 : 8) {
             Text(title)
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: compactHeight ? 12 : 13,
+                              weight: .bold))
                 .tracking(1)
                 .foregroundStyle(pal.secondary)
             content()
@@ -735,7 +765,8 @@ struct LyricsChordsView: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(chord?.symbol ?? "—")
-                    .font(.system(size: 52, weight: .heavy))
+                    .font(.system(size: compactHeight ? 36 : 52,
+                                  weight: .heavy))
                     .foregroundStyle(pal.text)
                     .keyText(minScale: 0.55)
                     .accessibilityLabel("当前和弦 \(chord?.symbol ?? "无")")
@@ -744,36 +775,37 @@ struct LyricsChordsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(pal.secondary)
                     .keyText()
-                HStack(spacing: 6) {
-                    if let barChord {
-                        chip("本小节 \(barChord.symbol)", highlighted: false)
+                // chips 换行 + 预留行高：长和弦名双
+                // chip 一行放不下时改纵排不挤压右侧
+                // 小节拍；无 chip 时也留 22 高，
+                // 本小节/下一出现消失不顶跳整段。
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        chordChips(barChord: barChord,
+                                   next: next)
                     }
-                    if let next {
-                        chip("下一 \(next.symbol)", highlighted: true)
+                    VStack(alignment: .leading,
+                           spacing: 4) {
+                        chordChips(barChord: barChord,
+                                   next: next)
                     }
                 }
+                .frame(minHeight: 22, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 4) {
                 Text(segment.map { "\($0.bar).\($0.beat)" } ?? "-.-")
-                    .font(.system(size: 20, weight: .bold, design: .monospaced))
+                    .font(.system(size: compactHeight ? 16 : 20,
+                                  weight: .bold, design: .monospaced))
                     .foregroundStyle(pal.text)
                     .keyText()
                 Text("小节.拍")
                     .font(.system(size: 10))
                     .tracking(1.5)
                     .foregroundStyle(pal.faint)
-                HStack(spacing: 4) {
-                    ForEach(1...max(1, analysis.beatsPerBar), id: \.self) { beat in
-                        Circle()
-                            .fill(beat == segment?.beat
-                                  ? pal.green
-                                  : pal.faint.opacity(0.45))
-                            .frame(width: beat == segment?.beat ? 8 : 6,
-                                   height: beat == segment?.beat ? 8 : 6)
-                    }
-                }
+                beatDots(beatsPerBar: analysis.beatsPerBar,
+                         currentBeat: segment?.beat)
                 Text(chord.map { "置信度 \(Int($0.confidence * 100))%" }
                      ?? "置信度 —")
                     .font(.system(size: 11, design: .monospaced))
@@ -796,7 +828,8 @@ struct LyricsChordsView: View {
             return text
         }
         if let previous { return "本拍无新和声 · 上一和弦 \(previous.symbol)" }
-        return "本拍无足够音高信息"
+        return isAnalyzing ? "正在分析…"
+            : "本拍无足够音高信息"
     }
 
     private func chip(_ text: String, highlighted: Bool) -> some View {
@@ -806,7 +839,51 @@ struct LyricsChordsView: View {
             .keyText(minScale: 0.7)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
+            .frame(minHeight: 22)
             .background(highlighted ? pal.accent : pal.glassFill, in: Capsule())
+    }
+
+    @ViewBuilder
+    private func chordChips(barChord: LyricsChordInfo?,
+                            next: LyricsChordInfo?)
+        -> some View {
+        if let barChord {
+            chip("本小节 \(barChord.symbol)",
+                 highlighted: false)
+        }
+        if let next {
+            chip("下一 \(next.symbol)", highlighted: true)
+        }
+    }
+
+    /// 拍点每行封顶 8 个换行：12/8 等多拍号旧版
+    /// 一行排满把右列撑宽、挤压左侧和弦大字；
+    /// 总数封顶 32 防异常拍号把段高撑爆（当前
+    /// 拍号文字仍在上方小节.拍显示，不丢信息）。
+    private func beatDots(beatsPerBar: Int,
+                          currentBeat: Int?) -> some View {
+        let total = min(32, max(1, beatsPerBar))
+        let rows = stride(from: 1, through: total, by: 8)
+            .map { start in
+                Array(start...min(total, start + 7))
+            }
+        return VStack(alignment: .trailing, spacing: 3) {
+            ForEach(rows, id: \.first) { row in
+                HStack(spacing: 4) {
+                    ForEach(row, id: \.self) { beat in
+                        let active = beat == currentBeat
+                        let size: CGFloat = active
+                            ? (compactHeight ? 7 : 8)
+                            : (compactHeight ? 5 : 6)
+                        Circle()
+                            .fill(active
+                                  ? pal.green
+                                  : pal.faint.opacity(0.45))
+                            .frame(width: size, height: size)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 同步歌词
@@ -816,7 +893,8 @@ struct LyricsChordsView: View {
                              currentLine: Int) -> some View {
         HStack(spacing: 8) {
             Text(analysis.lines.isEmpty
-                 ? "此曲无歌词事件"
+                 ? (isAnalyzing ? "正在分析歌词…"
+                    : "此曲无歌词事件")
                  : "共 \(analysis.lines.count) 行" +
                    (currentLine >= 0 ? " · 第 \(currentLine + 1) 行" : " · 前奏"))
                 .font(.system(size: 11))
@@ -829,21 +907,31 @@ struct LyricsChordsView: View {
                 Text(follow ? "跟随中" : "跟随")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(follow ? pal.onAccent : pal.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .background(follow ? pal.accent : pal.glassFill,
                                 in: Capsule())
+                    .contentShape(Capsule())
+                    // 视觉约 30 高，命中纵向扩 7 达
+                    // 44（旧版仅约 21 高点不准）；
+                    // 头行定高 44 让扩张落在行内。
+                    .expandedTouchTarget(vertical: 7)
             }
             .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("歌词自动滚动跟随开关")
+            .accessibilityValue(follow ? "已开启" : "已关闭")
         }
+        .frame(minHeight: 44)
 
         if analysis.lines.isEmpty {
-            Text("导入带歌词（meta lyric）的 MIDI 后这里同步滚动")
+            Text(isAnalyzing
+                 ? "分析完成后，歌词会跟着播放滚动"
+                 : "导入带歌词的 MIDI 后，这里会跟着播放滚动")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.faint)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity,
+                       minHeight: compactHeight ? 36 : 44,
+                       alignment: .leading)
         } else {
             // D6：去内层固定高 220 嵌套滚动——歌词行
             // 直接铺进外层滚动（两调用方均 ScrollView
@@ -890,25 +978,37 @@ struct LyricsChordsView: View {
                           : pal.faint.opacity(isPast ? 0.5 : 0.25))
                     .frame(width: 6, height: 6)
                 VStack(alignment: .leading, spacing: 4) {
+                    // 行高不跳：全行同字号/同行距，
+                    // 当前行只靠字重/颜色/底色区分
+                    // （旧版当前 18/非当前 14+内距差
+                    // +进度条有无，换行瞬间整列跳高
+                    // 跟随滚动抖动）；进度条全行预留
+                    // 3 高，非当前行透明占位。
                     Text(lyricAttributed(line: line, isCurrent: isCurrent,
                                          isPast: isPast))
-                        .font(.system(size: isCurrent ? 18 : 14,
-                                      weight: isCurrent ? .bold : .regular))
-                        .lineSpacing(isCurrent ? 4 : 2)
+                        .font(.system(
+                            size: compactHeight ? 15 : 16,
+                            weight: isCurrent ? .bold : .regular))
+                        .lineSpacing(3)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if isCurrent, isPlaying {
-                        let fraction = min(1, max(0, (position - line.start) /
+                    let fraction = isCurrent
+                        ? min(1, max(0, (position - line.start) /
                             max(0.1, line.end - line.start)))
-                        Capsule().fill(pal.faint.opacity(0.25))
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(pal.accent)
-                                    .scaleEffect(x: max(0.001, fraction), y: 1,
-                                                 anchor: .leading)
-                            }
-                            .clipShape(Capsule())
-                            .frame(height: 3)
-                    }
+                        : 0
+                    Capsule()
+                        .fill(isCurrent
+                              ? pal.faint.opacity(0.25)
+                              : Color.clear)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(pal.accent)
+                                .scaleEffect(
+                                    x: max(0.001, fraction),
+                                    y: 1, anchor: .leading)
+                                .opacity(isCurrent ? 1 : 0)
+                        }
+                        .clipShape(Capsule())
+                        .frame(height: 3)
                 }
                 Text(formatTime(line.start))
                     .font(.system(size: 10, design: .monospaced))
@@ -916,7 +1016,10 @@ struct LyricsChordsView: View {
                     .keyText()
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, isCurrent ? 9 : 6)
+            .padding(.vertical, compactHeight ? 6 : 8)
+            // 单行行高定格：当前/非当前同高，
+            // 多行歌词按内容增高但换行不跳
+            .frame(minHeight: compactHeight ? 44 : 52)
             .background(isCurrent ? pal.greenSoft : Color.clear,
                         in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
@@ -941,7 +1044,8 @@ struct LyricsChordsView: View {
             var part = AttributedString(syllable.text)
             let sung = position >= syllable.time
             part.foregroundColor = sung ? pal.text : pal.faint
-            part.font = .system(size: 18, weight: sung ? .heavy : .bold)
+            part.font = .system(size: compactHeight ? 15 : 16,
+                                weight: sung ? .heavy : .bold)
             result += part
         }
         return result
@@ -953,10 +1057,18 @@ struct LyricsChordsView: View {
     private func progressionBlock(analysis: LyricsChordsAnalysis,
                                   currentMerged: Int) -> some View {
         let segments = analysis.mergedSegments.filter { $0.chord != nil }
+        // 进行条定高：空态/有段/分析加载前后同高，
+        // 不把下方歌词顶上顶下（横屏紧凑 50）
+        let stripHeight: CGFloat = compactHeight ? 50 : 58
         if segments.isEmpty {
-            Text("无可识别和弦（纯打击乐或音符过少）")
+            Text(isAnalyzing
+                 ? "正在分析…"
+                 : "无可识别和弦（纯打击乐或音符过少）")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.faint)
+                .frame(maxWidth: .infinity,
+                       height: stripHeight,
+                       alignment: .leading)
         } else {
             let currentId = analysis.mergedSegments.indices.contains(currentMerged)
                 ? analysis.mergedSegments[currentMerged].id : -1
@@ -970,7 +1082,10 @@ struct LyricsChordsView: View {
                             } label: {
                                 VStack(spacing: 2) {
                                     Text(seg.chord?.symbol ?? "—")
-                                        .font(.system(size: 17, weight: .heavy))
+                                        .font(.system(
+                                            size: compactHeight
+                                                ? 15 : 17,
+                                            weight: .heavy))
                                         .foregroundStyle(isCurrent
                                                          ? pal.onAccent
                                                          : pal.text)
@@ -982,8 +1097,12 @@ struct LyricsChordsView: View {
                                             : pal.faint)
                                         .keyText(minScale: 0.7)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal,
+                                         compactHeight ? 10 : 12)
+                                .padding(.vertical,
+                                         compactHeight ? 6 : 8)
+                                .frame(minWidth: 60,
+                                       maxWidth: 150)
                                 .background(isCurrent ? pal.accent
                                             : pal.glassFill,
                                             in: RoundedRectangle(
@@ -1005,6 +1124,7 @@ struct LyricsChordsView: View {
                     }
                     .padding(.vertical, 2)
                 }
+                .frame(height: stripHeight)
                 .onChange(of: currentId) { _, newValue in
                     guard follow, newValue >= 0 else { return }
                     withAnimation(UI2Motion.resolve(
@@ -1018,7 +1138,8 @@ struct LyricsChordsView: View {
     }
 
     private func formatTime(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%d:%02d", total / 60, total % 60)
+        // 与全 App 同口径（旧版截断秒且 NaN/无穷
+        // 时 Int() 直接 trap，畸形 tempo 可达）
+        CoreTimeFormat.string(seconds)
     }
 }

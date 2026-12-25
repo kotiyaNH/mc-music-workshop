@@ -40,7 +40,12 @@ struct UI2RootContainer: View {
     @State private var settingsAnchor: UI2SettingsAnchor = .top
     @State private var editorTrack: CoreTrack?
     @State private var editorParsed: CoreParsedMIDI?
+    /// editorParsed 归属曲目：换曲打开编辑器时
+    /// .task 清空前首帧不得拿上一首解析结果配
+    /// 新曲标题/songID 渲染（草稿会串曲）。
+    @State private var editorParsedTrackID: String?
     @State private var editorLoadFailed = false
+    @State private var editorRetry = 0
     @State private var notice: String?
     @AppStorage("ui2OnboardingDone")
     private var onboardingDone = false
@@ -56,13 +61,13 @@ struct UI2RootContainer: View {
                 explore: {
                     UI2ExploreView(
                         onImport: { importMidi() },
-                        onOpenSound: { tab = .searchSound })
+                        onOpenSound: { openTab(.searchSound) })
                 },
                 workshop: { UI2WorkshopView() },
                 searchSound: { UI2SearchSoundView() },
                 control: {
                     UI2ControlView(
-                        onOpenWorkshop: { tab = .workshop },
+                        onOpenWorkshop: { openTab(.workshop) },
                         onOpenEditor: { openEditor() },
                         onOpenTrashSync: {
                             settingsAnchor = .trashSync
@@ -105,8 +110,8 @@ struct UI2RootContainer: View {
                    value: isLandscape)
         .sheet(isPresented: $showSettings) {
             UI2SettingsSheet(
-                onOpenWorkshop: { tab = .workshop },
-                onOpenSoundFont: { tab = .searchSound },
+                onOpenWorkshop: { openTab(.workshop) },
+                onOpenSoundFont: { openTab(.searchSound) },
                 onOpenHelp: nil,
                 anchor: settingsAnchor)
                 // 横屏高只有约 390pt，恒大 detent 占满
@@ -122,10 +127,82 @@ struct UI2RootContainer: View {
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }
+        // 深层入口导航请求（空曲页磁贴/音轨菜单）：
+        // 页级 kind 切 tab 并收播放页，面板级 kind
+        // 打开播放页由其内部切面板，设置开 Sheet。
+        .onChange(of: ui.navRequestID) { _, _ in
+            guard let kind = ui.navRequestKind else { return }
+            switch kind {
+            case .library:
+                showStudio = false
+                openTab(.explore)
+            case .workshop:
+                showStudio = false
+                openTab(.workshop)
+            case .settings:
+                settingsAnchor = .top
+                showSettings = true
+            case .transport, .project, .roll, .score,
+                 .mixer, .soundFont:
+                DesktopStore.shared.setHidden(
+                    .transport, hidden: false)
+                showStudio = true
+            }
+        }
+        .onChange(of: ui.importRequestID) { _, _ in
+            switch ui.importMode {
+            case .midi: importMidi()
+            case .soundFont: importSoundFont()
+            case nil: break
+            }
+            ui.importMode = nil
+            ui.setImportStatus(nil)
+        }
+        .onChange(of: ui.showHelp) { _, show in
+            guard show else { return }
+            ui.showHelp = false
+            settingsAnchor = .help
+            showSettings = true
+        }
         .alert("提示", isPresented: errorPresented) {
-            Button("好", role: .cancel) { clearErrors() }
+            // 只靠 binding set 清当前一条：按钮动作
+            // 再清一次会把排队的下一条也吞掉
+            Button("好", role: .cancel) {}
         } message: {
             Text(currentError ?? "")
+        }
+    }
+
+    /// 显式入口打开某页：该页被模块隐藏时先恢复
+    /// 再切页。旧版直接赋值 tab，Shell 的
+    /// ensureVisibleTab 立刻把已隐藏页切走，
+    /// 中控台「进入 MC 工坊」/设置「打开音色页」/
+    /// 曲库「音色」点了像没反应（隐藏只应撤底栏
+    /// 入口，不应让显式跳转成死钮）。
+    private func openTab(_ target: UI2Tab) {
+        if let kind = target.windowKind {
+            DesktopStore.shared.setHidden(kind, hidden: false)
+        }
+        tab = target
+    }
+
+    /// 所选文件是压缩包时走探包分流（与外部分享
+    /// 同一入口）：旧版应用内导入选到 zip 只会
+    /// 报「不是有效的 MIDI/同步包」，分享进来
+    /// 却能导入，同一文件两条路结果不一致。
+    private func isArchive(_ url: URL) -> Bool {
+        ["zip", "mcworld", "mcpack", "mcaddon",
+         "7z", "rar"].contains(
+            url.pathExtension.lowercased())
+    }
+
+    private func importArchive(_ url: URL) {
+        Task { @MainActor in
+            await SharedArchiveImporter.handle(
+                url: url, library: library,
+                catalog: catalog) { message in
+                notice = message
+            }
         }
     }
 
@@ -134,7 +211,8 @@ struct UI2RootContainer: View {
     @ViewBuilder
     private func editorSheet(_ track: CoreTrack) -> some View {
         Group {
-            if let parsed = editorParsed {
+            if let parsed = editorParsed,
+               editorParsedTrackID == track.id {
                 // 编辑器合并（E1）：中控台与工作室
                 // 共用 MidiEditorView 一套（撤销/选中/
                 // 草稿/力度/试听全共享），.id 防串曲
@@ -149,21 +227,37 @@ struct UI2RootContainer: View {
                     .id(track.id)
             } else {
                 VStack(spacing: 16) {
+                    if !editorLoadFailed {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(DesignTokens.accent)
+                    }
                     Text(editorLoadFailed
-                         ? "这首曲目解析失败，无法编辑"
+                         ? "这首曲目解析失败，无法编辑。"
+                            + "文件可能已损坏或被移走。"
                          : "正在解析曲目…")
                         .foregroundStyle(DesignTokens.ink)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, DesignTokens.margin)
+                    if editorLoadFailed {
+                        WhiteCapsuleButton(title: "重新解析") {
+                            editorRetry += 1
+                        }
+                        .frame(maxWidth: 240)
+                    }
                     WhiteCapsuleButton(title: "关闭") {
                         editorTrack = nil
                     }
+                    .frame(maxWidth: 240)
                 }
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
                 .background(DesignTokens.canvas)
             }
         }
-        .task(id: track.id) {
+        .task(id: "\(track.id)-\(editorRetry)") {
             editorParsed = nil
+            editorParsedTrackID = nil
             editorLoadFailed = false
             // 后台解析（CoreLibrary.parse），不卡主线程
             let parsed = await Task.detached(
@@ -172,6 +266,8 @@ struct UI2RootContainer: View {
             }.value
             guard !Task.isCancelled else { return }
             editorParsed = parsed
+            editorParsedTrackID = parsed == nil
+                ? nil : track.id
             editorLoadFailed = parsed == nil
         }
     }
@@ -181,7 +277,9 @@ struct UI2RootContainer: View {
             ?? library.tracks.first {
             editorTrack = track
         } else {
-            notice = "曲库是空的，先导入一首 MIDI 再编辑。"
+            notice = library.isLoading
+                ? "正在加载曲库，稍等片刻再编辑。"
+                : "曲库是空的，先导入一首 MIDI 再编辑。"
         }
     }
 
@@ -196,6 +294,9 @@ struct UI2RootContainer: View {
                 return true
             }
             notice = library.errorMessage ?? "编辑导出失败，请重试"
+            // 已并入 notice 明示，清掉原错误防根
+            // Alert 关闭编辑器后再弹一遍同样的。
+            library.errorMessage = nil
             return false
         } catch {
             notice = "编辑导出失败：\(error.localizedDescription)"
@@ -233,14 +334,20 @@ struct UI2RootContainer: View {
                 "没有拿到所选文件，请重新选择（若文件在 iCloud，"
                 + "先在文件 App 里下载到本地再导入）"
         case .success(let urls):
+            // 压缩包逐个探包分流，其余按 MIDI 入库；
+            // 混选时两条路都走，不整批陪葬。
+            let archives = urls.filter { isArchive($0) }
+            let plain = urls.filter { !isArchive($0) }
+            for archive in archives { importArchive(archive) }
+            guard !plain.isEmpty else { return }
             Task { @MainActor in
                 await Task.yield()
-                let imported = await library.importFilesAsync(at: urls)
+                let imported = await library.importFilesAsync(at: plain)
                 if let first = imported.first {
                     engine.playFromLibrary(
                         first, queue: library.tracks,
                         library: library)
-                    tab = .explore
+                    openTab(.explore)
                 } else if library.errorMessage == nil {
                     library.errorMessage =
                         "导入失败：文件未能入库，请确认是有效的 "
@@ -265,7 +372,17 @@ struct UI2RootContainer: View {
             case .success(let urls):
                 // catalog 导入不改选中；导入失败由
                 // catalog.errorMessage 经统一 Alert 明说。
-                guard let url = urls.first else { return }
+                guard let url = urls.first else {
+                    catalog.errorMessage =
+                        "没有拿到所选文件，请重新选择"
+                        + "（若文件在 iCloud，先在文件 App "
+                        + "里下载到本地再导入）"
+                    return
+                }
+                if isArchive(url) {
+                    importArchive(url)
+                    return
+                }
                 Task { @MainActor in
                     guard let item = await catalog
                         .importFileAsync(at: url)
@@ -274,7 +391,7 @@ struct UI2RootContainer: View {
                    CoreSoundFontLocator.canLoad(url: bankURL) {
                     engine.setSoundFont(id: item.id)
                     engine.setSoundMode(.soundFont)
-                    tab = .searchSound
+                    openTab(.searchSound)
                     } else {
                         notice = "音色库已导入但无法加载，未选用"
                     }
@@ -293,7 +410,16 @@ struct UI2RootContainer: View {
                         + error.localizedDescription
                 }
             case .success(let urls):
-                guard let url = urls.first else { return }
+                guard let url = urls.first else {
+                    notice = "没有拿到所选文件，请重新选择"
+                        + "（若文件在 iCloud，先在文件 App "
+                        + "里下载到本地再导入）"
+                    return
+                }
+                if isArchive(url) {
+                    importArchive(url)
+                    return
+                }
                 do {
                     // 同步包可移植 id 仍是旧口径（builtin-* /
                     // 含 .sf2 文件名），传 legacyID 与旧注入等值；
@@ -334,11 +460,19 @@ struct UI2RootContainer: View {
                 set: { if !$0 { clearErrors() } })
     }
 
+    /// 只清当前展示的那一条，其余排队逐条弹：
+    /// 旧版四源一并清，引擎与曲库同时报错时
+    /// 第二条被静默吞掉，用户无从恢复。
     private func clearErrors() {
-        notice = nil
-        engine.errorMessage = nil
-        library.errorMessage = nil
-        catalog.errorMessage = nil
+        if notice != nil {
+            notice = nil
+        } else if engine.errorMessage != nil {
+            engine.errorMessage = nil
+        } else if library.errorMessage != nil {
+            library.errorMessage = nil
+        } else {
+            catalog.errorMessage = nil
+        }
     }
 
 }

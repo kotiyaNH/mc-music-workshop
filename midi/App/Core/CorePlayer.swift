@@ -388,13 +388,26 @@ final class CorePlayer: ObservableObject {
     @Published private(set) var transpose: Int = 0
     @Published private(set) var masterVolume: Float = 1
     @Published private(set) var mutedChannels: Set<Int> = [] {
-        didSet { refreshEffectiveMuted() }
+        didSet {
+            refreshEffectiveMuted()
+            saveMixerSettingsForCurrentTrack()
+        }
     }
     @Published private(set) var soloChannels: Set<Int> = [] {
-        didSet { refreshEffectiveMuted() }
+        didSet {
+            refreshEffectiveMuted()
+            saveMixerSettingsForCurrentTrack()
+        }
     }
-    @Published private(set) var channelVolumes: [Int: Float] = [:]
-    @Published private(set) var channelPans: [Int: Float] = [:]
+    @Published private(set) var channelVolumes: [Int: Float] = [:] {
+        didSet { saveMixerSettingsForCurrentTrack() }
+    }
+    @Published private(set) var channelPans: [Int: Float] = [:] {
+        didSet { saveMixerSettingsForCurrentTrack() }
+    }
+    /// load/stop 批量重置+恢复期间抑制按曲存档回写，
+    /// 防重置的空态先把存档覆盖掉再恢复。
+    private var suppressMixerPersistence = false
     // 无外部消费者：不发布，免 program 密集段全树失效
     private(set) var channelPrograms: [Int: Int] = [:]
     @Published private(set) var abA: Double?
@@ -413,7 +426,9 @@ final class CorePlayer: ObservableObject {
     private let synth = CoreNoteBlockSynth()
     private var midiPlayer: AVMIDIPlayer?
     private var generation = 0
-    private var timer: Timer?
+    /// nonisolated(unsafe)：deinit 需 invalidate，
+    /// 其余访问全在主线程（Timer 挂主 RunLoop）。
+    private nonisolated(unsafe) var timer: Timer?
     private var anchorDate: Date?
     private var anchorPosition: Double = 0
     private var eventIndex = 0
@@ -468,6 +483,32 @@ final class CorePlayer: ObservableObject {
     private var sleepDeadline: Date?
     private var wasPlayingBeforeInterruption = false
     private var remoteCommandsInstalled = false
+    /// 通知/远程命令注册 token：块观察者与远程
+    /// 命令 handler 都被系统强持有，旧版不存
+    /// token 永不注销——播放器重建一次就多一份
+    /// 死观察者（weak self 不崩，但 handler 返回
+    /// .success 冒充已处理且无限累积）。deinit
+    /// 统一注销。nonisolated(unsafe)：只在 init
+    /// 写、deinit 读，无并发访问。
+    private nonisolated(unsafe) var observerTokens:
+        [NSObjectProtocol] = []
+    private nonisolated(unsafe) var remoteCommandTokens:
+        [(MPRemoteCommand, Any)] = []
+
+    deinit {
+        for token in observerTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        for (command, token) in remoteCommandTokens {
+            command.removeTarget(token)
+        }
+        // Timer 须在挂载它的主 RunLoop 线程失效；
+        // deinit 可能在任意线程，投递回主线程。
+        // 闭包 weak self，失效前触发也只是空转。
+        if let timer {
+            DispatchQueue.main.async { timer.invalidate() }
+        }
+    }
     /// 锁屏封面缓存（按 track.id）：updateNowPlaying
     /// 高频调用（seek/暂停/变速）只复用已备好 artwork，
     /// 不每回重提取签名/重渲染；切曲才异步刷新，
@@ -475,6 +516,11 @@ final class CorePlayer: ObservableObject {
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var nowPlayingArtworkTrackID: String?
     private var nowPlayingArtworkFetchID: String?
+    /// 封面提取失败的曲目：同曲不再重试（旧版每次
+    /// seek/暂停/变速 updateNowPlaying 都重新整文件
+    /// 解析提取，坏文件锁屏操作连环烧 CPU）。
+    /// 切歌/停播清掉，新曲正常提取。
+    private var nowPlayingArtworkFailedID: String?
 
     /// 播放意图（含 pending）：正在播、SF2 后台加载中
     /// 已登记起播、曲目解析中已登记 autoplay，三者
@@ -631,14 +677,23 @@ final class CorePlayer: ObservableObject {
         abA = nil
         abB = nil
         trackStartedNotified = false
-        // 每曲用户通道态在 load 时重置：解析完成才重置会
-        // 抹掉加载中用户的静音/移调等调整。
+        // 每曲用户通道态在 load 时重置并恢复该曲存档：
+        // 解析完成才重置会抹掉加载中用户的调整。移调是
+        // 全局设置（设置页/音轨菜单同口径、落盘保留），
+        // 不随切歌重置——旧版每 load 清零且回写落盘，
+        // 设置页改的移调一切歌就丢、重启也恢复不回来。
+        suppressMixerPersistence = true
         mutedChannels = []
         soloChannels = []
         channelVolumes = [:]
         channelPans = [:]
-        transpose = 0
+        restoreMixerSettings(forTrackID: track.id)
+        suppressMixerPersistence = false
         channelPrograms = [:]
+        // 显式重载同曲允许重试封面提取（文件可能已修复）
+        if nowPlayingArtworkFailedID == track.id {
+            nowPlayingArtworkFailedID = nil
+        }
         updateNowPlaying()
         Task.detached(priority: .userInitiated) { [weak self] in
             let result = Result { try CoreLibrary.parse(track: track) }
@@ -716,11 +771,13 @@ final class CorePlayer: ObservableObject {
         abA = nil
         abB = nil
         trackStartedNotified = false
+        suppressMixerPersistence = true
         mutedChannels = []
         soloChannels = []
         channelVolumes = [:]
         channelPans = [:]
-        transpose = 0
+        suppressMixerPersistence = false
+        // 移调全局设置不随停播清除（同 load 口径）
         channelPrograms = [:]
         // 睡眠定时随停播清除，免下一首被旧定时误停。
         sleepDeadline = nil
@@ -728,6 +785,7 @@ final class CorePlayer: ObservableObject {
         nowPlayingArtwork = nil
         nowPlayingArtworkTrackID = nil
         nowPlayingArtworkFetchID = nil
+        nowPlayingArtworkFailedID = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(
             false, options: .notifyOthersOnDeactivation)
@@ -764,7 +822,18 @@ final class CorePlayer: ObservableObject {
             return
         }
         if position >= duration - 0.05 {
-            seek(to: 0)
+            if soundMode == .noteBlock {
+                // 音符盒直接停声回头：旧版 seek(0) 先
+                // chase 一遍、beginPlayback 再 prepare
+                // chase 第二遍，大曲主线程双扫控制事件。
+                stopSound(keepPosition: true)
+                anchorPosition = 0
+                position = 0
+                lastTickCallback = 0
+                onPositionTick?(track, 0)
+            } else {
+                seek(to: 0)
+            }
         }
         beginPlayback()
     }
@@ -821,7 +890,9 @@ final class CorePlayer: ObservableObject {
             onPositionTick?(track, position)
         }
         if let deadline = sleepDeadline {
-            sleepRemaining = max(0, deadline.timeIntervalSinceNow)
+            sleepRemaining = max(
+                0, deadline.timeIntervalSinceNow)
+            sleepDeadline = nil
         }
         updateNowPlaying()
     }
@@ -1052,7 +1123,9 @@ final class CorePlayer: ObservableObject {
     }
 
     func setMasterVolume(_ value: Float) {
-        masterVolume = min(1, max(0, value))
+        let clamped = min(1, max(0, value))
+        guard clamped != masterVolume else { return }
+        masterVolume = clamped
         synth.setMasterGain(Double(masterVolume))
         if soundMode == .soundFont { scheduleRebuild() }
     }
@@ -1066,18 +1139,25 @@ final class CorePlayer: ObservableObject {
     }
 
     func setChannelVolume(_ channel: Int, _ value: Float) {
-        channelVolumes[channel] = min(1, max(0, value))
+        guard (0...15).contains(channel) else { return }
+        let clamped = min(1, max(0, value))
+        guard channelVolumes[channel] != clamped else { return }
+        channelVolumes[channel] = clamped
         applyChannelGain(channel)
         if soundMode == .soundFont { scheduleRebuild() }
     }
 
     func setChannelPan(_ channel: Int, _ value: Float) {
-        channelPans[channel] = min(1, max(-1, value))
-        synth.setChannelPan(channel, Double(channelPans[channel] ?? 0))
+        guard (0...15).contains(channel) else { return }
+        let clamped = min(1, max(-1, value))
+        guard channelPans[channel] != clamped else { return }
+        channelPans[channel] = clamped
+        synth.setChannelPan(channel, Double(clamped))
         if soundMode == .soundFont { scheduleRebuild() }
     }
 
     func toggleMute(_ channel: Int) {
+        guard (0...15).contains(channel) else { return }
         if mutedChannels.contains(channel) {
             mutedChannels.remove(channel)
         } else {
@@ -1088,6 +1168,7 @@ final class CorePlayer: ObservableObject {
     }
 
     func toggleSolo(_ channel: Int) {
+        guard (0...15).contains(channel) else { return }
         let mutedBefore = effectiveMuted
         if soloChannels.contains(channel) {
             soloChannels.remove(channel)
@@ -1110,6 +1191,99 @@ final class CorePlayer: ObservableObject {
         mutedChannels = []
         soloChannels = []
         if soundMode == .soundFont { rebuildAtCurrentPosition() }
+    }
+
+    /// 混音台按曲恢复批量落定：音量/Pan/Mute/Solo
+    /// 一次写入、只重建一次。旧版逐项调 setter，
+    /// 每个 Mute/Solo 都触发一次 SF2 立即重建
+    /// （主线程 chase 全扫+后台整库准备作废重来），
+    /// 15 通道恢复即十余次重建连环卡顿。
+    func applyMixerSettings(volumes: [Int: Float],
+                            pans: [Int: Float],
+                            muted: Set<Int>,
+                            solo: Set<Int>) {
+        let mutedBefore = effectiveMuted
+        channelVolumes = volumes.filter {
+            (0...15).contains($0.key)
+        }.mapValues { min(1, max(0, $0)) }
+        channelPans = pans.filter {
+            (0...15).contains($0.key)
+        }.mapValues { min(1, max(-1, $0)) }
+        mutedChannels = muted.filter { (0...15).contains($0) }
+        soloChannels = solo.filter { (0...15).contains($0) }
+        if soundMode == .noteBlock {
+            for channel in channelVolumes.keys {
+                applyChannelGain(channel)
+            }
+            for (channel, pan) in channelPans {
+                synth.setChannelPan(channel, Double(pan))
+            }
+            for channel in effectiveMuted
+                .subtracting(mutedBefore) {
+                synth.stopChannel(channel)
+            }
+        } else {
+            rebuildAtCurrentPosition()
+        }
+    }
+
+    // MARK: 混音按曲存档（与混音台旧格式同键同字段）
+
+    private struct MixerTrackSettings: Codable {
+        var volumes: [String: Float] = [:]
+        var pans: [String: Float] = [:]
+        var muted: [Int] = []
+        var solo: [Int] = []
+    }
+
+    /// 通道态一变即按当前曲存档（音轨头/混音台/菜单
+    /// 任意入口都算）。旧版只有混音台提交时存、打开
+    /// 混音台才恢复：音轨头改的静音/音量重启全丢，
+    /// 重启直接播放也不恢复存档，非得先开混音台。
+    private func saveMixerSettingsForCurrentTrack() {
+        guard !suppressMixerPersistence,
+              let trackID = currentTrack?.id else { return }
+        let settings = MixerTrackSettings(
+            volumes: Dictionary(uniqueKeysWithValues:
+                channelVolumes.map {
+                    (String($0.key), $0.value)
+                }),
+            pans: Dictionary(uniqueKeysWithValues:
+                channelPans.map {
+                    (String($0.key), $0.value)
+                }),
+            muted: mutedChannels.sorted(),
+            solo: soloChannels.sorted())
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(
+                data, forKey: "mixerPerTrackV1.\(trackID)")
+        }
+    }
+
+    /// load 时恢复该曲存档（调用方已抑制回写）。
+    /// 值域钳制同 applyMixerSettings，坏存档回默认态。
+    private func restoreMixerSettings(forTrackID trackID: String) {
+        guard let data = UserDefaults.standard.data(
+                  forKey: "mixerPerTrackV1.\(trackID)"),
+              let settings = try? JSONDecoder().decode(
+                  MixerTrackSettings.self, from: data)
+        else { return }
+        channelVolumes = Dictionary(
+            settings.volumes.compactMap { key, value in
+                Int(key).map { ($0, value) }
+            }, uniquingKeysWith: { _, last in last })
+            .filter { (0...15).contains($0.key) }
+            .mapValues { $0.isFinite ? min(1, max(0, $0)) : 1 }
+        channelPans = Dictionary(
+            settings.pans.compactMap { key, value in
+                Int(key).map { ($0, value) }
+            }, uniquingKeysWith: { _, last in last })
+            .filter { (0...15).contains($0.key) }
+            .mapValues { $0.isFinite ? min(1, max(-1, $0)) : 0 }
+        mutedChannels = Set(settings.muted)
+            .filter { (0...15).contains($0) }
+        soloChannels = Set(settings.solo)
+            .filter { (0...15).contains($0) }
     }
 
     /// 实际静音集：solo 非空时非 solo 全静音。缓存版：
@@ -1143,11 +1317,17 @@ final class CorePlayer: ObservableObject {
         abB = nil
     }
 
+    /// 睡眠定时按播放时长计：暂停冻结剩余、续播
+    /// 重装截止（beginPlayback）。旧版墙钟截止+
+    /// 暂停只更新显示：暂停 20 分钟回来显示还剩
+    /// 15 分钟、一续播立刻被停。
     func setSleepTimer(minutes: Int?) {
         if let minutes, minutes > 0 {
-            sleepDeadline = Date().addingTimeInterval(
-                Double(minutes) * 60)
             sleepRemaining = Double(minutes) * 60
+            sleepDeadline = isPlaying
+                ? Date().addingTimeInterval(
+                    Double(minutes) * 60)
+                : nil
         } else {
             sleepDeadline = nil
             sleepRemaining = nil
@@ -1348,6 +1528,13 @@ final class CorePlayer: ObservableObject {
         guard let parsed, let track = currentTrack,
               duration > 0 else { return }
         cancelPendingRebuild()
+        // 睡眠定时续播重装截止（暂停冻结的剩余续计；
+        // 播放中重建/自动下一首截止已在走，不重置）
+        if sleepDeadline == nil,
+           let remaining = sleepRemaining, remaining > 0 {
+            sleepDeadline = Date()
+                .addingTimeInterval(remaining)
+        }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default)
@@ -2156,6 +2343,14 @@ final class CorePlayer: ObservableObject {
             }
         }
         if let abA, let abB, now >= abB {
+            // 练习提速：AB 每跳一圈 +0.05（设置文案与
+            // 安卓同口径；旧版只在单曲循环曲终提速，
+            // AB 循环开了开关也不提）。量化到 0.05
+            // 网格防浮点漂移，封顶 1.5。
+            if practiceSpeedUp, rate < 1.5 {
+                setRate(min(1.5,
+                            (rate * 20 + 1).rounded() / 20))
+            }
             seek(to: abA)
             return
         }
@@ -2196,8 +2391,10 @@ final class CorePlayer: ObservableObject {
             if let track = currentTrack {
                 onPositionTick?(track, duration)
             }
-            if practiceSpeedUp, loopMode == .one {
-                setRate(min(1.5, rate + 0.05))
+            if practiceSpeedUp, loopMode == .one,
+               rate < 1.5 {
+                setRate(min(1.5,
+                            (rate * 20 + 1).rounded() / 20))
             }
             next(auto: true)
         }
@@ -2357,18 +2554,26 @@ final class CorePlayer: ObservableObject {
 
     private func handleNoteOff(channel: Int, pitch: Int,
                                delaySeconds: Double) {
-        // LIFO：找最近一个 remaining>0 的条目扣减
-        var stack = noteStacks[channel][pitch]
-        if let index = stack.lastIndex(where: {
-            $0.remaining > 0
-        }) {
-            stack[index].remaining -= 1
-            if stack[index].remaining > 0 {
-                noteStacks[channel][pitch] = stack
+        // LIFO：找最近一个 remaining>0 的条目扣减。
+        // 原地改栈（旧版 var stack 拷贝触发 CoW 整栈
+        // 复制，黑 MIDI 同音高深栈每 noteOff 一份）；
+        // 栈顶即目标是常态，先查栈顶免全栈扫描。
+        // 不持有栈副本（持有会让原地改触发 CoW）
+        let stackCount = noteStacks[channel][pitch].count
+        let target: Int? = stackCount > 0
+            && noteStacks[channel][pitch][stackCount - 1]
+                .remaining > 0
+            ? stackCount - 1
+            : noteStacks[channel][pitch]
+                .lastIndex(where: { $0.remaining > 0 })
+        if let index = target {
+            noteStacks[channel][pitch][index].remaining -= 1
+            if noteStacks[channel][pitch][index]
+                .remaining > 0 {
                 return
             }
-            let entry = stack.remove(at: index)
-            noteStacks[channel][pitch] = stack
+            let entry = noteStacks[channel][pitch]
+                .remove(at: index)
             completeRelease(channel: channel, pitch: pitch,
                             entry: entry,
                             delaySeconds: delaySeconds)
@@ -2621,37 +2826,37 @@ final class CorePlayer: ObservableObject {
         guard !remoteCommandsInstalled else { return }
         remoteCommandsInstalled = true
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.addTarget { [weak self] _ in
+        remoteCommandTokens.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.play() }
             return .success
-        }
-        center.pauseCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTokens.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.pause() }
             return .success
-        }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTokens.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.togglePlay() }
             return .success
-        }
-        center.nextTrackCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTokens.append((center.nextTrackCommand, center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.next() }
             return .success
-        }
-        center.previousTrackCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTokens.append((center.previousTrackCommand, center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.previous() }
             return .success
-        }
+        }))
         center.skipForwardCommand.preferredIntervals = [15]
-        center.skipForwardCommand.addTarget { [weak self] _ in
+        remoteCommandTokens.append((center.skipForwardCommand, center.skipForwardCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.seekBy(15) }
             return .success
-        }
+        }))
         center.skipBackwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.addTarget { [weak self] _ in
+        remoteCommandTokens.append((center.skipBackwardCommand, center.skipBackwardCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.seekBy(-15) }
             return .success
-        }
-        center.changePlaybackPositionCommand.addTarget {
+        }))
+        remoteCommandTokens.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget {
             [weak self] event in
             guard let event = event
                 as? MPChangePlaybackPositionCommandEvent
@@ -2659,10 +2864,10 @@ final class CorePlayer: ObservableObject {
             let target = event.positionTime
             Task { @MainActor [weak self] in self?.seek(to: target) }
             return .success
-        }
+        }))
         center.changePlaybackRateCommand.supportedPlaybackRates =
             Self.speeds.map { NSNumber(value: $0) }
-        center.changePlaybackRateCommand.addTarget {
+        remoteCommandTokens.append((center.changePlaybackRateCommand, center.changePlaybackRateCommand.addTarget {
             [weak self] event in
             guard let event = event
                 as? MPChangePlaybackRateCommandEvent
@@ -2672,7 +2877,7 @@ final class CorePlayer: ObservableObject {
                 self?.setRate(target)
             }
             return .success
-        }
+        }))
     }
 
     private func updateNowPlaying() {
@@ -2711,7 +2916,8 @@ final class CorePlayer: ObservableObject {
     }
 
     private func refreshNowPlayingArtwork(for track: CoreTrack) {
-        guard nowPlayingArtworkFetchID != track.id else { return }
+        guard nowPlayingArtworkFetchID != track.id,
+              nowPlayingArtworkFailedID != track.id else { return }
         nowPlayingArtworkFetchID = track.id
         Task { [weak self] in
             let image = await MidiCoverArtEngine
@@ -2721,8 +2927,11 @@ final class CorePlayer: ObservableObject {
                 self.nowPlayingArtworkFetchID = nil
             }
             // 等待期间已切曲：旧封面不盖新曲锁屏
-            guard let image,
-                  self.currentTrack?.id == track.id else { return }
+            guard self.currentTrack?.id == track.id else { return }
+            guard let image else {
+                self.nowPlayingArtworkFailedID = track.id
+                return
+            }
             self.nowPlayingArtwork = MPMediaItemArtwork(
                 boundsSize: CGSize(width: 600, height: 600)
             ) { _ in image }
@@ -2733,7 +2942,7 @@ final class CorePlayer: ObservableObject {
 
     private func installObservers() {
         let center = NotificationCenter.default
-        center.addObserver(
+        observerTokens.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[
@@ -2748,8 +2957,12 @@ final class CorePlayer: ObservableObject {
                 guard let self else { return }
                 switch type {
                 case .began:
-                    self.wasPlayingBeforeInterruption = self.isPlaying
-                    if self.isPlaying { self.pause() }
+                    // SF2 加载中/解析中已登记起播同样算
+                    // 在播意图：旧版只看 isPlaying，来电
+                    // 时准备完成照样起播盖过来电。
+                    self.wasPlayingBeforeInterruption =
+                        self.wantsPlayback
+                    if self.wantsPlayback { self.pause() }
                 case .ended:
                     if self.wasPlayingBeforeInterruption,
                        options.contains(.shouldResume) {
@@ -2760,23 +2973,27 @@ final class CorePlayer: ObservableObject {
                     break
                 }
             }
-        }
-        center.addObserver(
+        })
+        observerTokens.append(center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let wasPlaying = self.isPlaying
+                let wasPlaying = self.wantsPlayback
                 let now = self.currentPositionNow()
                 self.stopSound(keepPosition: true)
                 self.synth.resetAfterMediaServicesReset()
                 self.anchorPosition = now
                 self.position = now
                 self.isPlaying = false
-                if wasPlaying { self.beginPlayback() }
+                // 解析中（parsed=nil）不起播：pending
+                // 意图保留，解析完成按意图起播。
+                if wasPlaying, self.parsed != nil {
+                    self.beginPlayback()
+                }
             }
-        }
-        center.addObserver(
+        })
+        observerTokens.append(center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[
@@ -2787,13 +3004,15 @@ final class CorePlayer: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if reason == .oldDeviceUnavailable {
-                    if self.isPlaying { self.pause() }
+                    // 拔耳机：加载中待播意图同样暂停，
+                    // 不在准备完成后外放出声。
+                    if self.wantsPlayback { self.pause() }
                 } else if reason == .newDeviceAvailable {
                     // 新路由（耳机/蓝牙）重申 48k 偏好，
                     // 不重探则新设备采样率随缘
                     self.ensurePreferredSampleRate()
                 }
             }
-        }
+        })
     }
 }

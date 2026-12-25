@@ -11,6 +11,13 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     static let shared = DocumentPicker()
 
     private var completion: ((Result<[URL], Error>) -> Void)?
+    /// 当前已呈现的选择器（弱引用，系统持有）：
+    /// 上一个还没关又来新请求时先关旧的再呈现，
+    /// 旧版直接在旧选择器上叠新选择器，两个
+    /// delegate 回调都进 finish()，先关的那个会把
+    /// 新请求的回调以旧文件/取消误结。
+    private weak var activePicker:
+        UIDocumentPickerViewController?
     private var attempts = 0
     /// 请求代次：看门狗/重试闭包只认自己那一代，新请求不会被
     /// 旧看门狗误杀、旧重试不会串话到新请求。
@@ -27,8 +34,24 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         self.completion = completion
         attempts = 0
         requestGeneration += 1
+        let generation = requestGeneration
+        if let active = activePicker,
+           active.presentingViewController != nil {
+            // 旧选择器还挂在屏幕上：先关掉，消失完成
+            // 后再呈现新的，绝不叠两层选择器串回调。
+            activePicker = nil
+            active.dismiss(animated: false) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.tryPresent(
+                        types: types,
+                        allowsMultiple: allowsMultiple,
+                        asCopy: asCopy, generation: generation)
+                }
+            }
+            return
+        }
         tryPresent(types: types, allowsMultiple: allowsMultiple,
-                   asCopy: asCopy, generation: requestGeneration)
+                   asCopy: asCopy, generation: generation)
     }
 
     private func tryPresent(types: [UTType], allowsMultiple: Bool,
@@ -63,6 +86,7 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         picker.allowsMultipleSelection = allowsMultiple
         picker.shouldShowFileExtensions = true
         picker.delegate = self
+        activePicker = picker
         DispatchQueue.main.async { [weak top] in
             top?.present(picker, animated: true)
         }
@@ -74,6 +98,9 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
                   self.completion != nil,
                   picker?.view.window == nil,
                   picker?.presentingViewController == nil else { return }
+            if self.activePicker === picker {
+                self.activePicker = nil
+            }
             self.finish(.failure(NSError(
                 domain: "DocumentPicker", code: 2,
                 userInfo: [NSLocalizedDescriptionKey:
@@ -111,11 +138,17 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
 
     func documentPicker(_ controller: UIDocumentPickerViewController,
                         didPickDocumentsAt urls: [URL]) {
+        // 只认当前选择器：被新请求顶掉的旧选择器
+        // 迟到回调不得误结新请求。
+        guard controller === activePicker else { return }
+        activePicker = nil
         finish(.success(urls))
     }
 
     func documentPickerWasCancelled(
         _ controller: UIDocumentPickerViewController) {
+        guard controller === activePicker else { return }
+        activePicker = nil
         finish(.failure(CocoaError(.userCancelled)))
     }
 

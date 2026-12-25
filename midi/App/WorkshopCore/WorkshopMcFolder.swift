@@ -170,8 +170,15 @@ enum WCMcFolder {
             guard seen.insert(key).inserted else { return }
             var name = dir.lastPathComponent
             let nameFile = dir.appendingPathComponent("levelname.txt")
-            if let data = try? Data(contentsOf: nameFile),
-               data.count <= 4096 {
+            // 只读前 4KB：先整文件读入再查大小，
+            // 异常大 levelname 会在列表阶段吃满内存。
+            let nameData: Data? = {
+                guard let handle = try? FileHandle(
+                    forReadingFrom: nameFile) else { return nil }
+                defer { try? handle.close() }
+                return try? handle.read(upToCount: 4096)
+            }()
+            if let data = nameData {
                 let text = String(decoding: data, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty { name = text }
@@ -191,7 +198,7 @@ enum WCMcFolder {
             let items = (try? fm.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles])) ?? []
+                options: [])) ?? []
             return items.filter {
                 (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?
                     .isDirectory == true
@@ -350,8 +357,15 @@ enum WCMcFolder {
         var y: Int
         var z: Int
         var isPlaysound: Bool {
-            command.range(of: "playsound",
-                          options: .caseInsensitive) != nil
+            // 必须是独立命令词：title/say 里出现
+            // "playsound" 字样不算发声事件，否则
+            // 节拍表会混进假音、函数文件多播假命令。
+            command.split(whereSeparator: {
+                $0 == " " || $0 == "\t"
+            }).contains {
+                $0.lowercased() == "playsound"
+                    || $0.lowercased() == "/playsound"
+            }
         }
     }
 
@@ -430,7 +444,13 @@ enum WCMcFolder {
             if let number = WCLevelDb.fileNumberOf(name),
                name.lowercased().hasSuffix(".ldb")
                 || name.lowercased().hasSuffix(".sst") {
-                tableByNumber[number] = file
+                // 同号 .ldb/.sst 并存时固定取 .ldb，
+                // 与注入/活文件判定同口径，不靠目录
+                // 列举顺序随机选表。
+                if tableByNumber[number] == nil
+                    || name.lowercased().hasSuffix(".ldb") {
+                    tableByNumber[number] = file
+                }
             }
         }
         if walBytes > 0 {
@@ -783,7 +803,9 @@ enum WCMcFolder {
         _ command: String
     ) -> (sound: String, volume: Double?, pitch: Double?) {
         let tokens = normalizeCommand(command)
-            .split(separator: " ").map(String.init)
+            .split(whereSeparator: {
+                $0 == " " || $0 == "\t"
+            }).map(String.init)
         guard let at = tokens.firstIndex(where: {
             $0.lowercased() == "playsound"
         }), at + 1 < tokens.count else {
@@ -869,10 +891,17 @@ enum WCMcFolder {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let json = try encoder.encode(table)
 
+        // 注释行内容来自存档名/警告（可含换行）：
+        // 不净化会被注入成函数文件里的真命令。
+        func commentSafe(_ text: String) -> String {
+            text.replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+        }
         var lines: [String] = [
-            "# \(base)",
-            "# 函数名：\(base)",
-            "# 来源存档：\(result.saveName)（只读识别，未改存档）",
+            "# \(commentSafe(base))",
+            "# 函数名：\(commentSafe(base))",
+            "# 来源存档：\(commentSafe(result.saveName))"
+                + "（只读识别，未改存档）",
             "# playsound \(result.playsoundCount) 音 · "
                 + "序列 \(result.sequenceCount) 条 · "
                 + "时长 \(result.durationTicks) tick",
@@ -880,7 +909,7 @@ enum WCMcFolder {
                 + "按 tick 节拍播放请用节拍表 JSON 调度。",
         ]
         for warning in result.warnings {
-            lines.append("# 注意：\(warning)")
+            lines.append("# 注意：\(commentSafe(warning))")
         }
         var currentSequence = 0
         for event in result.events {
@@ -890,7 +919,7 @@ enum WCMcFolder {
                 lines.append("# 序列 \(currentSequence)")
             }
             lines.append("# tick \(event.tick)")
-            lines.append(event.command)
+            lines.append(commentSafe(event.command))
         }
         let functionText = lines.joined(separator: "\n") + "\n"
         return [
@@ -942,16 +971,33 @@ enum WCMcFolder {
         }
         let targetState: WCMcSaveEncryptionState =
             target == .encrypted ? .encrypted : .plain
-        if incoming == targetState {
-            return WCMcWriteReceipt(
-                directory: save.url, fileNames: [],
-                backupNames: [],
-                message: "存档现在就是\(incoming.label)，"
-                    + "已是目标状态，未改动任何文件。")
-        }
-
         let dbDir = save.url.appendingPathComponent(
             "db", isDirectory: true)
+        if incoming == targetState {
+            // incoming 只看活文件：孤儿旧表/旧
+            // MANIFEST 状态相反时不能报「已是目标」
+            // 就收工——导出打包会把孤儿原样带出，
+            // 包里仍是混合状态。全部范围内文件
+            // 都对齐才免写，否则往下统一变换。
+            let allAligned = transformableDbFiles(dbDir: dbDir)
+                .allSatisfy { file in
+                    let size = (try? file.resourceValues(
+                        forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                    if size == 0 { return true }
+                    guard let header = readHeader(file)
+                    else { return false }
+                    return WCSaveCrypto.isEncrypted(header)
+                        == (target == .encrypted)
+                }
+            if allAligned {
+                return WCMcWriteReceipt(
+                    directory: save.url, fileNames: [],
+                    backupNames: [],
+                    message: "存档现在就是\(incoming.label)，"
+                        + "已是目标状态，未改动任何文件。")
+            }
+        }
+
         let currentURL = dbDir.appendingPathComponent("CURRENT")
         let currentRaw = try readBounded(
             currentURL, maxBytes: WCSaveCrypto.maxCurrentSize)
@@ -959,8 +1005,13 @@ enum WCMcFolder {
         if WCSaveCrypto.isEncrypted(currentRaw) {
             key = try WCSaveCrypto.resolveKey(
                 encryptedCurrent: currentRaw)
-        } else if incoming == .mixed {
-            // CURRENT 明文但有文件已加密：先用默认密钥
+        } else if transformableDbFiles(dbDir: dbDir)
+            .contains(where: { file in
+                readHeader(file).map(
+                    WCSaveCrypto.isEncrypted) == true
+            }) {
+            // CURRENT 明文但有文件已加密（含活文件
+            // 明文、孤儿加密）：先用默认密钥
             // 试解一个已加密文件并校验（MANIFEST 可解析
             // 或表尾魔数），验过才统一，验不过拒绝乱改。
             let probe = transformableDbFiles(dbDir: dbDir)
@@ -1073,7 +1124,10 @@ enum WCMcFolder {
         let backupDir = exportDirectory(
             root: root, outputName: save.name)
             .appendingPathComponent(
-                "存档加密备份-\(backupStamp())",
+                // 秒级时间戳同秒连做两次变换会撞同一
+                // 备份目录、后一份覆盖前一份备份。
+                "存档加密备份-\(backupStamp())-"
+                    + String(UUID().uuidString.prefix(8)),
                 isDirectory: true)
         try fm.createDirectory(at: backupDir,
                                withIntermediateDirectories: true)

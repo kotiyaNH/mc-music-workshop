@@ -14,6 +14,16 @@ final class MIDIPlayerAppDelegate: NSObject,
             identifier: String,
         completionHandler: @escaping () -> Void
     ) {
+        // 上一次唤起的 handler 还没被调用就又来
+        // 一次：先把旧的调用掉再存新的，旧版直接
+        // 覆盖，旧 handler 永不调用、系统收紧
+        // 后台时间且违反后台 session 约定。
+        if let previous = CoreSoundFontBackgroundEvents
+            .completionHandler {
+            CoreSoundFontBackgroundEvents
+                .completionHandler = nil
+            previous()
+        }
         CoreSoundFontBackgroundEvents.completionHandler =
             completionHandler
         // 回调在主线程；catalog 为 @MainActor 隔离
@@ -115,6 +125,16 @@ struct MIDIPlayerApp: App {
                 return
             }
             engine.setSoundFont(id: coreID)
+            // 未下载时模式被临时降级音符盒、偏好仍存
+            // 真实乐器：下载完成切回（设置页承诺完成
+            // 前回退、完成后自动生效）。用户已手动切
+            // 音符盒时落盘偏好为音符盒，不误切。
+            if engine.soundMode == .noteBlock,
+               UserDefaults.standard.string(
+                   forKey: "playbackSoundModeV1")
+                   == CoreSoundMode.soundFont.rawValue {
+                engine.setSoundMode(.soundFont)
+            }
         }
         // P5 队列共用收尾：重命名/删除通知统一清队列
         // 旧 id 条目。当前曲重命名不移除（调用方 load
@@ -174,6 +194,13 @@ struct MIDIPlayerApp: App {
                 .toolbarColorScheme(
                     ThemeMode(rawValue: themeModeRaw)?.colorScheme,
                     for: .navigationBar, .tabBar, .bottomBar)
+                .onAppear {
+                    // 落盘值失效（旧版/损坏）归一跟随系统，
+                    // 防设置页主题三档无一选中
+                    if ThemeMode(rawValue: themeModeRaw) == nil {
+                        themeModeRaw = ThemeMode.system.rawValue
+                    }
+                }
                 .onOpenURL { url in
                     // 外部分享/打开方式导入全覆盖：压缩包
                     // 先探包（存档/MIDI/音色/同步包分流，
@@ -467,6 +494,8 @@ enum SharedArchiveImporter {
         var usedNames: Set<String> = []
         var totalBytes = 0
         var skippedUnsupported = 0
+        var nestedWorlds = 0
+        var structureFiles = 0
         do {
             try FileManager.default.createDirectory(
                 at: extracted.directory,
@@ -508,13 +537,23 @@ enum SharedArchiveImporter {
                 case "sf3", "dls":
                     skippedUnsupported += 1
                     continue
+                case "zip", "mcworld":
+                    // 批量导出 zip 内嵌的世界包：
+                    // 不递归导入（存档区一次只认一
+                    // 个来源），计数后明示指引，
+                    // 不误报「没有世界存档」。
+                    nestedWorlds += 1
+                    continue
+                case "mcstructure":
+                    structureFiles += 1
+                    continue
                 default:
                     continue
                 }
                 guard meta.rawSize >= 0, meta.rawSize <= cap else {
                     extracted.notes.append(
                         "跳过超大条目「\(fileName)」"
-                            + "（\(meta.rawSize / 1024 / 1024)MB）。")
+                            + "（\(ByteCountFormatter.string(fromByteCount: Int64(meta.rawSize), countStyle: .file))）。")
                     continue
                 }
                 totalBytes += meta.rawSize
@@ -552,7 +591,7 @@ enum SharedArchiveImporter {
                 guard dest.standardizedFileURL.path
                     .hasPrefix(dirPath + "/") else {
                     extracted.notes.append(
-                        "跳过不安全路径条目：\(meta.name)")
+                        "跳过名字不安全的文件：\(meta.name)")
                     continue
                 }
                 try data.write(to: dest, options: .atomic)
@@ -573,6 +612,19 @@ enum SharedArchiveImporter {
             extracted.notes.append(
                 "含 \(skippedUnsupported) 个 SF3/DLS 音色，"
                     + "不支持，已跳过（请换 SF2）。")
+        }
+        if nestedWorlds > 0 {
+            extracted.notes.append(
+                "含 \(nestedWorlds) 个内嵌世界包"
+                    + "（.zip/.mcworld，多为批量导出包）："
+                    + "先解压，再把单个世界包分享/导入，"
+                    + "或到工坊导出步「MC 存档」区导入。")
+        }
+        if structureFiles > 0 {
+            extracted.notes.append(
+                "含 \(structureFiles) 个 .mcstructure "
+                    + "结构文件：这是给游戏结构方块加载"
+                    + "的，本 App 不导入结构文件。")
         }
         let importable = extracted.midiFiles.count
             + extracted.soundFonts.count

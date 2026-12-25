@@ -4,17 +4,20 @@ import SwiftUI
 // MARK: - 时间格式化（旧 Stores.swift 删除后迁入，口径不变）
 
 func formatTime(_ seconds: Double) -> String {
-    guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-    // 畸形 MIDI 时长可达天文数字，Int() 直接 trap 崩溃；钳上限
-    let total = Int(min(seconds, 359_999_999).rounded())
-    return String(format: "%d:%02d", total / 60, total % 60)
+    CoreTimeFormat.string(seconds)
 }
 
 func formatTimeTenths(_ seconds: Double) -> String {
-    guard seconds.isFinite, seconds >= 0 else { return "0:00.0" }
-    let tenths = Int((min(seconds, 359_999_999) * 10).rounded())
-    return String(format: "%d:%02d.%d", tenths / 600,
-                  (tenths / 10) % 60, tenths % 10)
+    CoreTimeFormat.tenths(seconds)
+}
+
+/// 倍速文本唯一口径：最多两位小数去尾零、区域小数点
+/// （0.5×/1×/1.25×）。旧版 %.2g 是两位有效数字，
+/// 1.25 被显成 1.2×，与实际倍速对不上。
+func speedText(_ rate: Float) -> String {
+    let value = rate.isFinite ? Double(rate) : 1
+    return value.formatted(
+        .number.precision(.fractionLength(0...2))) + "×"
 }
 
 // MARK: - 共用小件（M/S、电平表、dB）+ Core 适配小件
@@ -23,22 +26,25 @@ func formatTimeTenths(_ seconds: Double) -> String {
 // 在本文件本地实现，不改 Core、不依赖旧引擎。
 
 /// 播放设置持久化桥：CorePlayer 的循环模式/练习提速/
-/// 主音量/移调/音色模式只在内存（安卓同项全落盘），
-/// 设置页改完重启全丢。首次 attach 先恢复落盘值再订阅
-/// 发布者回写；各入口页 onAppear 调用，幂等。
-/// 倍速安卓不落盘，此处同样不存。
+/// 主音量/移调/倍速/音色模式只在内存，设置页改完
+/// 重启全丢。首次 attach 先恢复落盘值再订阅发布者
+/// 回写；各入口页 onAppear 调用，幂等。倍速安卓不
+/// 落盘，iOS 设置页有倍速档、重启须保留，故落盘
+/// （练习提速改的倍速同样保留，与设置档同一值）。
 @MainActor
 final class PlaybackSettingsPersistence {
     static let shared = PlaybackSettingsPersistence()
-    private var attachedID: ObjectIdentifier?
+    /// 弱引用判同：旧版存 ObjectIdentifier，引擎
+    /// 释放后新引擎恰好复用同一地址时 attach 被
+    /// 误判已挂载、订阅永不建立，设置不再落盘。
+    private weak var attachedEngine: CorePlayer?
     private var cancellables: Set<AnyCancellable> = []
 
     private init() {}
 
     func attach(_ engine: CorePlayer) {
-        let id = ObjectIdentifier(engine)
-        guard attachedID != id else { return }
-        attachedID = id
+        guard attachedEngine !== engine else { return }
+        attachedEngine = engine
         cancellables.removeAll()
         let defaults = UserDefaults.standard
         if let raw = defaults.string(
@@ -63,6 +69,11 @@ final class PlaybackSettingsPersistence {
                 defaults.integer(
                     forKey: "playbackTransposeV1"))))
         }
+        if let saved = defaults.object(
+            forKey: "playbackRateV1") as? Double,
+           saved.isFinite {
+            engine.setRate(Float(min(1.5, max(0.5, saved))))
+        }
         if let raw = defaults.string(
             forKey: "playbackSoundModeV1"),
            let mode = CoreSoundMode(rawValue: raw) {
@@ -76,17 +87,24 @@ final class PlaybackSettingsPersistence {
                 mode == .soundFont && !usable
                     ? .noteBlock : mode)
         }
+        // dropFirst 跳过订阅即发的当前值：恢复阶段的
+        // 降级值（如音色库未下载时音色模式临时落
+        // 音符盒）不得回写覆盖用户保存的偏好，下载
+        // 完成/下次启动仍按原偏好生效。
         engine.$loopMode
+            .dropFirst()
             .sink { defaults.set($0.rawValue,
                                  forKey: "playbackLoopModeV1") }
             .store(in: &cancellables)
         engine.$practiceSpeedUp
+            .dropFirst()
             .sink {
                 defaults.set(
                     $0, forKey: "playbackPracticeSpeedUpV1")
             }
             .store(in: &cancellables)
         engine.$masterVolume
+            .dropFirst()
             .sink {
                 defaults.set(
                     Double($0),
@@ -94,12 +112,21 @@ final class PlaybackSettingsPersistence {
             }
             .store(in: &cancellables)
         engine.$transpose
+            .dropFirst()
             .sink {
                 defaults.set(
                     $0, forKey: "playbackTransposeV1")
             }
             .store(in: &cancellables)
+        engine.$rate
+            .dropFirst()
+            .sink {
+                defaults.set(
+                    Double($0), forKey: "playbackRateV1")
+            }
+            .store(in: &cancellables)
         engine.$soundMode
+            .dropFirst()
             .sink { defaults.set($0.rawValue,
                                  forKey: "playbackSoundModeV1") }
             .store(in: &cancellables)
@@ -361,17 +388,24 @@ struct CompactSwitch: View {
 }
 
 /// 紧凑滑杆：4 高轨、16 圆钮，拖动/点按定位。
+/// 方向门：位移过 8 且纵向主导整段拒绝（在横滚
+/// 头条/纵滚页里起手滑页面蹭到滑杆，旧版按下即
+/// 按 x 跳值、音量/缩放被误改）；横向主导才接管，
+/// 点按（位移 <8 松手）仍定位。终值随 editing
+/// 回调给出，提交方不用闭包捕获的旧值。
 struct CompactSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let tint: Color
-    var onEditingChanged: ((Bool) -> Void)? = nil
+    var onEditingChanged: ((Bool, Double) -> Void)? = nil
+    @State private var engaged = false
+    @State private var rejected = false
     private var percentText: String {
         let span = max(0.0001, range.upperBound - range.lowerBound)
         // value 非有限时 Int() 直接 trap，先钳再转
         let raw = value.isFinite
             ? (value - range.lowerBound) / span : 0
-        let pct = Int(min(1, max(0, raw)) * 100)
+        let pct = Int((min(1, max(0, raw)) * 100).rounded())
         return "\(pct)%"
     }
     var body: some View {
@@ -400,14 +434,41 @@ struct CompactSlider: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { gesture in
-                    onEditingChanged?(true)
-                    let f = min(1, max(0,
-                        (gesture.location.x - 8) / width))
-                    value = range.lowerBound
-                        + Double(f) * (range.upperBound
-                                       - range.lowerBound)
+                    if rejected { return }
+                    if !engaged {
+                        let t = gesture.translation
+                        guard hypot(t.width, t.height) > 8
+                        else { return }
+                        guard abs(t.width) >= abs(t.height)
+                        else { rejected = true; return }
+                        engaged = true
+                    }
+                    onEditingChanged?(true, value)
+                    value = sliderValue(atX: gesture.location.x,
+                                        width: width)
                 }
-                .onEnded { _ in onEditingChanged?(false) })
+                .onEnded { gesture in
+                    let wasEngaged = engaged
+                    let wasRejected = rejected
+                    engaged = false
+                    rejected = false
+                    if wasRejected { return }
+                    if !wasEngaged {
+                        // 点按定位：先写值再报终值提交
+                        value = sliderValue(
+                            atX: gesture.location.x,
+                            width: width)
+                    }
+                    onEditingChanged?(false, value)
+                })
+        }
+        // 手势被系统取消不走 onEnded：消失时复位
+        // engaged/rejected 并提交预览，防下次复用
+        // 同一滑杆整段无响应/预览值悬空
+        .onDisappear {
+            if engaged { onEditingChanged?(false, value) }
+            engaged = false
+            rejected = false
         }
         // 手势面 44 高（轨/钮视觉不变、居中），
         // 负 padding 还原 24 布局高不撑工具栏
@@ -424,7 +485,15 @@ struct CompactSlider: View {
                 value = max(range.lowerBound, value - step)
             @unknown default: break
             }
-            onEditingChanged?(false)
+            onEditingChanged?(false, value)
         }
+    }
+
+    private func sliderValue(atX x: CGFloat,
+                             width: CGFloat) -> Double {
+        let f = min(1, max(0, (x - 8) / width))
+        return range.lowerBound
+            + Double(f) * (range.upperBound
+                           - range.lowerBound)
     }
 }

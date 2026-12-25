@@ -50,7 +50,12 @@ struct MixerStripMetrics: Equatable {
     }
     var showPanLabel: Bool { tier != .mini && !narrow }
 
-    var hPad: CGFloat { narrow ? 4 : 6 }
+    /// 窄条内边距随条宽收：34 宽时左右各 2，
+    /// 内宽 30 才放得下推子 20+间距 4+电平 6 与
+    /// 双 M/S 各 13，不被下限顶出条外被裁。
+    var hPad: CGFloat {
+        narrow ? (stripWidth < 40 ? 2 : 4) : 6
+    }
     var innerWidth: CGFloat { stripWidth - hPad * 2 }
     /// 上下内边距（左右恒 6，innerWidth 已扣）。
     var vPad: CGFloat { tier == .mini ? 4 : 6 }
@@ -106,13 +111,13 @@ struct MixerStripMetrics: Equatable {
         return stripHeight - fixed
     }
     var faderW: CGFloat {
-        // 窄条：推子吃满内宽扣电平表 6 与间距 4
-        // （条宽 44→内宽 36→推子 26），不设 36 下限
-        // 把整行顶出条宽被裁。
-        if narrow {
-            return max(18, innerWidth - meterW - 4)
-        }
-        return min(130, max(36, (innerWidth * 0.55).rounded()))
+        // 推子吃满：全档内宽扣电平表与间距 4 后
+        // 全给推子（旧版只占内宽 55% 且封顶 130，
+        // 宽条两侧大片空白、命中面也小）；下限 14
+        // 只防极窄时负宽，不把整行顶出条宽被裁。
+        // 例：条宽 44→内宽 36→推子 26；34→30→20；
+        // 132→120→98（电平 18）。
+        return max(14, innerWidth - meterW - 4)
     }
     var meterW: CGFloat {
         if narrow { return 6 }
@@ -165,6 +170,16 @@ struct MixerView: View {
                 .frame(minHeight: embedded ? 30 : 36)
                 .background(pal.headerBG)
                 Divider()
+                if parsed.channels.isEmpty {
+                    Text("这首曲目没有音符通道，换一首播放。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(pal.secondary)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .padding(.horizontal,
+                                 DesignTokens.dawMargin)
+                        .padding(.vertical, 10)
+                }
                 GeometryReader { geo in
                 // Master 固定右侧常驻、通道区独立横滚：
                 // 多通道时不用滚到最末尾才够得着主输出。
@@ -182,8 +197,10 @@ struct MixerView: View {
                 let widthCap: CGFloat = channelCount <= 2 ? (landscape ? 170 : 210) : (landscape ? 120 : 132)
                 // 总宽 = (通道+Master) 条宽 + 通道间距
                 // (n-1)*6 + 分隔区 13（6+分隔线 1+6）
-                // + 外边距 8，反解恰好填满时的条宽。
-                let fitWidth = (geo.size.width - 15
+                // + 左右边距 32（DAW 边距 16，与顶栏
+                // dawMargin 同口径），反解填满条宽：
+                // (n+1)*条宽 + n*6 + 39 = 总宽。
+                let fitWidth = (geo.size.width - 39
                     - CGFloat(channelCount) * 6)
                     / CGFloat(channelCount + 1)
                 let fewChannels = fitWidth >= widthCap
@@ -192,15 +209,19 @@ struct MixerView: View {
                     ? (fewChannels ? 420 : 360)
                     : (fewChannels ? 720 : 600)
                 // kotiya 拍板横屏 15 通道一屏看全：
-                // fitWidth ≥38 时条宽就按 fitWidth
+                // fitWidth ≥34 时条宽就按 fitWidth
                 // 自适应收窄（进窄条模式），全部通道
-                // +Master 一屏排满不靠横滚。例横屏
-                // 全宽面板 812：fit=(812-15-90)/16
-                // =44.2→条宽 44，15+Master 全露。
-                // fitWidth <38（竖屏多通道/SE 横屏
-                // 627：fit=32.6）条宽守 76 下限横滚，
-                // 不把推子/M·S 压到点不着。
-                let stripWidth = (fitWidth >= 38
+                // +Master 一屏排满不靠横滚。阈值 38→34
+                // 是为边距统一 16 后仍一屏：15 通道
+                // 需面板宽 ≥39+90+16*34=673（旧边距 4
+                // +阈值 38 需 723，边距改大反而更早
+                // 一屏）。例面板 812：fit=(812-39-90)
+                // /16=42.7→条宽 42 全露；700→35.7→35
+                // 全露。fitWidth <34（竖屏多通道/SE
+                // 横屏 627：fit=31.1）条宽守 76 下限
+                // 横滚，不把推子/M·S 压到点不着；
+                // 34 宽窄条靠内边距 2+命中扩张保操作。
+                let stripWidth = (fitWidth >= 34
                     ? min(widthCap, fitWidth)
                     : max(76, fitWidth)).rounded(.down)
                 let stripHeight = min(heightCap,
@@ -209,10 +230,11 @@ struct MixerView: View {
                 let metrics = MixerStripMetrics(
                     stripWidth: stripWidth,
                     stripHeight: stripHeight)
-                // 通道区视口 = 总宽扣外边距 8、分隔区
-                // 13 与 Master 条宽，与下方布局逐项一致。
+                // 通道区视口 = 总宽扣左右边距 32、
+                // 分隔区 13 与 Master 条宽，与下方
+                // 布局逐项一致（32+13=45）。
                 let channelViewportW = max(
-                    0, geo.size.width - 21 - stripWidth)
+                    0, geo.size.width - 45 - stripWidth)
                 let channelContentW = CGFloat(channelCount)
                     * stripWidth
                     + CGFloat(max(0, channelCount - 1)) * 6
@@ -324,7 +346,12 @@ struct MixerView: View {
                         masterStrip(pal: pal, metrics: metrics)
                             .moduleEntrance(0)
                     }
-                    .padding(4)
+                    // 左右 DAW 边距 16 与顶栏对齐；
+                    // 上下留 4 保条高（stripHeight
+                    // 按 geo-8 算，与此处同步）。
+                    .padding(.horizontal,
+                             DesignTokens.dawMargin)
+                    .padding(.vertical, 4)
                     // 定尺寸 frame：纵向放得下居中（矮条
                     // 不贴顶），溢出贴顶纵滚、被裁部分
                     // 够得着；横向贴右保 Master 常驻可见。
@@ -402,26 +429,19 @@ struct MixerView: View {
               let settings = try? JSONDecoder().decode(
                   MixerTrackSettings.self, from: data)
         else { return }
-        for (key, value) in settings.volumes
-            .sorted(by: { $0.key < $1.key }) {
-            if let channel = Int(key) {
-                engine.setChannelVolume(channel, value)
-            }
-        }
-        for (key, value) in settings.pans
-            .sorted(by: { $0.key < $1.key }) {
-            if let channel = Int(key) {
-                engine.setChannelPan(channel, value)
-            }
-        }
-        for channel in settings.muted
-        where !engine.mutedChannels.contains(channel) {
-            engine.toggleMute(channel)
-        }
-        for channel in settings.solo
-        where !engine.soloChannels.contains(channel) {
-            engine.toggleSolo(channel)
-        }
+        // 批量落定只重建一次（逐项 setter 时每个
+        // Mute/Solo 都触发一次 SF2 立即重建连环卡）
+        engine.applyMixerSettings(
+            volumes: Dictionary(
+                settings.volumes.compactMap { key, value in
+                    Int(key).map { ($0, value) }
+                }, uniquingKeysWith: { _, last in last }),
+            pans: Dictionary(
+                settings.pans.compactMap { key, value in
+                    Int(key).map { ($0, value) }
+                }, uniquingKeysWith: { _, last in last }),
+            muted: Set(settings.muted),
+            solo: Set(settings.solo))
     }
 
     /// Master 与通道条同宽同高、逐行等高对齐：
@@ -432,8 +452,11 @@ struct MixerView: View {
         -> some View {
         VStack(spacing: metrics.gap) {
             Capsule().fill(pal.green)
-                .frame(width: 24, height: 4)
-            Text(metrics.narrow ? "主输出" : "Master")
+                .frame(width: min(24, metrics.innerWidth),
+                       height: 4)
+            // 34 极窄条只显「主」，三字必截断
+            Text(metrics.stripWidth < 40 ? "主"
+                 : metrics.narrow ? "主输出" : "Master")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(pal.text).keyText()
                 .frame(maxWidth: .infinity,
@@ -457,7 +480,7 @@ struct MixerView: View {
                            height: 4)
                     .frame(height: metrics.panSliderH)
                 if metrics.showPanLabel {
-                    Text("Pan —")
+                    Text("声像 —")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(pal.faint)
                         .lineLimit(1)
@@ -503,7 +526,7 @@ struct MixerView: View {
             .frame(width: metrics.innerWidth,
                    height: metrics.faderH)
             if metrics.showStereo {
-                Text("Stereo Out")
+                Text("立体声")
                     .font(.system(size: 9))
                     .foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
@@ -577,7 +600,8 @@ struct ChannelStrip: View, Equatable {
         VStack(spacing: metrics.gap) {
             // 选中与否只换色不换宽，色条不再大小不一
             Capsule().fill(selected ? pal.green : color)
-                .frame(width: 24, height: 4)
+                .frame(width: min(24, metrics.innerWidth),
+                       height: 4)
             // 窄条只显通道号（乐器名 36 宽必截成
             // 省略号无信息量），无障碍仍报乐器名
             Text(metrics.narrow
@@ -590,7 +614,7 @@ struct ChannelStrip: View, Equatable {
                        minHeight: metrics.nameH,
                        maxHeight: metrics.nameH)
             if metrics.showSub {
-                Text("CH \(info.channel + 1) · \(info.noteCount) 音")
+                Text("#\(info.channel + 1) · \(info.noteCount.formatted()) 音")
                     .font(.system(size: 9)).foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
                     .minimumScaleFactor(0.75)
@@ -660,7 +684,7 @@ struct ChannelStrip: View, Equatable {
             .frame(width: metrics.innerWidth,
                    height: metrics.faderH)
             if metrics.showStereo {
-                Text("Stereo Out")
+                Text("立体声")
                     .font(.system(size: 9)).foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity,
@@ -686,6 +710,9 @@ struct ChannelStrip: View, Equatable {
             .easeInOut(duration: 0.2)), value: selected)
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
+        .accessibilityAction(named: "选中此通道") {
+            onSelect()
+        }
     }
 
     private func narrowMSButton(label: String, active: Bool,
@@ -698,13 +725,22 @@ struct ChannelStrip: View, Equatable {
                 .foregroundStyle(active
                     ? (label == "M" ? Color.white : pal.text)
                     : pal.secondary)
-                .frame(width: max(14, (metrics.innerWidth - 4) / 2),
+                // 宽按内宽均分不设 14 下限：34 条
+                // 内宽 30 时各 13，下限会顶出条外。
+                .frame(width: max(10,
+                                  (metrics.innerWidth - 4) / 2),
                        height: 20)
                 .background(active
                     ? (label == "M" ? activeColor : pal.greenSoft)
                     : pal.panelAlt, in: Capsule())
                 .overlay(Capsule().stroke(pal.border))
                 .contentShape(Rectangle())
+                // 窄键命中扩：横向扩 2（双键间距 4，
+                // 各扩 2 恰相接不重叠）、纵向扩 12
+                // 达 44 高（同 MSButton 口径；Pan
+                // 拖动 highPriority 不被抢）。
+                .expandedTouchTarget(horizontal: 2,
+                                     vertical: 12)
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label == "M" ? "静音" : "独奏")
@@ -713,8 +749,8 @@ struct ChannelStrip: View, Equatable {
     }
 
     private var panLabel: String {
-        if abs(pan) < 0.03 { return "Pan C" }
-        return pan < 0 ? "Pan L\(Int(-pan * 100))" : "Pan R\(Int(pan * 100))"
+        if abs(pan) < 0.03 { return "居中" }
+        return pan < 0 ? "左\(Int((-pan * 100).rounded()))" : "右\(Int((pan * 100).rounded()))"
     }
 }
 
@@ -753,15 +789,20 @@ private struct PanSlider: View {
                     .frame(maxHeight: .infinity)
             }
             .contentShape(Rectangle())
+            // 窄条 Pan 行高仅 14~20：命中纵向扩
+            // 6 达 26~32（再大盖住 M/S 点按区）、
+            // 横向扩 2 吃满条内边距。
+            .expandedTouchTarget(horizontal: 2,
+                                 vertical: 6)
             // 拖动期间禁隐式动画：拇指位置只跟手指，
             // 不被父级/入场动画事务带出滞后滑动
             .animation(nil, value: shown)
             .accessibilityElement()
-            .accessibilityLabel("声像 Pan")
+            .accessibilityLabel("声像")
             .accessibilityValue(
                 abs(shown) < 0.03 ? "中央"
-                    : shown < 0 ? "左 \(Int(-shown * 100))"
-                    : "右 \(Int(shown * 100))")
+                    : shown < 0 ? "左 \(Int((-shown * 100).rounded()))"
+                    : "右 \(Int((shown * 100).rounded()))")
             .accessibilityAdjustableAction { direction in
                 let step: Float = direction == .increment
                     ? 0.1 : -0.1
@@ -829,8 +870,9 @@ struct VerticalFader: View {
         GeometryReader { geo in
             let shown = dragValue ?? value
             let thumbH: CGFloat = 18
-            // 窄推子（宽 26）拇指随宽收，不溢出条外被裁
-            let thumbW = max(16, min(44, geo.size.width - 12))
+            // 窄推子（宽 20）拇指随宽收，不溢出
+            // 条外被裁；推子吃满后宽条拇指封顶 44
+            let thumbW = max(12, min(44, geo.size.width - 4))
             let travel = max(1, geo.size.height - thumbH)
             let thumbY = travel * CGFloat(1 - shown)
             ZStack(alignment: .top) {
@@ -859,6 +901,10 @@ struct VerticalFader: View {
                     .offset(y: thumbY)
             }
             .contentShape(Rectangle())
+            // 窄推子命中横向扩 3：左侧吃条内边距、
+            // 右侧盖间距/电平表边（纯显示无手势），
+            // 拖动面达推子宽+6 不抢相邻通道条。
+            .expandedTouchTarget(horizontal: 3)
             // 拖动期间禁隐式动画：推子帽只跟手指，
             // 不被父级/入场动画事务带出滞后滑动
             .animation(nil, value: shown)
@@ -870,7 +916,11 @@ struct VerticalFader: View {
                     ? 0.05 : -0.05
                 onChange(min(1, max(0, value + step)), true)
             }
-            .highPriorityGesture(DragGesture(minimumDistance: 0)
+            // minimumDistance 6：横滚通道条/点按选
+            // 通道不被推子 minimumDistance 0 抢走
+            // （旧版横滑起手在推子上只改音量不滚动）；
+            // 纵拖过 6 才接管，起点按接管位置锚定不跳变
+            .highPriorityGesture(DragGesture(minimumDistance: 6)
                 .onChanged { gesture in
                     // 整次更新走无动画事务：预览值/dB
                     // 同步跳变，不吃隐式动画

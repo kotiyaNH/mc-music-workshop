@@ -19,6 +19,7 @@ struct UI2StudioView: View {
 
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
+    @EnvironmentObject private var ui: UIState
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -82,11 +83,24 @@ struct UI2StudioView: View {
     @State private var splitDragStartHeight:
         (height: CGFloat, translation: CGFloat)?
     @State private var splitDragging = false
+    /// 面板把手拖动角度判定：横向主导的拖动整段
+    /// 拒绝（不改面板高），松手清零。见 panelHandle。
+    @State private var splitDragRejected = false
+    /// 分屏条拖动角度判定：垂直于分屏轴主导的
+    /// 拖动整段拒绝，松手清零。见 trackMixerDivider。
+    @State private var trackMixerDragRejected = false
     @State private var didAutoLoad = false
     /// 编辑入口：全屏 cover 打开 MidiEditorView
     /// （不做面板）；导出回执 editorStatus 显示在
     /// 标题行下方，切歌清除（同删除批前口径）。
     @State private var showEditor = false
+    /// 打开编辑器时钉住的曲目与解析快照：播放
+    /// 自动切到下一首时编辑器不跟着换曲重建
+    /// （旧版直接读 engine.parsed/track，切歌
+    /// 即换编辑对象，未导出改动只剩草稿且
+    /// 用户无感知）。
+    @State private var editorTrack: CoreTrack?
+    @State private var editorParsed: CoreParsedMIDI?
     @State private var editorStatus: String?
 
     private enum PanelDetent: String {
@@ -135,9 +149,17 @@ struct UI2StudioView: View {
                            duration: DesignTokens
                                .ambientTransition)),
                    value: palette)
+        // 面板开合/档位动画单源于此两条：各入口
+        // （工具栏/面板头/把手吸附/双击/无障碍/
+        // 程序关面板）只改状态、不再各自包
+        // withAnimation，旧版同一次变化根级
+        // 0.28 与显式 0.34/0.3 双份叠跑、时长
+        // 互相打架。把手吸附时 panelLiveHeight
+        // 清空与 panelExpanded 同事务，由此条
+        // 一并动画到目标档。
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
-                       .snappy(duration: 0.28)), value: panel)
+                       .snappy(duration: 0.34)), value: panel)
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        .snappy(duration: 0.34)),
@@ -174,6 +196,37 @@ struct UI2StudioView: View {
                    value: editorStatus)
         .onChange(of: track?.id) { _, _ in
             editorStatus = nil
+        }
+        // 深层入口面板级导航（空曲页磁贴/音轨
+        // 菜单「打开音色页」）：切到对应面板，
+        // 被隐藏的模块先恢复，入口不落空。
+        .onChange(of: ui.navRequestID) { _, _ in
+            guard let kind = ui.navRequestKind else { return }
+            switch kind {
+            case .soundFont:
+                desktop.setHidden(.soundFont, hidden: false)
+                panel = .sound
+            case .project:
+                desktop.setHidden(.project, hidden: false)
+                tracksMixerSegment = .tracks
+                panel = .tracksMixer
+            case .mixer:
+                desktop.setHidden(.mixer, hidden: false)
+                tracksMixerSegment = .mixer
+                panel = .tracksMixer
+            case .roll:
+                desktop.setHidden(.roll, hidden: false)
+                rollSegment = .roll
+                panel = .rollScore
+            case .score:
+                desktop.setHidden(.score, hidden: false)
+                rollSegment = .score
+                panel = .rollScore
+            case .transport:
+                panel = .none
+            case .library, .workshop, .settings:
+                break
+            }
         }
         .fullScreenCover(isPresented: $showEditor) {
             editorCover
@@ -291,12 +344,21 @@ struct UI2StudioView: View {
 
     private var emptyLibrary: some View {
         VStack(spacing: 18) {
-            Text("曲库是空的，先导入 MIDI")
+            if library.isLoading {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(DesignTokens.accent)
+            }
+            Text(library.isLoading
+                 ? "正在加载曲库…"
+                 : "曲库是空的，先导入 MIDI")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .multilineTextAlignment(.center)
-            WhiteCapsuleButton(title: "去曲库") { onClose() }
-                .frame(maxWidth: 240)
+            if !library.isLoading {
+                WhiteCapsuleButton(title: "去曲库") { onClose() }
+                    .frame(maxWidth: 240)
+            }
         }
         .padding(.horizontal, DesignTokens.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -313,13 +375,18 @@ struct UI2StudioView: View {
     ///   fixedSize 守住完整，永不被挤出屏外。不再
     ///   手算底部预留高度魔法数。
     /// - 面板两档：中间区 GeometryReader 实测高 H，
-    ///   半屏 = min(H, max(H×0.54, 最小可用 360))，
-    ///   H≤360 放不下半屏直接全屏（不改存储档，
+    ///   半屏 = min(H, max(H×0.54, 最小可用 300))，
+    ///   H≤300 放不下半屏直接全屏（不改存储档，
     ///   空间恢复自动回半屏）；全屏 = H，胶囊组保留。
+    ///   最小可用高本页本地 300，不引用
+    ///   DesignTokens.panelMinUsableHeight（360
+    ///   在矮屏把半屏顶成近全屏、mini 标题带
+    ///   只剩一条空白，见 studioMiddle 吸收）。
     /// - 顶栏竖屏恒在（含全屏面板，收起入口不丢）；
     ///   横屏仅无面板时在，面板时收起钮在面板头。
-    /// - 矮屏（安全区高 <720）开面板时底部合并两行
-    ///   给面板让高，组不消失。
+    /// - merged 底栏（合并两行）只许横屏；竖屏
+    ///   矮屏（安全区高 <720）开面板时底部四组
+    ///   纵排压缩间距、组不合并，面板吃剩余高。
     private struct PanelGeometry {
         var middleHeight: CGFloat
         var halfHeight: CGFloat
@@ -328,11 +395,15 @@ struct UI2StudioView: View {
         var forcedFull: Bool
     }
 
+    /// 面板半屏最小可用高（本页本地口径 300，
+    /// 不动 DesignTokens 的 360，理由见上）。
+    private let panelMinUsableHeight: CGFloat = 300
+
     private func panelGeometry(
         middleHeight: CGFloat) -> PanelGeometry {
         let half = min(middleHeight, max(
             middleHeight * DesignTokens.panelHalfRatio,
-            DesignTokens.panelMinUsableHeight))
+            panelMinUsableHeight))
         let forced = half >= middleHeight
         let detent = panelDetent == .full
             ? middleHeight : half
@@ -354,10 +425,17 @@ struct UI2StudioView: View {
 
     private var studioContent: some View {
         GeometryReader { geo in
+            // merged 只许横屏：竖屏矮屏合并两行会把
+            // 进度与播控、次级与胶囊组挤到同行截断；
+            // 竖屏矮屏改四组纵排压缩间距（见
+            // studioBottomBar compressed），面板
+            // 高度由 panelGeometry 钳进剩余空间。
             let merged = isCompactHeight
-                || (panel != .none
-                    && geo.size.height < 720)
-            VStack(spacing: isCompactHeight ? 8 : 10) {
+            let portraitShort = !isCompactHeight
+                && panel != .none
+                && geo.size.height < 720
+            VStack(spacing: isCompactHeight ? 8
+                            : portraitShort ? 6 : 10) {
                 if showHeader {
                     header
                 }
@@ -365,7 +443,8 @@ struct UI2StudioView: View {
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     .layoutPriority(0)
-                studioBottomBar(merged: merged)
+                studioBottomBar(merged: merged,
+                                compressed: portraitShort)
                     .layoutPriority(2)
                     .fixedSize(horizontal: false,
                                vertical: true)
@@ -398,24 +477,57 @@ struct UI2StudioView: View {
             GeometryReader { geo in
                 let geometry = panelGeometry(
                     middleHeight: geo.size.height)
-                VStack(spacing: 8) {
-                    if !geometry.effectiveFull,
-                       geo.size.height
-                           - geometry.panelHeight >= 64 {
+                // mini 标题空白带吸收：面板上方余量
+                // 不再「56 定高标题 + Spacer 空白带」
+                // 两截——余量 ≥64 时 mini 行撑满余量
+                // （标题在带内居中，拖动改高时平滑
+                // 跟随）；余量 <64 塞不下 mini 且非
+                // 拖动中时面板吸收余量贴满中间区，
+                // 不留一条无内容空白带。拖动中不吸收
+                // （否则从全屏下拖先走 64 死区再跳变），
+                // 余量暂由 Spacer 承接、过 64 mini
+                // 出现接管，面板底边全程不动。
+                // 无 mini 时 spacing 归 0：旧版恒 8，
+                // 全屏时 VStack 总高 = H+8 溢出中间区。
+                let remaining = max(
+                    0, geo.size.height
+                        - geometry.panelHeight)
+                let showMini = remaining >= 64
+                let absorbBlank = !showMini
+                    && remaining > 0
+                    && !geometry.effectiveFull
+                    && !splitDragging
+                var displayGeometry = geometry
+                if absorbBlank {
+                    displayGeometry.panelHeight =
+                        geo.size.height
+                    // 吸收态即视觉全屏：面板头按强制
+                    // 全屏呈现（图标 dim、点按不改档），
+                    // 防展开/收回点按只翻图标不改高。
+                    displayGeometry.effectiveFull = true
+                    displayGeometry.forcedFull = true
+                }
+                VStack(spacing: showMini ? 8 : 0) {
+                    if showMini {
                         miniTitleRow
-                            .frame(height: 56)
+                            .frame(height: remaining - 8)
+                    } else if remaining > 0,
+                              !absorbBlank {
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
                     panelBlock(
                         effectiveFull:
-                            geometry.effectiveFull,
-                        forcedFull: geometry.forcedFull)
+                            displayGeometry.effectiveFull,
+                        forcedFull:
+                            displayGeometry.forcedFull)
                         .frame(height:
-                                   geometry.panelHeight)
+                                   displayGeometry
+                                       .panelHeight)
                         .overlay(alignment: .bottom) {
                             if !isCompactHeight {
                                 panelHandle(
-                                    geometry: geometry)
+                                    geometry:
+                                        displayGeometry)
                             }
                         }
                         .clipped()
@@ -537,6 +649,9 @@ struct UI2StudioView: View {
                         DesignTokens.inkSecondary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
+                    // 视觉 24，命中扩到 44
+                    .expandedTouchTarget(horizontal: 10,
+                                         vertical: 10)
             }
             .buttonStyle(PressScaleButtonStyle())
             .disabled(editorStatus == nil)
@@ -548,12 +663,16 @@ struct UI2StudioView: View {
         .accessibilityHidden(editorStatus == nil)
     }
 
-    /// 底部固定区：四组恒在（含全屏胶囊组），
-    /// 矮高/横屏合并成两行降级，组不消失。
+    /// 底部固定区：四组恒在（含全屏胶囊组）。
+    /// merged 合并两行只许横屏（调用方已钳，
+    /// 此处再守 isCompactHeight 防误传）；竖屏
+    /// 矮屏 compressed 四组纵排、间距 10→6
+    /// 压缩让高，组不合并不消失。
     @ViewBuilder
     private func studioBottomBar(
-        merged: Bool) -> some View {
-        if panel != .none, merged {
+        merged: Bool,
+        compressed: Bool = false) -> some View {
+        if panel != .none, merged, isCompactHeight {
             VStack(spacing: 0) {
                 editorStatusRow
                 VStack(spacing: 8) {
@@ -576,7 +695,7 @@ struct UI2StudioView: View {
                 }
             }
         } else if panel != .none {
-            VStack(spacing: 10) {
+            VStack(spacing: compressed ? 6 : 10) {
                 VStack(spacing: 0) {
                     editorStatusRow
                     seekGroup
@@ -741,7 +860,30 @@ struct UI2StudioView: View {
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
+                            // 角度门：位移过 10 才判定，
+                            // 纵向主导才接管改高，横向
+                            // 主导整段拒绝——旧版
+                            // minimumDistance 0 无角度
+                            // 判定，贴底横滑（混音通道/
+                            // 横滚）蹭到把手带一点纵向
+                            // 漂移就改面板高。接管瞬间
+                            // 以当前位移为锚，无跳变、
+                            // 之后 1:1（恒滞后判定距离，
+                            // 同模态下拽口径）。
                             if splitDragStartHeight == nil {
+                                if splitDragRejected {
+                                    return
+                                }
+                                let t = value.translation
+                                guard max(abs(t.width),
+                                          abs(t.height))
+                                        > 10 else { return }
+                                guard abs(t.height)
+                                        >= abs(t.width)
+                                else {
+                                    splitDragRejected = true
+                                    return
+                                }
                                 splitDragStartHeight = (
                                     geometry.panelHeight,
                                     value.translation.height)
@@ -763,26 +905,29 @@ struct UI2StudioView: View {
                             ?? geometry.panelHeight
                         let midpoint = (geometry.halfHeight
                             + geometry.middleHeight) / 2
+                        let wasDragging =
+                            splitDragStartHeight != nil
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
                             splitDragStartHeight = nil
                             splitDragging = false
+                            splitDragRejected = false
                         }
-                        withAnimation(UI2Motion.resolve(
-                            reduceMotion: reduceMotion,
-                            .snappy(duration: 0.3))) {
+                        // 未接管（点按/横滑被拒）不吸附
+                        // 不改档；接管过才吸附，动画走
+                        // 根级 panelExpanded 单源（同
+                        // 事务 panelLiveHeight 清空一并
+                        // 动画），不再显式包一份打架。
+                        if wasDragging {
                             panelExpanded = live >= midpoint
                             panelLiveHeight = nil
                         }
                     })
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded {
-                    withAnimation(UI2Motion.resolve(
-                        reduceMotion: reduceMotion,
-                        .snappy(duration: 0.3))) {
-                        panelExpanded.toggle()
-                    }
+                    // 动画走根级 panelExpanded 单源
+                    panelExpanded.toggle()
                 })
             .accessibilityLabel("调整面板大小")
             .accessibilityValue(
@@ -929,7 +1074,7 @@ struct UI2StudioView: View {
         if let track {
             glassRoundButton(
                 library.isFavorite(track)
-                    ? "heart.fill" : "heart",
+                    ? "star.fill" : "star",
                 label: library.isFavorite(track)
                     ? "取消收藏" : "收藏",
                 size: DesignTokens.scaled(
@@ -952,21 +1097,24 @@ struct UI2StudioView: View {
             if track == nil {
                 editorStatus = "先导入一首曲目再编辑"
             } else if engine.parsed == nil
-                        || engine.isPreparing {
+                        || engine.isPreparing
+                        || engine.currentTrack?.id != track?.id {
                 editorStatus = "曲目加载中，稍后再编辑"
             } else {
+                editorTrack = track
+                editorParsed = engine.parsed
                 showEditor = true
             }
         }
         .opacity(track == nil ? 0.4 : 1)
     }
 
-    /// 编辑器全屏 cover：接口与删除批前一致，父级
-    /// .id(track.id) 保证切歌重建编辑状态；无解析
-    /// 结果时占位 + 关闭，不崩。
+    /// 编辑器全屏 cover：用打开时钉住的快照，
+    /// 播放切歌不换编辑对象；无快照时占位 +
+    /// 关闭，不崩。
     @ViewBuilder
     private var editorCover: some View {
-        if let parsed = engine.parsed, let track {
+        if let parsed = editorParsed, let track = editorTrack {
             MidiEditorView(
                 parsed: parsed,
                 title: library.displayTitle(for: track),
@@ -976,6 +1124,8 @@ struct UI2StudioView: View {
                 },
                 onClose: {
                     showEditor = false
+                    editorTrack = nil
+                    editorParsed = nil
                 })
                 .id(track.id)
         } else {
@@ -987,6 +1137,8 @@ struct UI2StudioView: View {
                         DesignTokens.inkSecondary)
                 WhiteCapsuleButton(title: "关闭") {
                     showEditor = false
+                    editorTrack = nil
+                    editorParsed = nil
                 }
                 .frame(maxWidth: 240)
             }
@@ -1018,6 +1170,9 @@ struct UI2StudioView: View {
             }
             editorStatus = library.errorMessage
                 ?? "编辑导出失败，请重试"
+            // 已并入 editorStatus 明示，清掉原错误
+            // 防关编辑器后根 Alert 再弹一遍同样的。
+            library.errorMessage = nil
             return false
         } catch {
             editorStatus = "编辑导出失败"
@@ -1226,13 +1381,13 @@ extension UI2StudioView {
                 Button {
                     engine.setRate(speed)
                 } label: {
-                    Label(String(format: "%.2g×", speed),
+                    Label(speedText(speed),
                           systemImage: engine.rate == speed
                               ? "checkmark" : "gauge")
                 }
             }
         } label: {
-            Text(String(format: "%.2f×", engine.rate))
+            Text(speedText(engine.rate))
                 .font(.system(size: 14, weight: .semibold,
                               design: .monospaced))
                 .foregroundStyle(DesignTokens.ink)
@@ -1288,11 +1443,8 @@ extension UI2StudioView {
 
 extension UI2StudioView {
     private func togglePanel(_ target: Panel) {
-        withAnimation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            .snappy(duration: 0.34))) {
-            panel = panel == target ? .none : target
-        }
+        // 动画走根级 panel 单源（见 body）
+        panel = panel == target ? .none : target
     }
 
     /// 纯图标工具栏：歌词和弦 / LCD / 音色 | 音轨混音 /
@@ -1517,11 +1669,8 @@ extension UI2StudioView {
                 // 强制全屏（放不下半屏）时点按不改
                 // 存储档，空间恢复自动回半屏
                 guard !forcedFull else { return }
-                withAnimation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    .snappy(duration: 0.34))) {
-                    panelExpanded.toggle()
-                }
+                // 动画走根级 panelExpanded 单源
+                panelExpanded.toggle()
             }
             .opacity(forcedFull ? 0.4 : 1)
             glassRoundButton("xmark", label: "关闭面板",
@@ -1645,19 +1794,76 @@ extension UI2StudioView {
             GeometryReader { geo in
                 let single = tracksMixerIsSingleMode(
                     size: geo.size)
-                Group {
-                    if single {
-                        // 单段满幅（默认混音），切换在
-                        // 面板头胶囊；不双截、不嵌套滚
-                        if tracksMixerSegment == .tracks {
-                            ProjectView(embedded: true)
-                        } else {
-                            MixerView(embedded: true)
-                        }
-                    } else if isCompactHeight {
-                        landscapeTracksMixerSplit(geo: geo)
-                    } else {
-                        portraitTracksMixerSplit(geo: geo)
+                // 单段/横屏左右/竖屏上下同一棵树经
+                // AnyLayout 切方向：旧版三分支各挂
+                // 一份 Project/Mixer，旋转或跨单段
+                // 阈值即重建，滚动/展开状态全丢。
+                // 子视图恒同序（轨道/分屏条/混音），
+                // 单段只撤另一段与分屏条。
+                let horizontal = isCompactHeight
+                let avail = max(
+                    0, (horizontal ? geo.size.width
+                        : geo.size.height) - 24)
+                let bounds = horizontal
+                    ? trackMixerBounds(
+                        avail: avail, minFirst: 300,
+                        minSecond: 240, hardFirst: 280,
+                        hardSecond: 220)
+                    : trackMixerBounds(
+                        avail: avail, minFirst: 170,
+                        minSecond: 270, hardFirst: 150,
+                        hardSecond: 160)
+                let first = (avail * CGFloat(clampedRatio(
+                    trackMixerStoredRatio(
+                        horizontal: horizontal),
+                    bounds))).rounded()
+                let splitLayout = horizontal
+                    ? AnyLayout(HStackLayout(spacing: 0))
+                    : AnyLayout(VStackLayout(spacing: 0))
+                splitLayout {
+                    if !single
+                        || tracksMixerSegment == .tracks {
+                        ProjectView(embedded: true)
+                            .frame(
+                                width: single
+                                    ? geo.size.width
+                                    : (horizontal
+                                       ? first
+                                       : geo.size.width),
+                                height: single
+                                    ? geo.size.height
+                                    : (horizontal
+                                       ? geo.size.height
+                                       : first),
+                                alignment: .topLeading)
+                            .clipped()
+                    }
+                    if !single {
+                        trackMixerDivider(
+                            avail: avail, bounds: bounds,
+                            horizontal: horizontal)
+                    }
+                    if !single
+                        || tracksMixerSegment == .mixer {
+                        MixerView(embedded: true)
+                            .frame(
+                                width: single
+                                    ? geo.size.width
+                                    : (horizontal
+                                       ? max(0, avail - first)
+                                       : geo.size.width),
+                                height: single
+                                    ? geo.size.height
+                                    : (horizontal
+                                       ? geo.size.height
+                                       : max(0, avail - first)),
+                                alignment: .topLeading)
+                            .clipped()
+                    }
+                }
+                .transaction { txn in
+                    if trackMixerDragging || splitDragging {
+                        txn.animation = nil
                     }
                 }
                 .frame(maxWidth: .infinity,
@@ -1675,72 +1881,6 @@ extension UI2StudioView {
             MixerView(embedded: true)
         } else {
             emptyPanelText("音轨与混音台已在设置中隐藏")
-        }
-    }
-
-    /// 横屏左右分屏（少通道 fit 足够时）：左轨道
-    /// 吃横向宽度看更多小节、右混音通道条整高
-    /// 横排，分屏条拖动自分配（比例独立持久化）。
-    private func landscapeTracksMixerSplit(
-        geo: GeometryProxy) -> some View {
-        let dividerW: CGFloat = 24
-        let avail = max(0, geo.size.width - dividerW)
-        let bounds = trackMixerBounds(
-            avail: avail,
-            minFirst: 300, minSecond: 240,
-            hardFirst: 280, hardSecond: 220)
-        let leftW = (avail * CGFloat(clampedRatio(
-            trackMixerStoredRatio(horizontal: true),
-            bounds))).rounded()
-        return HStack(spacing: 0) {
-            ProjectView(embedded: true)
-                .frame(width: leftW,
-                       alignment: .topLeading)
-                .clipped()
-            trackMixerDivider(avail: avail,
-                              bounds: bounds,
-                              horizontal: true)
-            MixerView(embedded: true)
-                .frame(width: max(0, avail - leftW),
-                       alignment: .topLeading)
-                .clipped()
-        }
-        .transaction { txn in
-            if trackMixerDragging || splitDragging {
-                txn.animation = nil
-            }
-        }
-    }
-
-    /// 竖屏上下分屏（可用高足够双段时）：上轨道
-    /// 下混音，分屏条拖动自分配。
-    private func portraitTracksMixerSplit(
-        geo: GeometryProxy) -> some View {
-        let dividerH: CGFloat = 24
-        let avail = max(0, geo.size.height - dividerH)
-        let bounds = trackMixerBounds(
-            avail: avail,
-            minFirst: 170, minSecond: 270,
-            hardFirst: 150, hardSecond: 160)
-        let topH = (avail * CGFloat(clampedRatio(
-            trackMixerStoredRatio(horizontal: false),
-            bounds))).rounded()
-        return VStack(spacing: 0) {
-            ProjectView(embedded: true)
-                .frame(height: topH,
-                       alignment: .topLeading)
-                .clipped()
-            trackMixerDivider(avail: avail,
-                              bounds: bounds)
-            MixerView(embedded: true)
-                .frame(height: max(0, avail - topH),
-                       alignment: .topLeading)
-                .clipped()
-        }
-        .transaction { txn in
-            if trackMixerDragging || splitDragging {
-                txn.animation = nil
-            }
         }
     }
 
@@ -1786,7 +1926,33 @@ extension UI2StudioView {
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
+                            // 角度门（同面板把手）：位移
+                            // 过 10 才判定，沿分屏轴主导
+                            // 才接管，垂直主导整段拒绝
+                            // ——旧版 minimumDistance 0
+                            // 无判定，竖屏上下分屏时横滑
+                            // 通道条蹭到分屏条带纵漂移
+                            // 就改比例，反之亦然。接管
+                            // 以当前位移为锚无跳变。
                             if trackMixerDragStart == nil {
+                                if trackMixerDragRejected {
+                                    return
+                                }
+                                let t = value.translation
+                                let along = horizontal
+                                    ? abs(t.width)
+                                    : abs(t.height)
+                                let across = horizontal
+                                    ? abs(t.height)
+                                    : abs(t.width)
+                                guard max(along, across)
+                                        > 10 else { return }
+                                guard along >= across
+                                else {
+                                    trackMixerDragRejected =
+                                        true
+                                    return
+                                }
                                 trackMixerDragStart = (
                                     effective, delta)
                                 trackMixerDragging = true
@@ -1819,6 +1985,7 @@ extension UI2StudioView {
                                 horizontal: horizontal)
                             trackMixerDragStart = nil
                             trackMixerDragging = false
+                            trackMixerDragRejected = false
                         }
                     })
             .simultaneousGesture(
@@ -1887,7 +2054,7 @@ var body: some View {
          "调号", engine.parsed?.keySignatureText ?? "—"),
         ("时间", formatTimeTenths(clock.position),
          "总时长", formatTime(engine.duration)),
-        ("倍速", String(format: "%.2g×", engine.rate),
+        ("倍速", speedText(engine.rate),
          "移调", engine.transpose > 0
              ? "+\(engine.transpose)"
              : "\(engine.transpose)"),
@@ -1941,6 +2108,8 @@ private struct UI2SeekLeaf: View {
 private var reduceMotion
 @Binding var seekDrag: Double?
 let accent: Color
+/// 纵拖拒绝：纵向主导整段不 seek（下拽关闭蹭到进度条）
+@State private var seekRejected = false
 
 var body: some View {
 VStack(spacing: 6) {
@@ -2013,15 +2182,24 @@ GeometryReader { geo in
         DragGesture(minimumDistance: 0)
             .onChanged { drag in
                 guard engine.duration > 0 else { return }
+                if seekRejected { return }
+                let t = drag.translation
+                if abs(t.height) > 12,
+                   abs(t.height) > abs(t.width) {
+                    seekRejected = true
+                    seekDrag = nil
+                    return
+                }
                 let r = min(1, max(0,
                     drag.location.x / width))
                 seekDrag = Double(r) * duration
             }
             .onEnded { _ in
-                if let target = seekDrag {
+                if !seekRejected, let target = seekDrag {
                     engine.seek(to: target)
                 }
                 seekDrag = nil
+                seekRejected = false
             })
 }
 .frame(height: 28)

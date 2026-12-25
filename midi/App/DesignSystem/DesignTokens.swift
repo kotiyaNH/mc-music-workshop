@@ -34,10 +34,23 @@ enum DesignTokens {
     static let inkSecondary = adaptive(
         dark: UIColor.white.withAlphaComponent(0.62),
         light: UIColor.black.withAlphaComponent(0.60))
-    /// 弱文字（大字/装饰用）：深白 45% / 浅黑 48%
+    /// 弱文字：深白 52%（黑底 5.66:1）/ 浅黑 56%
+    /// （浅底 4.81:1）。旧 45%/48% 只有 4.41/3.64，
+    /// 小字与图标不达 4.5:1，故上调（仍弱于次级）。
     static let inkTertiary = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.45),
-        light: UIColor.black.withAlphaComponent(0.48))
+        dark: UIColor.white.withAlphaComponent(0.52),
+        light: UIColor.black.withAlphaComponent(0.56))
+    /// 危险/删除：深浅双值。旧写死 0xE5484D 在
+    /// 浅底只有 3.53:1，小字不达标。
+    static var danger: Color {
+        themed(adaptive(dark: UIColor(rgb: 0xFF8A80),
+                        light: UIColor(rgb: 0xC62F35)))
+    }
+    /// 成功状态字：旧写死 0x1F8A4C 浅底 3.94:1。
+    static var success: Color {
+        themed(adaptive(dark: UIColor(rgb: 0x4CC38A),
+                        light: UIColor(rgb: 0x177A44)))
+    }
     /// 卡片面：深白 7% 提亮 / 浅纯白
     static let card = adaptive(
         dark: UIColor.white.withAlphaComponent(0.07),
@@ -222,13 +235,13 @@ struct MonetAccent: Identifiable, Hashable {
         .init(id: "iris", name: "鸢尾紫",
               darkHex: 0xB3A6E0, lightHex: 0x5B4B9E),
         .init(id: "sunrise", name: "日出橘",
-              darkHex: 0xF2A488, lightHex: 0xC2542B),
+              darkHex: 0xF2A488, lightHex: 0xB44A24),
         .init(id: "rose", name: "玫瑰粉",
               darkHex: 0xE8A9C9, lightHex: 0xB04A7E),
         .init(id: "willow", name: "柳绿",
               darkHex: 0xA8C686, lightHex: 0x4F7A33),
         .init(id: "wheat", name: "麦金",
-              darkHex: 0xE8C46A, lightHex: 0x96690F),
+              darkHex: 0xE8C46A, lightHex: 0x8A5F0E),
         .init(id: "cobalt", name: "钴蓝",
               darkHex: 0x8FB0DC, lightHex: 0x33527E),
         .init(id: "neutral", name: "中性黑白",

@@ -690,8 +690,14 @@ struct UI2RootView: View {
         .ui2StaggerAppear(2, key: "shell-dock")
         // 贴物理底边：安全区只避 Home 指示条，
         // 悬浮 Dock 与原生 tab bar 同口径压进
-        // 指示条区，底距由 dockBottomInset 定
+        // 指示条区，底距由 dockBottomInset 定。
+        // 键盘区一并忽略：旧版只忽略 container，
+        // 键盘升起时 Dock 被键盘安全区顶到键盘
+        // 上方悬浮，盖住键盘「完成」条与搜索
+        // 结果/输入框下沿；原生 tab bar 是停在
+        // 物理底被键盘盖住，Dock 同口径。
         .ignoresSafeArea(.container, edges: .bottom)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 }
 

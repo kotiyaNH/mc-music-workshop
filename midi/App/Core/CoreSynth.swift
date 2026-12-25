@@ -249,6 +249,17 @@ final class CoreNoteBlockSynth {
     private var pendingPrev =
         [Int](repeating: -1, count: 8192)
     private var nextSeq: UInt64 = 1
+    /// seq->声部槽索引：noteOff(seq) 旧版逐个全扫
+    /// 活跃槽（黑 MIDI 一 tick 上千 noteOff×192 槽
+    /// 全在主线程）。容量预留，渲染线程插入不扩容
+    /// 分配；条目随槽回收/抢占同步维护（持锁）。
+    private var voiceSlotBySeq: [UInt64: Int] = {
+        var map: [UInt64: Int] = [:]
+        map.reserveCapacity(512)
+        return map
+    }()
+    /// 渲染死槽回收缓冲复用（音频线程零分配）。
+    private var deadSlotBuffer: [Int] = []
     private var channelGain = [Float](repeating: 1, count: 16)
     private var channelPanLeft = [Float](repeating: 0.7071, count: 16)
     private var channelPanRight = [Float](repeating: 0.7071, count: 16)
@@ -373,6 +384,9 @@ final class CoreNoteBlockSynth {
             slotPosition[last] = position
         }
         slotPosition[slot] = -1
+        if voiceSlotBySeq[voices[slot].seq] == slot {
+            voiceSlotBySeq.removeValue(forKey: voices[slot].seq)
+        }
         voices[slot].active = false
         freeSlots.append(slot)
         activeCount = activeSlots.count
@@ -384,6 +398,7 @@ final class CoreNoteBlockSynth {
             slotPosition[slot] = -1
         }
         activeSlots.removeAll(keepingCapacity: true)
+        voiceSlotBySeq.removeAll(keepingCapacity: true)
         freeSlots = Array((0..<192).reversed())
         activeCount = 0
     }
@@ -481,8 +496,15 @@ final class CoreNoteBlockSynth {
     private var sampleRate = 44_100.0
     private var nodeSampleRate = 0.0
 
+    /// 块观察者 token：旧版 deinit 里
+    /// removeObserver(self) 摘不掉块观察者
+    /// （token 才是观察者本体），合成器重建
+    /// 一次多一份死观察者累积。
+    private var configObserver: NSObjectProtocol?
+
     init() {
-        NotificationCenter.default.addObserver(
+        configObserver = NotificationCenter.default
+            .addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine, queue: .main) { [weak self] _ in
             guard let self, self.isRunning else { return }
@@ -492,9 +514,17 @@ final class CoreNoteBlockSynth {
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(self)
+        if let configObserver {
+            NotificationCenter.default
+                .removeObserver(configObserver)
+        }
         engine.stop()
+        // 持锁释放混响缓冲：渲染回调可能还在
+        // 收尾一帧，无锁 teardown 会与 render
+        // 并发读写/释放 comb 裸指针（UAF）。
+        os_unfair_lock_lock(&lock)
         teardownReverb()
+        os_unfair_lock_unlock(&lock)
     }
 
     @discardableResult
@@ -703,9 +733,12 @@ final class CoreNoteBlockSynth {
         var weakestSlot = -1
         var weakestScore: Float = .greatestFiniteMagnitude
         var weakestSeq: UInt64 = .max
+        // 有空槽必走空槽（见下），扫描只为满槽抢占
+        // 服务：旧版每 noteOn 无条件全扫活跃槽，
+        // 黑 MIDI 主线程一 tick 上千次×192 纯浪费。
         // 只扫活跃槽（紧凑表）；试听声部不参与抢占
         // 评分（不被原曲抢掉），除非无槽可选。
-        for index in activeSlots {
+        for index in freeSlots.isEmpty ? activeSlots : [] {
             let voice = voices[index]
             if voice.audition, !note.audition { continue }
             if voice.channel == note.channel,
@@ -753,6 +786,11 @@ final class CoreNoteBlockSynth {
             return  // 新音太弱，丢弃保在响声部
         }
         let old = voices[slot]
+        if old.active,
+           voiceSlotBySeq[old.seq] == slot {
+            voiceSlotBySeq.removeValue(forKey: old.seq)
+        }
+        voiceSlotBySeq[note.seq] = slot
         // 抢占正在发声的声部：旧输出指数淡出尾
         // （tau 0.8ms、共 3ms），不瞬断到零；旧版
         // 1.5ms 线性淡出斜率折点仍可闻 click，
@@ -805,7 +843,8 @@ final class CoreNoteBlockSynth {
         guard seq != 0 else { return }
         let delaySamples = max(0, Int(delaySeconds * sampleRate))
         os_unfair_lock_lock(&lock)
-        for slot in activeSlots where voices[slot].seq == seq {
+        if let slot = voiceSlotBySeq[seq],
+           voices[slot].active, voices[slot].seq == seq {
             if voices[slot].releaseDelaySamples < 0,
                !voices[slot].released {
                 voices[slot].releaseTauScale = releaseTauScale
@@ -994,10 +1033,11 @@ final class CoreNoteBlockSynth {
         let due = max(0, Int(delaySeconds * sampleRate))
         os_unfair_lock_lock(&lock)
         if delayedControls.count >= Self.delayedControlCap {
-            // 极端 CC 洪流：丢最旧保最新自动化形态
+            // 极端 CC 洪流：丢最旧保最新自动化形态。
+            // 一次丢 1/4 摊销 removeFirst 的 O(n) 搬移，
+            // 旧版满后每条 CC 都整表左移 4096 项。
             delayedControls.removeFirst(
-                delayedControls.count
-                    - Self.delayedControlCap + 1)
+                Self.delayedControlCap / 4)
         }
         delayedControls.append(DelayedControl(
             dueInSamples: due, channel: channel, kind: kind,
@@ -1212,7 +1252,7 @@ final class CoreNoteBlockSynth {
         // （含排队未发声+释放尾+衰减残部）黑 MIDI
         // 下恒 64、增益恒压到 0.31 音量塌陷。
         var audibleCount = 0
-        var deadSlots: [Int] = []
+        deadSlotBuffer.removeAll(keepingCapacity: true)
         for index in activeSlots {
             var voice = voices[index]
             // 抢占淡出尾独立于新声部延迟先行衰减
@@ -1276,6 +1316,14 @@ final class CoreNoteBlockSynth {
             }
             let isDrum = voice.instrument == .drum
             let isNoise = voice.instrument.isNoise
+            // 半踏板释放系数逐声部每缓冲算一次，
+            // 旧版逐采样 expf（192 声部×960 帧全 exp）
+            let voiceReleaseCoef = voice.fastRelease
+                ? fastReleaseCoef
+                : (voice.releaseTauScale == 1
+                    ? releaseCoef
+                    : expf(-dt / (0.04
+                        * voice.releaseTauScale)))
             for frame in startFrame..<frameCount {
                 if voice.releaseDelaySamples >= 0 {
                     if voice.releaseDelaySamples == 0 {
@@ -1289,15 +1337,10 @@ final class CoreNoteBlockSynth {
                 // sustain；释放乘递推系数（与 exp 等价）
                 if voice.released {
                     // 半踏板 releaseTauScale>1 拉长 tau
-                    voice.envelope *= voice.fastRelease
-                        ? fastReleaseCoef
-                        : (voice.releaseTauScale == 1
-                            ? releaseCoef
-                            : expf(-dt / (0.04
-                                * voice.releaseTauScale)))
+                    voice.envelope *= voiceReleaseCoef
                     if voice.envelope < 0.002 {
                         voice.active = false
-                        deadSlots.append(index)
+                        deadSlotBuffer.append(index)
                         break
                     }
                 } else if voice.attackProgress < 1 {
@@ -1312,7 +1355,7 @@ final class CoreNoteBlockSynth {
                     if voice.sustain == 0,
                        voice.envelope < 0.002 {
                         voice.active = false
-                        deadSlots.append(index)
+                        deadSlotBuffer.append(index)
                         break
                     }
                 }
@@ -1373,7 +1416,7 @@ final class CoreNoteBlockSynth {
         }
         // 本缓冲衰减完的声部统一回收槽位（循环中
         // 不改 activeSlots，免遍历失效）
-        for slot in deadSlots {
+        for slot in deadSlotBuffer {
             slotDeactivate(slot)
         }
         // 声部数增益补偿（按可听声部数）：8 内全增益，

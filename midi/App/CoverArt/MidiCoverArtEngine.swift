@@ -133,10 +133,9 @@ enum MidiCoverArtEngine {
                                           stamp: String)
         -> MidiCoverSignature? {
         guard !stamp.hasPrefix("-"),
-              let indexData = try? Data(contentsOf: diskIndexURL),
-              let index = try? JSONDecoder().decode(
-                [String: DiskIndexEntry].self, from: indexData),
-              let entry = index[trackID], entry.stamp == stamp,
+              let entry = CoverCache.shared
+                .diskIndexEntry(for: trackID),
+              entry.stamp == stamp,
               let data = try? Data(contentsOf: signatureURL(
                 fingerprint: entry.fingerprint)),
               let signature = try? JSONDecoder().decode(
@@ -241,33 +240,64 @@ enum MidiCoverArtEngine {
         let bpm = parsed.bpm(atSeconds: 0)
         var histogram = [Double](repeating: 0, count: 12)
         var pitchSum = 0.0
-        // 畸形 MIDI 可产出 inf/NaN 时间，直接 Int() 会 trap
-        let finiteNotes = notes.filter {
-            $0.start.isFinite && $0.end.isFinite
-        }
-        for note in finiteNotes {
-            histogram[((note.pitch % 12) + 12) % 12] += 1
-            pitchSum += Double(note.pitch)
-        }
-        let total = max(Double(finiteNotes.count), 1)
-        histogram = histogram.map { $0 / total }
-        // 能量线：40 段力度加权密度，归一化
+        var finiteCount = 0
+        // 能量线：40 段力度加权密度，归一化。
+        // 单趟同时算直方图/能量/力度分布：旧版先
+        // filter 复制整表有限音符、再为取主旋律
+        // 前 100 全表排序，黑 MIDI 数十万音符在
+        // 后台也烧 CPU/内存拖慢封面与播放解析。
         let segments = 40
         var energy = [Double](repeating: 0, count: segments)
-        for note in finiteNotes {
+        var velocityCounts = [Int](repeating: 0, count: 128)
+        for note in notes
+        where note.start.isFinite && note.end.isFinite {
+            finiteCount += 1
+            histogram[((note.pitch % 12) + 12) % 12] += 1
+            pitchSum += Double(note.pitch)
             let ratio = min(max(note.start / duration, 0), 1)
             let idx = min(segments - 1,
                           Int(ratio * Double(segments)))
             energy[idx] += Double(note.velocity) / 127
+            if note.channel != 9 {
+                velocityCounts[min(127,
+                    max(0, note.velocity))] += 1
+            }
         }
+        let total = max(Double(finiteCount), 1)
+        histogram = histogram.map { $0 / total }
         let peak = max(energy.max() ?? 1, 0.001)
         energy = energy.map { $0 / peak }
-        // 主旋律精选：非鼓、力度高权重，取前 100 按时间排
-        let ranked = finiteNotes
-            .filter { $0.channel != 9 }
-            .sorted { $0.velocity > $1.velocity }
-            .prefix(100)
-            .sorted { $0.start < $1.start }
+        // 主旋律精选：非鼓力度前 100。力度只有
+        // 128 档，先由分布定阈值档再二趟收集，
+        // O(n) 不排序；同档按时间序取满额，
+        // 结果确定（旧全表 sort 同力度序不保证）。
+        var threshold = 0
+        var aboveThreshold = 0
+        var velocity = 127
+        while velocity >= 0 {
+            if aboveThreshold + velocityCounts[velocity]
+                >= 100 {
+                threshold = velocity
+                break
+            }
+            aboveThreshold += velocityCounts[velocity]
+            velocity -= 1
+        }
+        var ranked: [CoreNote] = []
+        ranked.reserveCapacity(100)
+        var thresholdQuota = 100 - aboveThreshold
+        for note in notes
+        where note.channel != 9
+            && note.start.isFinite && note.end.isFinite {
+            if note.velocity > threshold {
+                ranked.append(note)
+            } else if note.velocity == threshold,
+                      thresholdQuota > 0 {
+                ranked.append(note)
+                thresholdQuota -= 1
+            }
+        }
+        ranked.sort { $0.start < $1.start }
         let pitchRange = max(Double(parsed.maxPitch
                                     - parsed.minPitch), 1)
         let melody = ranked.map { note in
@@ -283,8 +313,8 @@ enum MidiCoverArtEngine {
             fingerprint: fingerprint,
             bpm: bpm.isFinite ? bpm : 120,
             noteDensity: min(
-                Double(finiteNotes.count) / duration, 1_000),
-            avgPitch: finiteNotes.isEmpty ? 60 : pitchSum / total,
+                Double(finiteCount) / duration, 1_000),
+            avgPitch: finiteCount == 0 ? 60 : pitchSum / total,
             trackCount: parsed.channels.count,
             pitchClassHistogram: histogram,
             energyTimeline: energy,
@@ -293,7 +323,11 @@ enum MidiCoverArtEngine {
 
     // MARK: - 缓存与渲染
 
-    static var cacheDirectory: URL {
+    /// 缓存目录只建一次：旧版计算属性每次访问都
+    /// createDirectory 系统调用，滚动入屏每卡
+    /// 多次（customURL/cacheURL/渲染队列）主线程
+    /// 白付文件系统往返。
+    static let cacheDirectory: URL = {
         let base = FileManager.default.urls(
             for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -302,7 +336,7 @@ enum MidiCoverArtEngine {
         try? FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         return dir
-    }
+    }()
 
     /// 封面渲染版本：模板画法变更必须涨版，
     /// 旧版 PNG 不再被读（v1 密排方格灯板图
@@ -566,7 +600,14 @@ final class CoverCache: @unchecked Sendable {
     static let shared = CoverCache()
     private let lock = NSLock()
     private var signatures: [String: MidiCoverSignature] = [:]
+    private var signatureOrder: [String] = []
     private var pngDatas: [String: Data] = [:]
+    private var pngOrder: [String] = []
+    /// 磁盘索引内存副本（首次访问加载，写穿落盘）：
+    /// 旧版每次存签名都在锁内读-解码-编码-写整份
+    /// 索引，曲库越大越慢且堵住主线程签名查询。
+    private var diskIndex:
+        [String: MidiCoverArtEngine.DiskIndexEntry]?
     private var pngGenerations: [String: Int] = [:]
     private var inFlight: [String: Task<MidiCoverSignature?,
                                         Never>] = [:]
@@ -611,8 +652,17 @@ final class CoverCache: @unchecked Sendable {
         lock.lock()
         inFlight[key] = nil
         if let result {
-            if signatures.count >= 256 { signatures.removeAll() }
+            // FIFO 淘汰最旧 1/4：旧版满 256 整体清空，
+            // 长列表滚回顶部全部重提取（磁盘读+解码）。
+            if signatures[key] == nil {
+                signatureOrder.append(key)
+            }
             signatures[key] = result
+            while signatures.count > 256,
+                  !signatureOrder.isEmpty {
+                signatures.removeValue(
+                    forKey: signatureOrder.removeFirst())
+            }
         }
         lock.unlock()
         return result
@@ -634,8 +684,13 @@ final class CoverCache: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard (pngGenerations[fingerprint] ?? 0)
             == generation else { return }
-        if pngDatas.count >= 64 { pngDatas.removeAll() }
+        if pngDatas[fingerprint] == nil {
+            pngOrder.append(fingerprint)
+        }
         pngDatas[fingerprint] = data
+        while pngDatas.count > 64, !pngOrder.isEmpty {
+            pngDatas.removeValue(forKey: pngOrder.removeFirst())
+        }
     }
 
     /// 清空内存缓存（设置「清理缓存」用）：
@@ -644,7 +699,10 @@ final class CoverCache: @unchecked Sendable {
         decodedImages.removeAllObjects()
         lock.lock(); defer { lock.unlock() }
         signatures.removeAll()
+        signatureOrder.removeAll()
         pngDatas.removeAll()
+        pngOrder.removeAll()
+        diskIndex = [:]
         for key in pngGenerations.keys {
             pngGenerations[key] =
                 (pngGenerations[key] ?? 0) + 1
@@ -660,18 +718,35 @@ final class CoverCache: @unchecked Sendable {
             (pngGenerations[fingerprint] ?? 0) + 1
     }
 
-    /// 磁盘索引读-改-写串行化，防并发提取互相覆盖。
-    func updateDiskIndex(
-        _ mutate: (inout [String: MidiCoverArtEngine
-            .DiskIndexEntry]) -> Void) {
-        lock.lock(); defer { lock.unlock() }
+    private func loadedDiskIndexLocked()
+        -> [String: MidiCoverArtEngine.DiskIndexEntry] {
+        if let diskIndex { return diskIndex }
         let url = MidiCoverArtEngine.diskIndexURLForCache
-        var index = (try? Data(contentsOf: url)).flatMap {
+        let index = (try? Data(contentsOf: url)).flatMap {
             try? JSONDecoder().decode(
                 [String: MidiCoverArtEngine.DiskIndexEntry].self,
                 from: $0)
         } ?? [:]
+        diskIndex = index
+        return index
+    }
+
+    func diskIndexEntry(for trackID: String)
+        -> MidiCoverArtEngine.DiskIndexEntry? {
+        lock.lock(); defer { lock.unlock() }
+        return loadedDiskIndexLocked()[trackID]
+    }
+
+    /// 磁盘索引读-改-写串行化，防并发提取互相覆盖；
+    /// 内存副本为权威，落盘只写不读。
+    func updateDiskIndex(
+        _ mutate: (inout [String: MidiCoverArtEngine
+            .DiskIndexEntry]) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        var index = loadedDiskIndexLocked()
         mutate(&index)
+        diskIndex = index
+        let url = MidiCoverArtEngine.diskIndexURLForCache
         if let data = try? JSONEncoder().encode(index) {
             try? data.write(to: url, options: .atomic)
         }
@@ -1532,6 +1607,13 @@ struct CoverArtView: View, Equatable {
             cachedImage = nil
             onPalette?(palette)
         } else {
+            // 等自定义图期间已切歌/换签名：旧色盘
+            // 不得盖到新曲（旧版此处无守卫直接回填，
+            // 环境光串到下一首）。
+            guard !Task.isCancelled,
+                  track.id == loadTrackID,
+                  signature?.fingerprint == sig.fingerprint
+            else { return }
             onPalette?(sig.palette)
             let overrideAtLoad = templateOverride
             let image = await MidiCoverArtEngine
@@ -1548,6 +1630,8 @@ struct CoverArtView: View, Equatable {
                     template: templateOverride ?? sig.template)
             }
         }
+        guard !Task.isCancelled,
+              track.id == loadTrackID else { return }
         appeared = true
     }
 
@@ -1576,9 +1660,15 @@ struct CoverArtView: View, Equatable {
         guard track.id == targetTrackID,
               self.signature?.fingerprint == fingerprint
         else { return }
-        customImage = await Task.detached(priority: .utility) {
+        let decoded = await Task.detached(priority: .utility) {
             MidiCoverArtEngine.downsampledImage(data: data)
         }.value
+        // 解码期间切歌：自定义图只落盘给原曲，
+        // 不得显示到新曲封面上。
+        guard track.id == targetTrackID,
+              self.signature?.fingerprint == fingerprint
+        else { return }
+        customImage = decoded
         cachedImage = nil
         onPalette?(palette)
     }

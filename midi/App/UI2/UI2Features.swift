@@ -32,6 +32,10 @@ final class UI2PlaylistStore: ObservableObject {
     /// 损坏原文备份失败时封锁落盘（SEC4）：内存照常
     /// 可用，但未确认不覆盖损坏原文。
     private(set) var saveBlocked = false
+    /// 落盘被封锁时的统一明示：各入口失败原因
+    /// 不许误报成「已达上限/名称不能为空」。
+    static let blockedMessage =
+        "歌单存储损坏且备份失败，未保存（损坏原文已保留）。"
 
     private init() {
         playlists = Self.loadFromDisk(key: key)
@@ -54,7 +58,7 @@ final class UI2PlaylistStore: ObservableObject {
         }
         if let decoded = try? JSONDecoder()
             .decode([UI2Playlist].self, from: data) {
-            return Array(decoded.prefix(maxPlaylists))
+            return sanitized(decoded)
         }
         guard CorruptDataBackup.backup(key: key, data: data)
         else {
@@ -77,7 +81,43 @@ final class UI2PlaylistStore: ObservableObject {
             else { continue }
             salvaged.append(playlist)
         }
-        return salvaged
+        return sanitized(salvaged)
+    }
+
+    /// 读入清洗与 replaceAll 同口径：id 去重
+    /// （首个胜，重复 id 会让 ForEach/重命名/
+    /// 删除互相串位）、曲目去重封顶、空名补默认、
+    /// 名称封顶、createdAt 非有限/负值归零。
+    /// 旧版整表解码成功就原样进内存，坏数据
+    /// （旧版/手改/他端写入）往返一圈才被清洗，
+    /// 期间界面与落盘口径不一致。
+    private static func sanitized(
+        _ raw: [UI2Playlist]) -> [UI2Playlist] {
+        var seen = Set<String>()
+        return raw
+            .filter { !$0.id.isEmpty
+                && seen.insert($0.id).inserted }
+            .prefix(maxPlaylists)
+            .enumerated()
+            .map { index, playlist in
+                var copy = playlist
+                let name = String(playlist.name
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    .prefix(maxName))
+                copy.name = name.isEmpty
+                    ? "我的歌单 \(index + 1)" : name
+                var trackSeen = Set<String>()
+                copy.trackIDs = playlist.trackIDs
+                    .filter { !$0.isEmpty
+                        && trackSeen.insert($0).inserted }
+                    .prefix(maxTracks).map { $0 }
+                if !copy.createdAt.isFinite
+                    || copy.createdAt < 0 {
+                    copy.createdAt = 0
+                }
+                return copy
+            }
     }
 
     /// 同步回写/外部改盘后重读（LibrarySync 导入落盘
@@ -93,18 +133,7 @@ final class UI2PlaylistStore: ObservableObject {
     /// 成功后更新，失败不留「界面有、盘上没有」假象。
     @discardableResult
     func replaceAll(_ next: [UI2Playlist]) -> Bool {
-        var seen = Set<String>()
-        let cleaned = next
-            .filter { seen.insert($0.id).inserted }
-            .prefix(Self.maxPlaylists)
-            .map { playlist -> UI2Playlist in
-                var copy = playlist
-                var trackSeen = Set<String>()
-                copy.trackIDs = playlist.trackIDs
-                    .filter { trackSeen.insert($0).inserted }
-                    .prefix(Self.maxTracks).map { $0 }
-                return copy
-            }
+        let cleaned = Self.sanitized(next)
         guard !saveBlocked,
               let data = try? JSONEncoder().encode(cleaned),
               CorruptDataBackup.setUnlessBlocked(
@@ -269,15 +298,26 @@ enum UI2SmartList: String, CaseIterable, Identifiable {
         case .favorites:
             result = all.filter { library.favorites.contains($0.id) }
                 .sorted {
-                    (library.lastPlayed[$0.id] ?? 0)
-                        > (library.lastPlayed[$1.id] ?? 0)
+                    let x = library.lastPlayed[$0.id] ?? 0
+                    let y = library.lastPlayed[$1.id] ?? 0
+                    return x != y ? x > y : $0.id < $1.id
                 }
         case .neverPlayed:
             result = all.filter { library.lastPlayed[$0.id] == nil }
         case .longest:
-            result = all.sorted { $0.duration > $1.duration }
+            // 同长以 id 定序，截 50 时入选不随
+            // 库序漂移跳行
+            result = all.sorted {
+                $0.duration != $1.duration
+                    ? $0.duration > $1.duration
+                    : $0.id < $1.id
+            }
         case .mostNotes:
-            result = all.sorted { $0.noteCount > $1.noteCount }
+            result = all.sorted {
+                $0.noteCount != $1.noteCount
+                    ? $0.noteCount > $1.noteCount
+                    : $0.id < $1.id
+            }
         }
         return Array(result.prefix(50))
     }
@@ -316,7 +356,10 @@ enum UI2Recommender {
         let seedIsFavorite = !favoriteTracks.isEmpty
         let seed: [CoreTrack] = seedIsFavorite
             ? favoriteTracks
-            : lastPlayed.sorted { $0.value > $1.value }
+            : lastPlayed.sorted {
+                $0.value != $1.value
+                    ? $0.value > $1.value : $0.key < $1.key
+            }
                 .prefix(10).compactMap { byID[$0.key] }
         let seedIDs = Set(seed.map(\.id))
         let baseProfile = profile(of: seed)
@@ -605,9 +648,22 @@ struct UI2FeaturesView: View {
             reduceMotion: reduceMotion,
             .snappy(duration: 0.34)), value: isCompactHeight)
         .background(DesignTokens.canvas)
+        // 键盘完成条页面级只挂一份：旧版每个
+        // 输入框各挂一份，新建+重命名同屏时
+        // 键盘上方叠两条「完成」。
+        .keyboardDoneBar()
         .ui2TrackActions(trackActions)
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(player)
+        }
+        // 本页是 Sheet：曲库错误（收藏达上限/
+        // 重命名/删除失败）走根 Alert 会被 Sheet
+        // 压住看不见，转到本页 controller 的
+        // 本地提示框明示并清掉原错误防重复弹。
+        .onChange(of: library.errorMessage) { _, message in
+            guard let message else { return }
+            library.errorMessage = nil
+            trackActions.notice = message
         }
         .confirmationDialog(
             "删除歌单？",
@@ -617,17 +673,22 @@ struct UI2FeaturesView: View {
             titleVisibility: .visible) {
             Button("删除歌单", role: .destructive) {
                 if let target = pendingDelete {
-                    store.delete(id: target.id)
-                    if expandedID == target.id {
-                        expandedID = nil
+                    if store.delete(id: target.id) {
+                        if expandedID == target.id {
+                            expandedID = nil
+                        }
+                        if addingToID == target.id {
+                            addingToID = nil
+                        }
+                        if renamingID == target.id {
+                            renamingID = nil
+                        }
+                        status = "已删除歌单「\(target.name)」"
+                    } else {
+                        status = store.saveBlocked
+                            ? UI2PlaylistStore.blockedMessage
+                            : "删除歌单失败，未删除。"
                     }
-                    if addingToID == target.id {
-                        addingToID = nil
-                    }
-                    if renamingID == target.id {
-                        renamingID = nil
-                    }
-                    status = "已删除歌单「\(target.name)」"
                 }
                 pendingDelete = nil
             }
@@ -697,8 +758,10 @@ struct UI2FeaturesView: View {
                             expandedID = created.id
                             status = "已创建歌单「\(created.name)」"
                         } else {
-                            status = "歌单已达上限 "
-                                + "\(UI2PlaylistStore.maxPlaylists) 个"
+                            status = store.saveBlocked
+                                ? UI2PlaylistStore.blockedMessage
+                                : "歌单已达上限 "
+                                    + "\(UI2PlaylistStore.maxPlaylists) 个"
                         }
                     }
                     .font(.system(size: 14, weight: .bold))
@@ -720,33 +783,33 @@ struct UI2FeaturesView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
-                if isCompactHeight {
-                    // 横屏歌单卡双列，利用宽度少滚动
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: 12),
-                        GridItem(.flexible(), spacing: 12),
-                    ], spacing: 12) {
-                        ForEach(store.playlists) { playlist in
-                            playlistCard(playlist)
-                                .frame(maxHeight: .infinity,
-                                       alignment: .top)
-                                // 展开的歌单横跨双列，
-                                // 曲目行不被半宽挤压、
-                                // 另一列不留整行空洞
-                                .gridCellColumns(
-                                    expandedID == playlist.id
-                                        ? 2 : 1)
-                        }
-                    }
-                } else {
+                // 横屏双列/竖屏单列同一网格只改列数：
+                // 旧版横网格竖 ForEach 两棵树，旋转
+                // 歌单卡重建、重命名框焦点与键盘丢失。
+                LazyVGrid(columns: Array(
+                    repeating: GridItem(.flexible(),
+                                        spacing: 12),
+                    count: isCompactHeight ? 2 : 1),
+                    spacing: 12) {
                     ForEach(store.playlists) { playlist in
                         playlistCard(playlist)
+                            .frame(maxHeight: .infinity,
+                                   alignment: .top)
+                            // 横屏展开的歌单横跨双列，
+                            // 曲目行不被半宽挤压、
+                            // 另一列不留整行空洞
+                            .gridCellColumns(
+                                isCompactHeight
+                                    && expandedID == playlist.id
+                                    ? 2 : 1)
                     }
                 }
             }
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .contentMargins(.bottom, 24, for: .scrollContent)
+        // 滑列表交互式收键盘（新建/重命名输入时）
+        .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder
@@ -820,7 +883,10 @@ struct UI2FeaturesView: View {
                                 renamingID = nil
                                 status = "已重命名"
                             } else {
-                                status = "名称不能为空"
+                                status = store.saveBlocked
+                                    ? UI2PlaylistStore
+                                        .blockedMessage
+                                    : "名称不能为空"
                             }
                         }
                     }
@@ -830,7 +896,9 @@ struct UI2FeaturesView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(DesignTokens.inkSecondary)
                     if library.tracks.isEmpty {
-                        Text("曲库是空的，先导入 MIDI。")
+                        Text(library.isLoading
+                             ? "正在加载曲库…"
+                             : "曲库是空的，先导入 MIDI。")
                             .font(.system(size: 13))
                             .foregroundStyle(DesignTokens.inkSecondary)
                     }
@@ -848,6 +916,9 @@ struct UI2FeaturesView: View {
                                         for: track) + "」"
                             } else if inside {
                                 status = "已在歌单内"
+                            } else if store.saveBlocked {
+                                status = UI2PlaylistStore
+                                    .blockedMessage
                             } else {
                                 status = "歌单已达上限 "
                                     + "\(UI2PlaylistStore.maxTracks) 首"
@@ -856,7 +927,9 @@ struct UI2FeaturesView: View {
                     }
                 }
                 if resolved.isEmpty {
-                    Text("歌单是空的，点「添加曲目」选曲。")
+                    Text(missing > 0
+                         ? "歌单里的 \(missing) 首已不在曲库，点「添加曲目」重新选曲。"
+                         : "歌单是空的，点「添加曲目」选曲。")
                         .font(.system(size: 13))
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
@@ -883,9 +956,14 @@ struct UI2FeaturesView: View {
                         .disabled(index >= resolved.count - 1)
                         .opacity(index >= resolved.count - 1 ? 0.4 : 1)
                         featureChip("移除", false, danger: true) {
-                            store.removeTrack(
+                            if !store.removeTrack(
                                 playlistID: playlist.id,
-                                trackID: track.id)
+                                trackID: track.id) {
+                                status = store.saveBlocked
+                                    ? UI2PlaylistStore
+                                        .blockedMessage
+                                    : "移除失败，未移除。"
+                            }
                         }
                     }
                 }
@@ -916,8 +994,11 @@ struct UI2FeaturesView: View {
               let to = playlist.trackIDs.firstIndex(
                   of: resolved[target].id)
         else { return }
-        store.moveTrack(playlistID: playlist.id,
-                        from: from, to: to)
+        if !store.moveTrack(playlistID: playlist.id,
+                            from: from, to: to),
+           store.saveBlocked {
+            status = UI2PlaylistStore.blockedMessage
+        }
     }
 
     // MARK: 智能列表
@@ -989,7 +1070,9 @@ struct UI2FeaturesView: View {
 
     private var smartEmptyText: String {
         if library.tracks.isEmpty {
-            return "曲库是空的，先导入 MIDI。"
+            return library.isLoading
+                ? "正在加载曲库…"
+                : "曲库是空的，先导入 MIDI。"
         }
         switch smartKind {
         case .recent: return "还没有播放记录，播一首就会出现在这里。"
@@ -1043,12 +1126,13 @@ struct UI2FeaturesView: View {
         TextField(hint, text: text)
             .font(.system(size: 14))
             .foregroundStyle(DesignTokens.ink)
+            .autocorrectionDisabled()
+            .submitLabel(.done)
             .padding(.horizontal, 12)
             .frame(height: 44)
             .background(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous)
                 .fill(DesignTokens.cardStrong))
-            .keyboardDoneBar()
     }
 }
 
@@ -1117,6 +1201,11 @@ struct UI2BatchExportView: View {
     @State private var batchTask: Task<
         (zipURL: URL?, receipts: [UI2BatchReceipt],
          cancelled: Bool), Never>?
+    /// 批量代际：取消/切页后旧批的迟到进度与
+    /// 收尾不得写回（更不得覆盖新一批的状态/
+    /// 分享页）。await batch.value 不响应取消，
+    /// 只靠 task.cancel() 拦不住收尾写回。
+    @State private var batchGeneration = 0
 
     private var style: WCCommandStyle {
         WCWorkshopSession.shared.commandStyle
@@ -1191,6 +1280,9 @@ struct UI2BatchExportView: View {
                 featureChip("取消导出", false, danger: true) {
                     // detached 不继承外层取消，必须
                     // 直接取消批量任务本体
+                    batchGeneration += 1
+                    exporting = false
+                    progressText = "批量导出已取消。"
                     batchTask?.cancel()
                     task?.cancel()
                 }
@@ -1215,6 +1307,9 @@ struct UI2BatchExportView: View {
                 .disabled(exporting)
             if exporting {
                 featureChip("取消导出", false, danger: true) {
+                    batchGeneration += 1
+                    exporting = false
+                    progressText = "批量导出已取消。"
                     batchTask?.cancel()
                     task?.cancel()
                 }
@@ -1288,7 +1383,9 @@ struct UI2BatchExportView: View {
     @ViewBuilder
     private var emptyView: some View {
         if library.tracks.isEmpty {
-            Text("曲库是空的，先导入 MIDI。")
+            Text(library.isLoading
+                 ? "正在加载曲库…"
+                 : "曲库是空的，先导入 MIDI。")
                 .font(.system(size: 13))
                 .foregroundStyle(DesignTokens.inkSecondary)
         }
@@ -1408,6 +1505,8 @@ struct UI2BatchExportView: View {
         .onDisappear {
             // 切页签/关 Sheet：取消批量，不留后台导出
             // 完成后往已销毁视图塞分享页
+            batchGeneration += 1
+            exporting = false
             batchTask?.cancel()
             task?.cancel()
         }
@@ -1429,6 +1528,8 @@ struct UI2BatchExportView: View {
             return
         }
         exporting = true
+        batchGeneration += 1
+        let generation = batchGeneration
         receipts = []
         let exportKind = kind
         let exportSyntax = syntax
@@ -1448,7 +1549,11 @@ struct UI2BatchExportView: View {
                           onProgress: { text in
                               Task { @MainActor in
                                   // 旧版批量全程无进度文案，
-                                  // 长批看起来像卡死
+                                  // 长批看起来像卡死；已取消/
+                                  // 被新批取代的进度不写回
+                                  guard generation
+                                      == batchGeneration,
+                                      exporting else { return }
                                   progressText = text
                               }
                           })
@@ -1456,6 +1561,10 @@ struct UI2BatchExportView: View {
         batchTask = batch
         task = Task {
             let result = await batch.value
+            // 已取消（切页/点取消后又开了新批）：
+            // 旧批收尾不写状态、不弹分享页。
+            guard generation == batchGeneration,
+                  !Task.isCancelled else { return }
             receipts = result.receipts
             exporting = false
             confirmMismatch = false
@@ -1574,11 +1683,12 @@ struct UI2BatchExportView: View {
                 fileEntries.append(WCZip.FileEntry(
                     name: fileName, url: destination,
                     storeOnly: kind != .structure))
-                let kb = Double(receipt.byteCount) / 1024.0
                 receipts.append(UI2BatchReceipt(
                     title: title, ok: true,
-                    detail: "\(fileName) · \(receipt.blocks) 块 · "
-                        + String(format: "%.1f KB", kb)
+                    detail: "\(fileName) · \(receipt.blocks.formatted()) 块 · "
+                        + ByteCountFormatter.string(
+                            fromByteCount: Int64(receipt.byteCount),
+                            countStyle: .file)
                         + (kind == .structure
                             ? ""
                             : " · \(saveEncryption.label)")
@@ -1637,9 +1747,10 @@ struct UI2BatchExportView: View {
                 as? Int) ?? 0
             receipts.append(UI2BatchReceipt(
                 title: "打包", ok: true,
-                detail: String(
-                    format: "%.1f KB · SHA %@（已回读校验）",
-                    Double(zipSize) / 1024.0, String(sha.prefix(12)))))
+                detail: ByteCountFormatter.string(
+                    fromByteCount: Int64(zipSize),
+                    countStyle: .file)
+                    + " · SHA \(sha.prefix(12))（已回读校验）"))
             return (zipURL, receipts, false)
         } catch {
             // 坏包不留临时目录冒充成品
@@ -1881,6 +1992,7 @@ struct UI2ToolsView: View {
                 set: { bpm = min(max(Int($0), 30), 240) }),
                    in: 30...240, step: 1)
                 .tint(DesignTokens.accent)
+                .accessibilityLabel("节拍器速度")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach([60, 80, 100, 120, 140, 160],
@@ -2124,7 +2236,7 @@ struct UI2RecommendView: View {
             return library.isLoading
                 ? "正在读取曲库…"
                 : "曲库是空的，先导入 MIDI，"
-                    + "或到「在线曲库」粘贴直链下载。"
+                    + "或到「在线曲库」粘贴下载链接。"
         }
         return "暂时没有可推荐的曲目。"
     }
@@ -2227,6 +2339,10 @@ final class UI2OnlineImportModel: ObservableObject {
 
     private var downloader: UI2MIDIDownloader?
     private weak var library: CoreLibrary?
+    /// 取消标记：下载恰在完成瞬间被取消/切页时，
+    /// onFinish 的成功回调可能已排队；靠标记拦下，
+    /// 不把用户已取消的曲目偷偷导入曲库。
+    private var cancelled = false
 
     var isBusy: Bool { phase != .idle }
 
@@ -2235,7 +2351,7 @@ final class UI2OnlineImportModel: ObservableObject {
         let text = urlText.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            fail("先粘贴 MIDI 直链。")
+            fail("先粘贴 MIDI 下载链接。")
             return
         }
         guard let url = Self.parseURL(text) else {
@@ -2252,6 +2368,7 @@ final class UI2OnlineImportModel: ObservableObject {
             return
         }
         self.library = library
+        cancelled = false
         phase = .downloading
         progress = nil
         downloadedBytes = 0
@@ -2271,8 +2388,29 @@ final class UI2OnlineImportModel: ObservableObject {
         }
         downloader.onFinish = { [weak self] result in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self else {
+                    // 页面已销毁：下载到的临时文件
+                    // 无人导入也无人清理，必须删掉，
+                    // 不在临时目录泄漏整包下载。
+                    if case .success(let fileURL) = result {
+                        try? FileManager.default.removeItem(
+                            at: fileURL
+                                .deletingLastPathComponent())
+                    }
+                    return
+                }
                 self.downloader = nil
+                if self.cancelled {
+                    if case .success(let fileURL) = result {
+                        try? FileManager.default.removeItem(
+                            at: fileURL
+                                .deletingLastPathComponent())
+                    }
+                    self.phase = .idle
+                    self.progress = nil
+                    self.fail("已取消下载。")
+                    return
+                }
                 switch result {
                 case .success(let fileURL):
                     await self.importDownloaded(fileURL)
@@ -2287,6 +2425,10 @@ final class UI2OnlineImportModel: ObservableObject {
     }
 
     func cancel() {
+        // 导入阶段已落盘入库、无法撤销，不假装取消；
+        // 下载阶段（含完成回调排队中）一律拦下。
+        guard phase == .downloading else { return }
+        cancelled = true
         downloader?.cancel()
     }
 
@@ -2324,7 +2466,7 @@ final class UI2OnlineImportModel: ObservableObject {
             phase = .idle
             progress = nil
             fail("下载到的不是 MIDI 文件，"
-                + "确认是 .mid 直链而不是网页。")
+                + "确认链接指向 .mid 文件，而不是网页。")
             return
         }
         phase = .importing
@@ -2384,7 +2526,23 @@ private final class UI2MIDIDownloader: NSObject,
 
     private var session: URLSession?
     private var task: URLSessionDownloadTask?
-    private var presetFailure: String?
+    // presetFailure 由主线程 cancel/熔断写、delegate
+    // 队列读，finished 只在 delegate 队列；前者加锁
+    // 防数据竞争读到半写状态。
+    private let stateLock = NSLock()
+    private var presetFailureStorage: String?
+    private var presetFailure: String? {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return presetFailureStorage
+        }
+        set {
+            stateLock.lock()
+            presetFailureStorage = newValue
+            stateLock.unlock()
+        }
+    }
     private var finished = false
 
     func start(url: URL) {
@@ -2439,7 +2597,7 @@ private final class UI2MIDIDownloader: NSObject,
             as? Int) ?? nil
         guard let size, size > 0 else {
             finishFailure("下载到的文件是空的，"
-                + "确认直链有效。")
+                + "确认下载链接有效。")
             return
         }
         guard Int64(size) <= Self.maxBytes else {
@@ -2506,11 +2664,28 @@ private final class UI2MIDIDownloader: NSObject,
         name = (name as NSString).lastPathComponent
         name = name.trimmingCharacters(
             in: .whitespacesAndNewlines)
+        // 冒号/控制字符在文件系统与分享面板里都会
+        // 变样，统一换下划线；前导点防隐藏文件。
+        name = String(String.UnicodeScalarView(
+            name.unicodeScalars.map {
+                CharacterSet(charactersIn: ":")
+                    .union(.controlCharacters)
+                    .contains($0) ? "_" : $0
+            }))
+        while name.hasPrefix(".") { name.removeFirst() }
         if name == "." || name == ".." { name = "" }
         let ext = (name as NSString).pathExtension.lowercased()
-        if ["mid", "midi"].contains(ext) { return name }
-        let stem = (name as NSString).deletingPathExtension
+        var stem = (name as NSString).deletingPathExtension
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 服务器建议名可长达数百字，超文件系统单名
+        // 上限时 moveItem 必失败且重试永远同错；
+        // 截到 100 字（保留扩展名口径）再落盘。
+        if stem.count > 100 { stem = String(stem.prefix(100)) }
+        stem = stem.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if ["mid", "midi"].contains(ext), !stem.isEmpty {
+            return stem + "." + ext
+        }
         return (stem.isEmpty ? "下载曲目" : stem) + ".mid"
     }
 
@@ -2520,7 +2695,7 @@ private final class UI2MIDIDownloader: NSObject,
             return "服务器拒绝下载（403），"
                 + "可能需要登录或链接已过期。"
         case 404:
-            return "链接不存在（404），确认直链无误。"
+            return "链接打不开（404），确认下载链接没贴错。"
         default:
             return "服务器返回错误（\(code)），下载失败。"
         }
@@ -2539,7 +2714,7 @@ private final class UI2MIDIDownloader: NSObject,
             return "连不上这个地址，确认链接无误。"
         case .appTransportSecurityRequiresSecureConnection:
             return "该链接是 http 明文，系统不允许下载，"
-                + "请换 https 直链。"
+                + "请换 https 开头的下载链接。"
         case .secureConnectionFailed,
              .serverCertificateUntrusted,
              .serverCertificateHasBadDate,
@@ -2561,7 +2736,7 @@ struct UI2OnlineLibraryView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("粘贴 MIDI 直链")
+                Text("粘贴 MIDI 下载链接")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(DesignTokens.ink)
                 Text("下载后存入曲库，单文件上限 64MB。")
@@ -2584,7 +2759,6 @@ struct UI2OnlineLibraryView: View {
                             cornerRadius: DesignTokens.smallCardRadius,
                             style: .continuous)
                             .fill(DesignTokens.cardStrong))
-                        .keyboardDoneBar()
                     actionButton
                 }
                 if model.phase == .downloading {
@@ -2625,6 +2799,8 @@ struct UI2OnlineLibraryView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .contentMargins(.bottom, 24, for: .scrollContent)
+        // 滑内容交互式收键盘（粘贴链接输入时）
+        .scrollDismissesKeyboard(.interactively)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.32)), value: model.phase)
@@ -2639,8 +2815,10 @@ struct UI2OnlineLibraryView: View {
     }
 
     private var progressText: String {
-        let mb = Double(model.downloadedBytes) / 1_048_576
-        let downloaded = String(format: "已下载 %.1f MB", mb)
+        let downloaded = "已下载 "
+            + ByteCountFormatter.string(
+                fromByteCount: model.downloadedBytes,
+                countStyle: .file)
         guard let progress = model.progress else {
             return downloaded
         }
@@ -2662,7 +2840,9 @@ struct UI2OnlineLibraryView: View {
                 .buttonStyle(PressScaleButtonStyle())
         case .idle, .importing:
             Button(model.phase == .importing
-                   ? "导入中" : "下载导入") { start() }
+                   ? "导入中"
+                   : (model.statusIsError
+                      ? "重试下载" : "下载导入")) { start() }
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(DesignTokens.primaryInk)
                 .padding(.horizontal, 18)

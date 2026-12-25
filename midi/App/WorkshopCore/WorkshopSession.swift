@@ -363,8 +363,9 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         let opt = options(for: .injectSave)
-        // 手动选择已被本次注入消费，下次重新跟随进来状态。
-        saveEncryptionUserEdited = false
+        // 手动选择等注入真正成功才消费（见 runExport
+        // onSuccess）：取消/失败后重试同一存档时，
+        // probe 不能把手动选择覆盖回进来状态。
         let ext = outputExtension.lowercased() == "mcworld"
             ? "mcworld" : "zip"
         let base = WCEngine.sanitizeFileBase(
@@ -373,7 +374,9 @@ final class WCWorkshopSession: ObservableObject {
         // 文件名语法以回执实际语法为准，这里先按建议口径，
         // 注入完成后 UI 用 receipt.fileName 展示。
         let style = commandStyle
-        runExport { token, progress in
+        runExport(onSuccess: { [weak self] in
+            self?.saveEncryptionUserEdited = false
+        }) { token, progress in
             let receipt = try WCInjector.inject(
                 saveURL: saveURL, outputURL: destination,
                 song: song, opt: opt, commandStyle: style,
@@ -388,6 +391,7 @@ final class WCWorkshopSession: ObservableObject {
     }
 
     private func runExport(
+        onSuccess: @escaping @MainActor () -> Void = {},
         _ work: @escaping @Sendable (
             WCCancelToken, @escaping WCProgress
         ) throws -> WCReceipt
@@ -418,6 +422,7 @@ final class WCWorkshopSession: ObservableObject {
                 await MainActor.run {
                     self?.finishExport(generation: generation) {
                         session in
+                        onSuccess()
                         session.exportProgress = 1
                         session.lastReceipt = receipt
                         if let warning = receipt.warning {

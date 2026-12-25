@@ -1,5 +1,20 @@
 import SwiftUI
 
+/// 条件 contextMenu：禁用时完全不挂长按识别器
+/// （空菜单仍装识别器抢点按/滚动，同封面菜单口径）。
+private struct SearchRowMenuModifier<MenuContent: View>:
+    ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menu: () -> MenuContent
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu { menu() }
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: - 搜索 / 音色库
 
 /// UI2 搜索页：双段玻璃胶囊切换曲库搜索 / 音色库。
@@ -62,10 +77,23 @@ struct UI2SearchSoundView: View {
     /// 搜索框焦点：键盘升起时批量栏让位（见 overlay），
     /// 键盘不盖批量栏、批量栏也不盖搜索结果。
     @FocusState private var searchFocused: Bool
+    /// 结果列表滚动锚点（顶行曲目 id）：竖屏 List
+    /// 与横屏网格是两个容器，旋转换容器时靠它
+    /// 恢复滚到同一行，不回顶部（见 resultList）。
+    @State private var scrolledTrackID: String?
+    /// 顶栏横竖布局：AnyLayout 切换不换子视图
+    /// 身份，搜索框旋转时不重建、焦点与键盘
+    /// 不丢（旧版横/竖两棵树，旋转即收键盘）。
+    private var topBarLayout: AnyLayout {
+        isLandscape
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(spacing: 8))
+    }
     @State private var batchDeleteConfirm = false
     @State private var batchShareURLs: [URL]?
     @ObservedObject private var playlistStore =
         UI2PlaylistStore.shared
+    @Namespace private var segmentNS
 
     private enum Segment: Hashable { case search, soundFonts }
 
@@ -126,53 +154,42 @@ struct UI2SearchSoundView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaBar(edge: .top, spacing: 0) {
-            Group {
-                if isLandscape {
-                    // 横屏：双段+搜索框横向并排一行，
-                    // 筛选栏第二行压扁，顶栏总高约
-                    // 46+8+30（竖屏三行约 160）
-                    VStack(spacing: 8) {
-                        HStack(spacing: 12) {
-                            GlassSegmented(
-                                options: [
-                                    (Segment.search, "曲库搜索"),
-                                    (Segment.soundFonts,
-                                     "音色库")],
-                                selection: $segment)
-                            if segment == .search {
-                                searchField
-                                    .transition(.gradientBlurPop)
-                            } else {
-                                Spacer(minLength: 0)
-                            }
-                        }
-                        if segment == .search {
-                            sortFilterBar
-                                .transition(.gradientBlurPop)
-                        }
-                    }
-                    .padding(.top, DesignTokens.scaled(
-                        DesignTokens.topBarInset,
-                        landscape: true))
-                    .padding(.bottom, 8)
-                } else {
-                    VStack(spacing: 12) {
+            // 横屏：双段+搜索框并排一行、筛选栏
+            // 第二行；竖屏：分段撑满/搜索框/筛选
+            // 三行。同一棵树经 AnyLayout 切横竖
+            // （topBarLayout），搜索框身份不变，
+            // 旋转不丢焦点不收键盘；分段控件本身
+            // 横竖两款（固定宽/撑满）可换，无状态。
+            VStack(spacing: 8) {
+                topBarLayout {
+                    if isLandscape {
                         GlassSegmented(
-                            options: [(Segment.search, "曲库搜索"),
-                                      (Segment.soundFonts, "音色库")],
+                            options: [
+                                (Segment.search, "曲库搜索"),
+                                (Segment.soundFonts,
+                                 "音色库")],
                             selection: $segment)
-                            .frame(maxWidth: .infinity)
-                        if segment == .search {
-                            searchField
-                                .transition(.gradientBlurPop)
-                            sortFilterBar
-                                .transition(.gradientBlurPop)
-                        }
+                    } else {
+                        fullWidthSegmented
                     }
-                    .padding(.top, DesignTokens.topBarInset)
-                    .padding(.bottom, 8)
+                    if segment == .search {
+                        searchField
+                            .transition(.gradientBlurPop)
+                    } else if isLandscape {
+                        Spacer(minLength: 0)
+                    }
+                }
+                if segment == .search {
+                    sortFilterBar
+                        .transition(.gradientBlurPop)
                 }
             }
+            .padding(.top, isLandscape
+                ? DesignTokens.scaled(
+                    DesignTokens.topBarInset,
+                    landscape: true)
+                : DesignTokens.topBarInset)
+            .padding(.bottom, 8)
             .padding(.horizontal, DesignTokens.margin)
             .frame(maxWidth: .infinity)
             // D2：顶栏加背景材质（.bar 随深浅自适应），
@@ -224,8 +241,8 @@ struct UI2SearchSoundView: View {
             }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            debouncedNeedle = raw.trimmingCharacters(
-                in: .whitespaces).lowercased()
+            debouncedNeedle = Self.folded(raw.trimmingCharacters(
+                in: .whitespacesAndNewlines))
             recomputeRows()
         }
         .confirmationDialog(
@@ -286,6 +303,9 @@ struct UI2SearchSoundView: View {
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($searchFocused)
+                // 键盘「搜索」键收键盘看结果（旧版
+                // 无 onSubmit，按了没反应只能找完成条）
+                .onSubmit { searchFocused = false }
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -300,10 +320,56 @@ struct UI2SearchSoundView: View {
                 .accessibilityLabel("清除搜索")
             }
         }
-        .padding(.horizontal, DesignTokens.margin)
-        .frame(minHeight: DesignTokens.scaled(
-            DesignTokens.capsulePrimaryHeight,
-            landscape: isLandscape))
+        // 内距 16（旧 margin 20 占搜索文字宽）；
+        // 高 56→48 压缩顶栏（横屏原缩放亦 48）
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .liquidGlassSurface(in: Capsule(), interactive: true)
+    }
+
+    /// 竖屏撑满分段：两段等宽吃满页边距内宽，
+    /// 选中滑块 matchedGeometry 滑动（同
+    /// GlassSegmented 视觉口径，段宽撑满）。
+    private var fullWidthSegmented: some View {
+        HStack(spacing: 2) {
+            ForEach([(Segment.search, "曲库搜索"),
+                     (Segment.soundFonts, "音色库")],
+                    id: \.0) { option in
+                Button {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: searchReduceMotion,
+                        .snappy(duration: 0.25))) {
+                        segment = option.0
+                    }
+                } label: {
+                    Text(option.1)
+                        .font(.system(size: 14,
+                                      weight: .semibold))
+                        .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity,
+                               minHeight: DesignTokens
+                                   .capsuleSecondaryHeight - 8)
+                        .background {
+                            if segment == option.0 {
+                                Color.clear
+                                    .liquidSelectionSlider()
+                                    .matchedGeometryEffect(
+                                        id: "searchSegment",
+                                        in: segmentNS)
+                            }
+                        }
+                        .contentShape(Capsule())
+                        // 视觉 38 高，命中扩到 44
+                        .expandedTouchTarget(vertical: 3)
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityAddTraits(
+                    segment == option.0 ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity)
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
@@ -326,7 +392,21 @@ struct UI2SearchSoundView: View {
     private func recomputeTitled() {
         titledCache = computeTitled()
         titledComputed = true
+        // 只清已不在曲库的选中（删除后计数不虚报），
+        // 筛选/搜索造成的不可见不算取消选中
+        selectedIDs.formIntersection(
+            Set(library.tracks.map(\.id)))
         recomputeRows()
+    }
+
+    /// 搜索归一：大小写/重音/全半角不敏感
+    /// （旧版只 lowercased，Café 搜 cafe、全角
+    /// 字母搜半角都找不到）。
+    private static func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive,
+                               .diacriticInsensitive,
+                               .widthInsensitive],
+                     locale: .current)
     }
 
     /// 防抖词 + 筛选 + 排序一次算完存快照，
@@ -340,44 +420,98 @@ struct UI2SearchSoundView: View {
             rows = rows.filter {
                 library.isFavorite($0.track) }
         case .unnamed:
-            rows = rows.filter {
-                $0.title == "未命名曲目"
-                    || $0.title.hasPrefix("未命名曲目 ") }
+            // 按真未命名判定（哈希名且无有效别名），
+            // 不按显示名猜：用户把别名/原名就叫
+            // 「未命名曲目 1」不该被误筛进来。
+            rows = rows.filter { row in
+                let alias = library.aliases[row.track.id]?
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                let hasAlias = !(alias ?? "").isEmpty
+                    && !CoreTitleFormatter.isHashName(alias ?? "")
+                return !hasAlias
+                    && CoreTitleFormatter.isHashName(
+                        row.track.title)
+            }
         }
         if !debouncedNeedle.isEmpty {
             rows = rows.filter {
-                $0.title.lowercased()
+                Self.folded($0.title)
                     .contains(debouncedNeedle)
-                    || $0.track.title.lowercased()
+                    || Self.folded($0.track.title)
+                        .contains(debouncedNeedle)
+                    // 未命名小字露的是原始文件名，
+                    // 按文件名片段也搜得到
+                    || Self.folded($0.track.id)
                         .contains(debouncedNeedle)
             }
         }
         let ascending = sortAscending
         rows.sort { a, b in
-            let less: Bool
+            // 主键比较须是严格弱序：旧版降序用
+            // !less，主键相等时双向都返回 true，
+            // 等值行顺序任意甚至被 sort 判违规。
+            // 相等时恒按标题→id 定序（不随方向翻）。
+            let order: ComparisonResult
             switch sortKey {
             case .added:
-                less = (a.track.addedAt ?? .distantPast)
-                    < (b.track.addedAt ?? .distantPast)
+                let x = a.track.addedAt ?? .distantPast
+                let y = b.track.addedAt ?? .distantPast
+                order = x == y ? .orderedSame
+                    : (x < y ? .orderedAscending
+                       : .orderedDescending)
             case .title:
-                less = a.title.localizedStandardCompare(
-                    b.title) == .orderedAscending
+                order = a.title.localizedStandardCompare(
+                    b.title)
             case .duration:
-                less = a.track.duration < b.track.duration
+                order = a.track.duration == b.track.duration
+                    ? .orderedSame
+                    : (a.track.duration < b.track.duration
+                       ? .orderedAscending
+                       : .orderedDescending)
             case .notes:
-                less = a.track.noteCount < b.track.noteCount
+                order = a.track.noteCount == b.track.noteCount
+                    ? .orderedSame
+                    : (a.track.noteCount < b.track.noteCount
+                       ? .orderedAscending
+                       : .orderedDescending)
             }
-            return ascending ? less : !less
+            if order != .orderedSame {
+                return ascending
+                    ? order == .orderedAscending
+                    : order == .orderedDescending
+            }
+            let byTitle = a.title
+                .localizedStandardCompare(b.title)
+            if byTitle != .orderedSame {
+                return byTitle == .orderedAscending
+            }
+            return a.track.id < b.track.id
         }
         filteredRows = rows
-        // 已删/已筛掉的选中项清掉，批量数不虚报
-        selectedIDs.formIntersection(
-            Set(rows.map(\.track.id)))
+        // 选中不随筛选/搜索清除（与 selectedTracks
+        // 全库口径一致，改词后批量对象不悄悄变少）；
+        // 已删曲目的选中在 recomputeTitled 按全库清。
     }
 
     // MARK: 排序 / 筛选 / 多选栏
 
     private var sortFilterBar: some View {
+        // SE 窄宽筛选+排序+多选总宽溢出：竖屏
+        // 横滑不压缩截断（旧 Spacer 挤压各胶囊）；
+        // 横屏宽裕不横滑、不撑高顶栏，命中扩张
+        // 落在顶栏行距/底距内
+        if isLandscape {
+            sortFilterRow
+        } else {
+            ScrollView(.horizontal,
+                       showsIndicators: false) {
+                sortFilterRow.frame(height: 44)
+            }
+        }
+    }
+
+    private var sortFilterRow: some View {
         HStack(spacing: 8) {
             ForEach(FilterKind.allCases, id: \.self) { kind in
                 Button {
@@ -397,12 +531,14 @@ struct UI2SearchSoundView: View {
                             : DesignTokens.cardStrong,
                             in: Capsule())
                         .contentShape(Capsule())
+                        // 视觉 34/横 30，命中扩到 44
+                        .expandedTouchTarget(
+                            vertical: isLandscape ? 7 : 5)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityAddTraits(
                     filterKind == kind ? .isSelected : [])
             }
-            Spacer(minLength: 0)
             Menu {
                 Picker("排序", selection: Binding(
                     get: { sortKey },
@@ -420,7 +556,8 @@ struct UI2SearchSoundView: View {
                               ? "arrow.up" : "arrow.down")
                 }
             } label: {
-                Label(sortKey.label,
+                Label(sortKey.label
+                      + (sortAscending ? " ↑" : " ↓"),
                       systemImage: "arrow.up.arrow.down")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DesignTokens.ink)
@@ -428,16 +565,23 @@ struct UI2SearchSoundView: View {
                     .frame(height: isLandscape ? 30 : 34)
                     .liquidGlassSurface(in: Capsule())
                     .contentShape(Capsule())
+                    .expandedTouchTarget(
+                        vertical: isLandscape ? 7 : 5)
             }
-            Button(selecting ? "完成" : "多选") {
+            Button {
                 selecting.toggle()
                 if !selecting { selectedIDs = [] }
+            } label: {
+                Text(selecting ? "完成" : "多选")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DesignTokens.ink)
+                    .padding(.horizontal, 12)
+                    .frame(height: isLandscape ? 30 : 34)
+                    .liquidGlassSurface(in: Capsule())
+                    .contentShape(Capsule())
+                    .expandedTouchTarget(
+                        vertical: isLandscape ? 7 : 5)
             }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(DesignTokens.ink)
-            .padding(.horizontal, 12)
-            .frame(height: isLandscape ? 30 : 34)
-            .liquidGlassSurface(in: Capsule())
             .buttonStyle(PressScaleButtonStyle())
         }
     }
@@ -469,7 +613,9 @@ struct UI2SearchSoundView: View {
                         batchAddToPlaylist(created)
                     } else {
                         trackActions.notice =
-                            "歌单已达上限，未创建。"
+                            playlistStore.saveBlocked
+                            ? UI2PlaylistStore.blockedMessage
+                            : "歌单已达上限，未创建。"
                     }
                 }
             } label: {
@@ -496,46 +642,95 @@ struct UI2SearchSoundView: View {
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
+    /// 已选曲目按全库口径：改筛选/搜索词后
+    /// 已选里不在当前结果的仍算已选，批量栏
+    /// 计数与收藏/歌单/分享/删除实际对象一致。
+    /// 旧版只取 filteredRows 子集，计数说 N 首、
+    /// 实际只处理看得见的那部分。
     private var selectedTracks: [CoreTrack] {
-        filteredRows.map(\.track)
-            .filter { selectedIDs.contains($0.id) }
+        library.tracks.filter { selectedIDs.contains($0.id) }
     }
 
     private func batchFavorite() {
         let tracks = selectedTracks
         let allFavorite = tracks.allSatisfy {
             library.isFavorite($0) }
+        var changed = 0
+        var attempted = 0
         for track in tracks
         where library.isFavorite(track) == allFavorite {
+            attempted += 1
             library.toggleFavorite(track)
+            // 收藏达上限时 toggle 不生效并写
+            // errorMessage，按实际变化计数，
+            // 不报假成功。
+            if library.isFavorite(track) != allFavorite {
+                changed += 1
+            }
+        }
+        if changed < attempted,
+           let message = library.errorMessage {
+            library.errorMessage = nil
+            trackActions.notice = message
+            return
         }
         trackActions.notice = allFavorite
-            ? "已取消收藏 \(tracks.count) 首。"
-            : "已收藏 \(tracks.count) 首。"
+            ? "已取消收藏 \(changed) 首。"
+            : "已收藏 \(changed) 首。"
     }
 
     private func batchAddToPlaylist(_ playlist: UI2Playlist) {
+        let tracks = selectedTracks
         var added = 0
-        for track in selectedTracks
+        for track in tracks
         where playlistStore.addTrack(
             playlistID: playlist.id, trackID: track.id) {
             added += 1
         }
-        trackActions.notice = added > 0
-            ? "已加入歌单「\(playlist.name)」\(added) 首。"
-            : "选中的都已在歌单「\(playlist.name)」里。"
+        if added > 0 {
+            trackActions.notice =
+                "已加入歌单「\(playlist.name)」\(added) 首。"
+        } else if playlistStore.saveBlocked {
+            trackActions.notice =
+                UI2PlaylistStore.blockedMessage
+        } else if tracks.allSatisfy({
+            playlist.trackIDs.contains($0.id) }) {
+            trackActions.notice =
+                "选中的都已在歌单「\(playlist.name)」里。"
+        } else {
+            trackActions.notice = "歌单已达上限 "
+                + "\(UI2PlaylistStore.maxTracks) 首，未加入。"
+        }
     }
 
     private func batchDelete() {
         let tracks = selectedTracks
+        var removed = 0
+        var failed: [String] = []
         for track in tracks {
             library.delete(track: track)
-            engine.removeFromQueue(trackID: track.id)
+            if library.track(id: track.id) == nil {
+                engine.removeFromQueue(trackID: track.id)
+                removed += 1
+            } else {
+                failed.append(track.id)
+            }
         }
-        selectedIDs = []
-        selecting = false
-        trackActions.notice =
-            "已移入回收站 \(tracks.count) 首，可恢复。"
+        // 失败的保留选中可重试，不清队列冒充已删，
+        // 计数按实际移入回收站的说。
+        selectedIDs = Set(failed)
+        selecting = !failed.isEmpty
+        if failed.isEmpty {
+            trackActions.notice =
+                "已移入回收站 \(removed) 首，可恢复。"
+        } else {
+            let message = library.errorMessage
+            library.errorMessage = nil
+            trackActions.notice =
+                "已移入回收站 \(removed) 首，"
+                + "\(failed.count) 首删除失败已保留选中。"
+                + (message.map { "（\($0)）" } ?? "")
+        }
     }
 
     @ViewBuilder
@@ -553,10 +748,15 @@ struct UI2SearchSoundView: View {
                     spacing: 2) {
                     ForEach(rows, id: \.track.id) { row in
                         resultRow(row.track, title: row.title)
+                            .id(row.track.id)
                     }
                 }
                 .padding(.horizontal, DesignTokens.margin)
             }
+            // 与竖屏 List 共用滚动锚点：旋转换
+            // 容器后恢复到同一行，不回顶部
+            .scrollPosition(id: $scrolledTrackID,
+                            anchor: .top)
             .contentMargins(.bottom, listBottomMargin,
                             for: .scrollContent)
             .scrollEdgeEffectStyle(.soft,
@@ -574,15 +774,21 @@ struct UI2SearchSoundView: View {
             List {
                 ForEach(rows, id: \.track.id) { row in
                     resultRow(row.track, title: row.title)
+                        .id(row.track.id)
                         .listRowInsets(EdgeInsets(
                             top: 2, leading: DesignTokens.margin,
                             bottom: 2,
                             trailing: DesignTokens.margin))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                        // 多选模式不挂侧滑：旧版多选中
+                        // 左滑仍能单删/右滑收藏，与批量
+                        // 操作打架且易误触；空 actions
+                        // 不装侧滑手势
                         .swipeActions(
                             edge: .trailing,
                             allowsFullSwipe: false) {
+                            if !selecting {
                             Button(role: .destructive) {
                                 trackActions.requestDelete(
                                     row.track)
@@ -590,10 +796,12 @@ struct UI2SearchSoundView: View {
                                 Label("删除",
                                       systemImage: "trash")
                             }
+                            }
                         }
                         .swipeActions(
                             edge: .leading,
                             allowsFullSwipe: true) {
+                            if !selecting {
                             Button {
                                 library.toggleFavorite(row.track)
                             } label: {
@@ -607,10 +815,14 @@ struct UI2SearchSoundView: View {
                                             : "star")
                             }
                             .tint(DesignTokens.accent)
+                            }
                         }
                 }
             }
             .listStyle(.plain)
+            // 与横屏网格共用滚动锚点（见上）
+            .scrollPosition(id: $scrolledTrackID,
+                            anchor: .top)
             .scrollContentBackground(.hidden)
             .contentMargins(.bottom, listBottomMargin,
                             for: .scrollContent)
@@ -694,11 +906,16 @@ struct UI2SearchSoundView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .contextMenu {
-            UI2TrackMenuItems(track: track,
-                              queue: library.tracks,
-                              title: title)
-        }
+        // 多选模式不挂长按菜单（长按只应勾选，
+        // 旧版长按弹播放/删除菜单与多选打架）；
+        // 菜单播放队列与点按一致用当前筛选队列，
+        // 旧版用全库、播的下一首与所见列表不符
+        .modifier(SearchRowMenuModifier(enabled: !selecting) {
+            UI2TrackMenuItems(
+                track: track,
+                queue: filteredRows.map(\.track),
+                title: title)
+        })
         .accessibilityLabel(selecting
             ? (isSelected ? "取消选择 \(title)"
                           : "选择 \(title)")
@@ -707,35 +924,84 @@ struct UI2SearchSoundView: View {
             selecting && isSelected ? .isSelected : [])
     }
 
-    /// 双态留白空态：无大卡、无转盘。
+    /// 空态分因明示 + 可恢复动作：加载中不误报空库；
+    /// 纯筛选无结果不报「没有找到『』」，给看全部；
+    /// 搜索+筛选叠加时两个恢复入口都给。
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(DesignTokens.inkTertiary)
-            Text(library.tracks.isEmpty
-                 ? "曲库还是空的，先导入 MIDI"
-                 : "没有找到「\(debouncedNeedle)」")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(DesignTokens.inkSecondary)
-                // 长搜索词空态居中换行，不横向溢出
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            if !library.tracks.isEmpty, !query.isEmpty {
-                Button("清除搜索") { query = "" }
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .liquidGlassSurface(
-                        in: Capsule(), interactive: true)
-                    .buttonStyle(PressScaleButtonStyle())
+        let trimmedQuery = query.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let searching = !trimmedQuery.isEmpty
+        let filtering = filterKind != .all
+        return VStack(spacing: 12) {
+            if library.isLoading, library.tracks.isEmpty {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(DesignTokens.accent)
+                Text("正在加载曲库")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            } else {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(DesignTokens.inkTertiary)
+                Text(emptyMessage(searching: searching,
+                                  filtering: filtering,
+                                  trimmedQuery: trimmedQuery))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    // 长搜索词空态居中换行，不横向溢出
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    if searching {
+                        emptyAction("清除搜索") { query = "" }
+                    }
+                    if filtering, !library.tracks.isEmpty {
+                        emptyAction("看全部曲目") {
+                            filterRaw = FilterKind.all.rawValue
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, DesignTokens.margin)
         .padding(.bottom, dockClearance)
+    }
+
+    private func emptyMessage(searching: Bool,
+                              filtering: Bool,
+                              trimmedQuery: String) -> String {
+        if library.tracks.isEmpty {
+            return "曲库还是空的，先导入 MIDI"
+        }
+        switch (searching, filtering) {
+        case (true, true):
+            return "「\(filterKind.label)」里没有找到"
+                + "「\(trimmedQuery)」"
+        case (true, false):
+            return "没有找到「\(trimmedQuery)」"
+        case (false, true):
+            return filterKind == .favorite
+                ? "还没有收藏曲目，点曲目右滑或长按收藏"
+                : "没有未命名曲目"
+        case (false, false):
+            return "没有曲目"
+        }
+    }
+
+    private func emptyAction(_ title: String,
+                             action: @escaping () -> Void)
+        -> some View {
+        Button(title, action: action)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .liquidGlassSurface(
+                in: Capsule(), interactive: true)
+            .buttonStyle(PressScaleButtonStyle())
     }
 }
 
@@ -786,12 +1052,19 @@ struct UI2ControlView: View {
                             recentStrip
                                 .frame(maxWidth: .infinity,
                                        alignment: .leading)
+                        } else {
+                            recentEmptyStrip
+                                .frame(maxWidth: .infinity,
+                                       alignment: .leading)
                         }
                     }
                 } else {
                     statsBlock
                     if !recentTracks.isEmpty {
                         recentStrip
+                    } else {
+                        // 无近期不留空白带：同高占位说明
+                        recentEmptyStrip
                     }
                 }
                 WhiteCapsuleButton(title: "进入 MC 工坊") {
@@ -828,7 +1101,7 @@ struct UI2ControlView: View {
 
     private var statsBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("\(library.tracks.count)")
+            Text("\(library.tracks.count.formatted())")
                 .monospacedDigit()
                 .font(DesignTokens.titleFont(
                     isLandscape ? 44 : 64))
@@ -837,6 +1110,8 @@ struct UI2ControlView: View {
             Text("首曲目 · \(totalNotes.formatted()) 音符")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(DesignTokens.inkSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(appeared ? 1 : 0)
@@ -860,6 +1135,43 @@ struct UI2ControlView: View {
             }
     }
 
+    /// 无近期占位：与 recentStrip 同高（标题+
+    /// 缩略条），页面节奏不塌、不留空白带。
+    private var recentEmptyStrip: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("最近播放")
+                .font(DesignTokens.headingFont(17))
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(DesignTokens.inkTertiary)
+                Text(library.isLoading && library.tracks.isEmpty
+                         ? "正在加载曲库…"
+                         : "播放一首曲目后会出现在这里")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity,
+                   minHeight: isLandscape ? 86 : 98,
+                   alignment: .leading)
+            .background(DesignTokens.card,
+                        in: RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.smallCardRadius,
+                            style: .continuous))
+            .overlay(RoundedRectangle(
+                cornerRadius: DesignTokens.smallCardRadius,
+                style: .continuous)
+                .stroke(DesignTokens.glassStroke,
+                        lineWidth:
+                            DesignTokens.glassStrokeWidth))
+        }
+    }
+
     private var recentStrip: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("最近播放")
@@ -870,7 +1182,13 @@ struct UI2ControlView: View {
                         recentThumb(row.track, title: row.title)
                     }
                 }
+                // 竖屏出血到屏边：首尾缩略图与页边距
+                // 对齐，渐变模糊落在屏边而非边距内切断
+                .padding(.horizontal,
+                         isLandscape ? 0 : DesignTokens.margin)
             }
+            .padding(.horizontal,
+                     isLandscape ? 0 : -DesignTokens.margin)
             .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             .scrollIndicators(.hidden)
             .animation(UI2Motion.resolve(
@@ -920,9 +1238,11 @@ struct UI2ControlView: View {
         }
         .buttonStyle(PressScaleButtonStyle())
         .contextMenu {
-            UI2TrackMenuItems(track: track,
-                              queue: library.tracks,
-                              title: title)
+            // 与点按一致用最近队列，旧版全库队列
+            UI2TrackMenuItems(
+                track: track,
+                queue: recentTracks.map(\.track),
+                title: title)
         }
         .accessibilityLabel("播放 \(title)")
     }

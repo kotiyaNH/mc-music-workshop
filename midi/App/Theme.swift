@@ -316,7 +316,7 @@ struct Palette {
     var accent: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
     /// 唯一彩色点缀：只给状态点/已覆盖标记/成功与进度，
     /// 绝不做绿框/光晕/大面积填充（26.4.0 选中底改浅灰）。
-    var green: Color { isDark ? hex(0x3DDC84) : hex(0x1E9E57) }
+    var green: Color { isDark ? hex(0x3DDC84) : hex(0x177A44) } // 浅色旧 1E9E57 白底 3.45:1 小字不达标
     /// Toggle/Slider 专用 tint（26.4.5 审计 P0）：根视图
     /// .tint(accent) 深色近白/浅色近黑，开关开启态轨道与
     /// 白色旋钮同色、滑杆填充与拇指同色，状态不可辨。
@@ -471,6 +471,16 @@ final class UIState: ObservableObject {
     }
 
     @Published var showHelp = false
+    /// 跨页导航请求（空曲页磁贴/音轨菜单等深层
+    /// 入口用）：根容器与播放页按 kind 消费。
+    /// 旧版这些入口只写 phoneTab/showHelp/
+    /// importMode，无人观察，点了全是死钮。
+    @Published private(set) var navRequestID = 0
+    private(set) var navRequestKind: WindowKind?
+    func requestNav(_ kind: WindowKind) {
+        navRequestKind = kind
+        navRequestID += 1
+    }
     /// 曲库「只看收藏」开关：开始菜单/工具栏磁贴与曲库内按钮共用，
     /// 磁贴点开曲库时直接落到收藏列表，不是只开窗。
     @Published var libraryFavoritesOnly = false

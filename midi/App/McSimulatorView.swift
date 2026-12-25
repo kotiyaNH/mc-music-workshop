@@ -72,12 +72,19 @@ struct McSimulatorModule: View {
     @State private var baseZoom: Double = 1
     @GestureState private var dragOffset: CGSize = .zero
     @GestureState private var magnify: CGFloat = 1
+    /// 最近捏合时刻：捏合中/刚结束的拖动不提交旋转
+    @State private var lastPinchAt: Date?
     private var yaw: Double {
-        baseYaw + Double(dragOffset.width) * 0.008
+        // 捏合中冻结旋转预览，与 onEnded 不提交一致，
+        // 不先转走再弹回
+        baseYaw + (magnify == 1
+                   ? Double(dragOffset.width) * 0.008 : 0)
     }
     private var pitch: Double {
         min(1.35, max(0.08,
-                      basePitch + Double(dragOffset.height) * 0.008))
+                      basePitch + (magnify == 1
+                          ? Double(dragOffset.height) * 0.008
+                          : 0)))
     }
     private var zoom: Double {
         min(4, max(0.35, baseZoom * Double(magnify)))
@@ -137,8 +144,8 @@ struct McSimulatorModule: View {
             if let sim = preview {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("\(sim.syntax.label) · 占地 \(sim.sizeX)×\(sim.sizeZ)"
-                         + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count) 块"
-                         + " · \(sim.totalTicks / 20) 秒")
+                         + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count.formatted()) 块"
+                         + " · \(formatTime(Double(sim.totalTicks) / 20))")
                         .font(.system(size: 11)).tracking(1)
                         .foregroundStyle(pal.secondary)
                     tower3D(sim)
@@ -181,14 +188,14 @@ struct McSimulatorModule: View {
                         Text("倍速").font(.system(size: 11))
                             .foregroundStyle(pal.faint)
                         ForEach([0.5, 1.0, 1.5, 2.0], id: \.self) { s in
-                            pill("\(s)×", selected: speed == s) {
+                            pill(speedText(Float(s)), selected: speed == s) {
                                 speed = s
                             }
                         }
                         Spacer(minLength: 0)
                     }
                     HStack(spacing: 8) {
-                        Text("tick \(Int(tickFloat)) / \(sim.totalTicks)")
+                        Text("进度 \(Int(tickFloat).formatted()) / \(sim.totalTicks.formatted()) 步")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(pal.secondary)
                         Slider(
@@ -209,11 +216,12 @@ struct McSimulatorModule: View {
                                 }),
                             in: 0...1)
                             .tint(pal.controlTint)
+                            .accessibilityLabel("模拟进度")
                     }
                     commandBox(sim)
                 }
             } else {
-                Text("选曲解析后，这里模拟命令方块塔逐 tick 播放与 3D 结构，"
+                Text("选曲解析后，这里模拟命令方块塔一步步播放与 3D 结构，"
                      + "导出前先验有没有声、结构对不对。")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.secondary)
@@ -403,7 +411,7 @@ struct McSimulatorModule: View {
             ? sim.blocks[activeIndex] : nil
         return VStack(alignment: .leading, spacing: 4) {
             Text(active.map {
-                "当前命令 #\($0.index + 1) · tick \($0.tick)"
+                "当前命令 #\($0.index + 1) · 第 \($0.tick) 步"
                     + " · (\($0.x), \($0.y), \($0.z))"
             } ?? "当前命令：按按钮开始模拟")
                 .font(.system(size: 11)).tracking(1)
@@ -670,6 +678,13 @@ struct McSimulatorModule: View {
                     state = value.translation
                 }
                 .onEnded { value in
+                    // 双指捏合时质心位移会同时喂拖动：
+                    // 旧版缩放完视角还被质心漂移转走
+                    if let lastPinchAt,
+                       Date().timeIntervalSince(lastPinchAt)
+                           < 0.35 {
+                        return
+                    }
                     baseYaw += Double(value.translation.width)
                         * 0.008
                     basePitch = min(1.35, max(0.08, basePitch
@@ -682,6 +697,7 @@ struct McSimulatorModule: View {
                 .updating($magnify) { value, state, _ in
                     state = value.magnification
                 }
+                .onChanged { _ in lastPinchAt = Date() }
                 .onEnded { value in
                     baseZoom = min(4, max(0.35, baseZoom
                         * Double(value.magnification)))

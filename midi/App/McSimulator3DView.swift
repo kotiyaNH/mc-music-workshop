@@ -410,7 +410,7 @@ private struct McSimulator3DContent: View {
                 Circle().fill(pal.faint)
                     .frame(width: 6, height: 6)
                 Text("\(sim.syntax.label) · 占地 \(sim.sizeX)×\(sim.sizeZ)"
-                     + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count) 块")
+                     + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count.formatted()) 块")
                     .font(.system(size: 11)).tracking(1)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1)
@@ -436,7 +436,7 @@ private struct McSimulator3DContent: View {
                     }
                     tickPlaying.toggle()
                 }
-                Text("tick \(Int(tickFloat)) / \(sim.totalTicks)")
+                Text("进度 \(Int(tickFloat)) / \(sim.totalTicks) 步")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(pal.secondary)
                 Spacer(minLength: 0)
@@ -827,7 +827,7 @@ private struct McSimulator3DContent: View {
         }
         return VStack(alignment: .leading, spacing: 4) {
             Text(block.map {
-                "命令方块 #\($0.index + 1) · tick \($0.tick)"
+                "命令方块 #\(($0.index + 1).formatted()) · 第 \($0.tick.formatted()) 步"
                     + " · (\($0.x), \($0.y), \($0.z)) · \($0.blockName)"
             } ?? (selected == -1
                 ? "按钮 · (\(sim.buttonX), \(sim.buttonY), "

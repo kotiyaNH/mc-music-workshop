@@ -94,6 +94,7 @@ enum WCArchiveImport {
             let resolvedContainer = container
                 .resolvingSymlinksInPath().standardizedFileURL
             let containerPath = resolvedContainer.path
+            var seenDestinations = Set<String>()
             for meta in reader.entries {
                 // 跳过目录项与 macOS 资源叉垃圾。
                 if meta.name.hasSuffix("/")
@@ -111,6 +112,14 @@ enum WCArchiveImport {
                     container: resolvedContainer,
                     containerPath: containerPath) else {
                     throw WCError("压缩包里有不安全的路径"
+                        + "（\(meta.name)），已拒绝导入。")
+                }
+                // 中央目录已拒同名条目，但 "a\\b" 与
+                // "a/b"、大小写变体在落盘时是同一
+                // 路径，后写覆盖先写会静默丢文件。
+                guard seenDestinations.insert(
+                    dest.path.lowercased()).inserted else {
+                    throw WCError("压缩包里有重复路径条目"
                         + "（\(meta.name)），已拒绝导入。")
                 }
                 let data = try reader.entryData(
@@ -192,9 +201,11 @@ enum WCArchiveImport {
                 }
                 return
             }
+            // 不跳隐藏目录：存档可能在隐藏文件夹里，
+            // 跳过就报「没找到存档」。
             let children = (try? fm.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles])) ?? []
+                options: [])) ?? []
             for child in children
             where (try? child.resourceValues(
                 forKeys: [.isDirectoryKey]))?.isDirectory == true {
@@ -216,7 +227,9 @@ enum WCArchiveImport {
             at: save.url,
             includingPropertiesForKeys: [.isRegularFileKey,
                                         .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]) else {
+            // 不跳隐藏文件：导入时解压进来的隐藏文件
+            // 导出时丢掉就是往返丢数据。
+            options: []) else {
             throw WCError("读不到存档目录，无法打包导出。")
         }
         let rootPath = save.url.standardizedFileURL.path
@@ -247,9 +260,12 @@ enum WCArchiveImport {
             let path = file.standardizedFileURL.path
             guard path.hasPrefix(rootPath + "/") else { continue }
             let relative = String(path.dropFirst(rootPath.count + 1))
-            // 导出子目录与备份不进存档包。
-            if relative.hasPrefix(WCMcFolder.exportFolderName + "/")
-                || relative.contains(".backup-") { continue }
+            // 导出子目录不进存档包（其余文件含
+            // ".backup-" 字样的用户文件照样打包，
+            // 不按名字猜测丢数据）。
+            if relative.hasPrefix(WCMcFolder.exportFolderName + "/") {
+                continue
+            }
             entries.append(WCZip.FileEntry(
                 name: relative, url: file, storeOnly: false))
         }

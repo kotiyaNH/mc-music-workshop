@@ -42,9 +42,9 @@ private enum UI2ExploreSort: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .name: return "名称"
-        case .duration: return "时长"
-        case .recent: return "最近"
+        case .name: return "名称 A→Z"
+        case .duration: return "时长 长→短"
+        case .recent: return "最近播放优先"
         }
     }
 }
@@ -145,8 +145,26 @@ struct UI2ExploreView: View {
     /// 按方向滑入滑出，空间连续不原地淡入。
     @State private var collectionForward = true
 
-    @State private var filter: UI2ExploreFilter = .all
-    @State private var exportFilter: UI2ExploreExportFilter = .all
+    /// 筛选与排序/视图同口径落盘（旧版 @State，
+    /// 切页/重启即回全部，与搜索页筛选保留不一致）
+    @AppStorage("ui2ExploreFilter")
+    private var filterRaw = UI2ExploreFilter.all.rawValue
+    @AppStorage("ui2ExploreExportFilter")
+    private var exportFilterRaw =
+        UI2ExploreExportFilter.all.rawValue
+    private var filter: UI2ExploreFilter {
+        get { UI2ExploreFilter(rawValue: filterRaw) ?? .all }
+        nonmutating set { filterRaw = newValue.rawValue }
+    }
+    private var exportFilter: UI2ExploreExportFilter {
+        get {
+            UI2ExploreExportFilter(
+                rawValue: exportFilterRaw) ?? .all
+        }
+        nonmutating set {
+            exportFilterRaw = newValue.rawValue
+        }
+    }
     @AppStorage("ui2ExploreSort") private var sortRaw =
         UI2ExploreSort.name.rawValue
     @AppStorage("ui2ExploreViewMode") private var viewModeRaw =
@@ -168,6 +186,10 @@ struct UI2ExploreView: View {
     /// 跨半格步进选中，松手吸附回中。
     @State private var dialOffset: CGFloat = 0
     @State private var dialDragLayer = 0
+    /// 转盘拖动拒绝/点按抑制：纵拖不步进，拖过
+    /// 阈值松手不让落点标签按钮再选一次（双触发）
+    @State private var dialRejected = false
+    @State private var dialTapSuppressUntil: Date?
     @StateObject private var trackActions =
         UI2TrackActionController()
     @State private var exportedNames: [String] = []
@@ -241,24 +263,28 @@ struct UI2ExploreView: View {
     /// 重算筛选+排序（装饰排序：标题/最近值先算成表，
     /// 比较器零重算）。仅输入变化时调用，见 body onChange。
     private func recomputeFiltered() {
-        titleCache = titleSnapshot()
-        filteredCache = computeFiltered()
+        // 标题快照只算一次供缓存与筛选共用：旧版
+        // computeFiltered 内再算第二遍（全库标题
+        // 格式化+未命名排序），每次收藏/最近/别名
+        // 变化主线程双倍开销，播放切歌即卡一帧。
+        let titles = titleSnapshot()
+        titleCache = titles
+        filteredCache = computeFiltered(titles: titles)
         filteredComputed = true
         filteredRevision += 1
     }
 
-    private func computeFiltered() -> [CoreTrack] {
-        let titles = titleSnapshot()
+    private func computeFiltered(
+        titles: [String: String]? = nil) -> [CoreTrack] {
+        let titles = titles ?? titleSnapshot()
         let exportedLower = exportedNames.map {
             $0.lowercased()
         }
         func isExported(_ track: CoreTrack) -> Bool {
-            let title = (titles[track.id] ?? track.title)
-                .lowercased()
-            let raw = track.title.lowercased()
-            return exportedLower.contains {
-                $0.contains(title) || $0.contains(raw)
-            }
+            Self.matchesExportRecord(
+                displayTitle: titles[track.id] ?? track.title,
+                rawTitle: track.title,
+                exportedLower: exportedLower)
         }
         var result = baseTracks
         switch exportFilter {
@@ -278,23 +304,58 @@ struct UI2ExploreView: View {
         switch sort {
         case .name:
             sorted = decorated.sorted {
-                $0.title.localizedStandardCompare($1.title)
-                    == .orderedAscending
+                let byTitle = $0.title
+                    .localizedStandardCompare($1.title)
+                if byTitle != .orderedSame {
+                    return byTitle == .orderedAscending
+                }
+                return $0.track.id < $1.track.id
             }
         case .duration:
             sorted = decorated.sorted {
-                $0.track.duration > $1.track.duration
+                if $0.track.duration != $1.track.duration {
+                    return $0.track.duration
+                        > $1.track.duration
+                }
+                let byTitle = $0.title
+                    .localizedStandardCompare($1.title)
+                if byTitle != .orderedSame {
+                    return byTitle == .orderedAscending
+                }
+                return $0.track.id < $1.track.id
             }
         case .recent:
             sorted = decorated.sorted {
                 if $0.recency != $1.recency {
                     return $0.recency > $1.recency
                 }
-                return $0.title.localizedStandardCompare(
-                    $1.title) == .orderedAscending
+                let byTitle = $0.title
+                    .localizedStandardCompare($1.title)
+                if byTitle != .orderedSame {
+                    return byTitle == .orderedAscending
+                }
+                return $0.track.id < $1.track.id
             }
         }
         return sorted.map(\.track)
+    }
+
+    /// 已导出判定：导出文件名恒为
+    /// 「<清洗后曲名>-<语法/注入音乐…>」，按
+    /// 「曲名-」前缀精确匹配。旧版任意子串包含：
+    /// 曲名是「A」/空时几乎每条记录都命中，
+    /// 未导出被误报已导出、筛选结果全错。
+    static func matchesExportRecord(
+        displayTitle: String, rawTitle: String,
+        exportedLower: [String]) -> Bool {
+        let bases = [displayTitle, rawTitle].map {
+            WCEngine.sanitizeFileBase($0, fallback: "")
+                .lowercased()
+        }.filter { !$0.isEmpty }
+        guard !bases.isEmpty else { return false }
+        return exportedLower.contains { record in
+            bases.contains { record.hasPrefix($0 + "-") }
+        }
     }
 
     // MARK: - 主体
@@ -437,13 +498,16 @@ extension UI2ExploreView {
     private var topBar: some View {
         Group {
             if isLandscape {
-                // 横屏：菜单+分段+头像行+隐藏钮一排
-                // 横向并排（宽裕高紧），头像行吃满中段
-                HStack(spacing: 12) {
-                    menuCircle
+                // 横屏分段真居中：ZStack 居中分段，
+                // 菜单/隐藏钮贴两边（旧 HStack+Spacer
+                // 把分段挤在左侧不居中）
+                ZStack {
                     collectionSegment
-                    Spacer(minLength: 0)
-                    hideChromeButton
+                    HStack {
+                        menuCircle
+                        Spacer(minLength: 0)
+                        hideChromeButton
+                    }
                 }
                 .frame(height: DesignTokens.scaled(
                     DesignTokens.capsulePrimaryHeight,
@@ -480,6 +544,10 @@ extension UI2ExploreView {
                                     interactive: true,
                                     clear: true)
                 .contentShape(Circle())
+                // 横屏圆钮 41，命中扩到 45≥44
+                .expandedTouchTarget(
+                    horizontal: isLandscape ? 2 : 0,
+                    vertical: isLandscape ? 2 : 0)
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(chromeHidden ? "显示转盘" : "隐藏转盘")
@@ -524,6 +592,9 @@ extension UI2ExploreView {
                                     interactive: true,
                                     clear: true)
                 .contentShape(Circle())
+                .expandedTouchTarget(
+                    horizontal: isLandscape ? 2 : 0,
+                    vertical: isLandscape ? 2 : 0)
         }
         .accessibilityLabel("排序与视图，当前\(sort.label)")
     }
@@ -576,6 +647,10 @@ extension UI2ExploreView {
                             }
                         }
                         .contentShape(Capsule())
+                        // 横屏视觉 40 高，命中扩到 44
+                        // （胶囊总高 48 内，不溢出顶栏）
+                        .expandedTouchTarget(
+                            vertical: isLandscape ? 2 : 0)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel(mode.label)
@@ -651,6 +726,12 @@ extension UI2ExploreView {
         }
     }
     private var emptyTitle: String {
+        // 导出状态叠加时先说清是组合无结果：
+        // 有收藏但都没导出时旧版误报「还没有收藏」
+        if exportFilter != .all, !baseTracks.isEmpty {
+            return "\(filter.label)里没有"
+                + "\(exportFilter.label)的曲目"
+        }
         switch filter {
         case .favorites: return "还没有收藏"
         case .recent: return "还没有最近播放"
@@ -658,6 +739,11 @@ extension UI2ExploreView {
         }
     }
     private var emptyMessage: String {
+        if exportFilter != .all, !baseTracks.isEmpty {
+            return exportFilter == .exported
+                ? "去工坊导出一首，或点下方看全部曲目"
+                : "这里的曲目都已导出，点下方看全部曲目"
+        }
         switch filter {
         case .favorites:
             return "长按曲目，或点大卡右上角菜单收藏"
@@ -669,9 +755,12 @@ extension UI2ExploreView {
     }
 
     /// 极简空卡：原地居中，转盘不动；主操作胶囊动作。
+    /// inset=false：调用方已带页边距/上下 inset
+    /// （歌单详情），空卡不再叠第二份双边距。
     private func emptyCard(icon: String, title: String,
                            message: String, actionTitle: String?,
                            loading: Bool = false,
+                           inset: Bool = true,
                            action: @escaping () -> Void) -> some View {
         VStack(spacing: 12) {
             if loading {
@@ -715,9 +804,10 @@ extension UI2ExploreView {
                 style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ui2StaggerAppear(1, key: "explore-empty")
-        .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, gridTopInset)
-        .padding(.bottom, gridBottomInset)
+        .padding(.horizontal,
+                 inset ? DesignTokens.margin : 0)
+        .padding(.top, inset ? gridTopInset : 0)
+        .padding(.bottom, inset ? gridBottomInset : 0)
     }
 }
 
@@ -749,15 +839,27 @@ extension UI2ExploreView {
             // 缩放/透明/下沉口径不变）。
             let flipEnabled = UI2Motion.elegantEnabled
                 && !reduceMotion
+            ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: isLandscape ? 18 : 14) {
                     ForEach(filtered) { track in
                         carouselCard(track, width: cardWidth,
                                      height: cardHeight,
                                      flipEnabled: flipEnabled)
+                            .id(track.id)
                     }
                 }
                 .scrollTargetLayout()
+            }
+            // 旋转卡宽/间距/边距全变，滚动偏移按
+            // pt 原样保留会把居中卡换成另一首；
+            // 布局落定后按 heroID 重新居中（不用
+            // scrollPosition 绑定，理由见下）。
+            .onChange(of: isLandscape) { _, _ in
+                guard let heroID else { return }
+                DispatchQueue.main.async {
+                    proxy.scrollTo(heroID, anchor: .center)
+                }
             }
             .contentMargins(.horizontal, sideMargin,
                             for: .scrollContent)
@@ -793,6 +895,7 @@ extension UI2ExploreView {
                 }
             }
             .scrollIndicators(.hidden)
+            }
         }
         // chrome 隐藏时大卡放大占满（只留恢复胶囊/Dock）
         // 不动画 padding/卡尺寸：逐帧改 ScrollView 几何
@@ -809,7 +912,7 @@ extension UI2ExploreView {
     private func carouselCard(_ track: CoreTrack,
                               width: CGFloat, height: CGFloat,
                               flipEnabled: Bool) -> some View {
-        heroCard(track)
+        heroCard(track, cardWidth: width)
             .frame(width: width, height: height)
             // shadow 非 VisualEffect 方法，静态挂在
             // scrollTransition 内侧随整卡一起变换
@@ -842,7 +945,8 @@ extension UI2ExploreView {
             }
     }
 
-    private func heroCard(_ track: CoreTrack) -> some View {
+    private func heroCard(_ track: CoreTrack,
+                          cardWidth: CGFloat) -> some View {
         let isCurrent: Bool = engine.currentTrack?.id == track.id
         let melt: Color = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
@@ -851,7 +955,7 @@ extension UI2ExploreView {
             heroTopScrim
             cardBottomShade(melt: melt, track: track)
             heroBottomContent(track, isCurrent: isCurrent,
-                              melt: melt)
+                              melt: melt, cardWidth: cardWidth)
             cardMenu(track)
         }
         // 锁提案尺寸：子层（封面/融底）绝不反撑整卡
@@ -911,14 +1015,21 @@ extension UI2ExploreView {
 
     private func heroBottomContent(_ track: CoreTrack,
                                    isCurrent: Bool,
-                                   melt: Color) -> some View {
-        VStack(spacing: 0) {
-            cardInfo(track, isCurrent: isCurrent)
+                                   melt: Color,
+                                   cardWidth: CGFloat) -> some View {
+        // SE 卡宽约 315（375×0.84），标准机 ≥327；
+        // ≤320 判窄卡：按钮缩小、融底只露 2 行
+        let isNarrowCard = !isLandscape && cardWidth <= 320
+        return VStack(spacing: 0) {
+            cardInfo(track, isCurrent: isCurrent,
+                     isNarrowCard: isNarrowCard)
             // 横屏卡高有限：融底曲目行让位给封面
-            // 与标题/播放键（列表模式仍可浏览全队）
+            // 与标题/播放键（列表模式仍可浏览全队）；
+            // SE 竖屏卡高同样紧，融底 3 行压 2 行
             meltTrackList(anchor: track, queue: filtered,
                           melt: melt,
-                          limit: isLandscape ? 0 : 3)
+                          limit: isLandscape ? 0
+                              : (isNarrowCard ? 2 : 3))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottom)
@@ -954,12 +1065,13 @@ extension UI2ExploreView {
         .allowsHitTesting(false)
     }
 
-    private func cardInfo(_ track: CoreTrack, isCurrent: Bool) -> some View {
+    private func cardInfo(_ track: CoreTrack, isCurrent: Bool,
+                          isNarrowCard: Bool = false) -> some View {
         HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading,
                    spacing: isLandscape ? 3 : 6) {
                 if !isLandscape {
-                    Text("\(track.channelCount) 通道 · \(track.noteCount) 音符")
+                    Text("\(track.channelCount) 通道 · \(track.noteCount.formatted()) 音符")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white.opacity(0.72))
                         .lineLimit(1)
@@ -1009,18 +1121,24 @@ extension UI2ExploreView {
             // 随机/播放键在层外仍可点
             .allowsHitTesting(false)
             Spacer(minLength: 8)
+            // SE 窄卡：随机 56→44、播放 64→52，
+            // 标题多留约 24pt 不被按钮挤截断
             shuffleButton(queue: filtered,
-                          size: isLandscape ? 44 : 56)
+                          size: isLandscape || isNarrowCard
+                              ? 44 : 56)
             // 2ONE 白色大圆播放键：恒白底黑图标（不随深浅反转）
             Button { playOrToggle(track) } label: {
                 Image(systemName: isCurrent && engine.isPlaying
                       ? "pause.fill" : "play.fill")
                     .contentTransition(.symbolEffect(.replace))
-                    .font(.system(size: isLandscape ? 19 : 24,
+                    .font(.system(size: isLandscape ? 19
+                                      : (isNarrowCard ? 20 : 24),
                                   weight: .bold))
                     .foregroundStyle(.black)
-                    .frame(width: isLandscape ? 48 : 64,
-                           height: isLandscape ? 48 : 64)
+                    .frame(width: isLandscape ? 48
+                               : (isNarrowCard ? 52 : 64),
+                           height: isLandscape ? 48
+                               : (isNarrowCard ? 52 : 64))
                     .background(Circle().fill(.white))
                     .contentShape(Circle())
             }
@@ -1036,7 +1154,8 @@ extension UI2ExploreView {
                     ? "暂停 \(displayTitle(track))"
                     : "播放 \(displayTitle(track))")
         }
-        .padding(.horizontal, isLandscape ? 16 : 20)
+        .padding(.horizontal,
+                 isLandscape || isNarrowCard ? 16 : 20)
         .padding(.bottom, isLandscape ? 10 : 14)
     }
 
@@ -1055,6 +1174,11 @@ extension UI2ExploreView {
                         .background(.black.opacity(0.30), in: Circle())
                         .liquidGlassSurface(in: Circle())
                         .contentShape(Circle())
+                        // 视觉 38/横 34，命中扩到 44
+                        // （外层 padding 14/10 内）
+                        .expandedTouchTarget(
+                            horizontal: isLandscape ? 5 : 3,
+                            vertical: isLandscape ? 5 : 3)
                 }
                 .accessibilityLabel("曲目菜单")
         .padding(isLandscape ? 10 : 14)
@@ -1223,10 +1347,13 @@ extension UI2ExploreView {
             tickScale
             Spacer(minLength: 0)
             Button { showFeatures = true } label: {
-                Image(systemName: "pencil.tip")
+                Image(systemName: "music.note.list")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 36, height: 30)
                     .contentShape(Rectangle())
+                    // 视觉 36×30，命中扩到 44×44
+                    .expandedTouchTarget(horizontal: 4,
+                                         vertical: 7)
             }
             .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel("歌单与工具")
@@ -1315,6 +1442,7 @@ extension UI2ExploreView {
         let x = CGFloat(index - selectedIndex) * spacing
             + (dialDragLayer == 0 ? dialOffset : 0)
         return Button {
+            guard !dialTapSuppressed else { return }
             selectFilter(item)
         } label: {
             Text(item.label)
@@ -1330,6 +1458,10 @@ extension UI2ExploreView {
                 .frame(width: spacing - 8,
                        height: isLandscape ? 28 : 34)
                 .contentShape(Rectangle())
+                // 竖屏命中扩到 44 高；横屏两层中心
+                // 仅距 30，扩到 44 必互抢命中，不扩
+                .expandedTouchTarget(
+                    vertical: isLandscape ? 0 : 5)
         }
         .buttonStyle(PressScaleButtonStyle())
         .scaleEffect(selected ? 1.08 : 1)
@@ -1349,6 +1481,7 @@ extension UI2ExploreView {
         let x = CGFloat(index - selectedIndex) * spacing * 0.92
             + (dialDragLayer == 1 ? dialOffset : 0)
         return Button {
+            guard !dialTapSuppressed else { return }
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
                           .snappy(duration: 0.28))) {
@@ -1368,6 +1501,8 @@ extension UI2ExploreView {
                 .frame(width: spacing - 8,
                        height: isLandscape ? 26 : 32)
                 .contentShape(Rectangle())
+                .expandedTouchTarget(
+                    vertical: isLandscape ? 0 : 6)
         }
         .buttonStyle(PressScaleButtonStyle())
         .scaleEffect(selected ? 1.08 : 1)
@@ -1396,9 +1531,29 @@ extension UI2ExploreView {
     /// 跨半格即步进选中并回扣偏移（连续转多格），
     /// 松手按速度补步进后吸附回中。上半拖分类、
     /// 下半拖导出状态，两层各自转动。
+    private var dialTapSuppressed: Bool {
+        dialTapSuppressUntil.map { Date() < $0 } ?? false
+    }
+
     private var dialDrag: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
+                // 轴向门：纵向主导整段拒绝（旧版纵滑
+                // 带横漂移就步进分类）；横拖过 24 抑制
+                // 松手时落点标签的点按，避免步进+选
+                // 标签双触发跳两格
+                if dialRejected { return }
+                let t = value.translation
+                if abs(t.height) > 10,
+                   abs(t.height) > abs(t.width) {
+                    dialRejected = true
+                    dialOffset = 0
+                    return
+                }
+                if abs(t.width) > 24 {
+                    dialTapSuppressUntil =
+                        Date().addingTimeInterval(0.35)
+                }
                 dialDragLayer = value.startLocation.y
                     > (isLandscape ? 32 : 50) ? 1 : 0
                 dialOffset = value.translation.width
@@ -1413,6 +1568,16 @@ extension UI2ExploreView {
                 }
             }
             .onEnded { value in
+                let wasRejected = dialRejected
+                dialRejected = false
+                if wasRejected {
+                    dialOffset = 0
+                    return
+                }
+                if abs(value.translation.width) > 24 {
+                    dialTapSuppressUntil =
+                        Date().addingTimeInterval(0.35)
+                }
                 let velocity = value.predictedEndTranslation.width
                     - value.translation.width
                 if abs(velocity) > 60 {
@@ -1523,7 +1688,9 @@ extension UI2ExploreView {
     private func gridLayout(width: CGFloat)
         -> (columns: [GridItem], cardWidth: CGFloat) {
         let spacing: CGFloat = 14
-        let available = max(width - 32, 200)
+        // 两侧页边距 margin 20×2=40（旧 -32 与
+        // 实际 padding 不一致，卡宽算大 8 贴边）
+        let available = max(width - 40, 200)
         // 横屏宽裕：增列 + 卡宽封顶更小，一行完整
         // 露出且第二行露头，不再一张卡占满屏高
         let count = isLandscape
@@ -1937,6 +2104,7 @@ extension UI2ExploreView {
         let seed = (playlistStore.playlists
             .firstIndex { $0.id == playlist.id } ?? 0) + 5
         return collectionDetail(
+            playlist: playlist,
             name: playlist.name,
             subtitle: resolved.1 > 0
                 ? "\(resolved.0.count) 首 · \(resolved.1) 首已缺失"
@@ -1944,8 +2112,11 @@ extension UI2ExploreView {
             tracks: resolved.0, seed: seed,
             matchedID: playlist.id,
             meltPlaylistID: playlist.id,
-            emptyTitle: "歌单是空的",
-            emptyMessage: "去歌单工具里添加曲目",
+            emptyTitle: resolved.1 > 0
+                ? "歌单里的曲目已不在曲库" : "歌单是空的",
+            emptyMessage: resolved.1 > 0
+                ? "\(resolved.1) 首已缺失，去歌单工具里重新添加"
+                : "去歌单工具里添加曲目",
             emptyActionTitle: "打开歌单工具") {
             showFeatures = true
         }
@@ -1968,11 +2139,23 @@ extension UI2ExploreView {
             matchedID: smartSelectionID(smart),
             meltPlaylistID: nil,
             emptyTitle: "这里还没有歌",
-            emptyMessage: "有符合条件的曲目后会出现在这里",
+            emptyMessage: smartEmptyMessage(smart),
             emptyActionTitle: nil) {}
     }
 
+    private func smartEmptyMessage(
+        _ smart: UI2SmartList) -> String {
+        switch smart {
+        case .recent: return "播放一首曲目后会出现在这里"
+        case .favorites: return "收藏曲目后会出现在这里"
+        case .neverPlayed: return "曲库里的曲都播过了"
+        case .longest, .mostNotes:
+            return "导入 MIDI 后会出现在这里"
+        }
+    }
+
     private func collectionDetail(
+        playlist: UI2Playlist? = nil,
         name: String, subtitle: String,
         tracks: [CoreTrack], seed: Int,
         matchedID: String, meltPlaylistID: String?,
@@ -2028,12 +2211,16 @@ extension UI2ExploreView {
                         meltPlaylistID: meltPlaylistID,
                         tracks: tracks, first: first,
                         heroTrack: representative(
-                            tracks, seed: seed) ?? first)
+                            tracks, seed: seed) ?? first,
+                        playlist: playlist)
                 } else {
+                    // 详情 VStack 已带 margin/上下 inset，
+                    // 空卡 inset=false 防双边距
                     emptyCard(icon: "music.note.list",
                               title: emptyTitle,
                               message: emptyMessage,
                               actionTitle: emptyActionTitle,
+                              inset: false,
                               action: emptyAction)
                 }
             }
@@ -2050,7 +2237,9 @@ extension UI2ExploreView {
                             meltPlaylistID: String?,
                             tracks: [CoreTrack],
                             first: CoreTrack,
-                            heroTrack: CoreTrack) -> some View {
+                            heroTrack: CoreTrack,
+                            playlist: UI2Playlist? = nil)
+        -> some View {
         let melt = palettes[heroTrack.id]?
             .cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
@@ -2152,17 +2341,49 @@ extension UI2ExploreView {
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
+        // 详情 hero 长按 = 集合菜单，与网格卡同一份：
+        // 旧版详情里长按封面/标题无菜单（重命名/删除/
+        // 分享整单只能退回网格长按）。融底行有内层
+        // 本曲菜单，行区域不被本菜单盖住。
+        .contextMenu {
+            if let playlist {
+                UI2PlaylistMenuItems(playlist: playlist) {
+                    deleted in
+                    if selectedPlaylistID == deleted.id {
+                        selectedPlaylistID = nil
+                    }
+                }
+            } else {
+                Button {
+                    if let first = tracks.first {
+                        engine.playFromLibrary(
+                            first, queue: tracks,
+                            library: library)
+                    }
+                } label: {
+                    Label("播放智能列表", systemImage: "play")
+                }
+                .disabled(tracks.isEmpty)
+                if !tracks.isEmpty {
+                    ShareLink(items: tracks.map(\.url)) {
+                        Label("分享整单文件",
+                              systemImage:
+                                "square.and.arrow.up")
+                    }
+                }
+            }
+        }
     }
 
     // MARK: 融底曲目列表 / 随机钮 / 已导出对勾
 
     private func isExportedTrack(_ track: CoreTrack) -> Bool {
-        let title = displayTitle(track).lowercased()
-        let raw = track.title.lowercased()
-        return exportedNames.contains {
-            let name = $0.lowercased()
-            return name.contains(title) || name.contains(raw)
-        }
+        Self.matchesExportRecord(
+            displayTitle: displayTitle(track),
+            rawTitle: track.title,
+            exportedLower: exportedNames.map {
+                $0.lowercased()
+            })
     }
 
     /// 封面下融曲目列表：编号 / 曲名 / 已导出对勾 / ···，
@@ -2264,6 +2485,9 @@ extension UI2ExploreView {
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
+                    // 视觉 40，命中扩到 44（行高 ≥56）
+                    .expandedTouchTarget(horizontal: 2,
+                                         vertical: 2)
             }
             .accessibilityLabel("曲目菜单")
         }
@@ -2271,10 +2495,15 @@ extension UI2ExploreView {
         // 未命名曲目多一行小字，行高随内容长（最少 48）
         .frame(minHeight: 48)
         .padding(.vertical, 4)
-        // 不设整行 contentShape：无手势的命中形会
-        // 盖住封面按钮成死区；行内按钮自带命中形
-        // 不挂长按菜单：与整卡 contextMenu 嵌套会
-        // 叠长按识别器抢横滑；本行 ··· 菜单保留全功能
+        // 本行长按 = 本曲菜单（与 ··· 同一份）：旧版
+        // 不挂，英雄卡里长按下一首弹的是锚点曲菜单
+        // （整卡 contextMenu 盖住行、菜单对错曲），
+        // 歌单详情里则完全没有长按。内层菜单在行
+        // 区域优先于整卡菜单，其余区域仍是整卡菜单。
+        .contextMenu {
+            trackMenuItems(track, queue: queue,
+                           playlistID: playlistID)
+        }
     }
 
     /// 随机玻璃圆（2ONE）：切 loopMode 随机⇄列表；

@@ -67,7 +67,9 @@ enum WCZip {
     /// 超 200（幻想市存档实测），不能按 zip 炸弹拒绝。
     static func inflateRaw(_ data: Data,
                            expectedSize: Int? = nil,
-                           allowHighRatio: Bool = false) throws -> Data {
+                           allowHighRatio: Bool = false,
+                           maxBytes: Int = maxInflatedBytes)
+        throws -> Data {
         if data.isEmpty {
             if let expectedSize, expectedSize != 0 {
                 throw WCError("deflate 解压长度不一致")
@@ -76,7 +78,7 @@ enum WCZip {
         }
         if let expectedSize {
             guard expectedSize >= 0,
-                  expectedSize <= maxInflatedBytes else {
+                  expectedSize <= maxBytes else {
                 throw WCError("deflate 解压数据过大")
             }
             if expectedSize == 0 {
@@ -84,7 +86,7 @@ enum WCZip {
             }
         }
         var capacity = expectedSize
-            ?? min(maxInflatedBytes, max(65_536, data.count * 4))
+            ?? min(maxBytes, max(65_536, data.count * 4))
         while true {
             var dst = Data(count: capacity)
             let written: Int = dst.withUnsafeMutableBytes { dstRaw in
@@ -116,10 +118,10 @@ enum WCZip {
                 dst.count = written
                 return dst
             }
-            guard capacity < maxInflatedBytes else {
+            guard capacity < maxBytes else {
                 throw WCError("deflate 解压数据过大")
             }
-            capacity = min(maxInflatedBytes, capacity * 2)
+            capacity = min(maxBytes, capacity * 2)
         }
     }
 
@@ -497,7 +499,7 @@ final class WCZipReader {
               meta.compSize <= maxBytes + maxBytes / 8 + 65_536 else {
             throw WCError(
                 "存档条目 \(meta.name) 太大"
-                    + "（\(meta.rawSize / 1024 / 1024)MB），无法注入")
+                    + "（\(ByteCountFormatter.string(fromByteCount: Int64(meta.rawSize), countStyle: .file))），无法注入")
         }
         let payload = try readExact(at: meta.dataOffset,
                                     count: meta.compSize)
@@ -506,8 +508,9 @@ final class WCZipReader {
         case 0:
             data = payload
         case 8:
-            data = try WCZip.inflateRaw(payload,
-                                        expectedSize: meta.rawSize)
+            data = try WCZip.inflateRaw(
+                payload, expectedSize: meta.rawSize,
+                maxBytes: maxBytes)
         default:
             throw WCError("zip 压缩方法不支持（\(meta.method)）")
         }
@@ -612,8 +615,22 @@ final class WCZipReader {
             guard u32(local, 0) == 0x0403_4B50 else {
                 throw WCError("zip 本地头损坏")
             }
+            // 本地头与中央目录必须同名同方法：注入是
+            // 按中央目录名/CRC 原样拷贝本地载荷的，
+            // 两边不一致时拷贝出的条目 CRC 必坏，
+            // 不能只验 MANIFEST/新表就放行整包。
+            let localNameLen = u16(local, 26)
+            let localName = [UInt8](try readExact(
+                at: UInt64(localOffset) + 30,
+                count: localNameLen))
+            guard u16(local, 8) == method,
+                  localName == nameBytes else {
+                throw WCError(
+                    "zip 本地头与中央目录不一致（\(name)），"
+                        + "存档可能已损坏，已拒绝处理")
+            }
             let dataOffset = UInt64(localOffset) + 30
-                + UInt64(u16(local, 26)) + UInt64(u16(local, 28))
+                + UInt64(localNameLen) + UInt64(u16(local, 28))
             guard dataOffset + UInt64(compSize) <= fileSize else {
                 throw WCError("zip 数据越界")
             }

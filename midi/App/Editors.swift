@@ -40,7 +40,7 @@ struct EmptySongView: View {
                 HStack(spacing: 8) {
                     actionButton(title: "打开曲库", icon: "folder",
                                  primary: true, pal: pal) {
-                        ui.phoneTab = .library
+                        ui.requestNav(.library)
                     }
                     actionButton(title: "导入 MIDI",
                                  icon: "square.and.arrow.down",
@@ -76,20 +76,20 @@ struct EmptySongView: View {
     private var overviewItems: [BentoItem] {
         [
             BentoItem(icon: "folder", title: "曲库",
-                      subtitle: "选曲播放") { ui.phoneTab = .library },
+                      subtitle: "选曲播放") { ui.requestNav(.library) },
             BentoItem(icon: "cube.box", title: "MC 工坊",
                       subtitle: "导出命令方块音乐") {
-                ui.phoneTab = .workshop
+                ui.requestNav(.workshop)
             },
             BentoItem(icon: "waveform", title: "音色",
                       subtitle: "音色库与预设") {
-                ui.phoneTab = .soundFont
+                ui.requestNav(.soundFont)
             },
             BentoItem(icon: "music.note.list", title: "五线谱",
-                      subtitle: "乐谱查看") { ui.phoneTab = .score },
+                      subtitle: "乐谱查看") { ui.requestNav(.score) },
             BentoItem(icon: "gearshape", title: "设置",
                       subtitle: "外观与播放") {
-                ui.phoneTab = .settings
+                ui.requestNav(.settings)
             },
             BentoItem(icon: "questionmark.circle", title: "说明",
                       subtitle: "使用帮助") { ui.showHelp = true },
@@ -231,6 +231,8 @@ struct ProjectView: View {
     @State private var pinchBase: (px: Double, start: Double, anchorX: Double)?
     @State private var rulerBaseStart: Double?
     @State private var rulerPreviewed = false
+    /// 标尺纵拖拒绝：纵向主导整段不 scrub/seek
+    @State private var rulerRejected = false
     /// 标尺拖动预览时刻（播放头跟手，松手 seek）
     @State private var scrubTime: Double?
     /// 最近一次捏合结束时刻：标尺 drag 在捏合后松手不误 seek
@@ -275,6 +277,16 @@ struct ProjectView: View {
                             showCounts: embedded
                                 || sizeClass != .compact)
                     Divider()
+                    if channels.isEmpty {
+                        Text("这首曲目没有音符通道，换一首播放。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(pal.secondary)
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                            .padding(.horizontal,
+                                     DesignTokens.dawMargin)
+                            .padding(.vertical, 10)
+                    }
                     GeometryReader { geo in
                         // 音轨头横放上面、轨道下面铺满
                         // （用户确认）：头不再占左侧整列，
@@ -287,8 +299,11 @@ struct ProjectView: View {
                         // 常规档公式与旧版等价（下限 50/56）。
                         let headStripHeight: CGFloat =
                             compactHeight ? 44 : 48
-                        // 少轨行高适度拉伸但封顶 140：旧封顶
-                        // 340 时 1 轨 lane 撑满整屏大片空
+                        // 少轨行高适度拉伸但封顶 140：旧代码
+                        // 封顶 420（注释写 140 没落地），
+                        // 1~2 轨 lane 撑满整屏大片空白、
+                        // 音符纵向拉成细线。封顶后少轨
+                        // lane 贴顶、卡内余白在底部。
                         let baseRow: CGFloat = compactHeight ? 28
                             : (geo.size.width < 560 ? 50 : 56)
                         let avail = max(0, geo.size.height
@@ -297,11 +312,16 @@ struct ProjectView: View {
                             : avail / CGFloat(channels.count)
                         // 行高取整：分屏拖动时小数行高让
                         // lane Canvas 每帧全重绘抽搐
-                        let rowHeight = min(420, max(
+                        let rowHeight = min(140, max(
                             baseRow, fitRow.rounded()))
-                        // 下限只防除零/负宽：旧下限 80 在
-                        // 容器 <88 宽时反把 lane 顶出卡外
-                        let laneWidth = max(24, geo.size.width - 8)
+                        // lane 宽 = 容器宽扣卡左右边距
+                        // 16*2（与工具栏 dawMargin 对齐，
+                        // 旧卡边距 4 时 lane 贴边、工具栏
+                        // 文字却在 16 处，左右不对齐）；
+                        // 下限只防除零/负宽。
+                        let laneWidth = max(
+                            24, geo.size.width
+                                - DesignTokens.dawMargin * 2)
                         let visibleSeconds = Double(laneWidth) / pxPerSecond
                         let rawStart = viewportStart(position: clock.position,
                                                      duration: engine.duration,
@@ -392,10 +412,18 @@ struct ProjectView: View {
                                alignment: .top)
                         // 音轨收进一张圆角卡：明暗层级区分窗口底
                         .background(pal.panel)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .overlay(RoundedRectangle(cornerRadius: 14)
+                        .clipShape(RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.smallCardRadius))
+                        .overlay(RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.smallCardRadius)
                             .stroke(pal.border, lineWidth: 1))
-                        .padding(4)
+                        // 左右 DAW 边距 16 与工具栏对齐；
+                        // 上下 4 保 lane 高（avail 按 -8 算）
+                        .padding(.horizontal,
+                                 DesignTokens.dawMargin)
+                        .padding(.vertical, 4)
                         .moduleEntrance(1)
                     }
                 }
@@ -658,7 +686,7 @@ struct ProjectView: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .padding(.horizontal, Layout.page + 4)
+            .padding(.horizontal, DesignTokens.dawMargin)
             .padding(.vertical, 8)
             .background(pal.cardFill)
         } else {
@@ -672,13 +700,13 @@ struct ProjectView: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
                     .allowsTightening(true)
-                Text("\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符 · \(CoreTimeFormat.string(engine.duration))")
+                Text("\(parsed.channels.count) 轨 · \(parsed.notes.count.formatted()) 音符 · \(CoreTimeFormat.string(engine.duration))")
                     .font(.system(size: 12))
                     .foregroundStyle(pal.secondary)
                     .keyText()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Layout.page + 4)
+            .padding(.horizontal, DesignTokens.dawMargin)
             .padding(.top, 14)
             .padding(.bottom, 10)
             .background(pal.cardFill)
@@ -756,7 +784,7 @@ struct ProjectView: View {
                     }
                     if width >= 400, showCounts {
                         Text(full
-                             ? "\(parsed.channels.count) 轨 · \(parsed.notes.count) 音符"
+                             ? "\(parsed.channels.count) 轨 · \(parsed.notes.count.formatted()) 音符"
                              : "\(parsed.channels.count) 轨")
                             .font(.system(size: 11,
                                           weight: .medium))
@@ -867,6 +895,17 @@ struct ProjectView: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     guard pinchBase == nil else { return }
+                    // 纵拖（下拽关闭/滚面板）蹭到标尺：
+                    // 纵向主导过 10 整段拒绝并撤预览，
+                    // 旧版松手照样 seek 到横落点。
+                    if rulerRejected { return }
+                    let t = value.translation
+                    if abs(t.height) > 10,
+                       abs(t.height) > abs(t.width) {
+                        rulerRejected = true
+                        scrubTime = nil
+                        return
+                    }
                     if rulerBaseStart == nil {
                         rulerBaseStart = displayStart
                     }
@@ -879,7 +918,7 @@ struct ProjectView: View {
                             / pxPerSecond))
                 }
                 .onEnded { value in
-                    if pinchBase == nil,
+                    if !rulerRejected, pinchBase == nil,
                        Date().timeIntervalSince1970
                            - lastPinchEnd > 0.3,
                        let target = scrubTime {
@@ -888,6 +927,7 @@ struct ProjectView: View {
                     scrubTime = nil
                     rulerBaseStart = nil
                     rulerPreviewed = false
+                    rulerRejected = false
                 })
             .simultaneousGesture(pinchGesture(
                 start: displayStart, laneWidth: laneWidth))
@@ -977,6 +1017,11 @@ struct TrackContextSheet: View {
                 Button { dismiss() } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 20)).foregroundStyle(pal.faint)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                        // 命中扩到 44
+                        .expandedTouchTarget(horizontal: 4,
+                                             vertical: 4)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("关闭")
@@ -998,6 +1043,7 @@ struct TrackContextSheet: View {
                     }
                 })
                 .tint(pal.controlTint)
+                .accessibilityLabel("音轨音量")
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.system(size: 13, weight: .semibold,
                                   design: .monospaced))
@@ -1054,16 +1100,19 @@ struct TrackContextSheet: View {
                           pal: pal, assigned: false)
                 Button {
                     dismiss()
-                    ui.phoneTab = .soundFont
+                    ui.requestNav(.soundFont)
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 14)).foregroundStyle(pal.accent)
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
+                        // 命中扩到 44
+                        .expandedTouchTarget(horizontal: 7,
+                                             vertical: 7)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel("打开音色页")
-                .help("打开音色窗口（一键预设 / 选 SF2 音色库）")
+                .help("打开音色窗口（一键预设 / 选音色库）")
             }
             .padding(.horizontal, 12).frame(minHeight: 44)
             .background(pal.panelAlt,
@@ -1166,6 +1215,9 @@ struct TrackHeaderRow: View, Equatable {
         }
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
+        .accessibilityAction(named: "选中此音轨") {
+            onSelect()
+        }
     }
 
     /// 紧凑单行：乐器名弹性截断，M/S 与音量滑杆
@@ -1257,9 +1309,15 @@ struct TrackHeaderRow: View, Equatable {
                 get: { Double(volume) },
                 set: { onVolume(Float($0), false) }),
             range: 0...1, tint: pal.controlTint,
-            onEditingChanged: { editing in
-                if !editing { onVolume(volume, true) }
+            onEditingChanged: { editing, finalValue in
+                // 提交滑杆给的终值，不用闭包捕获的
+                // volume（点按定位时捕获值是旧值，
+                // 提交旧值会把点按音量弹回去）
+                if !editing {
+                    onVolume(Float(finalValue), true)
+                }
             })
+            .accessibilityLabel("第 \(info.channel + 1) 通道音量")
     }
 }
 

@@ -147,8 +147,13 @@ private struct UI2TrackActionsModifier: ViewModifier {
         let position = engine.position
         guard let renamed = library.renameFile(
             track: target, newTitle: trimmed) else {
-            // 失败原因由 library.errorMessage 经根容器明示，
-            // 此处不重复弹框抢占。
+            // 失败原因转本地提示：宿主是 Sheet 时
+            // 根 Alert 会被压住看不见；清掉原错误
+            // 防关 Sheet 后再弹一遍同样的。
+            controller.notice = library.errorMessage
+                ?? "重命名失败，文件保留原名。"
+            library.errorMessage = nil
+            controller.onRenamed = nil
             return
         }
         if renamed.id != target.id {
@@ -170,8 +175,17 @@ private struct UI2TrackActionsModifier: ViewModifier {
     private func deleteTrack() {
         guard let target = controller.deleteTarget else { return }
         controller.deleteTarget = nil
-        engine.removeFromQueue(trackID: target.id)
         library.delete(track: target)
+        if library.track(id: target.id) == nil {
+            engine.removeFromQueue(trackID: target.id)
+        } else {
+            // 删除失败文件还在：不先清队列冒充已删，
+            // 失败原因本地明示（Sheet 内根 Alert
+            // 会被压住）。
+            controller.notice = library.errorMessage
+                ?? "删除失败，文件保留在曲库。"
+            library.errorMessage = nil
+        }
     }
 
     private func savePlaylistRename() {
@@ -180,7 +194,9 @@ private struct UI2TrackActionsModifier: ViewModifier {
         let name = controller.renamePlaylistText
         controller.renamePlaylistTarget = nil
         if !playlistStore.rename(id: target.id, name: name) {
-            controller.notice = "名称不能为空，未重命名。"
+            controller.notice = playlistStore.saveBlocked
+                ? UI2PlaylistStore.blockedMessage
+                : "名称不能为空，未重命名。"
         }
     }
 
@@ -188,8 +204,13 @@ private struct UI2TrackActionsModifier: ViewModifier {
         guard let target = controller.deletePlaylistTarget
         else { return }
         controller.deletePlaylistTarget = nil
-        playlistStore.delete(id: target.id)
-        controller.onPlaylistDeleted?(target)
+        if playlistStore.delete(id: target.id) {
+            controller.onPlaylistDeleted?(target)
+        } else {
+            controller.notice = playlistStore.saveBlocked
+                ? UI2PlaylistStore.blockedMessage
+                : "删除歌单失败，未删除。"
+        }
         controller.onPlaylistDeleted = nil
     }
 }
@@ -257,8 +278,13 @@ struct UI2TrackMenuItems: View {
         }
         if let playlistID {
             Button {
-                playlistStore.removeTrack(
-                    playlistID: playlistID, trackID: track.id)
+                if !playlistStore.removeTrack(
+                    playlistID: playlistID, trackID: track.id) {
+                    controller.notice =
+                        playlistStore.saveBlocked
+                        ? UI2PlaylistStore.blockedMessage
+                        : "移除失败，未移除。"
+                }
             } label: {
                 Label("从本歌单移除",
                       systemImage: "minus.circle")
@@ -281,12 +307,17 @@ struct UI2TrackMenuItems: View {
 
     private func togglePlaylist(_ playlist: UI2Playlist) {
         if playlist.trackIDs.contains(track.id) {
-            playlistStore.removeTrack(
+            controller.notice = playlistStore.removeTrack(
                 playlistID: playlist.id, trackID: track.id)
-            controller.notice = "已从歌单「\(playlist.name)」移除。"
+                ? "已从歌单「\(playlist.name)」移除。"
+                : (playlistStore.saveBlocked
+                   ? UI2PlaylistStore.blockedMessage
+                   : "移除失败，未移除。")
         } else if playlistStore.addTrack(
             playlistID: playlist.id, trackID: track.id) {
             controller.notice = "已加入歌单「\(playlist.name)」。"
+        } else if playlistStore.saveBlocked {
+            controller.notice = UI2PlaylistStore.blockedMessage
         } else {
             controller.notice = "歌单已达上限 "
                 + "\(UI2PlaylistStore.maxTracks) 首，未加入。"
@@ -296,13 +327,16 @@ struct UI2TrackMenuItems: View {
     private func createPlaylistAndAdd() {
         guard let created = playlistStore.create(name: "")
         else {
-            controller.notice = "歌单已达上限 "
-                + "\(UI2PlaylistStore.maxPlaylists) 个，未创建。"
+            controller.notice = playlistStore.saveBlocked
+                ? UI2PlaylistStore.blockedMessage
+                : "歌单已达上限 "
+                    + "\(UI2PlaylistStore.maxPlaylists) 个，未创建。"
             return
         }
-        _ = playlistStore.addTrack(
+        controller.notice = playlistStore.addTrack(
             playlistID: created.id, trackID: track.id)
-        controller.notice = "已新建歌单「\(created.name)」并加入。"
+            ? "已新建歌单「\(created.name)」并加入。"
+            : "已新建歌单「\(created.name)」，但加入失败。"
     }
 }
 

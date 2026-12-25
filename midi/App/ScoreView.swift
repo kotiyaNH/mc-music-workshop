@@ -48,6 +48,17 @@ struct ScoreView: View {
                               pal: pal)
                 },
                 onSeek: { engine.seek(to: $0) })
+            .overlay(alignment: .top) {
+                if parsed.channels.isEmpty {
+                    Text("这首曲目没有音符通道，换一首播放。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(pal.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(pal.panelAlt, in: Capsule())
+                        .padding(.top, 8)
+                }
+            }
             .sheet(item: $shareImage) { item in
                 ShareSheet(items: [item.image])
             }
@@ -95,16 +106,43 @@ private struct ScoreClockLeaf: View {
     let onSeek: (Double) -> Void
     @EnvironmentObject private var clock: PlaybackClock
 
+    /// 小节数按宽：目标小节宽 100*zoom，画布宽
+    /// （面板宽扣左右边距 16*2）扣谱表左边距
+    /// （窄屏 56/宽屏 74，与 ScoreCanvas 同口径）
+    /// 与右留白 14 后均分，钳 2...8。旧版只看
+    /// zoom 恒 4 小节：竖屏每小节仅约 62 宽音符
+    /// 挤叠、横屏每小节 170+ 大片空白。例竖屏
+    /// 画布 318：可用 248→2 小节×124；横屏画布
+    /// 740：可用 652→7 小节×93；zoom 0.6 竖屏
+    /// 目标 60→4 小节，zoom 2 横屏目标 200→3。
+    private func measuresPerPage(width: CGFloat) -> Int {
+        let canvasWidth = max(0, width
+                              - DesignTokens.dawMargin * 2)
+        let leftMargin: CGFloat = canvasWidth < 560 ? 56 : 74
+        let available = max(0, canvasWidth - leftMargin - 14)
+        let target = max(40, 100 * CGFloat(zoom))
+        return max(2, min(8,
+                          Int((available / target).rounded())))
+    }
+
     var body: some View {
-        let measuresPerPage = max(2, min(8, Int((4.0 / zoom).rounded())))
+        GeometryReader { geo in
+        let measuresPerPage = measuresPerPage(
+            width: geo.size.width)
         let totalMeasures = max(1, Int(parsed.tick(
-            atSeconds: duration) / parsed.ticksPerBar) + 1)
+            atSeconds: max(0, duration))
+            / parsed.ticksPerBar) + 1)
         let totalPages = max(1, (totalMeasures + measuresPerPage - 1)
                                     / measuresPerPage)
-        let currentMeasure = Int(parsed.tick(
-            atSeconds: clock.position) / parsed.ticksPerBar)
-        let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
-                          : min(totalPages - 1, max(0, manualPage))
+        // 位置/页码钳制：负位置或越界手动页不
+        // 算出负页/超尾页（旧版 follow 页可为负）
+        let currentMeasure = max(0, Int(parsed.tick(
+            atSeconds: max(0, clock.position))
+            / parsed.ticksPerBar))
+        let page = follow
+            ? min(totalPages - 1,
+                  max(0, currentMeasure / measuresPerPage))
+            : min(totalPages - 1, max(0, manualPage))
         ScoreContent(
             embedded: embedded, parsed: parsed, songID: songID,
             channel: channel, page: page, totalPages: totalPages,
@@ -114,6 +152,7 @@ private struct ScoreClockLeaf: View {
             onManualPage: onManualPage,
             onExportPNG: onExportPNG, onSeek: onSeek)
         .equatable()
+        }
     }
 }
 
@@ -166,7 +205,7 @@ private struct ScoreContent: View, Equatable {
                     zoomControls(flexible: false)
                     exportButton(iconOnly: false)
                 }
-                .padding(.horizontal, Layout.page)
+                .padding(.horizontal, DesignTokens.dawMargin)
                 .frame(minHeight: 36)
                 .fixedSize(horizontal: true, vertical: false)
                 VStack(spacing: 2) {
@@ -184,7 +223,7 @@ private struct ScoreContent: View, Equatable {
                         zoomControls(flexible: true)
                     }
                 }
-                .padding(.horizontal, Layout.page)
+                .padding(.horizontal, DesignTokens.dawMargin)
                 .padding(.vertical, 4)
             }
             .frame(maxWidth: .infinity)
@@ -228,12 +267,21 @@ private struct ScoreContent: View, Equatable {
                 .scrollDisabled(geo.size.height >= 134)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 谱面左右 DAW 边距 16 与工具栏对齐
+            // （旧版谱面贴边、边框 inset 4）；圆角
+            // 走 smallCardRadius 令牌，谱面裁同
+            // 圆角不戳框角。measuresPerPage 已按
+            // 扣边距后的画布宽计算（见时钟叶子）。
+            .clipShape(RoundedRectangle(
+                cornerRadius: DesignTokens.smallCardRadius))
             .overlay {
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(
+                    cornerRadius: DesignTokens.smallCardRadius)
                     .stroke(pal.border, lineWidth: 1)
-                    .padding(4)
                     .allowsHitTesting(false)
             }
+            .padding(.horizontal, DesignTokens.dawMargin)
+            .padding(.bottom, 8)
             .moduleEntrance(1)
         }
     }
@@ -271,6 +319,7 @@ private struct ScoreContent: View, Equatable {
         HStack(spacing: 6) {
             CompactSlider(value: $zoom, range: 0.6...2.0,
                           tint: pal.controlTint)
+                .accessibilityLabel("乐谱缩放")
                 .frame(width: flexible ? nil : 80)
                 .frame(maxWidth: flexible ? .infinity : nil)
             Text("\(Int(zoom * 100))%")
@@ -514,14 +563,23 @@ struct ScoreCanvas: View, Equatable {
         let lineGap = min(desiredGap, max(4.5, gapByHeight))
         let staffHeight = lineGap * 4
         let totalHeight = staffHeight * 2 + lineGap * 6
-        let trebleTop = max(18, (size.height - totalHeight) / 2)
+        // 谱表顶钳进画布：居中位置与 [18, 高-总高-6]
+        // 取交集，矮画布低音谱底不超界被裁
+        let trebleTop = min(
+            max(18, (size.height - totalHeight) / 2),
+            max(18, size.height - totalHeight - 6))
         let bassTop = trebleTop + staffHeight + lineGap * 6
-        let leftMargin: CGFloat = 74
-        // 小节宽下限 24：旧下限 60 在竖屏 8 小节/页
-        // 时总宽 74+480=554 超屏宽硬裁右侧小节；
-        // 现按可用宽均分，挤但全页可见。
-        let measureWidth = max(24, (size.width - leftMargin - 14)
-                                    / CGFloat(measuresPerPage))
+        // 左边距窄屏 56/宽屏 74：竖屏画布约 318
+        // 时旧 74 占近四分之一，小节被挤；56 仍
+        // 放得下谱号+拍号（绘制处按左边距缩放）。
+        // 与时钟叶子小节数公式同口径，改一处同步。
+        let leftMargin: CGFloat = size.width < 560 ? 56 : 74
+        // 小节宽按可用宽均分，下限 8 只防负宽：
+        // 旧下限 24 在极窄画布总宽超画布硬裁
+        // 右侧小节；现总宽恒 ≤ 画布宽-14。
+        let measureWidth = max(
+            8, (size.width - leftMargin - 14)
+                / CGFloat(max(1, measuresPerPage)))
         let firstMeasure = Int64(page * measuresPerPage)
         let startTick = firstMeasure * parsed.ticksPerBar
         let endTick = startTick + Int64(measuresPerPage) * parsed.ticksPerBar
@@ -533,17 +591,31 @@ struct ScoreCanvas: View, Equatable {
         where note.channel == channel {
             let measure = Int(note.startTick / parsed.ticksPerBar
                               - firstMeasure)
-            let frac = Double(note.startTick % parsed.ticksPerBar)
-                / Double(parsed.ticksPerBar)
-            let x = leftMargin + CGFloat(measure) * measureWidth
-                + 12 + CGFloat(frac) * (measureWidth - 24)
+            let frac = min(1, max(0,
+                Double(note.startTick % parsed.ticksPerBar)
+                    / Double(max(1, parsed.ticksPerBar))))
+            // 小节内边距随小节宽收（宽小节 12、
+            // 窄小节按 1/4），旧固定 12+（宽-24）
+            // 在小节宽 <24 时 x 反向溢出小节左侧
+            let inset = min(12, measureWidth / 4)
+            let rawX = leftMargin
+                + CGFloat(measure) * measureWidth
+                + inset
+                + CGFloat(frac) * (measureWidth - inset * 2)
+            // 音符点钳进画布：极端音高 y 超界时
+            // 钳到边缘仍可见（加线/符干/高亮同
+            // 口径），x 不出左右留白
+            let x = min(max(leftMargin + 6, rawX),
+                        max(leftMargin + 6, size.width - 18))
             let treble = note.pitch >= 60
             let (step, sharp) = staffStep(note.pitch)
             // 高音谱表底线 E4(step 30)，低音谱表底线 G2(step 18)
             let baseStep = treble ? 30 : 18
             let top = treble ? trebleTop : bassTop
-            let y = top + staffHeight
+            let rawY = top + staffHeight
                 - CGFloat(step - baseStep) * lineGap / 2
+            let y = min(max(10, rawY),
+                        max(10, size.height - 10))
             let durationBeats = Double(note.endTick - note.startTick)
                 / Double(parsed.ticksPerBeat)
             let dotted = durationBeats >= 1.4 && durationBeats < 1.9
@@ -646,10 +718,15 @@ struct ScoreCanvas: View, Equatable {
                         beamY += (y + lineGap * 2.2) - yAt
                     }
                 }
+                // 梁 Y 钳进画布：极端音高组梁不超界
+                beamY = min(max(6, beamY),
+                            max(6, size.height - 6))
                 let headHalf = lineGap * 1.25 / 2 - 1
                 for (i, idx) in group.enumerated() {
                     let t = CGFloat(i) / CGFloat(group.count - 1)
-                    beamStemEnd[idx] = beamY + dy * t
+                    beamStemEnd[idx] = min(
+                        max(6, beamY + dy * t),
+                        max(6, size.height - 6))
                     beamUp[idx] = up
                 }
                 let first = placed[group.first!].point
@@ -658,7 +735,9 @@ struct ScoreCanvas: View, Equatable {
                     CGPoint(x: first.x + (up ? headHalf : -headHalf),
                             y: beamY),
                     CGPoint(x: last.x + (up ? headHalf : -headHalf),
-                            y: beamY + dy), up))
+                            y: min(max(6, beamY + dy),
+                                   max(6, size.height - 6))),
+                    up))
             }
             for idx in sortedIdx {
                 let placedNote = placed[idx]
@@ -700,9 +779,14 @@ struct ScoreCanvas: View, Equatable {
                + Int64(measuresPerPage) {
             let x = layout.leftMargin
                 + CGFloat(currentMeasure - layout.firstMeasure) * layout.measureWidth
-            context.fill(Path(CGRect(x: x, y: layout.trebleTop - 14,
-                                     width: layout.measureWidth,
-                                     height: staffHeight * 2 + lineGap * 6 + 28)),
+            // 高亮底色钳进画布上下界
+            let highlightY = max(0, layout.trebleTop - 14)
+            context.fill(Path(CGRect(
+                x: x, y: highlightY,
+                width: layout.measureWidth,
+                height: min(size.height - highlightY,
+                            staffHeight * 2
+                                + lineGap * 6 + 28))),
                          with: .color(pal.accent.opacity(0.10)))
         }
         for top in [layout.trebleTop, layout.bassTop] {
@@ -710,38 +794,54 @@ struct ScoreCanvas: View, Equatable {
                 let y = top + CGFloat(line) * lineGap
                 var path = Path()
                 path.move(to: CGPoint(x: 12, y: y))
-                path.addLine(to: CGPoint(x: size.width - 12, y: y))
+                path.addLine(to: CGPoint(
+                    x: max(12, size.width - 12), y: y))
                 context.stroke(path, with: .color(ink.opacity(0.75)), lineWidth: 1)
             }
         }
-        // 谱号 + 拍号 + 调号
-        context.draw(Text("𝄞").font(.system(size: lineGap * 5.2))
+        // 谱号 + 拍号 + 调号：位置/字号随左边距
+        // 缩放（窄屏 56 时谱号中心 22、拍号 40，
+        // 旧固定 30/58 在 56 左边距下拍号压进
+        // 第一小节、与音符重叠）
+        let clefScale = min(1, layout.leftMargin / 74)
+        let clefX = max(16, layout.leftMargin * 0.40)
+        let timeX = layout.leftMargin - 16
+        context.draw(Text("𝄞").font(.system(
+                        size: lineGap * 5.2 * clefScale))
                         .foregroundColor(ink),
-                     at: CGPoint(x: 30, y: layout.trebleTop + staffHeight * 0.62),
+                     at: CGPoint(x: clefX, y: layout.trebleTop + staffHeight * 0.62),
                      anchor: .center)
-        context.draw(Text("𝄢").font(.system(size: lineGap * 3.4))
+        context.draw(Text("𝄢").font(.system(
+                        size: lineGap * 3.4 * clefScale))
                         .foregroundColor(ink),
-                     at: CGPoint(x: 30, y: layout.bassTop + staffHeight * 0.42),
+                     at: CGPoint(x: clefX, y: layout.bassTop + staffHeight * 0.42),
                      anchor: .center)
         context.draw(Text("\(parsed.timeSignatureNumerator)")
                         .font(.system(size: lineGap * 1.7, weight: .bold, design: .serif))
                         .foregroundColor(ink),
-                     at: CGPoint(x: 58, y: layout.trebleTop + lineGap),
+                     at: CGPoint(x: timeX, y: layout.trebleTop + lineGap),
                      anchor: .center)
         context.draw(Text("\(parsed.timeSignatureDenominator)")
                         .font(.system(size: lineGap * 1.7, weight: .bold, design: .serif))
                         .foregroundColor(ink),
-                     at: CGPoint(x: 58, y: layout.trebleTop + lineGap * 3),
+                     at: CGPoint(x: timeX, y: layout.trebleTop + lineGap * 3),
                      anchor: .center)
         if parsed.keySignatureSharps != 0 {
+            // 调号紧凑标「♯×3」左上锚定：旧版
+            // ♯♯♯… 整串右锚在左边距-6、与小节号
+            // 同高，7 个升号串宽约 70 向左盖住
+            // 谱号上方且与小节号相接重叠；紧凑标
+            // 宽约 30，止于左边距前，与小节号
+            // （左边距+4 起）永不相接。
             let symbol = parsed.keySignatureSharps > 0 ? "♯" : "♭"
             let count = min(7, abs(parsed.keySignatureSharps))
-            let label = String(repeating: symbol, count: count)
-            context.draw(Text(label).font(.system(size: lineGap * 1.3))
+            context.draw(Text("\(symbol)×\(count)")
+                            .font(.system(size: lineGap * 1.2,
+                                          weight: .semibold))
                             .foregroundColor(ink),
-                         at: CGPoint(x: layout.leftMargin - 6,
-                                     y: layout.trebleTop - 12),
-                         anchor: .trailing)
+                         at: CGPoint(x: 12,
+                                     y: max(8, layout.trebleTop - 12)),
+                         anchor: .leading)
         }
         // 小节线 + 小节号
         for measure in 0...measuresPerPage {
@@ -756,7 +856,8 @@ struct ScoreCanvas: View, Equatable {
                 context.draw(Text("\(layout.firstMeasure + Int64(measure) + 1)")
                                 .font(.system(size: 10))
                                 .foregroundColor(pal.secondary),
-                             at: CGPoint(x: x + 4, y: layout.trebleTop - 12),
+                             at: CGPoint(x: x + 4,
+                                         y: max(8, layout.trebleTop - 12)),
                              anchor: .leading)
             }
         }
@@ -797,8 +898,10 @@ struct ScoreCanvas: View, Equatable {
             if placed.sharp {
                 context.draw(Text("♯").font(.system(size: lineGap * 1.5))
                                 .foregroundColor(color),
-                             at: CGPoint(x: placed.point.x - headW * 0.95,
-                                         y: placed.point.y),
+                             at: CGPoint(
+                                x: max(8, placed.point.x
+                                       - headW * 0.95),
+                                y: placed.point.y),
                              anchor: .center)
             }
             let head = CGRect(x: placed.point.x - headW / 2,
@@ -810,9 +913,14 @@ struct ScoreCanvas: View, Equatable {
             let stemUp = layout.beamUp[noteIndex]
                 ?? (placed.point.y > top + staffHeight / 2)
             let stemX = stemUp ? head.maxX - 1 : head.minX + 1
-            let stemEndY = layout.beamStemEnd[noteIndex]
-                ?? (stemUp ? placed.point.y - lineGap * 3.2
-                           : placed.point.y + lineGap * 3.2)
+            // 符干端/符尾/附点钳进画布：边缘音符
+            // 不戳出谱面框
+            let stemEndY = min(
+                max(4, layout.beamStemEnd[noteIndex]
+                    ?? (stemUp
+                        ? placed.point.y - lineGap * 3.2
+                        : placed.point.y + lineGap * 3.2)),
+                max(4, size.height - 4))
             var stem = Path()
             stem.move(to: CGPoint(x: stemX, y: placed.point.y))
             stem.addLine(to: CGPoint(x: stemX, y: stemEndY))
@@ -821,17 +929,26 @@ struct ScoreCanvas: View, Equatable {
                 var flag = Path()
                 flag.move(to: CGPoint(x: stemX, y: stemEndY))
                 flag.addQuadCurve(
-                    to: CGPoint(x: stemX + lineGap * 1.1,
-                                y: stemEndY + (stemUp ? lineGap * 1.4
-                                                      : -lineGap * 1.4)),
-                    control: CGPoint(x: stemX + lineGap * 1.2,
-                                     y: stemEndY + (stemUp ? lineGap * 0.3
-                                                           : -lineGap * 0.3)))
+                    to: CGPoint(
+                        x: min(size.width - 2,
+                               stemX + lineGap * 1.1),
+                        y: min(max(4, stemEndY
+                                   + (stemUp ? lineGap * 1.4
+                                             : -lineGap * 1.4)),
+                               max(4, size.height - 4))),
+                    control: CGPoint(
+                        x: min(size.width - 2,
+                               stemX + lineGap * 1.2),
+                        y: stemEndY + (stemUp ? lineGap * 0.3
+                                              : -lineGap * 0.3)))
                 context.stroke(flag, with: .color(color), lineWidth: 1.6)
             }
             if placed.dotted {
-                let dot = CGRect(x: head.maxX + 3, y: placed.point.y - 2,
-                                 width: 4, height: 4)
+                let dot = CGRect(
+                    x: min(size.width - 6, head.maxX + 3),
+                    y: min(max(2, placed.point.y - 2),
+                           max(2, size.height - 6)),
+                    width: 4, height: 4)
                 context.fill(Path(ellipseIn: dot), with: .color(color))
             }
         }
@@ -858,7 +975,9 @@ struct ScoreCanvas: View, Equatable {
             let top = placed.treble ? layout.trebleTop : layout.bassTop
             let stemUp = placed.point.y > top + staffHeight / 2
             let dir: CGFloat = stemUp ? 1 : -1
-            let y = placed.point.y + dir * lineGap * 0.85
+            let y = min(max(6, placed.point.y
+                            + dir * lineGap * 0.85),
+                        max(6, size.height - 6))
             let x1 = placed.point.x + lineGap * 0.55
             let x2: CGFloat
             if let next {
@@ -882,7 +1001,7 @@ struct ScoreCanvas: View, Equatable {
                             .font(.system(size: 13))
                             .foregroundColor(pal.secondary),
                          at: CGPoint(x: size.width / 2,
-                                     y: layout.trebleTop - 24),
+                                     y: max(10, layout.trebleTop - 24)),
                          anchor: .center)
         }
     }
@@ -901,10 +1020,13 @@ struct ScoreCanvas: View, Equatable {
             let x = layout.leftMargin
                 + CGFloat(currentMeasure - layout.firstMeasure)
                 * layout.measureWidth
+            let highlightY = max(0, layout.trebleTop - 14)
             context.fill(Path(CGRect(
-                x: x, y: layout.trebleTop - 14,
+                x: x, y: highlightY,
                 width: layout.measureWidth,
-                height: staffHeight * 2 + lineGap * 6 + 28)),
+                height: min(size.height - highlightY,
+                            staffHeight * 2
+                                + lineGap * 6 + 28))),
                 with: .color(pal.accent.opacity(0.10)))
         }
         let headW = lineGap * 1.25
@@ -922,9 +1044,12 @@ struct ScoreCanvas: View, Equatable {
             let stemUp = layout.beamUp[noteIndex]
                 ?? (placed.point.y > top + staffHeight / 2)
             let stemX = stemUp ? head.maxX - 1 : head.minX + 1
-            let stemEndY = layout.beamStemEnd[noteIndex]
-                ?? (stemUp ? placed.point.y - lineGap * 3.2
-                           : placed.point.y + lineGap * 3.2)
+            let stemEndY = min(
+                max(4, layout.beamStemEnd[noteIndex]
+                    ?? (stemUp
+                        ? placed.point.y - lineGap * 3.2
+                        : placed.point.y + lineGap * 3.2)),
+                max(4, size.height - 4))
             var stem = Path()
             stem.move(to: CGPoint(x: stemX, y: placed.point.y))
             stem.addLine(to: CGPoint(x: stemX, y: stemEndY))

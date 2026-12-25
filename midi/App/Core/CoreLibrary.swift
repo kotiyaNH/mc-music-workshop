@@ -34,7 +34,7 @@ struct CoreTrack: Identifiable, Hashable {
     var addedAt: Date? = nil
 
     var subtitle: String {
-        "\(CoreTimeFormat.string(duration)) · \(channelCount) 通道 · \(noteCount) 音符"
+        "\(CoreTimeFormat.string(duration)) · \(channelCount) 通道 · \(noteCount.formatted()) 音符"
     }
 
     /// 未命名曲目小字：原始文件名 + 大小 + 添加日期，
@@ -74,7 +74,8 @@ struct CoreTrack: Identifiable, Hashable {
     }
 
     /// 标题下方小字统一口径：未命名显原始文件名+大小+
-    /// 添加日期，其余显时长·通道·音符。双端同格式。
+    /// 添加日期，其余显时长·通道·音符（音符数千分位、
+    /// 大小/日期随系统区域；安卓同处仍裸数字，待同步）。
     func subtitle(displayTitle: String) -> String {
         unnamedDetailSubtitle(displayTitle: displayTitle)
             ?? subtitle
@@ -90,42 +91,49 @@ struct CoreTrack: Identifiable, Hashable {
             : "\(head)…\(tail).\(ext)"
     }
 
+    /// 文件大小与全 App 同一口径（ByteCountFormatter
+    /// .file：十进制 KB/MB + 区域小数点）。旧版自算
+    /// 1024 进制却标 KB，同一文件在曲库小字与音色页/
+    /// 设置页大小对不上。
     private static func fileSizeText(_ bytes: Int64) -> String {
-        let units = ["B", "KB", "MB", "GB"]
-        var value = Double(bytes)
-        var unit = 0
-        while value >= 1024, unit < units.count - 1 {
-            value /= 1024
-            unit += 1
-        }
-        if unit == 0 { return "\(bytes) B" }
-        let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded()
-            ? "\(Int(rounded)) \(units[unit])"
-            : String(format: "%.1f %@", rounded, units[unit])
+        ByteCountFormatter.string(
+            fromByteCount: bytes, countStyle: .file)
     }
 
+    /// 添加日期随系统区域/历法（旧版写死 yyyy-MM-dd，
+    /// 非公历区域年份也错）。
     private static func addedDateText(_ date: Date) -> String {
-        let parts = Calendar.current.dateComponents(
-            [.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d",
-                      parts.year ?? 0, parts.month ?? 0,
-                      parts.day ?? 0)
+        date.formatted(.dateTime.year().month().day())
     }
 }
 
 enum CoreTimeFormat {
+    /// 时长唯一口径：<1 小时 m:ss，≥1 小时 h:mm:ss
+    /// （旧版 90 分钟显「90:00」，与播放器惯例不符
+    /// 且易误读）。非有限/负数钳 0，畸形 MIDI 天文
+    /// 时长钳上限防 Int trap。
     static func string(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let total = Int(min(seconds, 359_999_999).rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
+        return clock(totalSeconds: total)
     }
 
     static func tenths(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00.0" }
         let value = Int((min(seconds, 359_999_999) * 10).rounded())
-        return String(format: "%d:%02d.%d",
-                      value / 600, (value / 10) % 60, value % 10)
+        return clock(totalSeconds: value / 10)
+            + ".\(value % 10)"
+    }
+
+    private static func clock(totalSeconds total: Int) -> String {
+        let hours = total / 3600
+        let minutes = (total / 60) % 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d",
+                          hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
     }
 }
 
@@ -443,8 +451,11 @@ final class CoreLibrary: ObservableObject {
     /// 逐行调用不再全库排序重算。
     private var cachedUnnamed: [String: Int] = [:]
 
-    /// 旧版数据目录（兼容）：Documents/MIDIPlayer
-    nonisolated static var directory: URL {
+    /// 旧版数据目录（兼容）：Documents/MIDIPlayer。
+    /// 只建一次：旧版计算属性每次访问都
+    /// createDirectory，冷启索引过滤逐首访问
+    /// 即逐首系统调用堵主线程，扫描/导入同理。
+    nonisolated static let directory: URL = {
         let docs = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("MIDIPlayer",
@@ -452,15 +463,15 @@ final class CoreLibrary: ObservableObject {
         try? FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         return dir
-    }
+    }()
 
-    nonisolated static var trashDirectory: URL {
+    nonisolated static let trashDirectory: URL = {
         let dir = directory.appendingPathComponent("trash",
                                                    isDirectory: true)
         try? FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         return dir
-    }
+    }()
 
     init() {
         // SEC4：损坏先备份原文再回空/逐条抢救，
@@ -575,13 +586,33 @@ final class CoreLibrary: ObservableObject {
         }
     }
 
+    /// 索引写序闸门：并发扫描（reload 后台扫 +
+    /// reloadSync 主线程扫）旧版谁后写完谁赢，
+    /// 慢的旧扫描会把新索引覆盖回旧状态，冷启
+    /// 元数据倒退。扫描开工领序号，落盘只认
+    /// 不小于已写序号的（新快照恒胜）。
+    private nonisolated static let indexWriteLock = NSLock()
+    private nonisolated(unsafe) static var indexScanSeq = 0
+    private nonisolated(unsafe) static var indexWrittenSeq = 0
+
+    nonisolated static func nextIndexScanSeq() -> Int {
+        indexWriteLock.lock()
+        defer { indexWriteLock.unlock() }
+        indexScanSeq += 1
+        return indexScanSeq
+    }
+
     nonisolated static func saveMetadataIndex(
-        _ entries: [MetadataIndexEntry]) {
+        _ entries: [MetadataIndexEntry], scanSeq: Int) {
         let file = MetadataIndexFile(
             version: 1,
             entries: entries.sorted { $0.id < $1.id })
         guard let data = try? JSONEncoder().encode(file)
         else { return }
+        indexWriteLock.lock()
+        defer { indexWriteLock.unlock() }
+        guard scanSeq >= indexWrittenSeq else { return }
+        indexWrittenSeq = scanSeq
         try? data.write(to: metadataIndexURL, options: .atomic)
     }
 
@@ -669,6 +700,7 @@ final class CoreLibrary: ObservableObject {
     private nonisolated static func scan(
         cache: [String: (mtime: Date, size: Int, track: CoreTrack)]
     ) -> ScanResult? {
+        let scanSeq = nextIndexScanSeq()
         let dir = directory
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: dir,
@@ -748,7 +780,7 @@ final class CoreLibrary: ObservableObject {
                     .timeIntervalSince1970)
         }.sorted { $0.id < $1.id }
         if nextIndex != loadedIndex.sorted(by: { $0.id < $1.id }) {
-            saveMetadataIndex(nextIndex)
+            saveMetadataIndex(nextIndex, scanSeq: scanSeq)
         }
         // 不可解析/超限的 MIDI 文件虽不入 tracks，
         // 其收藏/别名/断点仍算已知，不被 prune 误删
