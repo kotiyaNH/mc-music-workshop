@@ -20,6 +20,9 @@ object NoteBlockSynth {
     external fun soundsOff(handle: Long, channel: Int)
     external fun noteOff(handle: Long, channel: Int, pitch: Int)
     external fun setPedal(handle: Long, channel: Int, down: Boolean)
+
+    // CC1 调制轮深度 0..1：旋律声部 5.5Hz 颤音（鼓件不颤）
+    external fun setModulation(handle: Long, channel: Int, depth: Float)
     // 实时通道增益/声像/弯音：作用于正在响的长音，不只新触发音
     external fun setChannelGain(handle: Long, channel: Int, gain: Float)
     external fun setChannelPan(handle: Long, channel: Int, pan: Float)
@@ -33,6 +36,21 @@ object NoteBlockSynth {
         channelGain: Float,
         pan: Float,
         bendSemitones: Float,
+    )
+
+    // Kestrel 黑 MIDI 合并专用：gainMultiplier 只乘本声部增益
+    // （封顶 8 倍，native 侧钳制），channelGain 仍传未乘的
+    // 通道增益，不缩放同通道已有长音。旧 noteOn 签名不变。
+    external fun noteOnMerged(
+        handle: Long,
+        channel: Int,
+        instrument: Int,
+        pitch: Int,
+        velocity: Int,
+        channelGain: Float,
+        pan: Float,
+        bendSemitones: Float,
+        gainMultiplier: Float,
     )
 
     // buffer 必须是 direct ByteBuffer（native 直接写，零拷贝）

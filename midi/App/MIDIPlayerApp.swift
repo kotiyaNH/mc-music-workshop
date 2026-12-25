@@ -60,7 +60,21 @@ struct MIDIPlayerApp: App {
     @StateObject private var desktop = DesktopStore.shared
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
 
+    /// 启动装配只跑一次：SwiftUI 可多次构造 App
+    /// 结构体，旧版每次 init 都新建 CoreLibrary
+    /// （触发全库扫描 reload）+ catalog.reload()
+    /// + 重复注册通知观察者，启动重复 reload
+    /// 且观察者越积越多。实例与装配静态复用，
+    /// StateObject 仍持有同一对实例。
+    @MainActor private static var bootstrapped:
+        (library: CoreLibrary, engine: CorePlayer)?
+
     init() {
+        if let existing = Self.bootstrapped {
+            _library = StateObject(wrappedValue: existing.library)
+            _engine = StateObject(wrappedValue: existing.engine)
+            return
+        }
         let library = CoreLibrary()
         let engine = CorePlayer()
         let catalog = CoreSoundFontCatalog.shared
@@ -111,8 +125,18 @@ struct MIDIPlayerApp: App {
         NotificationCenter.default.addObserver(
             forName: .coreLibraryTrackRenamed,
             object: nil, queue: .main) { [weak engine] note in
+            guard let oldID = note.userInfo?["oldID"] as? String
+            else { return }
+            // 编辑草稿按 songID 存：重命名换 id
+            // 必须迁移，否则未导出改动成孤儿丢失
+            // （当前曲重命名同样要迁，故不设守卫）
+            if let renamed = note.userInfo?["newTrack"]
+                as? CoreTrack {
+                MidiEditorDraftStore.migrate(
+                    from: oldID, to: renamed.id,
+                    title: renamed.title)
+            }
             guard let engine,
-                  let oldID = note.userInfo?["oldID"] as? String,
                   engine.currentTrack?.id != oldID
             else { return }
             engine.removeFromQueue(trackID: oldID)
@@ -126,6 +150,7 @@ struct MIDIPlayerApp: App {
             else { return }
             engine.removeFromQueue(trackID: trackID)
         }
+        Self.bootstrapped = (library: library, engine: engine)
         _library = StateObject(wrappedValue: library)
         _engine = StateObject(wrappedValue: engine)
     }

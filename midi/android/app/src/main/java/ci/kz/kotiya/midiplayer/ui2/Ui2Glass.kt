@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.winGlassBackdrop
 import android.os.SystemClock
 
@@ -71,9 +72,10 @@ import android.os.SystemClock
 internal const val Ui2BlurPercent = 25f
 
 internal object Ui2 {
-    val CardRadius = RoundedCornerShape(26.dp)
-    val InnerRadius = RoundedCornerShape(18.dp)
-    val SmallRadius = RoundedCornerShape(12.dp)
+    // 圆角三档与 ShellTokens 同源：卡 28 / 内层与小件 16
+    val CardRadius = RoundedCornerShape(ShellTokens.CornerMedium)
+    val InnerRadius = RoundedCornerShape(ShellTokens.CornerSmall)
+    val SmallRadius = RoundedCornerShape(ShellTokens.CornerSmall)
     val Capsule = RoundedCornerShape(50)
 
     /** 卡片实色填充：深色中性深灰、浅色近白，均 ≥92% 不透明。 */
@@ -98,7 +100,9 @@ internal object Ui2 {
 
 /** 窗口玻璃层：唯一真模糊（25%），挂在窗口根表面。 */
 @Composable
-internal fun Modifier.ui2WindowGlass(cornerDp: Float = 24f): Modifier {
+internal fun Modifier.ui2WindowGlass(
+    cornerDp: Float = ShellTokens.WindowCorner.value,
+): Modifier {
     // 用户定版模糊 25：与 DesktopStore 同步一次（设置滑杆
     // 改后以用户值为准，这里只在未设置/偏离时不强写，
     // 避免每次重组写盘；集成方启动时调 ensureBlur25）。
@@ -168,7 +172,7 @@ internal fun Ui2Card(
                     ),
                 ),
         )
-        Column(Modifier.padding(16.dp)) { content() }
+        Column(Modifier.padding(ShellTokens.CardPadding)) { content() }
     }
 }
 
@@ -185,8 +189,8 @@ internal fun Ui2PrimaryButton(
     val guard = remember { Ui2ClickGuard(500L) }
     Box(
         modifier
-            .heightIn(min = 48.dp)
-            .widthIn(min = 48.dp)
+            .heightIn(min = ShellTokens.CapsulePrimaryHeight)
+            .widthIn(min = ShellTokens.TouchTarget)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Ui2.Capsule)
             .background(
@@ -206,7 +210,7 @@ internal fun Ui2PrimaryButton(
                 enabled = enabled,
                 role = Role.Button,
             ) { if (guard.tryAcquire()) onClick() }
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = ShellTokens.PageMargin, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -238,8 +242,8 @@ internal fun Ui2GhostButton(
     }
     Box(
         modifier
-            .heightIn(min = 48.dp)
-            .widthIn(min = 48.dp)
+            .heightIn(min = ShellTokens.CapsuleSecondaryHeight)
+            .widthIn(min = ShellTokens.TouchTarget)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
@@ -254,7 +258,7 @@ internal fun Ui2GhostButton(
                 enabled = enabled,
                 role = Role.Button,
             ) { if (guard.tryAcquire()) onClick() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = ShellTokens.CardPadding, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -280,6 +284,8 @@ internal fun Ui2Chip(
     selected: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    // 窄窗收纳：内边距 14->10，触控高仍 48 不缩
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -287,8 +293,8 @@ internal fun Ui2Chip(
     val guard = remember { Ui2ClickGuard(250L) }
     Box(
         modifier
-            .heightIn(min = 48.dp)
-            .widthIn(min = 48.dp)
+            .heightIn(min = ShellTokens.TouchTarget)
+            .widthIn(min = ShellTokens.TouchTarget)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .semantics(mergeDescendants = true) {
                 contentDescription = text
@@ -321,7 +327,10 @@ internal fun Ui2Chip(
                     if (selected) Color.Transparent else Ui2.Highlight,
                     Ui2.Capsule,
                 )
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = if (compact) 10.dp else 14.dp,
+                    vertical = 8.dp,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -353,7 +362,7 @@ internal fun Ui2SwitchRow(
     val pressed by interaction.collectIsPressedAsState()
     Row(
         Modifier.fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = ShellTokens.TouchTarget)
             .clip(Ui2.InnerRadius)
             .background(
                 if (pressed) Ui2.CardFillSoft else Color.Transparent,
@@ -521,7 +530,10 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
                     },
                 )
                 .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = ShellTokens.CardPadding,
+                    vertical = 10.dp,
+                ),
         ) {
             Text(
                 text,
@@ -548,7 +560,10 @@ internal fun Ui2EmptyState(
                 contentDescription =
                     if (hint.isNullOrBlank()) title else "$title。$hint"
             }
-            .padding(horizontal = 20.dp, vertical = 20.dp),
+            .padding(
+                horizontal = ShellTokens.PageMargin,
+                vertical = ShellTokens.PageMargin,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(

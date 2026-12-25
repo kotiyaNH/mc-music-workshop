@@ -44,15 +44,50 @@ object ShellTokens {
     const val WindowBlurPercent = 25f
     val WindowBlurRadiusDp = (WindowBlurPercent * 1.2f).dp
 
-    val WindowCorner = 24.dp
-    val DockCorner = 28.dp
+    // ---- 安全区/几何统一规范（2026-12-25 排查定版）----
+    // 左右边距 20、胶囊主 56/次 44、圆钮 48、圆角 32/28/16
+    // 三档；各页只引 token，不再散落字面量（卡片内边距等
+    // 内部间距除外）。底距以物理底推导：Dock 底距 12 +
+    // 胶囊 56，内容末行避让 84（再留 16 呼吸）。
+    val PageMargin = 20.dp
+    /** 顶栏距安全区顶（窗内顶栏同口径）。 */
+    val TopBarGap = 10.dp
+    val CapsulePrimaryHeight = 56.dp
+    val CapsuleSecondaryHeight = 44.dp
+    val RoundButtonSize = 48.dp
+    /** 最小触控区（胶囊视觉可小于此，命中区不小于此）。 */
+    val TouchTarget = 48.dp
+    val CornerLarge = 32.dp
+    val CornerMedium = 28.dp
+    val CornerSmall = 16.dp
+    /** 卡片内边距（内部间距口径，非页面边距）。 */
+    val CardPadding = 16.dp
+
+    val WindowCorner = CornerLarge
+    val DockCorner = CornerMedium
     val TitleBarHeight = 48.dp
-    val DockHeight = 60.dp
-    val DockBottomMargin = 14.dp
-    /** 内容区底部安全间距：Dock 高 + 下边距 + 呼吸。 */
-    val BottomSafeInset = 84.dp
+    val DockHeight = CapsulePrimaryHeight
+    val DockBottomMargin = 12.dp
+    /** 内容区底部安全间距：Dock 高 + 下边距 + 16 呼吸。 */
+    val BottomSafeInset = DockHeight + DockBottomMargin + 16.dp
     /** 窗口底边可贴线：Dock 顶边上方只留 4dp，拖动可贴底栏不进 Dock 后。 */
     val WindowBottomInset = DockHeight + DockBottomMargin + 4.dp
+
+    /**
+     * 内容设计高（dp）：内部是固定堆叠、无自有滚动的面板，
+     * 窗高小于此值时容器侧定高滚动兜底，底部才可达。
+     * 编辑器固定堆叠约 634（卷帘正常高 240 + 三模块卡 +
+     * 列表下限）+ 面板头/边距约 66，取 700。卷帘已改
+     * 弹性高（容器不足收缩至 120 下限，见 MidiEditor），
+     * 本兜底保留无害：窗高低于约 580 或大字体下固定
+     * 模块仍可能超高，定高滚动保证底部可达；正常高时
+     * 内层=视口高零滚动，不清零。
+     * 其余面板自有滚动，返回 0 不兜底。
+     */
+    fun designContentHeightDp(kind: Win2Kind): Float = when (kind) {
+        Win2Kind.EDITOR -> 700f
+        else -> 0f
+    }
 
     /** 平板断点：600 双栏起步，840 横屏三栏/大面板，1200 大平板。 */
     const val TabletMinWidthDp = 600f
@@ -61,7 +96,7 @@ object ShellTokens {
     /** Win11 开始菜单比例：桌面端固定 640×720 上限，不随大屏铺满。 */
     val StartMenuMaxWidth = 640.dp
     val StartMenuMaxHeight = 720.dp
-    val StartMenuCorner = 12.dp
+    val StartMenuCorner = CornerLarge
     val StartMenuFooter: Color
         get() = if (Win.isDark) Color.Black.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.05f)
 

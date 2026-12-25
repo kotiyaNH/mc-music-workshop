@@ -473,14 +473,25 @@ final class CoreLibrary: ObservableObject {
             key: "lastPlayedSongs", maxValue: 4_102_444_800)
         resume = CorruptDataBackup.loadSecondsDict(
             key: "resumeSongs", maxValue: 30 * 24 * 3600)
-        // P4：元数据索引冷启先出列表（只验文件存在，
-        // 不逐首解析）；后台 reload 随后逐项核对
-        // mtime/大小，过期条目重解析修正。
+        // P4：元数据索引冷启先出列表（不逐首解析）；
+        // 但只展示 mtime+大小与索引条目一致的曲目：
+        // 文件被外部替换/编辑过时索引元数据已过期，
+        // 先展示旧时长/音符数就是过期展示（且点播
+        // 按旧元数据走）。stat 逐首核对很便宜，
+        // 不一致的条目等后台 reload 重解析后再入列。
         let indexed = Self.loadMetadataIndex()
-            .filter {
-                FileManager.default.fileExists(
-                    atPath: Self.directory
-                        .appendingPathComponent($0.id).path)
+            .filter { entry in
+                let url = Self.directory
+                    .appendingPathComponent(entry.id)
+                guard let values = try? url.resourceValues(
+                    forKeys: [.contentModificationDateKey,
+                              .fileSizeKey]),
+                      let mtime = values.contentModificationDate,
+                      let size = values.fileSize
+                else { return false }
+                return size == entry.size
+                    && abs(entry.mtime
+                        - mtime.timeIntervalSince1970) < 0.001
             }
             .sorted { $0.mtime > $1.mtime }
         if !indexed.isEmpty {
@@ -494,7 +505,7 @@ final class CoreLibrary: ObservableObject {
                     duration: entry.duration,
                     channelCount: entry.channelCount,
                     noteCount: entry.noteCount,
-                    fileSizeBytes: entry.fileSizeBytes,
+                    fileSizeBytes: Int64(entry.size),
                     addedAt: entry.addedAt.map {
                         Date(timeIntervalSince1970: $0)
                     })
@@ -543,10 +554,24 @@ final class CoreLibrary: ObservableObject {
                   MetadataIndexFile.self, from: data),
               file.version == 1
         else { return [] }
-        return file.entries.filter {
-            !$0.id.isEmpty && !$0.id.contains("/")
-                && !$0.id.contains("\\")
-                && $0.duration.isFinite && $0.duration >= 0
+        var seen = Set<String>()
+        return file.entries.filter { entry in
+            // 类型/范围损坏条目逐条剔除、重复 id 只留
+            // 首条：冷启列表不出现重复行/负数元数据。
+            guard !entry.id.isEmpty,
+                  !entry.id.contains("/"),
+                  !entry.id.contains("\\"),
+                  entry.duration.isFinite,
+                  entry.duration >= 0,
+                  entry.mtime.isFinite, entry.mtime >= 0,
+                  entry.size >= 0,
+                  entry.channelCount >= 0,
+                  entry.channelCount <= 1024,
+                  entry.noteCount >= 0,
+                  entry.fileSizeBytes >= 0,
+                  seen.insert(entry.id).inserted
+            else { return false }
+            return true
         }
     }
 
@@ -697,7 +722,7 @@ final class CoreLibrary: ObservableObject {
                     url: url, duration: entry.duration,
                     channelCount: entry.channelCount,
                     noteCount: entry.noteCount,
-                    fileSizeBytes: entry.fileSizeBytes,
+                    fileSizeBytes: Int64(size),
                     addedAt: entry.addedAt.map {
                         Date(timeIntervalSince1970: $0)
                     })
@@ -951,6 +976,11 @@ final class CoreLibrary: ObservableObject {
                 memoryDirty = true
             }
             UI2PlaylistStore.shared.removeTrackIDEverywhere(id)
+            // 同名新曲占旧 id：每轨音色与编辑草稿同样
+            // 是旧曲引用，不清会串认到新曲（草稿按
+            // songID 加载，旧草稿会套到新曲上）。
+            ChannelTimbreStore.remove(trackID: id)
+            EditorDraftFiles.remove(songID: id)
         }
         if memoryDirty { saveMemory(immediate: true) }
         for seed in outcome.cacheSeeds {
@@ -1075,7 +1105,35 @@ final class CoreLibrary: ObservableObject {
                 }
                 let hash = SHA256.hash(data: data)
                     .map { String(format: "%02x", $0) }.joined()
+                // 并发导入同内容：另一线程正在导入同一
+                // 哈希时等它落盘，再按重复处理；不等
+                // 则两份都入库成「名」「名 2」双份。
+                // claimOrWait 返回已落盘曲目 = 重复；
+                // 返回 nil = 本线程已占该哈希导入权，
+                // 结束时 endHash 释放（失败则等待方
+                // 接手导入，不丢文件）。
+                var hashClaimed = false
+                if let landed = ImportClaims
+                    .claimOrWait(hash: hash) {
+                    if hashToTrack[hash] == nil {
+                        hashToTrack[hash] = landed
+                    }
+                } else {
+                    hashClaimed = true
+                }
+                defer {
+                    if hashClaimed {
+                        ImportClaims.endHash(hash)
+                    }
+                }
                 if let existing = hashToTrack[hash] {
+                    if hashClaimed {
+                        // 快照已有同内容：登记完成，
+                        // 等待方醒来按重复处理，
+                        // 不再各导一份。
+                        ImportClaims.completeHash(
+                            hash, track: existing)
+                    }
                     outcome.duplicateIDs.append(existing.id)
                     if !outcome.imported.contains(where: {
                         $0.id == existing.id
@@ -1102,13 +1160,27 @@ final class CoreLibrary: ObservableObject {
                         in: .whitespacesAndNewlines).isEmpty {
                     name = "未命名.mid"
                 }
-                let dest = uniqueDestination(
+                // 并发导入同名占名（数据止血）：选名与
+                // 登记占用在同一把锁内完成，另一导入
+                // 线程选名时跳过已占用名；旧版两线程
+                // 都选同一 dest、.atomic 写互相覆盖，
+                // 先导入的那首被静默吞掉。占用登记
+                // 持续到落盘完成（文件存在后选名
+                // 自然跳过），失败则释放并清残文件。
+                let dest = claimDestination(
                     in: directory, name: name)
+                defer { releaseDestination(dest) }
                 if dest.lastPathComponent != name {
                     outcome.renames.append(
                         (from: name, to: dest.lastPathComponent))
                 }
-                try data.write(to: dest, options: .atomic)
+                do {
+                    try data.write(to: dest, options: .atomic)
+                } catch {
+                    try? FileManager.default
+                        .removeItem(at: dest)
+                    throw error
+                }
                 // 导入校验已解析，入缓存免点播/重扫重解析
                 let destValues = try? dest.resourceValues(
                     forKeys: [.fileSizeKey,
@@ -1147,6 +1219,7 @@ final class CoreLibrary: ObservableObject {
                 }
                 outcome.imported.append(track)
                 hashToTrack[hash] = track
+                ImportClaims.completeHash(hash, track: track)
             } catch {
                 outcome.failures.append(
                     "\(source.lastPathComponent)：\(error.localizedDescription)")
@@ -1176,7 +1249,10 @@ final class CoreLibrary: ObservableObject {
         in dir: URL, name: String) -> URL {
         var dest = dir.appendingPathComponent(name)
         var counter = 2
-        while FileManager.default.fileExists(atPath: dest.path) {
+        // 已被并发导入占用的目标名同样视为已存在，
+        // 删除/恢复/重命名选名不撞正在落盘的导入。
+        while FileManager.default.fileExists(atPath: dest.path)
+            || ImportClaims.isClaimed(dest.path) {
             let base = (name as NSString).deletingPathExtension
             let ext = (name as NSString).pathExtension
             dest = dir.appendingPathComponent(
@@ -1184,6 +1260,24 @@ final class CoreLibrary: ObservableObject {
             counter += 1
         }
         return dest
+    }
+
+    /// 原子占名：锁内选名+登记占用后返回，
+    /// 调用方落盘完成/失败后必须 releaseDestination。
+    private nonisolated static func claimDestination(
+        in dir: URL, name: String) -> URL {
+        ImportClaims.lock.lock()
+        defer { ImportClaims.lock.unlock() }
+        let dest = uniqueDestination(in: dir, name: name)
+        ImportClaims.claimedPaths.insert(dest.path)
+        return dest
+    }
+
+    private nonisolated static func releaseDestination(
+        _ dest: URL) {
+        ImportClaims.lock.lock()
+        ImportClaims.claimedPaths.remove(dest.path)
+        ImportClaims.lock.unlock()
     }
 
     // MARK: 回收站 / 重命名 / 别名
@@ -1260,6 +1354,15 @@ final class CoreLibrary: ObservableObject {
         guard FileManager.default.fileExists(atPath: trashed.path)
         else { return false }
         let original = Self.trashOriginalName(trashed)
+        // 原名仍被库内现曲占用时，收藏/别名/歌单/
+        // 音色/草稿引用属于现曲，恢复曲改序号名入
+        // 库绝不迁走现曲引用（安卓 restoreTrash
+        // 口径）；旧版无条件迁移等于偷现曲收藏与
+        // 歌单位、恢复曲串位。原名不在库却因竞态
+        // 改名时才随迁。
+        let originalInLibrary = FileManager.default
+            .fileExists(atPath: Self.directory
+                .appendingPathComponent(original).path)
         let dest = Self.uniqueDestination(in: Self.directory,
                                           name: original)
         do {
@@ -1275,12 +1378,16 @@ final class CoreLibrary: ObservableObject {
             }
         }
         errorMessage = nil
-        if dest.lastPathComponent != original {
-            // P5：原名已被别的曲占用、恢复成「名 2」时，
-            // 记忆与歌单引用一并迁到新 id；只迁记忆会让
-            // 歌单条目串认到占名的那首错曲。
+        if dest.lastPathComponent != original,
+           !originalInLibrary {
+            // 原名不在库、恢复成「名 2」时记忆/歌单/
+            // 音色/草稿一并迁到新 id，缺一处丢一处。
             migrateMemory(from: original, to: dest.lastPathComponent)
             UI2PlaylistStore.shared.migrateTrackID(
+                from: original, to: dest.lastPathComponent)
+            ChannelTimbreStore.migrate(
+                from: original, to: dest.lastPathComponent)
+            EditorDraftFiles.migrate(
                 from: original, to: dest.lastPathComponent)
         }
         reloadSync()
@@ -1291,7 +1398,8 @@ final class CoreLibrary: ObservableObject {
     func emptyTrash() -> Int {
         var removed = 0
         var failed = 0
-        var resumeDirty = false
+        var memoryDirty = false
+        var deletedOriginals = Set<String>()
         for file in trashTracks {
             guard (try? FileManager.default
                 .removeItem(at: file)) != nil else {
@@ -1299,19 +1407,41 @@ final class CoreLibrary: ObservableObject {
                 continue
             }
             removed += 1
-            // 真删后同名曲不在库内：断点与歌单引用一并
-            // 清（P5），防同名不同曲重导入串认旧引用。
-            // 收藏/别名保留：同内容同名重导入仍认得。
-            let original = Self.trashOriginalName(file)
-            if track(id: original) == nil {
+            deletedOriginals.insert(
+                Self.trashOriginalName(file))
+        }
+        if removed > 0 {
+            // 真删串认清理（安卓 emptyTrash 口径）：
+            // 曲库无同名现曲、回收站也无同名残留时，
+            // 别名/每轨音色/编辑草稿/歌单引用/断点
+            // 一并清，防同名不同曲重导入串认旧引用。
+            // 回收站还有同名另一份时引用留给那份
+            // （旧版逐份清，第一份真删就把可恢复的
+            // 第二份歌单引用清掉）；库内有同名现曲
+            // 时引用属于现曲不动。收藏/最近保留
+            // 7 天宽限 prune（同内容重导入仍认得）。
+            let remainingOriginals = Set(
+                ((try? FileManager.default
+                    .contentsOfDirectory(
+                        at: Self.trashDirectory,
+                        includingPropertiesForKeys: nil))
+                    ?? []).map { Self.trashOriginalName($0) })
+            for original in deletedOriginals
+            where !remainingOriginals.contains(original)
+                && track(id: original) == nil {
                 UI2PlaylistStore.shared
                     .removeTrackIDEverywhere(original)
+                ChannelTimbreStore.remove(trackID: original)
+                EditorDraftFiles.remove(songID: original)
+                if aliases.removeValue(forKey: original) != nil {
+                    memoryDirty = true
+                }
                 if resume.removeValue(forKey: original) != nil {
-                    resumeDirty = true
+                    memoryDirty = true
                 }
             }
         }
-        if resumeDirty { saveMemory(immediate: true) }
+        if memoryDirty { saveMemory(immediate: true) }
         if failed > 0 {
             errorMessage = "回收站有 \(failed) 首删除失败，已保留"
         } else if removed > 0 {
@@ -1418,6 +1548,13 @@ final class CoreLibrary: ObservableObject {
         // 已迁的调用方再调 migrateTrackID 是空操作。
         UI2PlaylistStore.shared.migrateTrackID(
             from: track.id, to: dest.lastPathComponent)
+        // 每轨音色与编辑草稿同为 id 引用：不迁则
+        // 改名丢音色/丢草稿，旧草稿还会被同名新曲
+        // 串认（安卓 migrateReferences 口径）。
+        ChannelTimbreStore.migrate(
+            from: track.id, to: dest.lastPathComponent)
+        EditorDraftFiles.migrate(
+            from: track.id, to: dest.lastPathComponent)
         cache.removeValue(forKey: track.id)
         reloadSync()
         let renamed = self.track(id: dest.lastPathComponent)
@@ -1479,13 +1616,19 @@ final class CoreLibrary: ObservableObject {
     private func migrateMemory(from oldID: String, to newID: String) {
         guard oldID != newID else { return }
         if favorites.remove(oldID) != nil { favorites.insert(newID) }
-        if let value = aliases.removeValue(forKey: oldID) {
+        // 目标已有引用不覆盖（安卓 migrateMemory
+        // 口径）：目标引用属于占名曲/先到者，覆盖
+        // 等于把两首的记忆串成一首。
+        if let value = aliases.removeValue(forKey: oldID),
+           aliases[newID] == nil {
             aliases[newID] = value
         }
-        if let value = lastPlayed.removeValue(forKey: oldID) {
+        if let value = lastPlayed.removeValue(forKey: oldID),
+           lastPlayed[newID] == nil {
             lastPlayed[newID] = value
         }
-        if let value = resume.removeValue(forKey: oldID) {
+        if let value = resume.removeValue(forKey: oldID),
+           resume[newID] == nil {
             resume[newID] = value
         }
         saveMemory(immediate: true)
@@ -1599,6 +1742,85 @@ private enum CoreParseCache {
         while order.count > 3 {
             entries.removeValue(forKey: order.removeFirst())
         }
+        condition.unlock()
+    }
+}
+
+/// 并发导入占用登记（数据止血）：目标路径占名 +
+/// 内容哈希在途去重。导入 worker 可多线程并发
+/// （分享导入/批量导入/设置导入同时触发），旧版
+/// 选名与落盘之间无锁，同名互覆盖、同内容双份。
+private enum ImportClaims {
+    // 递归锁：claimDestination 持锁选名时
+    // uniqueDestination 内还会查 isClaimed。
+    static let lock = NSRecursiveLock()
+    static var claimedPaths: Set<String> = []
+
+    static func isClaimed(_ path: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return claimedPaths.contains(path)
+    }
+
+    private static let condition = NSCondition()
+    private static var inFlightHashes: Set<String> = []
+    /// 已落盘登记带 mtime+大小：文件被删/改名后
+    /// 同路径被另一首占时登记失效，不误判重复。
+    private static var completedHashes:
+        [String: (track: CoreTrack, mtime: Date, size: Int)] = [:]
+
+    /// 占哈希导入权或等在途导入完成：返回已落盘的
+    /// 同内容曲目（调用方按重复处理），或 nil 表示
+    /// 本线程已占用、须在结束时 endHash。已完成
+    /// 登记的曲目文件若已被删，登记作废重新导入。
+    static func claimOrWait(hash: String) -> CoreTrack? {
+        condition.lock()
+        defer { condition.unlock() }
+        while true {
+            if let landed = completedHashes[hash] {
+                let values = try? landed.track.url
+                    .resourceValues(forKeys: [
+                        .contentModificationDateKey,
+                        .fileSizeKey])
+                if values?.contentModificationDate
+                    == landed.mtime,
+                   values?.fileSize == landed.size {
+                    return landed.track
+                }
+                completedHashes.removeValue(forKey: hash)
+            }
+            if !inFlightHashes.contains(hash) {
+                inFlightHashes.insert(hash)
+                return nil
+            }
+            // 分段等待防错过广播；在途方 defer 必
+            // endHash 并广播。
+            _ = condition.wait(
+                until: Date().addingTimeInterval(30))
+        }
+    }
+
+    static func completeHash(_ hash: String,
+                             track: CoreTrack) {
+        condition.lock()
+        if completedHashes.count > 256 {
+            completedHashes.removeAll()
+        }
+        let values = try? track.url.resourceValues(
+            forKeys: [.contentModificationDateKey,
+                      .fileSizeKey])
+        completedHashes[hash] = (
+            track: track,
+            mtime: values?.contentModificationDate
+                ?? .distantPast,
+            size: values?.fileSize ?? -1)
+        condition.unlock()
+    }
+
+    static func endHash(_ hash: String) {
+        condition.lock()
+        inFlightHashes.remove(hash)
+        condition.broadcast()
         condition.unlock()
     }
 }

@@ -53,10 +53,10 @@ workflows:
     max_build_duration: 15
     environment:
       java: 17
-      vars:
-        KEYSTORE_PASSWORD: midiplayer-debug
-        KEY_ALIAS: midiplayer
-        KEY_PASSWORD: midiplayer-debug
+      # 签名变量 ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD /
+      # ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD 在 Codemagic UI 的
+      # Environment variables 里以加密变量同名配置，不写进仓库；
+      # 未配时构建回退未签名 release 并在日志明示，不崩。
     scripts:
     - name: Restore Gradle wrapper
       script: |
@@ -73,17 +73,22 @@ workflows:
         curl -L --fail -o app/src/main/cpp/tsf.h https://raw.githubusercontent.com/schellingb/TinySoundFont/a3621a19c6504885cd9583e6e26c35bc954fc8ec/tsf.h
         echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  app/src/main/cpp/tsf.h" | shasum -a 256 -c -
         if [ -f scripts/patch_tsf_mmap.py ]; then python3 scripts/patch_tsf_mmap.py app/src/main/cpp/tsf.h; fi
-    - name: Build debug APK
+    - name: Build release APK
       script: |
         cd midi/android
-        export KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
-        ./gradlew assembleDebug --no-daemon
+        if [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+          echo "签名状态：已注入加密变量，产出签名 release 包"
+        else
+          echo "警告：未注入 ANDROID_KEYSTORE_* 加密变量，本次为未签名 release 包，不能直接安装，补齐后重新构建"
+        fi
+        ./gradlew assembleRelease --no-daemon
     - name: Verify APK contents
       script: |
         cd midi/android
-        APK=app/build/outputs/apk/debug/app-debug.apk
+        APK=$(ls app/build/outputs/apk/release/app-release*.apk | head -n 1)
+        echo "APK: $APK"
         ls -lh "$APK"
         unzip -l "$APK" | grep -E "assets/TimGM6mb.sf2|lib/arm64-v8a/libmidisynth.so"
         ! unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|assets/FluidR3Mono_GM.sf2"
     artifacts:
-    - midi/android/app/build/outputs/apk/debug/app-debug.apk
+    - midi/android/app/build/outputs/apk/release/*.apk

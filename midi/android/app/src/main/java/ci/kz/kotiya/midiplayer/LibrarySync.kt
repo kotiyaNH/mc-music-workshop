@@ -861,6 +861,100 @@ object LibrarySyncStore {
     private const val DEVICE_KEY = "library_sync_device_id"
 
     /**
+     * 损坏闸门（与 iOS librarySyncStateCorruptV1 同口径，持久
+     * 标记）：loadState 解码失败即置位。闸门下导出/导入/云
+     * 同步与一切状态写入全拒并报错——损坏后回空状态若继续
+     * 合并，墓碑全丢、已删条目会被旧包/云端活条目复活，
+     * 空包回推还会覆盖另一台设备。只能 [recoverFromBackup]
+     * 从 .bak 恢复或 [confirmResetCorruptState] 确认重置后
+     * 解除；重启不自动解除。只读列表（playlists）不受闸门
+     * 影响，但读到的是空状态，UI 应查 [isCorruptGateActive]
+     * 明示并给恢复入口。
+     */
+    private const val CORRUPT_GATE_KEY = "library_sync_state_corrupt_v1"
+
+    fun isCorruptGateActive(context: Context): Boolean =
+        prefs(context).getBoolean(CORRUPT_GATE_KEY, false)
+
+    private fun requireNoCorruptGate(context: Context) {
+        if (isCorruptGateActive(context)) {
+            throw LibrarySyncException(
+                "本机同步状态已损坏（原文已备份），为防删除记录" +
+                    "丢失导致已删内容复活、空状态覆盖另一台设备，" +
+                    "导出/导入/云同步已暂停。请先从备份恢复同步" +
+                    "状态，或确认重置后再同步。",
+            )
+        }
+    }
+
+    /**
+     * 从 .bak 恢复：依次试 `<STATE_KEY>.bak` 与带时间戳的
+     * 备份键，首个能解码的写回状态并解除闸门（单次 commit，
+     * 失败抛错且闸门保持）；全失败抛错，只能确认重置。
+     */
+    @Synchronized
+    fun recoverFromBackup(context: Context) {
+        val prefs = prefs(context)
+        val candidates = prefs.all.keys
+            .filter {
+                it == "$STATE_KEY.bak" ||
+                    it.startsWith("$STATE_KEY.bak.")
+            }
+            .sorted()
+        for (key in candidates) {
+            val raw = prefs.getString(key, null) ?: continue
+            val decoded = try {
+                LibrarySyncCodec.decodeWithReport(
+                    raw,
+                    maxBytes = LibrarySyncProtocol.MAX_STATE_BYTES,
+                )
+            } catch (_: Exception) {
+                continue
+            }
+            val ok = prefs.edit()
+                .putString(STATE_KEY, raw)
+                .remove(CORRUPT_GATE_KEY)
+                .commit()
+            if (!ok) {
+                throw LibrarySyncException(
+                    "同步状态恢复落盘失败，请重试。",
+                )
+            }
+            pendingStateWarning = null
+            return
+        }
+        throw LibrarySyncException(
+            "没有可用的同步状态备份（备份也已损坏或不存在），" +
+                "只能确认重置。",
+        )
+    }
+
+    /**
+     * 确认重置：先备份现状态原文，再清状态/已应用标记并
+     * 解除闸门（单次 commit，失败抛错）。丢本机同步歌单
+     * 条目与墓碑（收藏/音色/断点/别名在各自键里不受影响，
+     * 导出对账会重新生成；已删条目可能被旧包带回，重置后
+     * 首次导入请核对）。
+     */
+    @Synchronized
+    fun confirmResetCorruptState(context: Context) {
+        val prefs = prefs(context)
+        val raw = prefs.getString(STATE_KEY, null)
+        if (!raw.isNullOrBlank()) {
+            CorruptDataBackup.backup(prefs, STATE_KEY, raw)
+        }
+        val ok = prefs.edit()
+            .remove(STATE_KEY)
+            .remove(APPLIED_KEY)
+            .remove(CORRUPT_GATE_KEY)
+            .commit()
+        if (!ok) {
+            throw LibrarySyncException("同步状态重置落盘失败，请重试。")
+        }
+        pendingStateWarning = null
+    }
+
+    /**
      * 已应用标记（只存本机、不进同步包）：区分「孤儿条目从未
      * 应用到本机」与「已应用后用户本地取消/清空」。前者导出
      * 对账绝不能误判删除写墓碑（同名曲后导入时条目要能生效），
@@ -910,7 +1004,10 @@ object LibrarySyncStore {
                 .mapNotNull { array.optString(it).takeIf { v -> v.isNotEmpty() } }
                 .toMutableSet()
         } catch (_: Exception) {
-            pendingStateWarning = "本机同步已应用标记损坏，已清空" +
+            // 标记损坏先备份原文再回空：回空是安全方向（缺席
+            // 不误判删除），但原文不无声冲掉。
+            CorruptDataBackup.backup(prefs(context), APPLIED_KEY, raw)
+            pendingStateWarning = "本机同步已应用标记损坏，已备份并清空" +
                 "（本地取消收藏/清空音色可能不再传播删除）"
             mutableSetOf()
         }
@@ -993,10 +1090,16 @@ object LibrarySyncStore {
             }
             decoded.pkg.copy(deviceId = deviceId(context))
         } catch (_: Exception) {
-            // 状态损坏：先备份 .bak 再回空状态，不无声冲掉墓碑原文
+            // 状态损坏：先备份 .bak（同步落盘），再置损坏闸门
+            // 并回空状态供只读展示。绝不让空状态进入合并/导出
+            // ——墓碑全丢会让已删条目复活、空包覆盖他端。
+            // 恢复出口：recoverFromBackup / confirmResetCorruptState。
             CorruptDataBackup.backup(prefs(context), STATE_KEY, raw)
-            pendingStateWarning = "本机同步状态损坏，已备份原文并重建" +
-                "（删除墓碑可能丢失，已删条目可能复活）"
+            prefs(context).edit()
+                .putBoolean(CORRUPT_GATE_KEY, true)
+                .commit()
+            pendingStateWarning = "本机同步状态损坏，已备份原文并暂停" +
+                "同步（防已删条目复活）；请从备份恢复或确认重置"
             LibrarySyncPackage(
                 exportedAtMs = 0L,
                 deviceId = deviceId(context),
@@ -1010,6 +1113,9 @@ object LibrarySyncStore {
      */
     @Synchronized
     fun saveState(context: Context, pkg: LibrarySyncPackage) {
+        // 损坏闸门下拒绝一切状态写入（导出/导入/歌单 CRUD/
+        // 收藏标记全经此处）：空状态落盘即墓碑原文被冲掉。
+        requireNoCorruptGate(context)
         val encoded = LibrarySyncCodec.encode(pkg)
         if (encoded.toByteArray(Charsets.UTF_8).size >
             LibrarySyncProtocol.MAX_STATE_BYTES
@@ -1311,6 +1417,52 @@ object LibrarySyncStore {
      *    远未来压死对方此后一切新变化，封顶后对方保留期
      *    之后的变化仍能胜出。
      */
+    /**
+     * 歌单保留键原位合并：[converted] 是 Core 表现状转出的
+     * 键（用户顺序为准），[retained] 是 Core 表表示不了、
+     * 须保留的既有键。保留键按它在 [existing] 里最近的前
+     * 驱已表示键锚定插入（无前驱置队首），不追加队尾——
+     * 追加队尾会让每次导出顺序都变、判已变盖新时间戳，
+     * 压过对方真实编辑。无重排时结果与 [existing] 逐项
+     * 一致，导出判未变、不推进时间戳。
+     */
+    internal fun mergeRetainedPlaylistKeys(
+        existing: List<String>,
+        converted: List<String>,
+        retained: Set<String>,
+    ): List<String> {
+        if (retained.isEmpty()) return converted
+        val convertedSet = converted.toSet()
+        val head = mutableListOf<String>()
+        val afterAnchor = mutableMapOf<String, MutableList<String>>()
+        var anchor: String? = null
+        for (key in existing) {
+            when {
+                key in convertedSet -> anchor = key
+                key in retained -> {
+                    val a = anchor
+                    if (a == null) {
+                        head += key
+                    } else {
+                        afterAnchor.getOrPut(a) { mutableListOf() } += key
+                    }
+                }
+            }
+        }
+        val result = mutableListOf<String>()
+        result += head
+        for (key in converted) {
+            result += key
+            afterAnchor[key]?.let { result += it }
+        }
+        // retained 里不在 existing 的（不应发生）兜底不丢
+        val existingSet = existing.toSet()
+        for (key in retained) {
+            if (key !in existingSet && key !in result) result += key
+        }
+        return result.distinct()
+    }
+
     private fun nextStamp(existingTs: Long, nowMs: Long): Long {
         if (existingTs >= Long.MAX_VALUE - 1) return existingTs
         val floor = existingTs + 1
@@ -1424,8 +1576,15 @@ object LibrarySyncStore {
             ),
         )
         // Core 表同步删除：只写墓碑不删本体，导出对账会
-        // 以 Core 现状为准把歌单复活。
-        CorePlaylistStore.getInstance(context).delete(id)
+        // 以 Core 现状为准把歌单复活。删失败如实抛错，
+        // 不报成功（墓碑已落盘，重试删除幂等）。
+        val store = CorePlaylistStore.getInstance(context)
+        store.reload()
+        if (store.playlists.value.any { it.id == id } &&
+            !store.delete(id)
+        ) {
+            throw LibrarySyncException("歌单本体删除落盘失败，请重试。")
+        }
     }
 
     /**
@@ -1479,6 +1638,7 @@ object LibrarySyncStore {
         context: Context,
         songs: List<Song>,
     ): LibrarySyncPackage {
+        requireNoCorruptGate(context)
         // 先从落盘重读：CoreLibrary 刚写的收藏/断点也要进导出，
         // 不能拿 PlaybackMemory 旧缓存对账（会漏导出甚至误判取消）。
         PlaybackMemory.reload(context)
@@ -1666,26 +1826,53 @@ object LibrarySyncStore {
                     ?: continue
                 if (key !in convertedKeys) convertedKeys += key
             }
-            // 保留无法在本机 Core 表表示的既有键：未匹配/
-            // 歧义/同名异曲（回写时未进 Core 表或只剩文件
-            // 名），或超 Core 曲目上限被截断的部分。Core 表
-            // 里没有它不等于用户删了它，导出绝不静默丢弃；
-            // 已匹配到本机曲却不在 Core 表的键是用户真移除，
-            // 不保留、删除正常传播。
+            // 保留无法在本机 Core 表表示的既有键：同名异曲
+            // （回写时不进 Core 表）、未匹配/歧义（只剩文件
+            // 名、删没删无从判定，保守保留），或超 Core 曲目
+            // 上限被截断的部分。截断判定按回写窗口模拟：既有
+            // 键按序转文件名（异曲冲突跳过）去重，前
+            // MAX_TRACKS 个是 Core 能表示的窗口；窗口内已
+            // 匹配却不在 Core 表的键是用户真移除——哪怕歌单
+            // 总数超 1000 上限也不保留，删除照常传播（旧版
+            // 超上限全保留，删曲永远传不出去）；窗口外才是
+            // 被截断、用户没机会删的，保留不丢。
+            // 保留键原位合并（锚定前驱），不追加队尾，
+            // 无重排时导出判未变、不无故推进时间戳。
+            var mergedKeys: List<String> = convertedKeys
             if (existing != null && !existing.deleted) {
-                val overCoreCap = existing.songKeys.size >
-                    CorePlaylistStore.MAX_TRACKS
+                val representable = LinkedHashSet<String>()
+                for (key in existing.songKeys) {
+                    if (representable.size >=
+                        CorePlaylistStore.MAX_TRACKS
+                    ) {
+                        break
+                    }
+                    if (index.resolve(key).kind ==
+                        ResolutionKind.NAME_CONFLICT
+                    ) {
+                        continue
+                    }
+                    representable += LibrarySyncKeys
+                        .parseSongKey(key)?.fileName ?: key
+                }
+                val retained = mutableSetOf<String>()
                 for (key in existing.songKeys) {
                     if (key in convertedKeys) continue
                     val kind = index.resolve(key).kind
-                    if (overCoreCap ||
-                        kind == ResolutionKind.AMBIGUOUS ||
-                        kind == ResolutionKind.NAME_CONFLICT ||
-                        kind == ResolutionKind.UNMATCHED
-                    ) {
-                        convertedKeys += key
+                    val keep = when (kind) {
+                        ResolutionKind.AMBIGUOUS,
+                        ResolutionKind.NAME_CONFLICT,
+                        ResolutionKind.UNMATCHED -> true
+                        ResolutionKind.MATCHED,
+                        ResolutionKind.FALLBACK ->
+                            (LibrarySyncKeys.parseSongKey(key)
+                                ?.fileName ?: key) !in representable
                     }
+                    if (keep) retained += key
                 }
+                mergedKeys = mergeRetainedPlaylistKeys(
+                    existing.songKeys, convertedKeys, retained,
+                )
             }
             val createdAtMs = (core.createdAt * 1000.0)
                 .let {
@@ -1706,17 +1893,21 @@ object LibrarySyncStore {
             } else {
                 core.name
             }
+            // createdAt 以状态为准（Core 秒级 Double 往返有
+            // 舍入）：拿 Core 派生值与状态比会每导出都判已变
+            // 盖新时间戳。状态缺失（0）时才用 Core 值补一次。
+            val effectiveCreatedAtMs = existing?.createdAtMs
+                ?.takeIf { it > 0 } ?: createdAtMs
             val unchanged = existing != null && !existing.deleted &&
                 existing.name == name &&
-                existing.songKeys == convertedKeys &&
-                existing.createdAtMs == createdAtMs
+                existing.songKeys == mergedKeys &&
+                existing.createdAtMs == effectiveCreatedAtMs
             if (!unchanged) {
                 playlists[core.id] = SyncPlaylist(
                     id = core.id,
                     name = name,
-                    songKeys = convertedKeys,
-                    createdAtMs = existing?.createdAtMs
-                        ?.takeIf { it > 0 } ?: createdAtMs,
+                    songKeys = mergedKeys,
+                    createdAtMs = effectiveCreatedAtMs,
                     updatedAtMs = existing?.let {
                         nextStamp(it.updatedAtMs, now)
                     } ?: now,
@@ -1910,6 +2101,9 @@ object LibrarySyncStore {
         localFontIds: Set<String>,
         decodeWarnings: List<String>,
     ): LibrarySyncReport {
+        // 损坏闸门：拒绝合并。本地墓碑已随损坏状态不可读，
+        // 拿空状态与远端合并会让已删条目全部复活。
+        requireNoCorruptGate(context)
         val now = System.currentTimeMillis()
         val device = deviceId(context)
         val index = SongIndex(songs)
@@ -2078,9 +2272,14 @@ object LibrarySyncStore {
                     if (ChannelTimbreStore.load(context, storeId)
                         .isNotEmpty()
                     ) {
-                        ChannelTimbreStore.save(
-                            context, storeId, emptyMap(),
-                        )
+                        if (!ChannelTimbreStore.save(
+                                context, storeId, emptyMap(),
+                            )
+                        ) {
+                            throw LibrarySyncException(
+                                "音色落盘失败，请重试导入。",
+                            )
+                        }
                         changed = true
                     }
                 }
@@ -2119,7 +2318,14 @@ object LibrarySyncStore {
                     existingLocal + resolved
                 }
                 if (existingLocal != target) {
-                    ChannelTimbreStore.save(context, storeId, target)
+                    if (!ChannelTimbreStore.save(
+                            context, storeId, target,
+                        )
+                    ) {
+                        throw LibrarySyncException(
+                            "音色落盘失败，请重试导入。",
+                        )
+                    }
                     changed = true
                 }
             }

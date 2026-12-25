@@ -123,6 +123,13 @@ final class UI2PlaylistStore: ObservableObject {
             data, forKey: key)
     }
 
+    /// 落盘失败回滚内存，不报假成功。
+    private func commit(_ before: [UI2Playlist]) -> Bool {
+        if save() { return true }
+        playlists = before
+        return false
+    }
+
     @discardableResult
     func create(name: String) -> UI2Playlist? {
         guard playlists.count < Self.maxPlaylists else { return nil }
@@ -134,9 +141,9 @@ final class UI2PlaylistStore: ObservableObject {
                 ? "我的歌单 \(playlists.count + 1)" : clean,
             trackIDs: [],
             createdAt: Date().timeIntervalSince1970)
+        let before = playlists
         playlists.append(playlist)
-        save()
-        return playlist
+        return commit(before) ? playlist : nil
     }
 
     @discardableResult
@@ -146,14 +153,16 @@ final class UI2PlaylistStore: ObservableObject {
         guard !clean.isEmpty,
               let index = playlists.firstIndex(where: { $0.id == id })
         else { return false }
+        let before = playlists
         playlists[index].name = clean
-        save()
-        return true
+        return commit(before)
     }
 
-    func delete(id: String) {
+    @discardableResult
+    func delete(id: String) -> Bool {
+        let before = playlists
         playlists.removeAll { $0.id == id }
-        save()
+        return commit(before)
     }
 
     @discardableResult
@@ -163,15 +172,17 @@ final class UI2PlaylistStore: ObservableObject {
             !playlists[index].trackIDs.contains(trackID),
             playlists[index].trackIDs.count < Self.maxTracks
         else { return false }
+        let before = playlists
         playlists[index].trackIDs.append(trackID)
-        save()
-        return true
+        return commit(before)
     }
 
     /// 曲目重命名 id 迁移：全部歌单保序替换，
     /// 已含新 id 时去重防同一首出现两次。
-    func migrateTrackID(from oldID: String, to newID: String) {
-        guard oldID != newID else { return }
+    @discardableResult
+    func migrateTrackID(from oldID: String, to newID: String) -> Bool {
+        guard oldID != newID else { return true }
+        let before = playlists
         var changed = false
         for index in playlists.indices
         where playlists[index].trackIDs.contains(oldID) {
@@ -181,39 +192,45 @@ final class UI2PlaylistStore: ObservableObject {
                 .filter { seen.insert($0).inserted }
             changed = true
         }
-        if changed { save() }
+        return changed ? commit(before) : true
     }
 
     /// 真删/同名新曲入库时清全部歌单引用：引用留着
     /// 会在同名不同曲导入后串认到新曲（P5）。
-    func removeTrackIDEverywhere(_ trackID: String) {
+    @discardableResult
+    func removeTrackIDEverywhere(_ trackID: String) -> Bool {
+        let before = playlists
         var changed = false
         for index in playlists.indices
         where playlists[index].trackIDs.contains(trackID) {
             playlists[index].trackIDs.removeAll { $0 == trackID }
             changed = true
         }
-        if changed { save() }
+        return changed ? commit(before) : true
     }
 
-    func removeTrack(playlistID: String, trackID: String) {
+    @discardableResult
+    func removeTrack(playlistID: String, trackID: String) -> Bool {
         guard let index = playlists
             .firstIndex(where: { $0.id == playlistID })
-        else { return }
+        else { return false }
+        let before = playlists
         playlists[index].trackIDs.removeAll { $0 == trackID }
-        save()
+        return commit(before)
     }
 
-    func moveTrack(playlistID: String, from: Int, to: Int) {
+    @discardableResult
+    func moveTrack(playlistID: String, from: Int, to: Int) -> Bool {
         guard let index = playlists
             .firstIndex(where: { $0.id == playlistID }),
             playlists[index].trackIDs.indices.contains(from),
             playlists[index].trackIDs.indices.contains(to),
             from != to
-        else { return }
+        else { return false }
+        let before = playlists
         let id = playlists[index].trackIDs.remove(at: from)
         playlists[index].trackIDs.insert(id, at: to)
-        save()
+        return commit(before)
     }
 
     /// 保序解析，缺失曲目计数明示不静默改单。
@@ -460,7 +477,8 @@ struct UI2FeaturesEntryButton: View {
             }
             .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, 14)
-            .frame(height: 38)
+            .frame(height: DesignTokens
+                .capsuleSecondaryHeight)
             .liquidGlassSurface(in: Capsule(), interactive: true)
             .contentShape(Capsule())
         }
@@ -532,6 +550,9 @@ struct UI2FeaturesView: View {
                     .transition(.gradientBlurPop)
             }
         }
+        // 页边距只加内容一层（旧版 safeAreaBar
+        // 后再加外层 padding，顶栏左右叠成 40）
+        .padding(.horizontal, DesignTokens.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaBar(edge: .top, spacing: 0) {
             // 横屏头单行：标题+页签 chip 横滚+关闭，
@@ -550,7 +571,9 @@ struct UI2FeaturesView: View {
                         closeButton
                     }
                     .padding(.horizontal, DesignTokens.margin)
-                    .padding(.top, 10)
+                    .padding(.top, DesignTokens.scaled(
+                        DesignTokens.topBarInset,
+                        landscape: true))
                     .padding(.bottom, 8)
                 } else {
                     VStack(spacing: 12) {
@@ -565,9 +588,9 @@ struct UI2FeaturesView: View {
                         }
                         featureTabChips
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 20)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, DesignTokens.margin)
+                    .padding(.top, DesignTokens.topBarInset)
+                    .padding(.bottom, 8)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -581,7 +604,6 @@ struct UI2FeaturesView: View {
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .snappy(duration: 0.34)), value: isCompactHeight)
-        .padding(.horizontal, isCompactHeight ? 16 : 20)
         .background(DesignTokens.canvas)
         .ui2TrackActions(trackActions)
         .onAppear {
@@ -638,7 +660,8 @@ struct UI2FeaturesView: View {
             .font(.system(size: 14, weight: .bold))
             .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, DesignTokens.margin)
-            .frame(height: 44)
+            .frame(height: DesignTokens
+                .capsuleSecondaryHeight)
             .liquidGlassSurface(in: Capsule(),
                                 interactive: true)
             .buttonStyle(PressScaleButtonStyle())
@@ -1002,10 +1025,10 @@ struct UI2FeaturesView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 16,
+            .background(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous)
                 .fill(DesignTokens.cardStrong))
-            .contentShape(RoundedRectangle(cornerRadius: 16,
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -1022,7 +1045,7 @@ struct UI2FeaturesView: View {
             .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, 12)
             .frame(height: 44)
-            .background(RoundedRectangle(cornerRadius: 16,
+            .background(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous)
                 .fill(DesignTokens.cardStrong))
             .keyboardDoneBar()
@@ -1041,7 +1064,8 @@ func featureChip(_ title: String, _ selected: Bool,
                     : selected ? DesignTokens.primaryInk
                     : DesignTokens.ink)
             .padding(.horizontal, 14)
-            .frame(height: 36)
+            .frame(height: DesignTokens
+                .capsuleSecondaryHeight)
             .background(Capsule().fill(
                 selected ? DesignTokens.primaryFill
                     : DesignTokens.cardStrong))
@@ -1305,10 +1329,10 @@ struct UI2BatchExportView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(RoundedRectangle(
-                cornerRadius: 16, style: .continuous)
+                cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                 .fill(DesignTokens.cardStrong))
             .contentShape(RoundedRectangle(
-                cornerRadius: 16, style: .continuous))
+                cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
     }
@@ -2161,10 +2185,10 @@ struct UI2RecommendView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(RoundedRectangle(
-                    cornerRadius: 16, style: .continuous)
+                    cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                     .fill(DesignTokens.cardStrong))
                 .contentShape(RoundedRectangle(
-                    cornerRadius: 16, style: .continuous))
+                    cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
             }
             .buttonStyle(PressScaleButtonStyle())
             .contextMenu {
@@ -2557,7 +2581,7 @@ struct UI2OnlineLibraryView: View {
                         .padding(.horizontal, 12)
                         .frame(height: 44)
                         .background(RoundedRectangle(
-                            cornerRadius: 16,
+                            cornerRadius: DesignTokens.smallCardRadius,
                             style: .continuous)
                             .fill(DesignTokens.cardStrong))
                         .keyboardDoneBar()

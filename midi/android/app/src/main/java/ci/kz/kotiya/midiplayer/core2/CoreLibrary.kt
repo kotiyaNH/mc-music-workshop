@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import ci.kz.kotiya.midiplayer.ChannelTimbreStore
+import ci.kz.kotiya.midiplayer.PlaybackMemory
 import org.json.JSONObject
 
 /**
@@ -750,6 +751,17 @@ class CoreLibrary(context: Context) {
             }
             dest = uniqueFile(dir, cleanName)
         }
+        // staleClear：新曲占了旧 id（旧曲在回收站/已真删，
+        // 否则 uniqueFile 会加序号）时，旧曲的收藏/别名/
+        // 最近/断点/歌单/音色引用一律不清会串认到新曲
+        // （与 iOS staleClearIDs 同口径）。与回收站同名同
+        // 内容（删后重导入同一首）身份未变，保留其记忆。
+        val sameAsTrashed = trashDirectory.listFiles()?.any {
+            it.isFile && trashOriginalName(it) == dest.name &&
+                it.length() == data.size.toLong() &&
+                runCatching { sha256Hex(it) }.getOrNull() == hash
+        } == true
+        if (!sameAsTrashed) clearStaleReferences(dest.name)
         // 登记文件键：紧随的 reload 扫描与点播命中免重解析
         // （此前导入解析完 reload 必再全量解析一遍）。
         CoreMidi.cacheParsed(dest, parsed, data, hash)
@@ -1015,6 +1027,26 @@ class CoreLibrary(context: Context) {
     }
 
     /**
+     * 清同名旧曲残留引用（staleClear）：收藏/最近/断点、
+     * 显示名别名、歌单 trackIds、每轨音色（文件名键与
+     * 绝对路径键两份）。PlaybackMemory 与本类共写同一
+     * prefs，清完重读其内存态，防旧缓存下次 save 写回
+     * 复活串认。
+     */
+    private fun clearStaleReferences(id: String) {
+        clearMemory(id)
+        removeAlias(id)
+        CorePlaylistStore.getInstance(appContext)
+            .removeTrackIdAll(id)
+        ChannelTimbreStore.removeSong(appContext, id)
+        ChannelTimbreStore.removeSong(
+            appContext,
+            File(directory, id).absolutePath,
+        )
+        PlaybackMemory.reload(appContext)
+    }
+
+    /**
      * 从回收站恢复一首（同名自动加序号）。阻塞 IO。
      * 原名仍在曲库时（现曲占着原名）绝不迁移记忆/别名/
      * 歌单/音色——那些引用现在属于现曲，迁走等于偷现曲的
@@ -1179,19 +1211,23 @@ class CoreLibrary(context: Context) {
             }
             result
         } catch (_: Exception) {
-            backupCorrupt(aliasPrefs, KEY_ALIASES, raw)
-            aliasPrefs.edit().putString(KEY_ALIASES, "{}").commit()
+            // 备份成功才覆盖损坏原文；备份失败保留原文，
+            // 下次读再试，不无声冲掉。
+            if (backupCorrupt(aliasPrefs, KEY_ALIASES, raw)) {
+                aliasPrefs.edit().putString(KEY_ALIASES, "{}").commit()
+            }
             emptyMap()
         }
     }
 
     /** 别名落盘键用旧版绝对路径，与旧封面墙互读。调用方持 aliasLock。 */
-    private fun saveAliasesLocked() {
+    /** 同步落盘；false = 写失败，调用方不得报成功。持 aliasLock。 */
+    private fun saveAliasesLocked(): Boolean {
         val dir = directory
         val persisted = _aliases.value.entries.associate {
             File(dir, it.key).absolutePath to it.value
         }
-        aliasPrefs.edit()
+        return aliasPrefs.edit()
             .putString(KEY_ALIASES, JSONObject(persisted).toString())
             .commit()
     }
@@ -1407,14 +1443,19 @@ class CoreLibrary(context: Context) {
             }
             result
         } catch (_: Exception) {
-            backupCorrupt(memoryPrefs, key, raw)
-            memoryPrefs.edit().putString(key, "{}").apply()
+            if (backupCorrupt(memoryPrefs, key, raw)) {
+                memoryPrefs.edit().putString(key, "{}").commit()
+            }
             emptyMap()
         }
     }
 
-    /** 落盘键用旧版绝对路径，与旧 PlaybackMemory 互读。持 memoryLock。 */
-    private fun saveMemoryLocked() {
+    /**
+     * 落盘键用旧版绝对路径，与旧 PlaybackMemory 互读。持
+     * memoryLock。同步 commit（旧 apply 异步窗口杀进程丢
+     * 写，收藏/断点与同步墓碑分叉）；false = 写失败。
+     */
+    private fun saveMemoryLocked(): Boolean {
         val dir = directory
         fun persisted(map: Map<String, Double>): Map<String, Double> =
             map.entries.associate {
@@ -1435,19 +1476,23 @@ class CoreLibrary(context: Context) {
                 KEY_RESUME,
                 JSONObject(persisted(_resume.value)).toString(),
             )
-            .apply()
+            .commit()
     }
 
-    /** 损坏 JSON 先备份 .bak（不覆盖旧备份）再重置，不无声冲掉原文。 */
+    /**
+     * 损坏 JSON 先备份 .bak（不覆盖旧备份）再重置，不无声
+     * 冲掉原文。同步 commit；true = 原文已安全备份（或已
+     * 有相同备份），调用方才可覆盖原键。
+     */
     private fun backupCorrupt(
         prefs: SharedPreferences,
         key: String,
         raw: String,
-    ) {
-        if (raw.isBlank()) return
+    ): Boolean {
+        if (raw.isBlank()) return true
         val first = "$key.bak"
         val existing = prefs.getString(first, null)
-        if (existing == raw) return
+        if (existing == raw) return true
         val target = if (existing == null) {
             first
         } else {
@@ -1460,10 +1505,12 @@ class CoreLibrary(context: Context) {
                     "$key.bak.${System.currentTimeMillis()}-$counter"
                 counter += 1
             }
-            if (prefs.getString(candidate, null) == raw) return
+            if (prefs.getString(candidate, null) == raw) {
+                return true
+            }
             candidate
         }
-        prefs.edit().putString(target, raw).apply()
+        return prefs.edit().putString(target, raw).commit()
     }
 
     companion object {
@@ -1700,5 +1747,151 @@ class CoreLibrary(context: Context) {
             }
             return text.substring(0, index)
         }
+    }
+}
+
+/**
+ * zip 探包：外部打开/分享进来的压缩包先探内容再路由，
+ * 不再一律当 MC 存档丢工坊。只读条目表 + 同步包 JSON
+ * 头部识别，绝不解压落盘（解压/导入由各路由自己的
+ * 安全路径负责）。条目数封顶，超限/读不了回 [Kind.UNKNOWN]
+ * 并带原因，调用方明示而不是猜。
+ *
+ * 路由建议（接线点 MainActivity.importExternalUri 的
+ * zip/mcworld/mcpack 分支，探包后按 kind 分发）：
+ *  - MC_WORLD -> 工坊存档导入（现行路径）
+ *  - MIDI -> 逐条解出走 CoreLibrary.importBytes 批量导入
+ *  - SOUNDFONT -> 音色库 importFromUri 同口径落盘启用
+ *  - SYNC_PACKAGE -> LibrarySyncStore.importJson 合并
+ *  - MIXED -> 让用户选（或按 MIDI+音色+同步包依次导入
+ *    并逐项汇报），绝不静默只导一类
+ *  - UNKNOWN -> 明示无法识别，不进工坊假装存档
+ */
+object ZipImportProbe {
+    enum class Kind {
+        MC_WORLD, MIDI, SOUNDFONT, SYNC_PACKAGE, MIXED, UNKNOWN,
+    }
+
+    data class Result(
+        val kind: Kind,
+        /** zip 内 MIDI 条目名（原样，含子目录）。 */
+        val midiEntries: List<String> = emptyList(),
+        /** zip 内音色库条目名（sf2/sf3/dls）。 */
+        val soundFontEntries: List<String> = emptyList(),
+        /** 识别为曲库同步包的 JSON 条目名。 */
+        val syncPackageEntries: List<String> = emptyList(),
+        /** 是否含 MC 世界标志（level.dat + db/CURRENT）。 */
+        val isMcWorld: Boolean = false,
+        /** UNKNOWN/截断时的原因说明，UI 明示。 */
+        val note: String? = null,
+    )
+
+    private const val MAX_ENTRIES = 10_000
+
+    /** 同步包 schema 标记（与 LibrarySyncProtocol.SCHEMA 一致）。 */
+    private const val SYNC_SCHEMA = "mc-music-workshop/library-sync"
+
+    /** 同步包 JSON 识别只读头部（schema 在包头附近）。 */
+    private const val SYNC_HEAD_BYTES = 64 * 1024
+
+    fun probe(file: File): Result {
+        if (!file.isFile) {
+            return Result(Kind.UNKNOWN, note = "文件不存在")
+        }
+        return try {
+            java.util.zip.ZipFile(file).use { zip ->
+                val midi = mutableListOf<String>()
+                val fonts = mutableListOf<String>()
+                val sync = mutableListOf<String>()
+                var hasLevelDat = false
+                var hasDbCurrent = false
+                var count = 0
+                var truncated = false
+                val enumeration = zip.entries()
+                while (enumeration.hasMoreElements()) {
+                    val entry = enumeration.nextElement()
+                    if (entry.isDirectory) continue
+                    count++
+                    if (count > MAX_ENTRIES) {
+                        truncated = true
+                        break
+                    }
+                    val name = entry.name.replace('\\', '/')
+                    val base = name.substringAfterLast('/')
+                    val ext = base.substringAfterLast('.', "")
+                        .lowercase(Locale.US)
+                    when {
+                        base == "level.dat" -> hasLevelDat = true
+                        name == "db/CURRENT" ||
+                            name.endsWith("/db/CURRENT") ->
+                            hasDbCurrent = true
+                        ext == "mid" || ext == "midi" ||
+                            ext == "kar" || ext == "rmi" ->
+                            midi += entry.name
+                        ext == "sf2" || ext == "sf3" ||
+                            ext == "dls" -> fonts += entry.name
+                        ext == "json" -> {
+                            if (isSyncPackageEntry(zip, entry)) {
+                                sync += entry.name
+                            }
+                        }
+                    }
+                }
+                val isWorld = hasLevelDat && hasDbCurrent
+                val kinds = listOf(
+                    isWorld, midi.isNotEmpty(),
+                    fonts.isNotEmpty(), sync.isNotEmpty(),
+                ).count { it }
+                val kind = when {
+                    kinds > 1 -> Kind.MIXED
+                    isWorld -> Kind.MC_WORLD
+                    midi.isNotEmpty() -> Kind.MIDI
+                    fonts.isNotEmpty() -> Kind.SOUNDFONT
+                    sync.isNotEmpty() -> Kind.SYNC_PACKAGE
+                    else -> Kind.UNKNOWN
+                }
+                Result(
+                    kind = kind,
+                    midiEntries = midi,
+                    soundFontEntries = fonts,
+                    syncPackageEntries = sync,
+                    isMcWorld = isWorld,
+                    note = when {
+                        truncated ->
+                            "压缩包条目超过 $MAX_ENTRIES 个，" +
+                                "只探了前一部分"
+                        kind == Kind.UNKNOWN ->
+                            "压缩包里没有可识别的 MIDI/音色/" +
+                                "同步包/MC 存档"
+                        else -> null
+                    },
+                )
+            }
+        } catch (e: Exception) {
+            Result(
+                Kind.UNKNOWN,
+                note = "压缩包读不了：${e.message ?: "格式异常"}",
+            )
+        }
+    }
+
+    /** JSON 条目头部含同步包 schema 标记才认，防误认普通 json。 */
+    private fun isSyncPackageEntry(
+        zip: java.util.zip.ZipFile,
+        entry: java.util.zip.ZipEntry,
+    ): Boolean = try {
+        zip.getInputStream(entry).use { input ->
+            val buffer = ByteArray(SYNC_HEAD_BYTES)
+            var got = 0
+            while (got < buffer.size) {
+                val n = input.read(buffer, got, buffer.size - got)
+                if (n < 0) break
+                got += n
+            }
+            String(buffer, 0, got, Charsets.UTF_8)
+                .contains(SYNC_SCHEMA)
+        }
+    } catch (_: Exception) {
+        false
     }
 }

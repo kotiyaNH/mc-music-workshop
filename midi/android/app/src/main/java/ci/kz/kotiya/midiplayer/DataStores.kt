@@ -23,12 +23,21 @@ private fun midiPrefs(context: Context): SharedPreferences =
  * 不同时另存 `<key>.bak.<时间戳>`，旧备份不丢。
  */
 object CorruptDataBackup {
+    /**
+     * 同步 commit 备份；true = 原文已安全备份（或已有相同
+     * 备份/无需备份），调用方才可覆盖原键。false 时调用方
+     * 必须保留损坏原文，绝不先冲掉再说。
+     */
     @Synchronized
-    fun backup(prefs: SharedPreferences, key: String, raw: String?) {
-        if (raw.isNullOrBlank()) return
+    fun backup(
+        prefs: SharedPreferences,
+        key: String,
+        raw: String?,
+    ): Boolean {
+        if (raw.isNullOrBlank()) return true
         val first = "$key.bak"
         val existing = prefs.getString(first, null)
-        if (existing == raw) return
+        if (existing == raw) return true
         val target = if (existing == null) {
             first
         } else {
@@ -40,10 +49,10 @@ object CorruptDataBackup {
                 candidate = "$key.bak.${System.currentTimeMillis()}-$counter"
                 counter++
             }
-            if (prefs.getString(candidate, null) == raw) return
+            if (prefs.getString(candidate, null) == raw) return true
             candidate
         }
-        prefs.edit().putString(target, raw).apply()
+        return prefs.edit().putString(target, raw).commit()
     }
 }
 
@@ -93,7 +102,7 @@ object ExportHistoryStore {
                 CorruptDataBackup.backup(prefs, KEY, raw)
             }
         }
-        prefs.edit().remove(KEY).apply()
+        prefs.edit().remove(KEY).commit()
     }
 
     private fun loadLocked(prefs: SharedPreferences): List<ExportRecordData> {
@@ -110,8 +119,9 @@ object ExportHistoryStore {
                 )
             }.filter { it.fileName.isNotBlank() }
         } catch (_: Exception) {
-            CorruptDataBackup.backup(prefs, KEY, raw)
-            prefs.edit().putString(KEY, "[]").apply()
+            if (CorruptDataBackup.backup(prefs, KEY, raw)) {
+                prefs.edit().putString(KEY, "[]").commit()
+            }
             emptyList()
         }
     }
@@ -129,7 +139,7 @@ object ExportHistoryStore {
                     .put("time", record.timeMs),
             )
         }
-        prefs.edit().putString(KEY, array.toString()).apply()
+        prefs.edit().putString(KEY, array.toString()).commit()
     }
 }
 
@@ -159,7 +169,7 @@ object WorkshopPrefs {
                 canonical = legacy
                 editor.putString(KEY_STYLE, legacy)
             }
-            editor.apply()
+            editor.commit()
         }
         return if (canonical == "INTERNATIONAL") {
             "INTERNATIONAL"
@@ -180,14 +190,13 @@ object WorkshopPrefs {
         }
     }
 
-    /** 工坊内切换样式：只写 canonical 键。 */
+    /** 工坊内切换样式：只写 canonical 键。false = 落盘失败。 */
     @Synchronized
-    fun setSyntax(context: Context, syntaxName: String) {
+    fun setSyntax(context: Context, syntaxName: String): Boolean =
         midiPrefs(context).edit()
             .putString(KEY_STYLE, syntaxName)
             .remove(KEY_LEGACY_SYNTAX)
-            .apply()
-    }
+            .commit()
 
     /** 工坊选项（真持久化：重启/杀进程后仍在，不只 rememberSaveable）。 */
     data class Options(
@@ -227,8 +236,9 @@ object WorkshopPrefs {
         )
     }
 
+    /** false = 落盘失败，调用方不得报已保存。 */
     @Synchronized
-    fun saveOptions(context: Context, options: Options) {
+    fun saveOptions(context: Context, options: Options): Boolean {
         val editor = midiPrefs(context).edit()
             .putString("workshop_layout", options.layoutName)
             .putBoolean("workshop_layer_enabled", options.layerEnabled)
@@ -246,7 +256,7 @@ object WorkshopPrefs {
         } else {
             editor.putString("workshop_picked_song", options.pickedSongId)
         }
-        editor.apply()
+        return editor.commit()
     }
 }
 
@@ -275,7 +285,7 @@ object ChannelTimbreStore {
     }
 
     @Synchronized
-    fun save(context: Context, songId: String, timbres: Map<Int, String>) {
+    fun save(context: Context, songId: String, timbres: Map<Int, String>): Boolean {
         val prefs = midiPrefs(context)
         val root = loadRootLocked(prefs)
         if (timbres.isEmpty()) {
@@ -293,38 +303,38 @@ object ChannelTimbreStore {
                 root.put(songId, perSong)
             }
         }
-        prefs.edit().putString(KEY, root.toString()).apply()
+        return prefs.edit().putString(KEY, root.toString()).commit()
     }
 
     /** 重命名/恢复改名：指定随新 songId 走（目标已有则合并，目标优先）。 */
     @Synchronized
-    fun migrate(context: Context, fromId: String, toId: String) {
-        if (fromId == toId) return
+    fun migrate(context: Context, fromId: String, toId: String): Boolean {
+        if (fromId == toId) return true
         val prefs = midiPrefs(context)
         val root = loadRootLocked(prefs)
-        val from = root.optJSONObject(fromId) ?: return
+        val from = root.optJSONObject(fromId) ?: return true
         val to = root.optJSONObject(toId) ?: JSONObject()
         for (key in from.keys()) {
             if (!to.has(key)) to.put(key, from.optString(key))
         }
         root.remove(fromId)
         root.put(toId, to)
-        prefs.edit().putString(KEY, root.toString()).apply()
+        return prefs.edit().putString(KEY, root.toString()).commit()
     }
 
     /** 曲目真删（回收站清空且曲库无同名）：清该曲每轨音色指定。 */
     @Synchronized
-    fun removeSong(context: Context, songId: String) {
+    fun removeSong(context: Context, songId: String): Boolean {
         val prefs = midiPrefs(context)
         val root = loadRootLocked(prefs)
-        if (!root.has(songId)) return
+        if (!root.has(songId)) return true
         root.remove(songId)
-        prefs.edit().putString(KEY, root.toString()).apply()
+        return prefs.edit().putString(KEY, root.toString()).commit()
     }
 
     /** 删音色库：所有曲目里引用它的轨回退跟随全局。 */
     @Synchronized
-    fun removeFont(context: Context, fontId: String) {
+    fun removeFont(context: Context, fontId: String): Boolean {
         val prefs = midiPrefs(context)
         val root = loadRootLocked(prefs)
         var changed = false
@@ -338,14 +348,16 @@ object ChannelTimbreStore {
             }
             if (perSong.length() == 0) root.remove(songId)
         }
-        if (changed) {
-            prefs.edit().putString(KEY, root.toString()).apply()
+        return if (changed) {
+            prefs.edit().putString(KEY, root.toString()).commit()
+        } else {
+            true
         }
     }
 
     /** 曲库扫描后清掉不存在曲目（含回收站原路径保留）的残留。 */
     @Synchronized
-    fun pruneUnknown(context: Context, validIds: Set<String>) {
+    fun pruneUnknown(context: Context, validIds: Set<String>): Boolean {
         val prefs = midiPrefs(context)
         val root = loadRootLocked(prefs)
         var changed = false
@@ -355,8 +367,10 @@ object ChannelTimbreStore {
                 changed = true
             }
         }
-        if (changed) {
-            prefs.edit().putString(KEY, root.toString()).apply()
+        return if (changed) {
+            prefs.edit().putString(KEY, root.toString()).commit()
+        } else {
+            true
         }
     }
 
@@ -366,8 +380,9 @@ object ChannelTimbreStore {
         return try {
             JSONObject(raw)
         } catch (_: Exception) {
-            CorruptDataBackup.backup(prefs, KEY, raw)
-            prefs.edit().putString(KEY, "{}").apply()
+            if (CorruptDataBackup.backup(prefs, KEY, raw)) {
+                prefs.edit().putString(KEY, "{}").commit()
+            }
             JSONObject()
         }
     }

@@ -161,7 +161,7 @@ struct MixerView: View {
                     }
                     .buttonStyle(ChipButtonStyle(pal: pal))
                 }
-                .padding(.horizontal, Layout.page)
+                .padding(.horizontal, DesignTokens.dawMargin)
                 .frame(minHeight: embedded ? 30 : 36)
                 .background(pal.headerBG)
                 Divider()
@@ -520,8 +520,8 @@ struct MixerView: View {
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
         .background(pal.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14)
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
             .stroke(pal.borderStrong))
         .clipped()
     }
@@ -676,8 +676,8 @@ struct ChannelStrip: View, Equatable {
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
         .background(selected ? pal.greenSoft : pal.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14)
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
             .stroke(selected ? pal.borderStrong : pal.border,
                     lineWidth: 1))
         .clipped()
@@ -849,10 +849,10 @@ struct VerticalFader: View {
                 }
                 .foregroundStyle(pal.faint)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
                     .fill(pal.faderThumb)
                     .frame(width: thumbW, height: thumbH)
-                    .overlay(RoundedRectangle(cornerRadius: 8)
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
                         .stroke(pal.borderStrong))
                     .overlay(Rectangle().fill(pal.accent)
                         .frame(width: thumbW, height: 2))

@@ -297,6 +297,26 @@ struct CoreParsedMIDI {
         return result
     }
 
+    /// startTick 在 [from, to) 的音符切片（二分）。
+    /// notes 按 startTick 升序（解析与编辑器构造均保序）；
+    /// 乐谱按页取音走此路，不再全表扫描过滤。
+    func notes(startTickFrom from: Int64,
+               to: Int64) -> ArraySlice<CoreNote> {
+        func lowerBound(_ tick: Int64) -> Int {
+            var lo = 0
+            var hi = notes.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if notes[mid].startTick < tick { lo = mid + 1 }
+                else { hi = mid }
+            }
+            return lo
+        }
+        let lo = lowerBound(from)
+        let hi = max(lo, lowerBound(to))
+        return notes[lo..<hi]
+    }
+
     /// seconds 之前全部控制器/program/bend 的最终状态 + RPN 弯音范围。
     func chaseState(atSeconds seconds: Double) -> CoreChaseState {
         // 平铺数组累积（旧版每事件嵌套字典写
@@ -1216,5 +1236,74 @@ struct CoreParsedMIDI {
             shift -= 7
         }
         track.append(UInt8(remaining & 0x7F))
+    }
+}
+
+// MARK: - 可见窗绘制预算（像素列聚合）
+
+/// 单个绘制单元：同行同像素列内多音合并后的跨度。
+/// row 语义由调用方定（音高/通道行/谱面级数等），
+/// velocity 取列内最大值（力度色阶不被弱音盖掉），
+/// selected 任一命中即整列按选中态画（选中不消失）。
+struct DrawCell {
+    var minX: Double
+    var maxX: Double
+    var row: Int
+    var velocity: Int
+    var selected: Bool
+    var count: Int
+    /// 代表元素下标（乐谱聚合后取代表音符用；
+    /// 合并时保留首个，不随后续合并更换）。
+    var representative: Int = 0
+}
+
+/// 可见窗像素列聚合：绘制单元封顶，黑 MIDI 全曲
+/// 同屏不再逐音 fill（10 万音符一帧数万次 Path
+/// 填充是卷帘/lane/乐谱掉帧主因）。
+/// - 输入未超预算：逐音原样返回，常规曲目零视觉差；
+/// - 超预算：按 (row, 像素列) 合并，列数 =
+///   预算/实际行数，单元数恒 ≤ 预算（行数本身
+///   超预算时列数退 1，行数上限：音高 128、
+///   通道 16、谱面级数 <160，均远低于预算）。
+enum PixelColumnAggregation {
+    /// 单画布一帧绘制单元总封顶（各画布按份额
+    /// 分配：卷帘+力度、lane 片段+音符、乐谱、
+    /// 编辑器卷帘各自合计不超此数）。
+    static let maxPrimitivesPerFrame = 4000
+
+    static func aggregate(
+        _ items: [DrawCell], width: Double,
+        budget: Int = maxPrimitivesPerFrame
+    ) -> [DrawCell] {
+        let cap = min(8192, max(1, budget))
+        guard items.count > cap, width > 0 else { return items }
+        var rows = Set<Int>()
+        for item in items { rows.insert(item.row) }
+        let columns = max(1, cap / max(1, rows.count))
+        let columnWidth = width / Double(columns)
+        var cells: [Int: DrawCell] = [:]
+        cells.reserveCapacity(min(cap, items.count))
+        for item in items {
+            let rawColumn = Int(item.minX / columnWidth)
+            let column = min(columns - 1, max(0, rawColumn))
+            // row 可为负（谱面级数）：偏移后打包键，
+            // columns ≤ cap ≤ 4000 < 8192 不串列
+            let key = (item.row + 512) * 8192 + column
+            if var cell = cells[key] {
+                cell.minX = min(cell.minX, item.minX)
+                cell.maxX = max(cell.maxX, item.maxX)
+                cell.velocity = max(cell.velocity,
+                                    item.velocity)
+                cell.selected = cell.selected || item.selected
+                cell.count += item.count
+                cells[key] = cell
+            } else {
+                cells[key] = item
+            }
+        }
+        // 定序输出：同帧绘制序稳定，不随字典序抖动
+        return cells.values.sorted {
+            ($0.row, $0.minX) < ($1.row, $1.minX)
+        }
     }
 }

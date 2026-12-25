@@ -97,28 +97,37 @@ struct UI2ExploreView: View {
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
-    /// 大卡/列表顶部避让（顶栏+头像行）
-    private var chromeTopInset: CGFloat {
-        // 头像圆形行已删（真机要求），只避让标签栏；
-        // 隐藏只收转盘，顶部不再跳位
-        isLandscape ? 62 : 82
+    /// 顶栏走 safeAreaBar（距安全区顶 10，
+    /// 系统自动扣栏高），内容顶部只留呼吸距，
+    /// 废旧手算 82/62（切页顶距跳变根因）。
+    private var chromeTopInset: CGFloat { 8 }
+    /// 转盘底距（安全区坐标）：转盘底边在
+    /// Dock 顶（物理 68/横 58）上方 12，
+    /// 由物理避让 84（横 ×0.85）推导。
+    private var dialBottomInset: CGFloat {
+        DesignTokens.bottomClearancePadding(
+            landscape: isLandscape) - 4
     }
-    /// 大卡/列表底部避让（转盘+Dock）
+    /// 大卡底部避让 = 转盘底距 + 转盘高
+    /// （竖 100 + 刻度行 30 / 横 64）+ 间隙 12，
+    /// 逐项推导不再手算 206/100。
     private var chromeBottomInset: CGFloat {
         if chromeHidden {
-            return isLandscape ? UI2Landscape.dockClearance : 60
+            return DesignTokens.bottomClearancePadding(
+                landscape: isLandscape)
         }
-        return isLandscape ? 100 : 206
+        return dialBottomInset
+            + (isLandscape ? 64 : 130) + 12
     }
-    /// 网格/详情顶部避让（只有顶栏）
-    private var gridTopInset: CGFloat {
-        isLandscape ? 62 : 82
-    }
+    private var gridTopInset: CGFloat { 8 }
     private var gridBottomInset: CGFloat {
-        isLandscape ? UI2Landscape.dockClearance : DesignTokens.dockClearance
+        DesignTokens.bottomClearancePadding(
+            landscape: isLandscape)
     }
     private var chromeButtonSize: CGFloat {
-        isLandscape ? 44 : 52
+        DesignTokens.scaled(
+            DesignTokens.roundButtonSize,
+            landscape: isLandscape)
     }
     @ObservedObject private var themeStore = UI2ThemeStore.shared
     /// 导出记录来源（工坊导出/清空后导出状态行随之刷新）。
@@ -314,14 +323,14 @@ struct UI2ExploreView: View {
             // 卡片色透进状态栏且在安全区边切出黑线
             // （真机实证）；延到屏顶渐变同相位。
             GradientBlurScrim(edge: .top,
-                              height: isLandscape ? 120 : 250,
+                              height: isLandscape ? 96 : 160,
                               strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
             // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 GradientBlurScrim(edge: .bottom,
-                                      height: isLandscape ? 110 : 250,
+                                      height: isLandscape ? 96 : 160,
                                   strength: 0.8)
                     .ignoresSafeArea(.container,
                                      edges: .bottom)
@@ -341,11 +350,14 @@ struct UI2ExploreView: View {
         // 点不动（歌单卡点不进详情真机实证路径）。
         // overlay 只占 chrome 本体高度，中间区域
         // 触摸直达内容。
-        .overlay(alignment: .top) {
+        .safeAreaBar(edge: .top, spacing: 0) {
             topBar
-                .ui2StaggerAppear(0)
-                .padding(.horizontal, isLandscape ? 20 : 16)
-                .padding(.top, isLandscape ? 6 : 10)
+                .ui2StaggerAppear(0, key: "explore-topbar")
+                .padding(.horizontal, DesignTokens.margin)
+                .padding(.top, DesignTokens.scaled(
+                    DesignTokens.topBarInset,
+                    landscape: isLandscape))
+                .padding(.bottom, 8)
         }
         .overlay(alignment: .bottom) {
             if !chromeHidden, collectionMode == .tracks {
@@ -357,9 +369,9 @@ struct UI2ExploreView: View {
                             .padding(.horizontal, DesignTokens.margin)
                     }
                     doubleArcDial
-                        .padding(.bottom, isLandscape ? 34 : 56)
+                        .padding(.bottom, dialBottomInset)
                 }
-                .ui2StaggerAppear(3)
+                .ui2StaggerAppear(3, key: "explore-dial")
                 .transition(.gradientBlurPop)
             }
         }
@@ -433,7 +445,9 @@ extension UI2ExploreView {
                     Spacer(minLength: 0)
                     hideChromeButton
                 }
-                .frame(height: 52)
+                .frame(height: DesignTokens.scaled(
+                    DesignTokens.capsulePrimaryHeight,
+                    landscape: true))
             } else {
                 ZStack {
                     collectionSegment
@@ -443,7 +457,8 @@ extension UI2ExploreView {
                         hideChromeButton
                     }
                 }
-                .frame(height: 56)
+                .frame(height: DesignTokens
+                    .capsulePrimaryHeight)
             }
         }
     }
@@ -699,9 +714,9 @@ extension UI2ExploreView {
                 cornerRadius: DesignTokens.largeCardRadius,
                 style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ui2StaggerAppear(1)
+        .ui2StaggerAppear(1, key: "explore-empty")
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, isLandscape ? gridTopInset : 82)
+        .padding(.top, gridTopInset)
         .padding(.bottom, gridBottomInset)
     }
 }
@@ -1135,7 +1150,7 @@ extension UI2ExploreView {
                 .equatable()
                 .frame(width: isLandscape ? 44 : 54,
                        height: isLandscape ? 44 : 54)
-                .clipShape(RoundedRectangle(cornerRadius: 14,
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                             style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(displayTitle(track))
@@ -1607,15 +1622,15 @@ extension UI2ExploreView {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .clipShape(RoundedRectangle(
-            cornerRadius: 30, style: .continuous))
+            cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
         .overlay(RoundedRectangle(
-            cornerRadius: 30, style: .continuous)
+            cornerRadius: DesignTokens.largeCardRadius, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
         .shadow(color: DesignTokens.shadow, radius: 10, y: 5)
         .contentShape(RoundedRectangle(
-            cornerRadius: 30, style: .continuous))
+            cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
         .ui2CardScrollTransition()
@@ -1754,7 +1769,7 @@ extension UI2ExploreView {
                     }, menuEnabled: false)
                     .equatable()
                     .clipShape(RoundedRectangle(
-                        cornerRadius: 30,
+                        cornerRadius: DesignTokens.largeCardRadius,
                         style: .continuous))
                     // 阴影挂封面层随共享飞行走，
                     // 不挂整卡祖先（飞行时影子
@@ -1778,14 +1793,14 @@ extension UI2ExploreView {
                                maxHeight: .infinity)
                 }
                 .clipShape(RoundedRectangle(
-                    cornerRadius: 30, style: .continuous))
+                    cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
                 .shadow(color: DesignTokens.shadow,
                         radius: 10, y: 5)
             }
             cardBottomShade(melt: melt, track: track,
                             start: 0.46)
                 .clipShape(RoundedRectangle(
-                    cornerRadius: 30, style: .continuous))
+                    cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
             VStack(spacing: 5) {
                 playlistShared(
                     Text(title)
@@ -1810,12 +1825,12 @@ extension UI2ExploreView {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: width, height: width / (isLandscape ? 0.95 : 0.76))
         .overlay(RoundedRectangle(
-            cornerRadius: 30, style: .continuous)
+            cornerRadius: DesignTokens.largeCardRadius, style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth)
             .allowsHitTesting(false))
         .contentShape(RoundedRectangle(
-            cornerRadius: 30, style: .continuous))
+            cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
         .ui2CardScrollTransition()
@@ -1901,10 +1916,10 @@ extension UI2ExploreView {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .liquidGlassSurface(
                 in: RoundedRectangle(
-                    cornerRadius: 30,
+                    cornerRadius: DesignTokens.largeCardRadius,
                     style: .continuous), interactive: true)
             .contentShape(RoundedRectangle(
-                cornerRadius: 30,
+                cornerRadius: DesignTokens.largeCardRadius,
                 style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -1978,7 +1993,8 @@ extension UI2ExploreView {
                             .font(.system(size: 16,
                                           weight: .bold))
                             .foregroundStyle(DesignTokens.ink)
-                            .frame(width: 44, height: 44)
+                            .frame(width: chromeButtonSize,
+                                   height: chromeButtonSize)
                             .liquidGlassSurface(
                                 in: Circle(), interactive: true)
                             .contentShape(Circle())
@@ -1998,7 +2014,8 @@ extension UI2ExploreView {
                     }
                     Spacer(minLength: 0)
                 }
-                .ui2StaggerAppear(0)
+                .ui2StaggerAppear(0,
+                    key: "playlist-detail-\(name)")
                 if let first = tracks.first {
                     // hero 封面取与卡同一张代表封面
                     // （同 seed 轮换口径）：共享飞行
@@ -2162,7 +2179,8 @@ extension UI2ExploreView {
                 offset, track in
                 meltRow(track, number: start + offset + 1,
                         queue: queue, playlistID: playlistID)
-                    .ui2StaggerAppear(min(offset, 6))
+                    .ui2StaggerAppear(min(offset, 6),
+                        key: "melt-\(playlistID ?? anchor.id)-\(track.id)")
                 if offset < rows.count - 1 {
                     Rectangle().fill(.white.opacity(0.12))
                         .frame(height: 0.5)

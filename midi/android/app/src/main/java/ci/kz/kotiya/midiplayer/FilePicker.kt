@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -61,6 +62,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -100,9 +102,10 @@ import java.util.Locale
  * 选择类控件（下拉/复选/开关/按钮）用安卓最新 Material 3 样式。
  *
  * 浏览任意目录需要「所有文件访问」权限（Android 11+ 只能跳系统设置页
- * 打开开关，不能用普通运行时弹窗申请）：首次打开选择器若无权限自动
- * 跳转到本应用的设置页，返回后自动检测并刷新；选择器内也有明显的
- * 「申请全部文件访问」按钮可再次跳转。无权限时仍可浏览应用专属目录。
+ * 打开开关，不能用普通运行时弹窗申请）：跳转前先弹用途说明
+ * （只在本机读取选中文件、不上传；不给也能从系统文件管理器
+ * 分享/打开逐个导入），用户确认才跳本应用的设置页，返回后
+ * 自动检测并刷新。无权限时仍可浏览应用专属目录。
  */
 
 enum class PickerMode { MIDI, SOUNDFONT, SAVE, WORKSHOP_SAVE, SYNC_IMPORT }
@@ -114,7 +117,7 @@ private fun filtersFor(
     saveExtension: String,
 ): List<TypeFilter> = when (mode) {
     PickerMode.MIDI -> listOf(
-        TypeFilter("MIDI 文件 (*.mid;*.midi)", setOf("mid", "midi")),
+        TypeFilter("MIDI 文件 (*.mid;*.midi;*.kar;*.rmi)", setOf("mid", "midi", "kar", "rmi")),
         TypeFilter("所有文件 (*.*)", null),
     )
     PickerMode.SOUNDFONT -> listOf(
@@ -122,7 +125,7 @@ private fun filtersFor(
         TypeFilter("所有文件 (*.*)", null),
     )
     PickerMode.WORKSHOP_SAVE -> listOf(
-        TypeFilter("解密存档 (*.zip)", setOf("zip")),
+        TypeFilter("存档压缩包 (*.zip;*.mcworld;*.mcpack)", setOf("zip", "mcworld", "mcpack")),
         TypeFilter("所有文件 (*.*)", null),
     )
     PickerMode.SYNC_IMPORT -> listOf(
@@ -338,7 +341,16 @@ internal fun WinFilePickerDialog(
         accessTick += 1
     }
 
+    // 跳转前用途说明：先讲清为什么要、只在本机读、不给
+    // 的替代路，用户确认才跳系统设置，不无声强跳
+    var showAccessPurpose by remember { mutableStateOf(false) }
+
     fun requestAccess() {
+        showAccessPurpose = true
+    }
+
+    fun doRequestAccess() {
+        showAccessPurpose = false
         if (Build.VERSION.SDK_INT >= 30) {
             openAllFilesAccessSettings(context)
         } else {
@@ -346,13 +358,13 @@ internal fun WinFilePickerDialog(
         }
     }
 
-    // 首次打开选择器若无权限：自动直接跳到本应用的「所有文件访问」
-    // 设置页（或申请读存储权限），不让用户自己找。只自动跳一次，
-    // 返回后靠 ON_RESUME 检测刷新，不会循环跳转。
+    // 首次打开选择器若无权限：先弹用途说明，确认后才跳
+    // 「所有文件访问」设置页，不让用户自己找也不无声强跳。
+    // 只自动弹一次，返回后靠 ON_RESUME 检测刷新。
     LaunchedEffect(Unit) {
         hasAccess = hasAllFilesAccess(context)
-        // 只在历史上第一次自动跳设置页；用户拒绝后重开选择器只显示
-        // 横幅+按钮，不再强跳。SAVE 与当前目录在应用目录内时不需要
+        // 只在历史上第一次自动弹用途说明；用户拒绝后重开选择器
+        // 只显示横幅+按钮，不再自动弹。SAVE 与当前目录在应用目录内时不需要
         // 全文件权限，同样不自动跳。
         val needsExternal = mode != PickerMode.SAVE &&
             (currentDir == null || !isWithinDir(currentDir!!, context.filesDir))
@@ -556,6 +568,42 @@ internal fun WinFilePickerDialog(
                 dir, fileNameText, filter.extensions, showHidden,
             ) != null
         }
+    }
+
+    if (showAccessPurpose) {
+        AlertDialog(
+            onDismissRequest = { showAccessPurpose = false },
+            containerColor = Win.DialogGlass,
+            titleContentColor = Win.TextMain,
+            textContentColor = Win.TextDim,
+            title = { Text("需要「所有文件访问」权限") },
+            text = {
+                Text(
+                    "用途：只在本机浏览目录，读取你选中的 " +
+                        "MIDI、音色库、存档或同步包文件" +
+                        "（保存时写入你选的位置），" +
+                        "只在本机读取处理，不上传。\n\n" +
+                        "不给也能用：可从系统文件管理器把文件" +
+                        "分享/打开到本应用逐个导入，也可浏览" +
+                        "应用曲库/音色库目录；只是不能在本" +
+                        "选择器里浏览全部目录。\n\n" +
+                        "点「继续」将跳到系统设置页，打开" +
+                        "开关后返回即可浏览。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { doRequestAccess() }) {
+                    Text("继续去系统设置")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAccessPurpose = false },
+                ) {
+                    Text("暂不")
+                }
+            },
+        )
     }
 
     Dialog(
@@ -780,8 +828,11 @@ internal fun WinFilePickerDialog(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                                 Text(
-                                    "这个权限不能用普通弹窗申请：点下方按钮，" +
-                                        "在系统页打开开关后返回，即可浏览。" +
+                                    "用途只在本机读取你选中的文件，不上传；" +
+                                        "不给也能从系统文件管理器分享/打开" +
+                                        "逐个导入。这个权限不能用普通弹窗" +
+                                        "申请：点按钮先看说明，再跳系统页" +
+                                        "打开开关后返回，即可浏览。" +
                                         "未授权时只能浏览应用曲库/音色库目录。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,

@@ -113,97 +113,196 @@ struct LibrarySyncPackage: Codable, Equatable {
 }
 
 /// 容错解码：缺字段给默认值（与安卓 opt* 行为一致），
-/// 旧包/手改包不因少一个可选字段整包被拒；类型错仍抛错。
+/// 旧包/手改包不因少一个可选字段整包被拒；字段类型
+/// 损坏（收藏 deleted 写成字符串、时间戳写成字符串、
+/// songKeys 混入数字等）逐字段抢救/回默认，数组内
+/// 单条坏数据逐条剔除——此前一处类型错整包解码失败，
+/// 本地状态直接进损坏闸门砖化、导入整包被拒。
+private struct FlexibleString: Decodable {
+    let value: String?
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let text = try? container.decode(String.self) {
+            value = text
+        } else if let number = try? container.decode(Int64.self) {
+            value = String(number)
+        } else if let number = try? container.decode(Double.self),
+                  number.isFinite {
+            value = String(number)
+        } else {
+            value = nil
+        }
+    }
+}
+
+/// 数组逐条容错：单条解不出回 nil 由调用方剔除。
+private struct FailableDecodable<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func flexibleString(forKey key: Key) -> String {
+        (try? decodeIfPresent(FlexibleString.self,
+                              forKey: key))?.value ?? ""
+    }
+
+    func flexibleInt64(forKey key: Key) -> Int64 {
+        if let value = try? decodeIfPresent(
+            Int64.self, forKey: key) {
+            return value
+        }
+        if let value = try? decodeIfPresent(
+            Double.self, forKey: key),
+           value.isFinite {
+            return Int64(min(max(value, -9.0e18), 9.0e18))
+        }
+        if let text = try? decodeIfPresent(
+            String.self, forKey: key),
+           let value = Int64(text.trimmingCharacters(
+               in: .whitespaces)) {
+            return value
+        }
+        return 0
+    }
+
+    func flexibleBool(forKey key: Key) -> Bool {
+        if let value = try? decodeIfPresent(
+            Bool.self, forKey: key) {
+            return value
+        }
+        if let value = try? decodeIfPresent(
+            Int64.self, forKey: key) {
+            return value != 0
+        }
+        if let text = try? decodeIfPresent(
+            String.self, forKey: key) {
+            return ["true", "1", "yes"].contains(
+                text.trimmingCharacters(
+                    in: .whitespaces).lowercased())
+        }
+        return false
+    }
+
+    func flexibleDouble(forKey key: Key) -> Double {
+        if let value = try? decodeIfPresent(
+            Double.self, forKey: key),
+           value.isFinite {
+            return value
+        }
+        if let text = try? decodeIfPresent(
+            String.self, forKey: key),
+           let value = Double(text.trimmingCharacters(
+               in: .whitespaces)), value.isFinite {
+            return value
+        }
+        return 0
+    }
+
+    func flexibleStringArray(forKey key: Key) -> [String] {
+        (try? decodeIfPresent(
+            [FlexibleString].self, forKey: key))?
+            .compactMap(\.value) ?? []
+    }
+
+    func flexibleStringDict(forKey key: Key)
+        -> [String: String] {
+        let raw = try? decodeIfPresent(
+            [String: FlexibleString].self, forKey: key)
+        var result: [String: String] = [:]
+        for (name, item) in raw ?? [:] {
+            if let value = item.value { result[name] = value }
+        }
+        return result
+    }
+
+    func flexibleArray<T: Decodable>(
+        _ type: T.Type, forKey key: Key) -> [T] {
+        (try? decodeIfPresent(
+            [FailableDecodable<T>].self, forKey: key))?
+            .compactMap(\.value) ?? []
+    }
+}
+
 extension SyncFavorite {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        songKey = try c.decodeIfPresent(String.self, forKey: .songKey) ?? ""
-        updatedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .updatedAtMs) ?? 0
-        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        originDeviceId = try c.decodeIfPresent(
-            String.self, forKey: .originDeviceId) ?? ""
+        songKey = c.flexibleString(forKey: .songKey)
+        updatedAtMs = c.flexibleInt64(forKey: .updatedAtMs)
+        deleted = c.flexibleBool(forKey: .deleted)
+        originDeviceId = c.flexibleString(forKey: .originDeviceId)
     }
 }
 
 extension SyncPlaylist {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        songKeys = try c.decodeIfPresent(
-            [String].self, forKey: .songKeys) ?? []
-        createdAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .createdAtMs) ?? 0
-        updatedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .updatedAtMs) ?? 0
-        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        originDeviceId = try c.decodeIfPresent(
-            String.self, forKey: .originDeviceId) ?? ""
+        id = c.flexibleString(forKey: .id)
+        name = c.flexibleString(forKey: .name)
+        songKeys = c.flexibleStringArray(forKey: .songKeys)
+        createdAtMs = c.flexibleInt64(forKey: .createdAtMs)
+        updatedAtMs = c.flexibleInt64(forKey: .updatedAtMs)
+        deleted = c.flexibleBool(forKey: .deleted)
+        originDeviceId = c.flexibleString(forKey: .originDeviceId)
     }
 }
 
 extension SyncChannelTimbres {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        songKey = try c.decodeIfPresent(String.self, forKey: .songKey) ?? ""
-        channels = try c.decodeIfPresent(
-            [String: String].self, forKey: .channels) ?? [:]
-        updatedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .updatedAtMs) ?? 0
-        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        originDeviceId = try c.decodeIfPresent(
-            String.self, forKey: .originDeviceId) ?? ""
+        songKey = c.flexibleString(forKey: .songKey)
+        channels = c.flexibleStringDict(forKey: .channels)
+        updatedAtMs = c.flexibleInt64(forKey: .updatedAtMs)
+        deleted = c.flexibleBool(forKey: .deleted)
+        originDeviceId = c.flexibleString(forKey: .originDeviceId)
     }
 }
 
 extension SyncPlayback {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        songKey = try c.decodeIfPresent(String.self, forKey: .songKey) ?? ""
-        lastPlayedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .lastPlayedAtMs) ?? 0
-        resumeSec = try c.decodeIfPresent(
-            Double.self, forKey: .resumeSec) ?? 0
-        updatedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .updatedAtMs) ?? 0
-        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        originDeviceId = try c.decodeIfPresent(
-            String.self, forKey: .originDeviceId) ?? ""
+        songKey = c.flexibleString(forKey: .songKey)
+        lastPlayedAtMs = c.flexibleInt64(forKey: .lastPlayedAtMs)
+        resumeSec = c.flexibleDouble(forKey: .resumeSec)
+        updatedAtMs = c.flexibleInt64(forKey: .updatedAtMs)
+        deleted = c.flexibleBool(forKey: .deleted)
+        originDeviceId = c.flexibleString(forKey: .originDeviceId)
     }
 }
 
 extension SyncAlias {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        songKey = try c.decodeIfPresent(String.self, forKey: .songKey) ?? ""
-        alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
-        updatedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .updatedAtMs) ?? 0
-        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
-        originDeviceId = try c.decodeIfPresent(
-            String.self, forKey: .originDeviceId) ?? ""
+        songKey = c.flexibleString(forKey: .songKey)
+        alias = c.flexibleString(forKey: .alias)
+        updatedAtMs = c.flexibleInt64(forKey: .updatedAtMs)
+        deleted = c.flexibleBool(forKey: .deleted)
+        originDeviceId = c.flexibleString(forKey: .originDeviceId)
     }
 }
 
 extension LibrarySyncPackage {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        schema = try c.decodeIfPresent(String.self, forKey: .schema) ?? ""
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? -1
-        exportedAtMs = try c.decodeIfPresent(
-            Int64.self, forKey: .exportedAtMs) ?? 0
-        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
-        favorites = try c.decodeIfPresent(
-            [SyncFavorite].self, forKey: .favorites) ?? []
-        playlists = try c.decodeIfPresent(
-            [SyncPlaylist].self, forKey: .playlists) ?? []
-        channelTimbres = try c.decodeIfPresent(
-            [SyncChannelTimbres].self, forKey: .channelTimbres) ?? []
-        playback = try c.decodeIfPresent(
-            [SyncPlayback].self, forKey: .playback) ?? []
-        aliases = try c.decodeIfPresent(
-            [SyncAlias].self, forKey: .aliases) ?? []
+        schema = c.flexibleString(forKey: .schema)
+        // version 类型损坏回 -1 走版本不支持报错，
+        // 不把坏包误认成当前版本。
+        version = (try? c.decodeIfPresent(
+            Int.self, forKey: .version)) ?? -1
+        exportedAtMs = c.flexibleInt64(forKey: .exportedAtMs)
+        deviceId = c.flexibleString(forKey: .deviceId)
+        favorites = c.flexibleArray(
+            SyncFavorite.self, forKey: .favorites)
+        playlists = c.flexibleArray(
+            SyncPlaylist.self, forKey: .playlists)
+        channelTimbres = c.flexibleArray(
+            SyncChannelTimbres.self, forKey: .channelTimbres)
+        playback = c.flexibleArray(
+            SyncPlayback.self, forKey: .playback)
+        aliases = c.flexibleArray(
+            SyncAlias.self, forKey: .aliases)
     }
 }
 
@@ -518,7 +617,8 @@ enum LibrarySyncKeys {
 
 enum LibrarySyncCodec {
 
-    static func encode(_ pkg: LibrarySyncPackage) throws -> String {
+    private static func encodedData(
+        _ pkg: LibrarySyncPackage) throws -> Data {
         var sorted = pkg
         sorted.favorites.sort { $0.songKey < $1.songKey }
         sorted.playlists.sort { $0.id < $1.id }
@@ -527,7 +627,11 @@ enum LibrarySyncCodec {
         sorted.aliases.sort { $0.songKey < $1.songKey }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(sorted)
+        return try encoder.encode(sorted)
+    }
+
+    static func encode(_ pkg: LibrarySyncPackage) throws -> String {
+        let data = try encodedData(pkg)
         // 编码即查 2 MB 上限（6d P1-4）：超限当场报错，
         // 不产出自己 decode 不回、云端存了也拉不回的包。
         guard data.count <= LibrarySyncProtocol.maxPackageBytes else {
@@ -536,6 +640,87 @@ enum LibrarySyncCodec {
                     + "已拒绝导出/保存。请清理过期条目后重试。")
         }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 2 MB 砖化清理路径（数据止血）：先清超过保留期
+    /// 的墓碑，仍超限则按时间从旧到新分批清墓碑直至
+    /// 装得下——墓碑只增不减时旧版 saveState 永远抛
+    /// 超限、导出/导入/云同步全砖且无清理入口
+    /// （pruneTombstones 此前零调用）。活条目永不清：
+    /// 活条目本身超 2 MB 时原样返回由 encode 如实
+    /// 报错，不静默丢用户数据。清墓碑的代价是超期
+    /// 未同步的旧设备可能复活已删条目，保留期
+    /// 180 天内的墓碑只在装不下时才动最旧的。
+    static func prunedToFit(
+        _ pkg: LibrarySyncPackage,
+        nowMs: Int64 = LibrarySyncClock.nowMs()
+    ) -> LibrarySyncPackage {
+        var result = LibrarySyncMerge.pruneTombstones(
+            pkg,
+            beforeMs: nowMs
+                - LibrarySyncProtocol.tombstoneRetentionMs)
+        func fits(_ candidate: LibrarySyncPackage) -> Bool {
+            (try? encodedData(candidate).count)
+                .map { $0 <= LibrarySyncProtocol.maxPackageBytes }
+                ?? false
+        }
+        while !fits(result) {
+            // 全部墓碑按时间排序，删最旧一半（至少 1 条）
+            var tombstones: [(Int64, String, String)] = []
+            for entry in result.favorites where entry.deleted {
+                tombstones.append(
+                    (entry.updatedAtMs, "fav", entry.songKey))
+            }
+            for entry in result.playlists where entry.deleted {
+                tombstones.append(
+                    (entry.updatedAtMs, "pl", entry.id))
+            }
+            for entry in result.channelTimbres where entry.deleted {
+                tombstones.append(
+                    (entry.updatedAtMs, "tim", entry.songKey))
+            }
+            for entry in result.playback where entry.deleted {
+                tombstones.append(
+                    (entry.updatedAtMs, "pb", entry.songKey))
+            }
+            for entry in result.aliases where entry.deleted {
+                tombstones.append(
+                    (entry.updatedAtMs, "alias", entry.songKey))
+            }
+            guard !tombstones.isEmpty else { break }
+            tombstones.sort { $0.0 < $1.0 }
+            let removeCount = max(1, tombstones.count / 2)
+            var removeKeys: [String: Set<String>] = [:]
+            for (_, kind, key) in tombstones.prefix(removeCount) {
+                removeKeys[kind, default: []].insert(key)
+            }
+            result.favorites.removeAll {
+                $0.deleted
+                    && (removeKeys["fav"]?.contains($0.songKey)
+                        ?? false)
+            }
+            result.playlists.removeAll {
+                $0.deleted
+                    && (removeKeys["pl"]?.contains($0.id)
+                        ?? false)
+            }
+            result.channelTimbres.removeAll {
+                $0.deleted
+                    && (removeKeys["tim"]?.contains($0.songKey)
+                        ?? false)
+            }
+            result.playback.removeAll {
+                $0.deleted
+                    && (removeKeys["pb"]?.contains($0.songKey)
+                        ?? false)
+            }
+            result.aliases.removeAll {
+                $0.deleted
+                    && (removeKeys["alias"]?.contains($0.songKey)
+                        ?? false)
+            }
+        }
+        return result
     }
 
     /// 重复键确定性去重（6d P1-5）：同键多条按全序决胜——
@@ -619,10 +804,17 @@ enum LibrarySyncCodec {
     /// 解析并清洗外部同步包：schema/版本不对、超大小直接拒绝；
     /// 单条坏数据跳过（不整包陪葬）；未来时间戳钳到 now+5 分钟，
     /// 防某台设备时钟跑飞后靠未来时间戳永久压过所有合并。
-    static func decode(_ text: String,
-                       nowMs: Int64 = LibrarySyncClock.nowMs())
+    static func decode(
+        _ text: String,
+        nowMs: Int64 = LibrarySyncClock.nowMs(),
+        maxBytes: Int = LibrarySyncProtocol.maxPackageBytes)
         throws -> LibrarySyncPackage {
-        guard text.utf8.count <= LibrarySyncProtocol.maxPackageBytes else {
+        // 外部包严格 2 MB；本机状态读回放宽（调用方
+        // 传大上限）：状态已超限时若按外部口径拒绝，
+        // loadState 进损坏闸门砖化且清理路径永远
+        // 走不到。读回后 saveState 经 prunedToFit
+        // 清墓碑收回上限内。
+        guard text.utf8.count <= maxBytes else {
             throw LibrarySyncError.message("同步包超过 2 MB 上限，已拒绝导入。")
         }
         let raw: LibrarySyncPackage
@@ -756,15 +948,19 @@ enum LibrarySyncClock {
 
 enum LibrarySyncMerge {
 
-    /// 胜负判定：updatedAtMs 大者胜；同刻墓碑胜存活（删除不被
-    /// 同刻的旧快照复活）；再同则 originDeviceId 字典序大者胜，
-    /// 保证双端对同一对条目得出同一结论（收敛）。
+    /// 胜负判定全序（与 dedupe 同序）：updatedAtMs 大者
+    /// 胜；同刻墓碑胜存活；再同 originDeviceId 大者胜；
+    /// 最后内容规范串大者胜。缺内容决胜时同刻同源
+    /// （同设备两份副本/origin 皆空）内容不同的条目
+    /// 按合并方向各胜一边，merge(A,B) != merge(B,A)
+    /// 永不收敛、每次同步来回翻。
     private static func pick<T>(
         local: T?,
         remote: T,
         updatedAt: (T) -> Int64,
         deleted: (T) -> Bool,
-        origin: (T) -> String
+        origin: (T) -> String,
+        content: (T) -> String
     ) -> T {
         guard let local else { return remote }
         if updatedAt(remote) != updatedAt(local) {
@@ -773,7 +969,10 @@ enum LibrarySyncMerge {
         if deleted(remote) != deleted(local) {
             return deleted(remote) ? remote : local
         }
-        return origin(remote) > origin(local) ? remote : local
+        if origin(remote) != origin(local) {
+            return origin(remote) > origin(local) ? remote : local
+        }
+        return content(remote) > content(local) ? remote : local
     }
 
     /// 逐键合并两个同步包（本地状态包 + 远端包），结果可直接落盘。
@@ -788,7 +987,9 @@ enum LibrarySyncMerge {
             favorites[entry.songKey] = pick(
                 local: favorites[entry.songKey], remote: entry,
                 updatedAt: \.updatedAtMs, deleted: \.deleted,
-                origin: \.originDeviceId)
+                origin: \.originDeviceId) {
+                "\($0.songKey)|\($0.deleted)"
+            }
         }
         var playlists = Dictionary(
             LibrarySyncCodec.dedupePlaylists(local.playlists)
@@ -799,7 +1000,10 @@ enum LibrarySyncMerge {
             playlists[entry.id] = pick(
                 local: playlists[entry.id], remote: entry,
                 updatedAt: \.updatedAtMs, deleted: \.deleted,
-                origin: \.originDeviceId)
+                origin: \.originDeviceId) {
+                "\($0.name)|\($0.createdAtMs)|"
+                    + $0.songKeys.joined(separator: ",")
+            }
         }
         var timbres = Dictionary(
             LibrarySyncCodec.dedupeTimbres(local.channelTimbres)
@@ -810,7 +1014,11 @@ enum LibrarySyncMerge {
             timbres[entry.songKey] = pick(
                 local: timbres[entry.songKey], remote: entry,
                 updatedAt: \.updatedAtMs, deleted: \.deleted,
-                origin: \.originDeviceId)
+                origin: \.originDeviceId) { entry in
+                entry.channels.keys.sorted()
+                    .map { "\($0)=\(entry.channels[$0] ?? "")" }
+                    .joined(separator: ",")
+            }
         }
         var playback = Dictionary(
             LibrarySyncCodec.dedupePlayback(local.playback)
@@ -821,7 +1029,9 @@ enum LibrarySyncMerge {
             playback[entry.songKey] = pick(
                 local: playback[entry.songKey], remote: entry,
                 updatedAt: \.updatedAtMs, deleted: \.deleted,
-                origin: \.originDeviceId)
+                origin: \.originDeviceId) {
+                "\($0.lastPlayedAtMs)|\($0.resumeSec)"
+            }
         }
         var aliases = Dictionary(
             LibrarySyncCodec.dedupeAliases(local.aliases)
@@ -832,7 +1042,7 @@ enum LibrarySyncMerge {
             aliases[entry.songKey] = pick(
                 local: aliases[entry.songKey], remote: entry,
                 updatedAt: \.updatedAtMs, deleted: \.deleted,
-                origin: \.originDeviceId)
+                origin: \.originDeviceId) { $0.alias }
         }
         return LibrarySyncPackage(
             exportedAtMs: max(local.exportedAtMs, remote.exportedAtMs),
@@ -844,7 +1054,8 @@ enum LibrarySyncMerge {
             aliases: aliases.values.sorted { $0.songKey < $1.songKey })
     }
 
-    /// 清理过期墓碑（默认不自动调用；清后旧设备可能复活已删条目）。
+    /// 清理过期墓碑（导出对账/prunedToFit 自动调用；
+    /// 清后超期未同步的旧设备可能复活已删条目）。
     static func pruneTombstones(_ pkg: LibrarySyncPackage,
                                 beforeMs: Int64) -> LibrarySyncPackage {
         var result = pkg
@@ -880,6 +1091,13 @@ enum LibrarySyncMerge {
 /// library.reload() 刷新内存。每轨音色指定存
 /// channelTimbresV1（JSON [曲目 id: [通道: 音色 id]]），
 /// 本文件内联读写透传，不依赖旧 Store。
+extension Notification.Name {
+    /// 同步状态损坏闸门置位/解除（恢复视图据此刷新，
+    /// 设置页开着时损坏发生也能立刻出现恢复出口）。
+    static let librarySyncCorruptGateChanged =
+        Notification.Name("librarySyncCorruptGateChanged")
+}
+
 @MainActor
 enum LibrarySyncStore {
     private static let stateKey = "librarySyncStateV1"
@@ -897,8 +1115,16 @@ enum LibrarySyncStore {
     /// 后解除；重启不自动解除。
     private static let corruptGateKey = "librarySyncStateCorruptV1"
 
-    static var isCorruptGateActive: Bool {
-        UserDefaults.standard.bool(forKey: corruptGateKey)
+    /// nonisolated：恢复视图 body/初始化直接读，
+    /// UserDefaults 本身线程安全。
+    nonisolated static var isCorruptGateActive: Bool {
+        UserDefaults.standard.bool(
+            forKey: "librarySyncStateCorruptV1")
+    }
+
+    private static func postCorruptGateChanged() {
+        NotificationCenter.default.post(
+            name: .librarySyncCorruptGateChanged, object: nil)
     }
 
     private static func requireNoCorruptGate() throws {
@@ -922,10 +1148,12 @@ enum LibrarySyncStore {
         for key in candidates {
             guard let data = defaults.data(forKey: key),
                   let pkg = try? LibrarySyncCodec.decode(
-                      String(decoding: data, as: UTF8.self))
+                      String(decoding: data, as: UTF8.self),
+                      maxBytes: 64 * 1024 * 1024)
             else { continue }
             defaults.set(data, forKey: stateKey)
             defaults.removeObject(forKey: corruptGateKey)
+            postCorruptGateChanged()
             _ = pkg
             return
         }
@@ -945,6 +1173,7 @@ enum LibrarySyncStore {
         defaults.removeObject(forKey: stateKey)
         defaults.removeObject(forKey: appliedKey)
         defaults.removeObject(forKey: corruptGateKey)
+        postCorruptGateChanged()
     }
 
     private static func appliedMarker(_ kind: String, _ songKey: String,
@@ -1008,16 +1237,25 @@ enum LibrarySyncStore {
             return LibrarySyncPackage(exportedAtMs: 0, deviceId: deviceId())
         }
         do {
+            // 本机状态放宽大小上限读回：已超 2 MB 的
+            // 状态若按外部包口径拒绝会进损坏闸门砖化，
+            // 墓碑清理路径永远走不到；读回后下一次
+            // saveState 经 prunedToFit 收回上限内。
             var pkg = try LibrarySyncCodec.decode(
-                String(decoding: data, as: UTF8.self))
+                String(decoding: data, as: UTF8.self),
+                maxBytes: 64 * 1024 * 1024)
             pkg.deviceId = deviceId()
             return pkg
         } catch {
             // 状态损坏：备份 .bak + 置持久闸门再回空状态。
             // 空状态只供只读展示，导出/导入/回推全被闸门拦
             // （见 corruptGateKey），不扩散覆盖他端。
+            // 恢复出口 LibrarySyncCorruptRecoveryView
+            // 自带最小视图，设置页一行接线即可达。
             CorruptDataBackup.backup(key: stateKey, data: data)
+            let wasActive = isCorruptGateActive
             UserDefaults.standard.set(true, forKey: corruptGateKey)
+            if !wasActive { postCorruptGateChanged() }
             return LibrarySyncPackage(exportedAtMs: 0, deviceId: deviceId())
         }
     }
@@ -1026,7 +1264,11 @@ enum LibrarySyncStore {
     /// 中一律 throw，调用方中止后续应用，不假装已保存。
     static func saveState(_ pkg: LibrarySyncPackage) throws {
         try requireNoCorruptGate()
-        let text = try LibrarySyncCodec.encode(pkg)
+        // 落盘前清过期/超限墓碑（prunedToFit）：墓碑
+        // 只增不减撑爆 2 MB 后旧版每次保存都抛超限
+        // 砖化且无清理入口。活条目本身超限仍如实抛。
+        let fitted = LibrarySyncCodec.prunedToFit(pkg)
+        let text = try LibrarySyncCodec.encode(fitted)
         UserDefaults.standard.set(Data(text.utf8), forKey: stateKey)
     }
 
@@ -1279,16 +1521,25 @@ enum LibrarySyncStore {
                 LibrarySyncKeys.isValidTrackKey($0) && seen.insert($0).inserted
             },
             createdAtMs: existing?.createdAtMs ?? now,
-            updatedAtMs: now,
+            // nextStamp：同毫秒删后重建/时钟回拨时
+            // 新条目也严格大于墓碑，不被删除压回复活失败。
+            updatedAtMs: existing.map {
+                nextStamp(existing: $0.updatedAtMs, now: now)
+            } ?? now,
             deleted: false,
             originDeviceId: deviceId())
         state.playlists.removeAll { $0.id == entry.id }
         state.playlists.append(entry)
-        try saveState(state)
         // 回写 UI 歌单（指纹键 -> 文件名条目，未匹配
         // 保留文件名，文件回来即恢复显示）。
+        // 落盘顺序 UI 先行：UI 落盘失败如实抛错且
+        // 同步状态不动（旧版先存状态再写 UI，失败
+        // 报了错但歌单已进同步状态、会扩散他端并
+        // 在下次导入复活本机）；状态保存失败则回滚
+        // UI 到原样，不留半成品。
         let store = UI2PlaylistStore.shared
         store.reload()
+        let previousPlaylists = store.playlists
         var trackSeen = Set<String>()
         let core = UI2Playlist(
             id: entry.id,
@@ -1305,7 +1556,14 @@ enum LibrarySyncStore {
             .filter { $0.id != entry.id } + [core]
         guard store.replaceAll(next) else {
             throw LibrarySyncError.message(
-                "歌单回写本机歌单存储失败，请重试。")
+                "歌单落盘失败（本机歌单存储不可写），"
+                    + "未保存，请重试。")
+        }
+        do {
+            try saveState(state)
+        } catch {
+            _ = store.replaceAll(previousPlaylists)
+            throw error
         }
         var applied = loadApplied()
         applied.insert(appliedMarker(
@@ -1334,8 +1592,22 @@ enum LibrarySyncStore {
         entry.originDeviceId = deviceId()
         state.playlists.removeAll { $0.id == id }
         state.playlists.append(entry)
+        // UI 先删并验落盘：旧版 store.delete 忽略
+        // 落盘失败报成功，UI 歌单还在，下次导出
+        // 对账把墓碑翻回活条目（删除复活）。
+        // UI 删除成功后状态保存失败：导出对账凭
+        // 已应用标记仍会写墓碑，删除不丢。
+        let store = UI2PlaylistStore.shared
+        store.reload()
+        let remaining = store.playlists
+            .filter { $0.id != id }
+        if remaining.count != store.playlists.count,
+           !store.replaceAll(remaining) {
+            throw LibrarySyncError.message(
+                "歌单删除落盘失败（本机歌单存储不可写），"
+                    + "未删除，请重试。")
+        }
         try saveState(state)
-        UI2PlaylistStore.shared.delete(id: id)
     }
 
     /// 显式记录收藏变化（UI 接线后调用，时间戳才准；未接线时靠导出对账）。
@@ -1352,15 +1624,23 @@ enum LibrarySyncStore {
         guard LibrarySyncKeys.isValidTrackKey(songKey) else { return }
         var state = loadState()
         let now = LibrarySyncClock.nowMs()
+        let existing = state.favorites
+            .first { $0.songKey == songKey }
+        // nextStamp：同毫秒取消后重收藏时新条目
+        // 严格大于墓碑（同刻墓碑胜存活，裸 now
+        // 会让重收藏被自己的墓碑压掉）。
+        let stamp = existing.map {
+            nextStamp(existing: $0.updatedAtMs, now: now)
+        } ?? now
         state.favorites.removeAll { $0.songKey == songKey }
         state.favorites.append(SyncFavorite(
             songKey: songKey,
-            updatedAtMs: now,
+            updatedAtMs: stamp,
             deleted: !favorite,
             originDeviceId: deviceId()))
         try saveState(state)
         var applied = loadApplied()
-        applied.insert(appliedMarker("fav", songKey, now))
+        applied.insert(appliedMarker("fav", songKey, stamp))
         saveApplied(applied, pkg: state)
     }
 
@@ -1471,8 +1751,15 @@ enum LibrarySyncStore {
             uniquingKeysWith: { first, _ in first })
         for key in localFavKeys {
             if favorites[key] == nil || favorites[key]?.deleted == true {
+                // nextStamp：墓碑时间戳在未来（他端时钟
+                // 快/同毫秒）时裸 now 的复活条目合并
+                // 必输给墓碑，收藏永远恢复不了。
                 favorites[key] = SyncFavorite(
-                    songKey: key, updatedAtMs: now,
+                    songKey: key,
+                    updatedAtMs: favorites[key].map {
+                        nextStamp(existing: $0.updatedAtMs,
+                                  now: now)
+                    } ?? now,
                     deleted: false, originDeviceId: device)
             }
             if let entry = favorites[key] {
@@ -1489,7 +1776,11 @@ enum LibrarySyncStore {
             && applied.contains(appliedMarker(
                 "fav", key, entry.updatedAtMs)) {
             var tombstone = entry
-            tombstone.updatedAtMs = now
+            // 墓碑必须 nextStamp：裸 now 在同毫秒/
+            // 条目时间戳来自快时钟设备时不大于活
+            // 条目，合并后删除被旧活条目压回复活。
+            tombstone.updatedAtMs = nextStamp(
+                existing: entry.updatedAtMs, now: now)
             tombstone.deleted = true
             tombstone.originDeviceId = device
             favorites[key] = tombstone
@@ -1521,7 +1812,11 @@ enum LibrarySyncStore {
                 || existing?.channels != channels {
                 timbres[key] = SyncChannelTimbres(
                     songKey: key, channels: channels,
-                    updatedAtMs: now, deleted: false,
+                    updatedAtMs: existing.map {
+                        nextStamp(existing: $0.updatedAtMs,
+                                  now: now)
+                    } ?? now,
+                    deleted: false,
                     originDeviceId: device)
             }
             if let entry = timbres[key] {
@@ -1536,7 +1831,8 @@ enum LibrarySyncStore {
                 "tim", key, entry.updatedAtMs)) {
             var tombstone = entry
             tombstone.channels = [:]
-            tombstone.updatedAtMs = now
+            tombstone.updatedAtMs = nextStamp(
+                existing: entry.updatedAtMs, now: now)
             tombstone.deleted = true
             tombstone.originDeviceId = device
             timbres[key] = tombstone
@@ -1570,15 +1866,26 @@ enum LibrarySyncStore {
             let changed = existing == nil || existing?.deleted == true
                 || existing?.lastPlayedAtMs != lastMs || resumeChanged
             if changed {
-                // 最近播放时刻本身是可信时间戳；只有断点变化才用 now，
-                // 免得旧设备首次导出靠 now 压过另一台的新记录。
-                let stamp = resumeChanged && existing != nil
-                    ? now : max(lastMs, existing?.updatedAtMs ?? lastMs)
+                // 最近播放时刻本身是可信时间戳；只有断点
+                // 变化/墓碑复活才推进到 nextStamp，
+                // 免得旧设备首次导出靠 now 压过另一台的
+                // 新记录，也免裸 now 输给未来墓碑复活失败。
+                let stamp: Int64
+                if let existing {
+                    stamp = resumeChanged || existing.deleted
+                        ? nextStamp(
+                            existing: existing.updatedAtMs,
+                            now: now)
+                        : max(existing.updatedAtMs,
+                              min(lastMs, now))
+                } else {
+                    stamp = lastMs > 0 ? min(lastMs, now) : now
+                }
                 playback[key] = SyncPlayback(
                     songKey: key,
                     lastPlayedAtMs: lastMs,
                     resumeSec: resumeSec >= 3 ? resumeSec : 0,
-                    updatedAtMs: min(stamp, now),
+                    updatedAtMs: stamp,
                     deleted: false,
                     originDeviceId: device)
             }
@@ -1609,7 +1916,11 @@ enum LibrarySyncStore {
                 || existing?.alias != alias {
                 aliases[key] = SyncAlias(
                     songKey: key, alias: alias,
-                    updatedAtMs: now, deleted: false,
+                    updatedAtMs: existing.map {
+                        nextStamp(existing: $0.updatedAtMs,
+                                  now: now)
+                    } ?? now,
+                    deleted: false,
                     originDeviceId: device)
             }
             if let entry = aliases[key] {
@@ -1624,7 +1935,8 @@ enum LibrarySyncStore {
                 "alias", key, entry.updatedAtMs)) {
             var tombstone = entry
             tombstone.alias = ""
-            tombstone.updatedAtMs = now
+            tombstone.updatedAtMs = nextStamp(
+                existing: entry.updatedAtMs, now: now)
             tombstone.deleted = true
             tombstone.originDeviceId = device
             aliases[key] = tombstone
@@ -1659,23 +1971,72 @@ enum LibrarySyncStore {
                       !convertedKeys.contains(key) else { continue }
                 convertedKeys.append(key)
             }
-            // 保留无法在 UI 歌单表示的既有键：未匹配/
-            // 歧义/同名异曲（回写时未进 UI 或只剩文件
-            // 名），或超 UI 曲目上限被截断的部分。UI 里
-            // 没有它不等于用户删了它，导出绝不静默丢弃；
-            // 已匹配到本机曲却不在 UI 的键是用户真移除，
-            // 不保留、删除正常传播。
+            // 保留无法在 UI 歌单表示的既有键，原位合并
+            // （数据止血）：同名异曲（回写时不进 UI）、
+            // UI 表示与前键撞名被去重的、超 UI 曲目上限
+            // 被截断的（按既有顺序中可表示键的位次判定，
+            // 位次在上限内却不在 UI 的是用户真移除，
+            // 删除正常传播）。旧版两病：①保留键一律
+            // 追加队尾，顺序漂移使每次导出都判「已变」
+            // 盖新时间戳，压过他端真实编辑；②歌单超
+            // 1000 首时全部既有键无条件保留，用户在
+            // UI 删掉的曲也保留，删除永不传播。
             if let existing, !existing.deleted {
-                let overCoreCap = existing.songKeys.count
-                    > UI2PlaylistStore.maxTracks
-                for key in existing.songKeys
-                where !convertedKeys.contains(key) {
-                    let kind = index.resolve(key).kind
-                    if overCoreCap || kind == .ambiguous
-                        || kind == .nameConflict
-                        || kind == .unmatched {
-                        convertedKeys.append(key)
+                let convertedSet = Set(convertedKeys)
+                var retained = Set<String>()
+                var representableRank = 0
+                var seenRepresentations = Set<String>()
+                for key in existing.songKeys {
+                    let resolution = index.resolve(key)
+                    let representation: String?
+                    switch resolution.kind {
+                    case .matched, .fallback:
+                        representation =
+                            resolution.localIDs.first
+                    case .ambiguous, .unmatched:
+                        representation = LibrarySyncKeys
+                            .parseTrackKey(key)?.fileName ?? key
+                    case .nameConflict:
+                        representation = nil
                     }
+                    guard let representation else {
+                        if !convertedSet.contains(key) {
+                            retained.insert(key)
+                        }
+                        continue
+                    }
+                    representableRank += 1
+                    let collides = !seenRepresentations
+                        .insert(representation).inserted
+                    if !convertedSet.contains(key),
+                       collides
+                        || representableRank
+                            > UI2PlaylistStore.maxTracks {
+                        retained.insert(key)
+                    }
+                }
+                if !retained.isEmpty {
+                    // 原位合并：保留键留在既有位置，
+                    // UI 可见键按 UI 顺序依次填入其余
+                    // 槽位（用户重排/增删如实反映，
+                    // 新增键补在队尾）；未变时结果与
+                    // 既有顺序逐字一致，不盖时间戳。
+                    var queue = convertedKeys
+                    var merged: [String] = []
+                    for key in existing.songKeys {
+                        if retained.contains(key) {
+                            merged.append(key)
+                        } else if !queue.isEmpty {
+                            merged.append(queue.removeFirst())
+                        }
+                    }
+                    merged.append(contentsOf: queue)
+                    var seen = Set<String>()
+                    convertedKeys = merged
+                        .filter { seen.insert($0).inserted }
+                        .prefix(
+                            LibrarySyncProtocol.maxPlaylistTracks)
+                        .map { $0 }
                 }
             }
             let createdAtMs = core.createdAt.isFinite
@@ -1693,11 +2054,16 @@ enum LibrarySyncStore {
             } else {
                 name = core.name
             }
+            // createdAtMs 既有非零时以既有为准（下方
+            // 写入也保留既有值）：UI 的 Double 秒与
+            // 状态毫秒互转有舍入差时，旧版每次导出
+            // 都判「已变」盖新时间戳压过他端编辑。
             let unchanged = existing != nil
                 && existing?.deleted == false
                 && existing?.name == name
                 && existing?.songKeys == convertedKeys
-                && existing?.createdAtMs == createdAtMs
+                && ((existing?.createdAtMs ?? 0) > 0
+                    || existing?.createdAtMs == createdAtMs)
             if !unchanged {
                 playlists[core.id] = SyncPlaylist(
                     id: core.id,
@@ -1751,14 +2117,24 @@ enum LibrarySyncStore {
                     - coreEntries.count, 0))
         }()
 
-        let pkg = LibrarySyncPackage(
-            exportedAtMs: now,
-            deviceId: device,
-            favorites: favorites.values.sorted { $0.songKey < $1.songKey },
-            playlists: cappedPlaylists.sorted { $0.id < $1.id },
-            channelTimbres: timbres.values.sorted { $0.songKey < $1.songKey },
-            playback: playback.values.sorted { $0.songKey < $1.songKey },
-            aliases: aliases.values.sorted { $0.songKey < $1.songKey })
+        // 导出即清理过期墓碑、超 2 MB 时清最旧墓碑
+        // 收回上限内（prunedToFit）：返回包与落盘
+        // 状态一致，exportJSON 不再编码超限砖化。
+        let pkg = LibrarySyncCodec.prunedToFit(
+            LibrarySyncPackage(
+                exportedAtMs: now,
+                deviceId: device,
+                favorites: favorites.values
+                    .sorted { $0.songKey < $1.songKey },
+                playlists: cappedPlaylists
+                    .sorted { $0.id < $1.id },
+                channelTimbres: timbres.values
+                    .sorted { $0.songKey < $1.songKey },
+                playback: playback.values
+                    .sorted { $0.songKey < $1.songKey },
+                aliases: aliases.values
+                    .sorted { $0.songKey < $1.songKey }),
+            nowMs: now)
         try saveState(pkg)
         saveApplied(applied, pkg: pkg)
         return pkg
@@ -2550,6 +2926,12 @@ struct LibrarySyncCard: View {
     let onExport: () -> Void
     let onImport: () -> Void
     let onCloudSync: () -> Void
+    /// 损坏闸门状态：置位时卡内直接给出恢复出口
+    /// 并禁用导出/导入/云同步（旧版恢复函数零 UI
+    /// 调用，损坏即永久死锁只能卸载）。
+    @State private var corruptGateActive =
+        LibrarySyncStore.isCorruptGateActive
+    var onRecovered: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.gap) {
@@ -2560,17 +2942,24 @@ struct LibrarySyncCard: View {
                  + "别名与播放记忆按时间合并，删除也会同步。")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.secondary)
+            if corruptGateActive {
+                LibrarySyncCorruptRecoveryView(
+                    pal: pal, onRecovered: onRecovered)
+            }
             moduleRow(number: "01", title: "导出同步包",
                       subtitle: "生成 JSON 文件，传到另一台设备导入",
-                      enabled: true, action: onExport)
+                      enabled: !corruptGateActive,
+                      action: onExport)
             moduleRow(number: "02", title: "导入并合并",
                       subtitle: "新者胜、删除墓碑生效，不覆盖较新的本机数据",
-                      enabled: true, action: onImport)
+                      enabled: !corruptGateActive,
+                      action: onImport)
             moduleRow(number: "03", title: "云端同步（可选）",
                       subtitle: cloudEnabled
                           ? "拉取合并后回推"
                           : "未配置 Supabase 地址/密钥/同步码，不联网",
-                      enabled: cloudEnabled, action: onCloudSync)
+                      enabled: cloudEnabled && !corruptGateActive,
+                      action: onCloudSync)
             if !statusText.isEmpty {
                 Text(statusText)
                     .font(.system(size: 12))
@@ -2586,6 +2975,11 @@ struct LibrarySyncCard: View {
                         colors: [pal.glassHighlight, pal.border],
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1))
+        .onReceive(NotificationCenter.default.publisher(
+            for: .librarySyncCorruptGateChanged)) { _ in
+            corruptGateActive =
+                LibrarySyncStore.isCorruptGateActive
+        }
     }
 
     private func moduleRow(number: String, title: String,
@@ -2621,6 +3015,116 @@ struct LibrarySyncCard: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+    }
+}
+
+/// 同步状态损坏恢复出口（自带最小视图，数据止血）：
+/// 闸门未置位时不占位；置位时给出「从备份恢复」与
+/// 「确认重置」两条真实出路，成败如实显示。设置页
+/// 接线只需一行（放在同步包行附近）：
+///   LibrarySyncCorruptRecoveryView {
+///       library.reloadAfterSyncImport()
+///   }
+/// LibrarySyncCard 已内嵌本视图，接卡即自动有出口。
+struct LibrarySyncCorruptRecoveryView: View {
+    let pal: Palette?
+    let onRecovered: () -> Void
+    @State private var isActive =
+        LibrarySyncStore.isCorruptGateActive
+    @State private var statusText = ""
+    @State private var confirmingReset = false
+
+    init(pal: Palette? = nil,
+         onRecovered: @escaping () -> Void = {}) {
+        self.pal = pal
+        self.onRecovered = onRecovered
+    }
+
+    var body: some View {
+        Group {
+            if isActive {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("本机同步状态已损坏")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(
+                            pal?.text ?? DesignTokens.ink)
+                    Text("为防空状态覆盖另一台设备，导出/导入/"
+                         + "云同步已暂停。原文已备份，可先从"
+                         + "备份恢复；没有可用备份时确认重置"
+                         + "（丢本机播放列表与删除记录，收藏/"
+                         + "别名/断点不受影响，导出时会重新"
+                         + "生成）。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(
+                            pal?.secondary
+                                ?? DesignTokens.inkSecondary)
+                    HStack(spacing: 10) {
+                        Button("从备份恢复") { recover() }
+                            .font(.system(
+                                size: 13, weight: .semibold))
+                        Button("确认重置", role: .destructive) {
+                            confirmingReset = true
+                        }
+                        .font(.system(
+                            size: 13, weight: .semibold))
+                    }
+                    if !statusText.isEmpty {
+                        Text(statusText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(
+                                pal?.secondary
+                                    ?? DesignTokens.inkSecondary)
+                    }
+                }
+                .padding(12)
+                .background(
+                    pal?.glassFill ?? DesignTokens.card,
+                    in: RoundedRectangle(cornerRadius: 14))
+                .confirmationDialog(
+                    "确认重置同步状态？",
+                    isPresented: $confirmingReset,
+                    titleVisibility: .visible) {
+                    Button("确认重置", role: .destructive) {
+                        reset()
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("将清掉本机播放列表与删除记录"
+                         + "（损坏原文备份仍保留），"
+                         + "收藏/别名/断点不受影响。")
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .librarySyncCorruptGateChanged)) { _ in
+            isActive = LibrarySyncStore.isCorruptGateActive
+        }
+    }
+
+    private func recover() {
+        Task { @MainActor in
+            do {
+                try LibrarySyncStore.recoverFromBackup()
+                statusText = "已从备份恢复同步状态。"
+                isActive = LibrarySyncStore.isCorruptGateActive
+                onRecovered()
+            } catch {
+                statusText = error.localizedDescription
+            }
+        }
+    }
+
+    private func reset() {
+        Task { @MainActor in
+            do {
+                try LibrarySyncStore.confirmResetCorruptState()
+                statusText = "同步状态已重置，可重新导出/导入。"
+                isActive = LibrarySyncStore.isCorruptGateActive
+                onRecovered()
+            } catch {
+                statusText = error.localizedDescription
+            }
+        }
     }
 }
 

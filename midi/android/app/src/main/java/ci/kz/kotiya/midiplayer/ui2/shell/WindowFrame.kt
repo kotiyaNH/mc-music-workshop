@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -96,11 +98,14 @@ fun Win2Frame(
     }
     val rect = if (state.maximized) {
         if (desktopWidthDp > 0f && desktopHeightDp > 0f) {
+            // 最大化边距与页面边距同口径 20（抓取环仍 14，
+            // 在玻璃外不占内容）；底边贴 Dock 安全线。
+            val marginDp = ShellTokens.PageMargin.value
             Win2Rect(
-                ringDp / desktopWidthDp,
-                ringDp / desktopHeightDp,
-                (desktopWidthDp - ringDp * 2f) / desktopWidthDp,
-                bottomLimit - ringDp / desktopHeightDp,
+                marginDp / desktopWidthDp,
+                marginDp / desktopHeightDp,
+                (desktopWidthDp - marginDp * 2f) / desktopWidthDp,
+                bottomLimit - marginDp / desktopHeightDp,
             )
         } else {
             Win2Rect(0.01f, 0.01f, 0.98f, 0.86f)
@@ -313,7 +318,7 @@ fun Win2Frame(
                         .pointerInput(kind) {
                             detectTapGestures(onDoubleTap = { manager.toggleMaximize(kind) })
                         }
-                        .padding(start = 4.dp, end = 14.dp),
+                        .padding(start = 4.dp, end = ShellTokens.PageMargin),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TrafficLights(
@@ -340,7 +345,30 @@ fun Win2Frame(
                         .height(0.5.dp)
                         .background(ShellTokens.TextPrimary.copy(alpha = 0.10f)),
                 )
-                Box(Modifier.fillMaxSize()) { content() }
+                // 矮窗兜底：设计高面板（编辑器固定堆叠）窗高
+                // 不足时定高滚动，底部可达不被裁；结构恒定
+                // 只切 enabled，拖动缩放跨阈值不重建内容、
+                // 不丢编辑状态。正常高时内层=视口高零滚动。
+                val designHeightDp =
+                    ShellTokens.designContentHeightDp(kind)
+                if (designHeightDp > 0f) {
+                    val contentHeightDp = heightDp.value -
+                        ShellTokens.TitleBarHeight.value - 0.5f
+                    Box(
+                        Modifier.fillMaxSize().verticalScroll(
+                            rememberScrollState(),
+                            enabled = contentHeightDp < designHeightDp,
+                        ),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().height(
+                                maxOf(contentHeightDp, designHeightDp).dp,
+                            ),
+                        ) { content() }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize()) { content() }
+                }
             }
         }
             // 四边+四角缩放：细边指示 + 玻璃外抓取环，吸附与最小尺寸。
@@ -635,12 +663,15 @@ private fun resizedRect(
     val snapX = if (desktopWidthDp > 0f) 14f / desktopWidthDp else 0.01f
     val snapY = if (desktopHeightDp > 0f) 14f / desktopHeightDp else 0.01f
     val marginX = if (desktopWidthDp > 0f) {
-        (if (desktopWidthDp < ShellTokens.TabletMinWidthDp) 12f else 18f) /
-            desktopWidthDp
+        ShellTokens.PageMargin.value / desktopWidthDp
     } else {
         0.018f
     }
-    val marginY = if (desktopHeightDp > 0f) 16f / desktopHeightDp else 0.03f
+    val marginY = if (desktopHeightDp > 0f) {
+        ShellTokens.PageMargin.value / desktopHeightDp
+    } else {
+        0.03f
+    }
     fun snap(value: Float, targets: List<Float>, threshold: Float): Float =
         targets.minByOrNull { kotlin.math.abs(value - it) }
             ?.takeIf { kotlin.math.abs(value - it) <= threshold } ?: value

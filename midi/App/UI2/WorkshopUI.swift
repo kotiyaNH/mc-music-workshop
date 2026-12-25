@@ -528,10 +528,15 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
             }
-            Spacer()
+            // SE 窄宽：标题先压缩截断，分段/圆钮
+            // 固定尺寸不溢出（几何残留）
+            .layoutPriority(-1)
+            Spacer(minLength: 4)
             GlassSegmented(
                 options: [(0, "工坊流水线"), (1, "导出记录")],
                 selection: $tab)
+                .fixedSize(horizontal: true,
+                           vertical: false)
             Button {
                 withAnimation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
@@ -543,7 +548,12 @@ struct UI2WorkshopView: View {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(DesignTokens.ink)
-                    .frame(width: 44, height: 44)
+                    .frame(width: DesignTokens.scaled(
+                               DesignTokens.roundButtonSize,
+                               landscape: isCompactHeight),
+                           height: DesignTokens.scaled(
+                               DesignTokens.roundButtonSize,
+                               landscape: isCompactHeight))
                     .liquidGlassSurface(in: Circle(),
                                         interactive: true)
                     .contentShape(Circle())
@@ -552,8 +562,10 @@ struct UI2WorkshopView: View {
             .accessibilityLabel("跳到导出步骤")
         }
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, isCompactHeight ? 4 : 10)
-        .padding(.bottom, isCompactHeight ? 6 : 12)
+        .padding(.top, DesignTokens.scaled(
+            DesignTokens.topBarInset,
+            landscape: isCompactHeight))
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         // D2：顶栏背景材质，滚动内容滑到栏下不再与
         // 标题叠字；材质延伸到状态栏区。
@@ -580,7 +592,7 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 10)
-            .padding(.bottom, DesignTokens.dockClearance + 8)
+            .padding(.bottom, DesignTokens.dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
@@ -603,7 +615,7 @@ struct UI2WorkshopView: View {
                         }
                     }
                     .padding(.bottom,
-                             UI2Landscape.dockClearance + 4)
+                             UI2Landscape.dockClearance)
                 }
                 .frame(width: railW)
                 .scrollEdgeEffectStyle(.soft,
@@ -614,7 +626,7 @@ struct UI2WorkshopView: View {
                         statusLine
                     }
                     .padding(.bottom,
-                             UI2Landscape.dockClearance + 4)
+                             UI2Landscape.dockClearance)
                 }
                 .frame(maxWidth: .infinity)
                 .scrollEdgeEffectStyle(.soft,
@@ -679,24 +691,24 @@ struct UI2WorkshopView: View {
             .background {
                 if isOpen {
                     RoundedRectangle(
-                        cornerRadius: 18, style: .continuous)
+                        cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                         .fill(LinearGradient(
                             colors: cardColors(step),
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing))
                 } else {
                     RoundedRectangle(
-                        cornerRadius: 18, style: .continuous)
+                        cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                         .fill(DesignTokens.card)
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 18,
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
                 .stroke(isOpen
                         ? Color.white.opacity(0.22)
                         : DesignTokens.glassStroke,
                         lineWidth: DesignTokens.glassStrokeWidth))
-            .contentShape(RoundedRectangle(cornerRadius: 18,
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -904,7 +916,7 @@ struct UI2WorkshopView: View {
         ]
         let seed = track.id.unicodeScalars
             .reduce(0) { $0 + Int($1.value) }
-        return RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
             .fill(palette[seed % palette.count])
             .overlay(
                 Image(systemName: "music.note")
@@ -949,7 +961,7 @@ struct UI2WorkshopView: View {
                     .frame(minHeight: 60)
                     .background(Color.white.opacity(
                         selectedTrackID.isEmpty ? 0.20 : 0.08),
-                        in: RoundedRectangle(cornerRadius: 16,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
                     .contentShape(Rectangle())
                 }
@@ -985,7 +997,7 @@ struct UI2WorkshopView: View {
                         .background(Color.white.opacity(
                             effectiveTrack?.id == track.id
                                 ? 0.16 : 0.05),
-                            in: RoundedRectangle(cornerRadius: 16,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                  style: .continuous))
                         .contentShape(Rectangle())
                     }
@@ -1046,9 +1058,9 @@ struct UI2WorkshopView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.white.opacity(
                         session.commandStyle == style ? 0.22 : 0.08),
-                        in: RoundedRectangle(cornerRadius: 18,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 18,
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                               style: .continuous)
                         .stroke(Color.white.opacity(
                             session.commandStyle == style
@@ -1445,9 +1457,9 @@ struct UI2WorkshopView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
                 .background(Color.black.opacity(0.28),
-                            in: RoundedRectangle(cornerRadius: 14,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                  style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14,
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                           style: .continuous)
                     .stroke(isError
                             ? DesignTokens.themed(hex: 0xFF9D94)
@@ -1498,16 +1510,16 @@ struct UI2WorkshopView: View {
                         .background(selected ? Color.white
                                     : Color.black.opacity(0.28),
                                     in: RoundedRectangle(
-                                        cornerRadius: 14,
+                                        cornerRadius: DesignTokens.smallCardRadius,
                                         style: .continuous))
                         .overlay(RoundedRectangle(
-                            cornerRadius: 14, style: .continuous)
+                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                             .stroke(selected
                                     ? DesignTokens.accentOnDark
                                     : Color.white.opacity(0.14),
                                     lineWidth: selected ? 1.5 : 0.5))
                         .contentShape(RoundedRectangle(
-                            cornerRadius: 14, style: .continuous))
+                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityAddTraits(selected
@@ -1560,7 +1572,7 @@ struct UI2WorkshopView: View {
                         session.inventoryPreset = preset.validated()
                     } label: {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 8,
+                            RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous)
                                 .fill(selected ? Color.white
                                       : Color.black.opacity(0.28))
@@ -1580,13 +1592,13 @@ struct UI2WorkshopView: View {
                         }
                         .aspectRatio(1, contentMode: .fit)
                         .overlay(RoundedRectangle(
-                            cornerRadius: 8, style: .continuous)
+                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                             .stroke(slot < 9
                                     ? Color.white.opacity(0.4)
                                     : Color.white.opacity(0.14),
                                     lineWidth: slot < 9 ? 1 : 0.5))
                         .contentShape(RoundedRectangle(
-                            cornerRadius: 8, style: .continuous))
+                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel("背包格 \(slot)")
@@ -1692,13 +1704,13 @@ struct UI2WorkshopView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? Color.white
                         : Color.white.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 20,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20,
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
                 .stroke(Color.white.opacity(selected ? 0 : 0.16),
                         lineWidth: 0.5))
-            .contentShape(RoundedRectangle(cornerRadius: 20,
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -1762,9 +1774,9 @@ struct UI2WorkshopView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 9)
         .background(Color.black.opacity(0.28),
-                    in: RoundedRectangle(cornerRadius: 14,
+                    in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14,
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                   style: .continuous)
             .stroke(Color.white.opacity(0.14), lineWidth: 0.5))
     }
@@ -1795,7 +1807,7 @@ struct UI2WorkshopView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(Color.black.opacity(0.35),
-                                    in: RoundedRectangle(cornerRadius: 10,
+                                    in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                          style: .continuous))
                 }
             }
@@ -2033,7 +2045,7 @@ struct UI2WorkshopView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(primary ? Color.white
                         : Color.white.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 20,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
             .contentShape(Rectangle())
         }
@@ -2314,7 +2326,7 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, 10)
-            .padding(.bottom, DesignTokens.dockClearance + 8)
+            .padding(.bottom, DesignTokens.dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
@@ -2347,9 +2359,9 @@ struct UI2WorkshopView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.card,
-                    in: RoundedRectangle(cornerRadius: 18,
+                    in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18,
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                   style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth:
@@ -2374,9 +2386,9 @@ struct UI2WorkshopView: View {
             }
             .padding(14)
             .background(DesignTokens.card,
-                        in: RoundedRectangle(cornerRadius: 16,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16,
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
                 .stroke(DesignTokens.glassStroke,
                         lineWidth: DesignTokens.glassStrokeWidth))

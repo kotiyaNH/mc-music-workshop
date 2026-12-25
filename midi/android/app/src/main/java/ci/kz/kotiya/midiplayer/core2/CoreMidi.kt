@@ -107,11 +107,27 @@ data class CoreChannelState(
 }
 
 /**
+ * 像素列聚合后的绘制段：同通道、同音高带、同一像素列内的多个音符
+ * 合并为一段（start 取最早、end 取最晚、velocity 取最大）。
+ * [pitch] 为音高带代表值（带宽 >1 时取带内实际出现的最高音高，
+ * 保证段落在真实音高附近，不画到空行）。仅供绘制，不回写数据。
+ */
+data class CoreDrawSegment(
+    val channel: Int,
+    val pitch: Int,
+    val start: Double,
+    val end: Double,
+    val velocity: Int,
+)
+
+/**
  * 解析结果。[notes] 按 start 升序、[events] 按 time 升序（二分定位
  * 方法依赖此序，[CoreMidi.parse] 保证；手工构造时须自行保证）。
  * [minPitch]/[maxPitch] 为实际音高范围（旧版带 ±2 padding，新版不带；
  * 无音符时 60/72）。[beatTimes] 为每拍（四分音符）时间点，SMPTE
- * 曲或拍数超 20 万时为空。[beatsPerBar] 取首个合法拍号分子。
+ * 曲或拍数超 20 万时为空。[beatsPerBar]/[beatUnit] 取首个合法
+ * 拍号的分子/分母（beatUnit 4 = 四分音符一拍，6/8 时为 8；
+ * 无拍号或分母非法时回退 4）。
  * [keyFifths] 调号升降数 -7..7，[keyMinor] 是否小调（无 meta 时
  * 0/false）。[maxNoteDuration] 供窗口二分回退定位。
  */
@@ -136,6 +152,8 @@ class CoreParsed(
     val division: Int = 480,
     /** division 是否 SMPTE 时间码（此时 tempo 不参与计时）。 */
     val isSmpte: Boolean = false,
+    /** 拍号分母（4 = 四分音符一拍）；置于末尾带默认值保构造兼容。 */
+    val beatUnit: Int = 4,
 ) {
     /** 每通道音符（按 start 升序），lane 绘制用。 */
     val notesByChannel: Map<Int, List<CoreNote>> by lazy {
@@ -194,16 +212,192 @@ class CoreParsed(
      */
     fun activeAt(atSeconds: Double): List<CoreNote> {
         if (!atSeconds.isFinite()) return emptyList()
-        val range = noteRangeIn(atSeconds, atSeconds)
-        if (range.isEmpty()) return emptyList()
+        // 长音回看有界：只回扫最近 MAX_LOOKBACK_NOTES 个起音，
+        // 更早起音的超长音（>LONG_NOTE_SECONDS）走长音侧表补齐，
+        // 不再因一支 10 分钟长音让每次查询扫回曲首。
+        // 残余盲区：时长 <=LONG_NOTE_SECONDS、且其后 16 秒内起音
+        // 超过 MAX_LOOKBACK_NOTES（>4096 音/秒持续）时可能漏掉，
+        // 仅影响 seek 长音恢复/活跃通道高亮，不影响事件调度发声。
+        val endExclusive = firstNoteStartingAfter(atSeconds)
+        var exactFirst = firstNoteStartingAfter(atSeconds - maxNoteDuration)
+        if (exactFirst > 0) exactFirst -= 1
+        val scanFirst = maxOf(exactFirst, endExclusive - MAX_LOOKBACK_NOTES, 0)
         val result = ArrayList<CoreNote>()
-        for (i in range) {
+        for (i in scanFirst until endExclusive) {
             val note = notes[i]
             if (note.start <= atSeconds && atSeconds < note.end) {
                 result.add(note)
             }
         }
+        for (note in longNotes) {
+            if (note.id >= scanFirst) break // 侧表按 id（=下标）升序
+            if (note.start <= atSeconds && atSeconds < note.end) {
+                result.add(note)
+            }
+        }
         return result
+    }
+
+    /** 时长超过 [LONG_NOTE_SECONDS] 的音符侧表（按下标升序）。 */
+    private val longNotes: List<CoreNote> by lazy {
+        if (maxNoteDuration <= LONG_NOTE_SECONDS) {
+            emptyList()
+        } else {
+            notes.filter { it.end - it.start > LONG_NOTE_SECONDS }
+        }
+    }
+
+    /**
+     * 可见窗像素列聚合：把 [from, to] 内音符按（通道， 音高带，
+     * 像素列）合并，返回段数恒 <= [maxSegments]（默认 4000/帧预算）。
+     * [pixelColumns] 为视口像素宽（列数上限）；段数仍超预算时逐级
+     * 加宽像素列、再合并音高带（1->2->4...->128），最粗一档至多
+     * 16 段，必然收敛。扫描有界：窗内起音超过 [MAX_DRAW_SCAN] 时
+     * 按下标等距抽样（覆盖全窗、不截尾），超长音走侧表全量补入，
+     * 长音回看不随 maxNoteDuration 膨胀。抽样/聚合只影响绘制密度，
+     * 不影响发声与数据。
+     */
+    fun aggregatedDrawSegments(
+        from: Double,
+        to: Double,
+        pixelColumns: Int,
+        maxSegments: Int = MAX_DRAW_SEGMENTS,
+    ): List<CoreDrawSegment> {
+        if (notes.isEmpty() || to < from || maxSegments <= 0) {
+            return emptyList()
+        }
+        val endExclusive = firstNoteStartingAfter(to)
+        val windowFirst = firstNoteStartingAfter(from)
+        // 回看有界：窗前只扫最近 MAX_LOOKBACK_NOTES 个起音，
+        // 更早的超长音由侧表补（见 activeAt 同口径）。
+        var exactFirst = firstNoteStartingAfter(from - maxNoteDuration)
+        if (exactFirst > 0) exactFirst -= 1
+        val scanFirst = maxOf(exactFirst, windowFirst - MAX_LOOKBACK_NOTES, 0)
+        val scanCount = endExclusive - scanFirst
+        if (scanCount <= 0 && longNotes.isEmpty()) return emptyList()
+        val stride = if (scanCount > MAX_DRAW_SCAN) {
+            (scanCount + MAX_DRAW_SCAN - 1) / MAX_DRAW_SCAN
+        } else {
+            1
+        }
+        // 先收集候选（抽样后 <=MAX_DRAW_SCAN + 长音侧表），
+        // 再逐级粗化聚合，避免每档重扫原表。
+        val candidates = ArrayList<CoreNote>(
+            minOf(scanCount, MAX_DRAW_SCAN) + minOf(longNotes.size, 4096),
+        )
+        var i = scanFirst
+        while (i < endExclusive) {
+            val note = notes[i]
+            if (note.start <= to && note.end >= from) candidates.add(note)
+            i += stride
+        }
+        // 长音侧表同样封顶抽样，病态曲目不让候选集无界膨胀
+        val longStride = if (longNotes.size > 4096) {
+            (longNotes.size + 4095) / 4096
+        } else {
+            1
+        }
+        var longIdx = 0
+        while (longIdx < longNotes.size) {
+            val note = longNotes[longIdx]
+            longIdx += longStride
+            if (note.id >= scanFirst) break
+            if (note.start <= to && note.end >= from) candidates.add(note)
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val span = (to - from).takeIf { it > 0.0 } ?: 1.0
+        // 起始粒度直接瞄准预算，避免从全像素列逐级减半多趟重扫：
+        // 128 列 x 音高带通常一趟落入 4000 内，超了再粗化。
+        var columns = minOf(pixelColumns.coerceIn(1, 8192), 128)
+        var pitchBand = if (candidates.size > 60_000) 2 else 1
+        while (true) {
+            // key = channel(4bit) | pitchBandIndex(7bit) | column(13bit)
+            // 桶内容存平行数组，合并时不逐音分配段对象。
+            val bucketIndex = HashMap<Int, Int>()
+            var cap = minOf(candidates.size, maxSegments * 2).coerceAtLeast(16)
+            var segChannel = IntArray(cap)
+            var segPitch = IntArray(cap)
+            var segStart = DoubleArray(cap)
+            var segEnd = DoubleArray(cap)
+            var segVel = IntArray(cap)
+            var segCount = 0
+            for (note in candidates) {
+                val col = (((note.start - from) / span) * columns)
+                    .toInt().coerceIn(0, columns - 1)
+                val band = note.pitch.coerceIn(0, 127) / pitchBand
+                val key = (note.channel.coerceIn(0, 15) shl 20) or
+                    (band shl 13) or col
+                val existing = bucketIndex[key]
+                if (existing == null) {
+                    if (segCount == cap) {
+                        cap *= 2
+                        segChannel = segChannel.copyOf(cap)
+                        segPitch = segPitch.copyOf(cap)
+                        segStart = segStart.copyOf(cap)
+                        segEnd = segEnd.copyOf(cap)
+                        segVel = segVel.copyOf(cap)
+                    }
+                    bucketIndex[key] = segCount
+                    segChannel[segCount] = note.channel
+                    segPitch[segCount] = note.pitch
+                    segStart[segCount] = note.start
+                    segEnd[segCount] = note.end
+                    segVel[segCount] = note.velocity
+                    segCount++
+                } else {
+                    if (note.pitch > segPitch[existing]) {
+                        segPitch[existing] = note.pitch
+                    }
+                    if (note.start < segStart[existing]) {
+                        segStart[existing] = note.start
+                    }
+                    if (note.end > segEnd[existing]) {
+                        segEnd[existing] = note.end
+                    }
+                    if (note.velocity > segVel[existing]) {
+                        segVel[existing] = note.velocity
+                    }
+                }
+            }
+            if (segCount <= maxSegments) {
+                val result = ArrayList<CoreDrawSegment>(segCount)
+                for (idx in 0 until segCount) {
+                    result.add(
+                        CoreDrawSegment(
+                            segChannel[idx], segPitch[idx],
+                            segStart[idx], segEnd[idx], segVel[idx],
+                        ),
+                    )
+                }
+                result.sortWith(
+                    compareBy({ it.start }, { it.channel }, { it.pitch }),
+                )
+                return result
+            }
+            // 粗化：先减半像素列，列数见底后合并音高带
+            if (columns > 1) {
+                columns = maxOf(1, columns / 2)
+            } else if (pitchBand < 128) {
+                pitchBand *= 2
+            } else {
+                // 理论下限 16 段（16 通道 x 1 带 x 1 列），
+                // maxSegments < 16 时硬截断保预算
+                val result = ArrayList<CoreDrawSegment>(segCount)
+                for (idx in 0 until segCount) {
+                    result.add(
+                        CoreDrawSegment(
+                            segChannel[idx], segPitch[idx],
+                            segStart[idx], segEnd[idx], segVel[idx],
+                        ),
+                    )
+                }
+                result.sortWith(
+                    compareBy({ it.start }, { it.channel }, { it.pitch }),
+                )
+                return result.take(maxSegments)
+            }
+        }
     }
 
     /** 第一个 time >= [time] 的事件下标（seek 后调度起点）。 */
@@ -228,25 +422,12 @@ class CoreParsed(
         return if (lo == 0) 120.0 else tempoSegments[lo - 1].bpm
     }
 
-    /**
-     * [atSeconds] 处（含该时刻事件）每通道 program/CC/弯音/触后快照，
-     * 恒返回 0..15 全部 16 通道。线性扫描该时刻前事件，O(事件数)；
-     * AB 循环等高频同点 seek 请调用方按 position 缓存结果。
-     */
-    fun chaseState(atSeconds: Double): Map<Int, CoreChannelState> {
-        val at = when {
-            atSeconds.isNaN() || atSeconds < 0.0 -> 0.0
-            else -> atSeconds
-        }
-        // time <= at 的事件上界（二分），+Inf 时为全部
-        var lo = 0
-        var hi = events.size
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (events[mid].time <= at) lo = mid + 1 else hi = mid
-        }
-        val endExclusive = lo
+    // ---- chase 检查点：seek 不再从曲首全扫 ----
+    // 首次 chase 时按区间建快照（至多 MAX_CHASE_CHECKPOINTS 份），
+    // 之后每次只复制最近检查点并重放一个区间内的事件。
+    // 检查点为深拷贝，chase 返回的 map 与检查点互不共享。
 
+    private class ChaseAccum {
         val programs = arrayOfNulls<Int>(16)
         val controls = Array(16) { LinkedHashMap<Int, Int>() }
         val bends = IntArray(16) { 8192 }
@@ -258,10 +439,25 @@ class CoreParsed(
         val rpnMsb = IntArray(16) { -1 }
         val rpnLsb = IntArray(16) { -1 }
 
-        for (i in 0 until endExclusive) {
-            val event = events[i]
+        fun copyFrom(other: ChaseAccum) {
+            other.programs.copyInto(programs)
+            for (ch in 0 until 16) {
+                controls[ch].clear()
+                controls[ch].putAll(other.controls[ch])
+                polyAt[ch] = other.polyAt[ch]?.let { LinkedHashMap(it) }
+            }
+            other.bends.copyInto(bends)
+            other.channelAt.copyInto(channelAt)
+            other.bendRanges.copyInto(bendRanges)
+            other.rpnMsb.copyInto(rpnMsb)
+            other.rpnLsb.copyInto(rpnLsb)
+        }
+
+        fun snapshot(): ChaseAccum = ChaseAccum().also { it.copyFrom(this) }
+
+        fun apply(event: CoreEvent) {
             val ch = event.channel
-            if (ch !in 0..15) continue
+            if (ch !in 0..15) return
             when (event.kind) {
                 CoreEvent.PROGRAM_CHANGE -> programs[ch] = event.data1
                 CoreEvent.PITCH_BEND -> bends[ch] = event.pitchBendValue
@@ -323,21 +519,113 @@ class CoreParsed(
             }
         }
 
-        val result = LinkedHashMap<Int, CoreChannelState>(16)
-        for (ch in 0 until 16) {
-            result[ch] = CoreChannelState(
-                channel = ch,
-                program = programs[ch],
-                // 扫描期 map 扫描后不再改，直接移交免 32 次拷贝。
-                controls = controls[ch],
-                pitchBend = bends[ch],
-                channelAftertouch = channelAt[ch],
-                polyAftertouch = polyAt[ch] ?: emptyMap(),
-                bendRangeSemitones = bendRanges[ch],
-            )
+        fun toResult(): Map<Int, CoreChannelState> {
+            val result = LinkedHashMap<Int, CoreChannelState>(16)
+            for (ch in 0 until 16) {
+                result[ch] = CoreChannelState(
+                    channel = ch,
+                    program = programs[ch],
+                    // 本累加器为本次 chase 私有，map 直接移交免拷贝。
+                    controls = controls[ch],
+                    pitchBend = bends[ch],
+                    channelAftertouch = channelAt[ch],
+                    polyAftertouch = polyAt[ch] ?: emptyMap(),
+                    bendRangeSemitones = bendRanges[ch],
+                )
+            }
+            return result
         }
-        return result
     }
+
+    /** 检查点表：下标 k 对应已应用前 k*interval 个事件的状态。 */
+    private class ChaseCheckpoints(
+        val interval: Int,
+        val states: List<ChaseAccum>,
+    )
+
+    @Volatile
+    private var chaseCheckpoints: ChaseCheckpoints? = null
+
+    private fun chaseCheckpoints(): ChaseCheckpoints {
+        chaseCheckpoints?.let { return it }
+        synchronized(this) {
+            chaseCheckpoints?.let { return it }
+            // 区间自适应：小曲一份起步快照即可（等价旧全扫），
+            // 大曲至多 128 份检查点、单次重放至多一个区间。
+            val interval = maxOf(
+                MIN_CHASE_INTERVAL,
+                (events.size + MAX_CHASE_CHECKPOINTS - 1) /
+                    MAX_CHASE_CHECKPOINTS,
+            )
+            val states = ArrayList<ChaseAccum>()
+            val accum = ChaseAccum()
+            states.add(accum.snapshot())
+            var i = 0
+            while (i < events.size) {
+                accum.apply(events[i])
+                i++
+                if (i % interval == 0) states.add(accum.snapshot())
+            }
+            return ChaseCheckpoints(interval, states).also {
+                chaseCheckpoints = it
+            }
+        }
+    }
+
+    /**
+     * [atSeconds] 处（含该时刻事件）每通道 program/CC/弯音/触后快照，
+     * 恒返回 0..15 全部 16 通道。检查点 + 区间重放：首次调用建
+     * 检查点 O(事件数)，之后每次 O(区间 + 通道状态拷贝)，
+     * 不再随 seek 位置线性变慢；AB 循环同点 seek 仍建议调用方缓存。
+     */
+    fun chaseState(atSeconds: Double): Map<Int, CoreChannelState> {
+        val at = when {
+            atSeconds.isNaN() || atSeconds < 0.0 -> 0.0
+            else -> atSeconds
+        }
+        // time <= at 的事件上界（二分），+Inf 时为全部
+        var lo = 0
+        var hi = events.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].time <= at) lo = mid + 1 else hi = mid
+        }
+        val endExclusive = lo
+        if (endExclusive <= MIN_CHASE_INTERVAL) {
+            // 曲首附近直扫即可，不为一次小 seek 建整表检查点
+            val accum = ChaseAccum()
+            for (i in 0 until endExclusive) accum.apply(events[i])
+            return accum.toResult()
+        }
+        val checkpoints = chaseCheckpoints()
+        val slot = minOf(
+            endExclusive / checkpoints.interval,
+            checkpoints.states.lastIndex,
+        )
+        val accum = checkpoints.states[slot].snapshot()
+        for (i in slot * checkpoints.interval until endExclusive) {
+            accum.apply(events[i])
+        }
+        return accum.toResult()
+    }
+
+    companion object {
+        /** 每帧绘制段预算（像素列聚合封顶）。 */
+        const val MAX_DRAW_SEGMENTS = 4000
+
+        /** 聚合单帧最多扫描的候选音符（超出等距抽样）。 */
+        const val MAX_DRAW_SCAN = 48_000
+
+        /** 窗口回看最多回扫的起音数（更早超长音走侧表）。 */
+        const val MAX_LOOKBACK_NOTES = 65_536
+
+        /** 超过此时长的音符进长音侧表（秒）。 */
+        const val LONG_NOTE_SECONDS = 16.0
+
+        private const val MIN_CHASE_INTERVAL = 8192
+        private const val MAX_CHASE_CHECKPOINTS = 128
+    }
+
 }
 
 object CoreMidi {
@@ -640,6 +928,7 @@ object CoreMidi {
         val rawLyrics = mutableListOf<Pair<Int, String>>()
         val rawTexts = mutableListOf<Pair<Int, String>>()
         var beatsPerBar = 4
+        var beatUnit = 4
         var beatsPerBarSeen = false
         var keyFifths = 0
         var keyMinor = false
@@ -790,6 +1079,16 @@ object CoreMidi {
                                     val numerator = byteAt(p)
                                     if (numerator in 1..32) {
                                         beatsPerBar = numerator
+                                        // 第二字节是分母的 2 的幂次
+                                        // （6/8 为 3）；分母须在 1..64，
+                                        // 缺字节/越界回退 4
+                                        val denPow =
+                                            if (len >= 2) byteAt(p + 1) else -1
+                                        beatUnit = if (denPow in 0..6) {
+                                            1 shl denPow
+                                        } else {
+                                            4
+                                        }
                                         beatsPerBarSeen = true
                                     }
                                 }
@@ -1002,6 +1301,7 @@ object CoreMidi {
                 beats
             },
             beatsPerBar = beatsPerBar,
+            beatUnit = beatUnit,
             keyFifths = keyFifths,
             keyMinor = keyMinor,
             minPitch = notes.minOfOrNull { it.pitch } ?: 60,

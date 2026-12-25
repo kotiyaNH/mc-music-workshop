@@ -86,6 +86,15 @@ struct Voice {
     bool held = false;       // noteOn 后未 noteOff（长音保持）
     bool pedalHeld = false;  // 已 noteOff 但延音踏板踩着
     float sustain = 0.0f;    // 保持电平（env 衰减下限，0=纯触发式）
+    float vibPhase = 0.0f;   // CC1 调制轮颤音相位（周）
+    float lastOut = 0.0f;    // 上一采样单声道输出（抢占淡出尾起点）
+    // 声部抢占/同音重触发的旧声部淡出尾（约 1.5ms，与 iOS
+    // CoreSynth 同口径）：旧波形不硬切到 0，防瞬断 click。
+    float fadeSample = 0.0f;
+    float fadePanL = 0.0f;
+    float fadePanR = 0.0f;
+    int fadeRemaining = 0;
+    int fadeTotal = 1;
 };
 
 class Synth {
@@ -112,13 +121,14 @@ class Synth {
             channelGain_[i] = 1.0f;
             channelPan_[i] = 0.0f;
             channelBend_[i] = 0.0f;
+            modDepth_[i] = 0.0f;
         }
     }
 
     // 实时通道增益：按比例缩放正在响的声部（长音跟主音量/每轨音量/CC7）
     void setChannelGain(int channel, float gain) {
         if (channel < 0 || channel >= 16) return;
-        float clamped = std::clamp(gain, 0.0f, 1.5f);
+        float clamped = std::clamp(gain, 0.0f, 1.0f);
         if (clamped != channelGain_[channel]) {
             // 按 baseAmp 精确重算：旧版比例缩放时 old≈0 直接跳过，
             // 静音后恢复长音 amp 停在近 0 永无声；old 略超阈值
@@ -197,6 +207,24 @@ class Synth {
         }
     }
 
+    // CC1 调制轮深度 0..1：渲染时对旋律声部加 5.5Hz 颤音
+    // （满深度约 ±10 音分），鼓件不颤。Kotlin 侧 chase/seek
+    // 同步本值，reset 清零。
+    void setModulation(int channel, float depth) {
+        if (channel < 0 || channel >= 16) return;
+        modDepth_[channel] = std::isfinite(depth)
+            ? std::clamp(depth, 0.0f, 1.0f) : 0.0f;
+    }
+
+    // renderMix 跳过无声合成器用：无活跃声部且无淡出尾时
+    // 整段渲染只是清零+软削波，纯浪费。
+    bool hasActiveVoices() const {
+        for (const auto& v : voices_) {
+            if (v.active || v.fadeRemaining > 0) return true;
+        }
+        return false;
+    }
+
     void soundsOffChannel(int channel) {
         // 3ms 淡出而非硬切声部（静音/试听清理咔哒）
         for (auto& v : voices_) {
@@ -211,8 +239,15 @@ class Synth {
 
     // pitch: MIDI 音高 0..127，直接换算频率，不限制游戏 25 音范围；
     // 超出听力/奈奎斯特的做保护（钳到 30Hz..16kHz 并衰减极高音）。
+    // gainMultiplier：Kestrel 黑 MIDI 合并增益（同通道同音高同
+    // 力度同时刻重复音合一声部，增益按重复数相加，封顶 8 倍）。
+    // 不能借道 channelGain 实现：它钳 1.0 且 setChannelGain 会
+    // 缩放同通道已有长音，事后恢复又按 baseAmp 重算抹掉合并
+    // 增益。故倍率单独乘进本声部 baseAmp：后续 setChannelGain
+    // 按 baseAmp*通道增益重算时倍率比例保留，已有长音不受影响。
     void noteOn(int channel, int instrument, int pitch, int velocity,
-                float channelGain, float pan, float bendSemitones) {
+                float channelGain, float pan, float bendSemitones,
+                float gainMultiplier = 1.0f) {
         if (velocity <= 0) return;
         if (channel >= 0 && channel < 16) {
             // 与 Kotlin 侧同步调用口径一致：先把已有声部带到最新值
@@ -238,12 +273,31 @@ class Synth {
         float freq = 440.0f * std::pow(2.0f, semis / 12.0f);
         freq = std::clamp(freq, 30.0f, 16000.0f);
         float vel = static_cast<float>(std::clamp(velocity, 1, 127)) / 127.0f;
-        // 力度曲线：轻触也听得见，重击不过载
-        float baseAmp = 0.25f + 0.75f * vel * vel;
+        // 力度曲线与 iOS CoreSynth.velocityTable 同口径：
+        // 峰值 0.38*(v/127)^1.35。旧版 0.25+0.75v^2 低力度
+        // 地板 0.25，合并 8 倍时低力度音直接顶进 tanh 饱和，
+        // 双端动态差数倍；新曲线低力度合并仍留余量。
+        float baseAmp = 0.38f * std::pow(vel, 1.35f);
         // 极高音刺耳衰减
         if (freq > 6000.0f) baseAmp *= 6000.0f / freq;
-        float amp = baseAmp * std::clamp(channelGain, 0.0f, 1.5f);
+        float multiplier = std::isfinite(gainMultiplier)
+            ? std::clamp(gainMultiplier, 1.0f, 8.0f) : 1.0f;
+        baseAmp *= multiplier;
+        float amp = baseAmp * std::clamp(channelGain, 0.0f, 1.0f);
 
+        // 抢占/重触发：旧声部上一采样作淡出尾起点，1.5ms
+        // 线性淡出叠加在新声部上（新声部自身有 1.5ms 起音
+        // 斜坡），波形不阶跃到 0，防 click。
+        if (voice->active && std::abs(voice->lastOut) > 0.0001f) {
+            voice->fadeSample = voice->lastOut;
+            voice->fadePanL = voice->panL;
+            voice->fadePanR = voice->panR;
+            voice->fadeTotal = std::max(
+                1, static_cast<int>(sampleRate_ * 0.0015f));
+            voice->fadeRemaining = voice->fadeTotal;
+        } else {
+            voice->fadeRemaining = 0;
+        }
         voice->active = true;
         voice->instrument = instrument;
         voice->channel = channel;
@@ -265,6 +319,8 @@ class Synth {
         voice->noiseState = 0.0f;
         voice->lpState = 0.0f;
         voice->pitch = pitch;
+        voice->vibPhase = 0.0f;
+        voice->lastOut = 0.0f;
         voice->held = instrument < kBd;
         voice->pedalHeld = false;
         // 长音保持电平：按住期间 env 不低于 sustain，松开后才衰减完。
@@ -331,22 +387,41 @@ class Synth {
             std::memset(out, 0,
                         static_cast<size_t>(frames) * 2 * sizeof(float));
         }
-        bool anyActive = false;
+        int activeCount = 0;
+        bool anyFade = false;
         for (const auto& v : voices_) {
-            if (v.active) { anyActive = true; break; }
+            if (v.active) activeCount++;
+            if (v.fadeRemaining > 0) anyFade = true;
         }
-        if (!anyActive) return;
-        // 主增益固定：旧版按活跃声部数回退 gain（满 64 声部时 -5.6dB），
-        // 密集段/长衰减声部累积后整体越来越小。防削波只靠软削波。
-        const float gain = kMasterGain;
+        if (activeCount == 0 && !anyFade) return;
+        // 有效声部补偿（与 iOS sqrt(8/n) 同口径）：8 声部内
+        // 不压，密集段按 sqrt 回退防 tanh 全程饱和；50ms
+        // 平滑防声部进出时增益阶跃泵动。主增益近 1：力度
+        // 峰值 0.38 已含缩放，旧 0.26 无补偿口径废弃。
+        float target = activeCount > 8
+            ? std::sqrt(8.0f / static_cast<float>(activeCount))
+            : 1.0f;
+        float smooth = std::min(
+            1.0f, static_cast<float>(frames) /
+                      (static_cast<float>(sampleRate_) * 0.05f));
+        compGain_ += (target - compGain_) * smooth;
+        const float gain = kMasterGain * compGain_;
         for (int i = 0; i < frames; i++) {
             float left = 0.0f;
             float right = 0.0f;
             for (auto& v : voices_) {
-                if (!v.active) continue;
-                float sample = renderVoice(v);
-                left += sample * v.panL;
-                right += sample * v.panR;
+                if (v.active) {
+                    float sample = renderVoice(v);
+                    left += sample * v.panL;
+                    right += sample * v.panR;
+                }
+                if (v.fadeRemaining > 0) {
+                    float f = static_cast<float>(v.fadeRemaining) /
+                              static_cast<float>(v.fadeTotal);
+                    left += v.fadeSample * v.fadePanL * f;
+                    right += v.fadeSample * v.fadePanR * f;
+                    v.fadeRemaining--;
+                }
             }
             out[i * 2] += left * gain;
             out[i * 2 + 1] += right * gain;
@@ -372,7 +447,7 @@ class Synth {
 
   private:
     static constexpr int kMaxVoices = 64;
-    static constexpr float kMasterGain = 0.26f;
+    static constexpr float kMasterGain = 0.9f;
 
     int sampleRate_;
     float dt_;
@@ -381,6 +456,8 @@ class Synth {
     float channelGain_[16] = {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
     float channelPan_[16] = {};
     float channelBend_[16] = {};
+    float modDepth_[16] = {};
+    float compGain_ = 1.0f;  // 有效声部补偿平滑状态
 
     Voice* allocate() {
         Voice* quietest = nullptr;
@@ -392,6 +469,10 @@ class Synth {
             float audibleEnv = (v.held || v.pedalHeld)
                 ? std::max(v.env, v.sustain) : v.env;
             float level = v.amp * audibleEnv;
+            // 保护保持中长音与起音中声部（与 iOS 抢占评分
+            // 同向）：优先偷已释放/衰减尾声部，淡出尾兜底。
+            if (v.held || v.pedalHeld) level *= 1.5f;
+            if (v.age < 0.02f) level *= 2.0f;
             if (level < quietestLevel) {
                 quietestLevel = level;
                 quietest = &v;
@@ -402,9 +483,12 @@ class Synth {
 
     static float softClip(float x) {
         if (!std::isfinite(x)) return 0.0f;
-        // 与 native_synth.cpp 同一 tanh 连续软削波（旧分段在
-        // |x|=1.5 阶跃 0.07 爆音）
-        return std::tanh(x);
+        // 与 native_synth.cpp 同一 tanh 连续软削波、天花板
+        // -1dB（0.891，膝点按原比例缩放，零点斜率仍为 1）。
+        // 本函数只用于音符盒独立 render（模拟器）；主引擎
+        // renderMix 走 native_synth.cpp 的统一 softClip。
+        constexpr float kCeiling = 0.891f;  // -1dB
+        return kCeiling * std::tanh(x / kCeiling);
     }
 
     static int16_t toPcm(float x) {
@@ -527,7 +611,17 @@ class Synth {
             v.attackGain = std::min(1.0f, v.attackGain + dt_ / 0.0015f);
         }
         float out = sample * envLevel * v.amp * v.attackGain;
-        v.phase += v.phaseInc;
+        // CC1 颤音：相位增量按 5.5Hz 正弦微调（满深度
+        // ±0.6% ≈ ±10 音分），只作用旋律声部。
+        float vibFactor = 1.0f;
+        if (v.instrument < kBd && v.channel >= 0 && v.channel < 16 &&
+            modDepth_[v.channel] > 0.0f) {
+            v.vibPhase += 5.5f * dt_;
+            if (v.vibPhase > 1.0f) v.vibPhase -= std::floor(v.vibPhase);
+            vibFactor = 1.0f + modDepth_[v.channel] * 0.006f *
+                                   detail::sine(v.vibPhase);
+        }
+        v.phase += v.phaseInc * vibFactor;
         if (v.phase > 1e6f) v.phase -= std::floor(v.phase);
         v.modPhase += v.modInc;
         if (v.modPhase > 1e6f) v.modPhase -= std::floor(v.modPhase);
@@ -542,6 +636,7 @@ class Synth {
             v.age > 30.0f) {
             v.active = false;
         }
+        v.lastOut = v.active ? out : 0.0f;
         return out;
     }
 };

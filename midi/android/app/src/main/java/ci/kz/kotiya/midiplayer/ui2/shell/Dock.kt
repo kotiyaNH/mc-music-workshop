@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.PlayArrow
@@ -130,6 +131,7 @@ fun Win2Kind.icon(): ImageVector = when (this) {
     Win2Kind.ROLL -> Icons.Filled.Piano
     Win2Kind.MIXER -> Icons.Filled.Tune
     Win2Kind.SCORE -> Icons.Filled.MusicNote
+    Win2Kind.LYRICS -> Icons.Filled.Lyrics
     Win2Kind.EDITOR -> Icons.Filled.Edit
     Win2Kind.SOUND -> Icons.Filled.Waves
     Win2Kind.SETTINGS -> Icons.Filled.Settings
@@ -148,6 +150,7 @@ private fun Win2Kind.tileColor(): Color = when (this) {
     Win2Kind.ROLL -> Color(0xFF6D4C8F)
     Win2Kind.MIXER -> Color(0xFF7A5A2E)
     Win2Kind.SCORE -> Color(0xFF4E6E46)
+    Win2Kind.LYRICS -> Color(0xFF7A4A6E)
     Win2Kind.EDITOR -> Color(0xFF8E3F5C)
     Win2Kind.SOUND -> Color(0xFF2E6E8E)
     Win2Kind.SETTINGS -> Color(0xFF4A5568)
@@ -192,7 +195,10 @@ fun ShellDock(
     Row(
         modifier
             .padding(bottom = ShellTokens.DockBottomMargin)
-            .widthIn(max = (desktopWidthDp - 16f).coerceAtLeast(280f).dp)
+            .widthIn(
+                max = (desktopWidthDp - ShellTokens.PageMargin.value * 2f)
+                    .coerceAtLeast(240f).dp,
+            )
             .shadow(18.dp, RoundedCornerShape(ShellTokens.DockCorner))
             .height(ShellTokens.DockHeight)
             .clip(RoundedCornerShape(ShellTokens.DockCorner))
@@ -207,7 +213,7 @@ fun ShellDock(
             Modifier
                 .size(slotDp)
                 .pressScale(startInteraction)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                 .background(if (startMenuOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f))
                 .semantics(mergeDescendants = true) {
                     contentDescription = "开始菜单"
@@ -351,7 +357,7 @@ private fun DockIcon(
         modifier = Modifier
             .size(width = slotDp, height = slotDp + 4.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
             .background(if (focused) ShellTokens.TextPrimary.copy(alpha = 0.20f) else Color.Transparent)
             .semantics(mergeDescendants = true) {
                 contentDescription = kind.title
@@ -477,7 +483,8 @@ fun StartMenu(
                     max = if (desktopWidthDp >= 688f) {
                         ShellTokens.StartMenuMaxWidth
                     } else {
-                        (desktopWidthDp - 24f).coerceAtLeast(280f).dp
+                        (desktopWidthDp - ShellTokens.PageMargin.value * 2f)
+                            .coerceAtLeast(240f).dp
                     },
                 )
                 .fillMaxWidth()
@@ -487,7 +494,7 @@ fun StartMenu(
                         ShellTokens.StartMenuMaxHeight.value,
                         desktopHeightDp * 0.88f,
                         desktopHeightDp - ShellTokens.BottomSafeInset.value - 24f,
-                    ).coerceAtLeast(280f).dp,
+                    ).coerceAtLeast(180f).dp,
                 )
                 .shadow(24.dp, RoundedCornerShape(ShellTokens.StartMenuCorner))
                 .clip(RoundedCornerShape(ShellTokens.StartMenuCorner))
@@ -508,7 +515,7 @@ fun StartMenu(
                 panelWidth >= 340.dp -> 4
                 else -> 3
             }
-            val panelPaddingH = if (panelWidth >= 560.dp) 32.dp else 20.dp
+            val panelPaddingH = ShellTokens.PageMargin
             val twoColumnRecommend = panelWidth >= 560.dp
             Column(Modifier.fillMaxWidth()) {
               Column(
@@ -518,8 +525,8 @@ fun StartMenu(
                     .padding(
                         start = panelPaddingH,
                         end = panelPaddingH,
-                        top = if (panelWidth >= 560.dp) 28.dp else 16.dp,
-                        bottom = 18.dp,
+                        top = ShellTokens.PageMargin,
+                        bottom = ShellTokens.PageMargin,
                     ),
               ) {
                 StartSearchField(
@@ -766,9 +773,9 @@ fun StartMenu(
                     val userInteraction = remember { MutableInteractionSource() }
                     Row(
                         Modifier
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = ShellTokens.TouchTarget)
                             .pressScale(userInteraction)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                             .semantics(mergeDescendants = true) {
                                 contentDescription = "kotiya，打开关于"
                             }
@@ -813,7 +820,7 @@ fun StartMenu(
                         Modifier
                             .size(48.dp)
                             .pressScale(powerInteraction)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                             .background(
                                 if (powerOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f),
                             )
@@ -852,10 +859,10 @@ private fun StartSearchField(
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .height(ShellTokens.TouchTarget)
+            .clip(RoundedCornerShape(50))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.08f))
-            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(50))
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -891,7 +898,8 @@ private fun StartSearchField(
             val interaction = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .size(width = 40.dp, height = 48.dp)
+                    Modifier
+                        .size(width = 40.dp, height = ShellTokens.TouchTarget)
                     .pressScale(interaction)
                     .clip(CircleShape)
                     .semantics(mergeDescendants = true) {
@@ -981,7 +989,7 @@ private fun PinnedTile(
             // + 上下各 6 内边距 = 86，标签不再被固定高度裁掉。
             .heightIn(min = 88.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
             .semantics(mergeDescendants = true) {
                 contentDescription = kind.title
                 stateDescription = if (running) "已打开" else "未打开"
@@ -999,7 +1007,7 @@ private fun PinnedTile(
             Box(
                 Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                     .background(kind.tileColor()),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1076,7 +1084,7 @@ private fun RecommendRow(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title，$subtitle"
             }
@@ -1091,7 +1099,7 @@ private fun RecommendRow(
         Box(
             Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                 .background(accent),
             contentAlignment = Alignment.Center,
         ) {
@@ -1127,11 +1135,11 @@ private fun ImportChip(
     val interaction = remember(title) { MutableInteractionSource() }
     Row(
         modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = ShellTokens.TouchTarget)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
             .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))
-            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(ShellTokens.CornerSmall))
             .semantics(mergeDescendants = true) {
                 contentDescription = title
             }
@@ -1157,7 +1165,7 @@ private fun ImportChip(
 private fun EmptyLine(text: String) {
     Box(
         Modifier.fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = ShellTokens.TouchTarget)
             .semantics {
                 liveRegion = LiveRegionMode.Polite
                 contentDescription = text

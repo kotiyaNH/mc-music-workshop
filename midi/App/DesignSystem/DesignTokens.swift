@@ -90,24 +90,86 @@ enum DesignTokens {
     static let shadow = adaptive(
         dark: UIColor.black.withAlphaComponent(0.25),
         light: UIColor.black.withAlphaComponent(0.12))
-    /// 卡片圆角 26–32
+    /// 圆角三档（2026-12-25 安全区统一规范）：
+    /// 大卡 32 / 卡 28 / 小件 16，禁再散落字面量。
     static let cardRadius: CGFloat = 28
     static let largeCardRadius: CGFloat = 32
-    static let smallCardRadius: CGFloat = 26
-    /// 页边距 / 间距
+    static let smallCardRadius: CGFloat = 16
+    /// 页边距：全 App 左右 20；DAW 二级面 16
+    /// （旧 Layout.page=12 清退，见 Theme.swift
+    /// Layout 转发本处，单一口径）。
     static let margin: CGFloat = 20
+    static let dawMargin: CGFloat = 16
     static let gap: CGFloat = 12
     static let sectionGap: CGFloat = 26
-    /// 悬浮 Dock 尺寸
-    static let dockRoundSize: CGFloat = 56
-    static let dockCapsuleHeight: CGFloat = 60
-    /// Dock 距物理屏幕底边（iPhone 17 边缘匹配：
-    /// 忽略底部安全区后只留 12，与左右 14 近同心，
-    /// 不再安全区 34 + 10 双叠靠上 44）
+    /// 顶栏距安全区顶 10（全 App safeAreaBar，
+    /// 废各页手算避让）；横屏单系数 0.85 缩放。
+    static let topBarInset: CGFloat = 10
+    /// 胶囊/圆钮三档：主胶囊 56 / 次胶囊 44 /
+    /// 圆钮 48；横屏一律 ×0.85 单系数，不各页自写。
+    static let capsulePrimaryHeight: CGFloat = 56
+    static let capsuleSecondaryHeight: CGFloat = 44
+    static let roundButtonSize: CGFloat = 48
+    static let landscapeScale: CGFloat = 0.85
+    static func scaled(_ value: CGFloat,
+                       landscape: Bool) -> CGFloat {
+        landscape ? (value * landscapeScale).rounded()
+                  : value
+    }
+    /// 悬浮 Dock：圆钮 48 / 胶囊 56（主胶囊档），
+    /// 距物理屏幕底边 12（Dock 忽略底部安全区
+    /// 贴物理底，不再安全区 34 + 手算双叠）。
+    static let dockRoundSize: CGFloat = roundButtonSize
+    static let dockCapsuleHeight: CGFloat =
+        capsulePrimaryHeight
     static let dockBottomInset: CGFloat = 12
-    /// 内容底部避让（安全区坐标）：Dock 顶在安全区
-    /// 上方 12+60-34=38，留 20 间隙滚出末行
-    static let dockClearance: CGFloat = 58
+    /// 滚动末行避让（物理底口径）：Dock 顶
+    /// 12+56=68，再留 16 间隙 = 84。内容在安全区
+    /// 内排布时 padding = 84 − 底部安全区
+    /// （刘海机 34→50、SE 0→84），旧固定 58 在
+    /// SE 上末行被 Dock 压住即此因。横屏整体
+    /// ×0.85（胶囊 48 + 底距 10 + 间隙 14 ≈ 71）。
+    static let bottomClearancePhysical: CGFloat = 84
+    /// 兼容旧调用：直接转发物理推导（竖屏），
+    /// SE/刘海机自动适配，不再固定 58/50。
+    static var dockClearance: CGFloat {
+        bottomClearancePadding()
+    }
+    /// 当前窗口底部安全区（物理推导用；读 key
+    /// window，旋转/键盘不改变 home 指示条 inset）。
+    static var windowBottomSafeInset: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }?
+            .safeAreaInsets.bottom ?? 0
+    }
+    /// 安全区内坐标的末行避让 padding：
+    /// 物理目标 84（横屏 ×0.85）减底部安全区，
+    /// 下限 12 保呼吸。extra 叠加悬浮批量栏等。
+    static func bottomClearancePadding(
+        landscape: Bool = false,
+        extra: CGFloat = 0) -> CGFloat {
+        let target = scaled(bottomClearancePhysical,
+                            landscape: landscape)
+        return max(12, target - windowBottomSafeInset)
+            + extra
+    }
+    /// 播放页底部胶囊组距物理底 12 时，安全区内
+    /// 坐标 padding（可为负：内容被模态容器还了
+    /// 底部安全区，负 padding 把胶囊压回物理底
+    /// 上方 12，与 Dock 同口径，不再 34+8=42）。
+    static func physicalBottomPadding(
+        _ physical: CGFloat = dockBottomInset,
+        landscape: Bool = false) -> CGFloat {
+        scaled(physical, landscape: landscape)
+            - windowBottomSafeInset
+    }
+    /// 编辑面板两档（P0）：半屏高 =
+    /// max(中间区 × 0.54, 最小可用高 360)，
+    /// 放不下直接全屏（见 UI2Studio）。
+    static let panelHalfRatio: CGFloat = 0.54
+    static let panelMinUsableHeight: CGFloat = 360
     /// 环境光切歌过渡
     static let ambientTransition: Double = 0.3
 

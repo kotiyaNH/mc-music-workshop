@@ -219,15 +219,13 @@ enum MidiCoverArtEngine {
             fingerprint: fingerprint) {
             return image
         }
-        // 无缓存图：主线程渲染一份并回填缓存（与
-        // CoverArtView 首次显示同一路径），解码图
-        // 同步进 CoverCache，渲染后立即可取。
+        // 无缓存图：入串行渲染队列并等待完成
+        // （与 CoverArtView 首次显示同一队列，
+        // 不在调用方关键路径同步渲染 900²）。
         let template = templateOverride(
             fingerprint: fingerprint) ?? signature.template
-        await MainActor.run {
-            renderAndCache(signature: signature,
-                           template: template)
-        }
+        await renderAndCacheAwaiting(signature: signature,
+                                     template: template)
         if let image = CoverCache.shared.decodedImage(
             for: fingerprint) {
             return image
@@ -386,55 +384,133 @@ enum MidiCoverArtEngine {
     /// 超 300pt 大封面不走此缓存、实时矢量绘制
     /// （见 CoverArtView），缓存只供 ≤300pt 显示，
     /// 900px 恰好 1:1 不放大。pngData+落盘回后台。
-    /// 在途渲染去重：同曲多实例/滚动入屏只渲染一次
-    @MainActor private static var renderingInFlight:
-        Set<String> = []
+    /// 在途渲染去重见下方串行队列（同曲只渲染一次）。
+    /// 渲染队列条目：同曲去重合并，模板切换
+    /// （代次变化）时以新模板替换旧条目。
+    private struct RenderRequest {
+        var signature: MidiCoverSignature
+        var template: CoverTemplate
+        var generation: Int
+        var continuations: [CheckedContinuation<Void, Never>] = []
+    }
 
+    @MainActor private static var renderQueue: [RenderRequest] = []
+    @MainActor private static var renderDraining = false
+
+    /// 入队渲染（不阻塞调用方）：首次显示先走
+    /// 实时 Canvas/缓存图，900² 缓存图在空闲
+    /// 串行队列逐张生成——旧版 finishLoad 同步
+    /// 主线程 ImageRenderer，滚动入屏多卡连环
+    /// 渲染卡帧。ImageRenderer 本身 MainActor
+    /// 隔离无法真后台（MeshGradient+模糊滤镜
+    /// 亦无等价 CG 实现），故以延后+串行+
+    /// 缓存优先替代同步阻塞。
     @MainActor
     static func renderAndCache(signature: MidiCoverSignature,
                                template: CoverTemplate) {
+        enqueueRender(signature: signature, template: template,
+                      continuation: nil)
+    }
+
+    /// 入队并等待渲染完成（锁屏封面用）。
+    static func renderAndCacheAwaiting(
+        signature: MidiCoverSignature,
+        template: CoverTemplate) async {
+        await withCheckedContinuation { continuation in
+            Task { @MainActor in
+                enqueueRender(signature: signature,
+                              template: template,
+                              continuation: continuation)
+            }
+        }
+    }
+
+    @MainActor
+    private static func enqueueRender(
+        signature: MidiCoverSignature,
+        template: CoverTemplate,
+        continuation: CheckedContinuation<Void, Never>?) {
         let fingerprint = signature.fingerprint
-        guard !renderingInFlight.contains(fingerprint)
-        else { return }
-        renderingInFlight.insert(fingerprint)
+        let generation = CoverCache.shared
+            .pngGeneration(for: fingerprint)
+        // 缓存优先：已有解码图/PNG/磁盘图不重复渲染
+        if CoverCache.shared.decodedImage(for: fingerprint) != nil
+            || CoverCache.shared.pngData(for: fingerprint) != nil
+            || FileManager.default.fileExists(
+                atPath: cacheURL(fingerprint: fingerprint).path) {
+            continuation?.resume()
+            return
+        }
+        if let index = renderQueue.firstIndex(where: {
+            $0.signature.fingerprint == fingerprint
+        }) {
+            renderQueue[index].template = template
+            renderQueue[index].generation = generation
+            if let continuation {
+                renderQueue[index].continuations.append(continuation)
+            }
+        } else {
+            var request = RenderRequest(
+                signature: signature, template: template,
+                generation: generation)
+            if let continuation {
+                request.continuations.append(continuation)
+            }
+            renderQueue.append(request)
+        }
+        guard !renderDraining else { return }
+        renderDraining = true
+        Task { @MainActor in
+            // 让出当前帧：首屏/滚动先完成再渲染
+            await Task.yield()
+            while !renderQueue.isEmpty {
+                let request = renderQueue.removeFirst()
+                renderNow(request)
+                for continuation in request.continuations {
+                    continuation.resume()
+                }
+                // 张间让帧，批量入屏不连环占主线程
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+            renderDraining = false
+        }
+    }
+
+    @MainActor
+    private static func renderNow(_ request: RenderRequest) {
+        let signature = request.signature
+        let fingerprint = signature.fingerprint
+        // 入队后模板已切换：旧请求作废（新模板
+        // 请求已入队或将入队），不渲染旧图
+        guard CoverCache.shared.pngGeneration(for: fingerprint)
+                == request.generation else { return }
         let url = cacheURL(fingerprint: fingerprint)
         // 顺手清旧版渲染图，不留孤儿占缓存
         for oldVersion in 1..<coverArtVersion {
             try? FileManager.default.removeItem(
                 at: cacheDirectory.appendingPathComponent(
-                    "\(signature.fingerprint)"
-                    + "_v\(oldVersion).png"))
+                    "\(fingerprint)_v\(oldVersion).png"))
         }
-        guard !FileManager.default.fileExists(atPath: url.path)
-        else {
-            renderingInFlight.remove(fingerprint)
-            return
-        }
+        guard CoverCache.shared.decodedImage(for: fingerprint) == nil,
+              !FileManager.default.fileExists(atPath: url.path)
+        else { return }
         let content = CoverArtCanvas(signature: signature,
-                                     template: template)
+                                     template: request.template)
             .frame(width: 300, height: 300)
         let renderer = ImageRenderer(content: content)
         renderer.scale = 3.0
-        guard let image = renderer.uiImage else {
-            renderingInFlight.remove(fingerprint)
-            return
-        }
+        guard let image = renderer.uiImage else { return }
         CoverCache.shared.storeDecodedImage(
             image, for: fingerprint)
-        let generation = CoverCache.shared
-            .pngGeneration(for: signature.fingerprint)
+        let generation = request.generation
         Task.detached(priority: .utility) {
             // 写盘前模板已被切换：旧模板图不落盘复活
             guard CoverCache.shared.pngGeneration(
-                for: signature.fingerprint) == generation,
-                let data = image.pngData() else { return }
+                for: fingerprint) == generation,
+                  let data = image.pngData() else { return }
             CoverCache.shared.storePNGData(
-                data, for: signature.fingerprint,
-                generation: generation)
+                data, for: fingerprint, generation: generation)
             try? data.write(to: url, options: .atomic)
-            await MainActor.run {
-                renderingInFlight.remove(fingerprint)
-            }
         }
     }
 
@@ -1436,16 +1512,25 @@ struct CoverArtView: View, Equatable {
                             loadTrackID: String) async {
         let custom = MidiCoverArtEngine
             .customURL(fingerprint: sig.fingerprint)
-        if let data = try? Data(contentsOf: custom),
-           let image = MidiCoverArtEngine
-               .downsampledImage(data: data) {
+        // 自定义图读盘+降采样+取色挪后台：旧版
+        // 主线程同步 Data(contentsOf:)+解码，
+        // 大图首次入屏卡帧
+        let customLoaded = await Task.detached(
+            priority: .utility) { () -> (UIImage, CoverPalette)? in
+            guard let data = try? Data(contentsOf: custom),
+                  let image = MidiCoverArtEngine
+                      .downsampledImage(data: data)
+            else { return nil }
+            return (image, CoverPalette.fromCustomImage(image))
+        }.value
+        if let (image, palette) = customLoaded {
             guard !Task.isCancelled,
                   track.id == loadTrackID,
                   signature?.fingerprint == sig.fingerprint
             else { return }
             customImage = image
             cachedImage = nil
-            onPalette?(CoverPalette.fromCustomImage(image))
+            onPalette?(palette)
         } else {
             onPalette?(sig.palette)
             let overrideAtLoad = templateOverride
@@ -1491,7 +1576,9 @@ struct CoverArtView: View, Equatable {
         guard track.id == targetTrackID,
               self.signature?.fingerprint == fingerprint
         else { return }
-        customImage = MidiCoverArtEngine.downsampledImage(data: data)
+        customImage = await Task.detached(priority: .utility) {
+            MidiCoverArtEngine.downsampledImage(data: data)
+        }.value
         cachedImage = nil
         onPalette?(palette)
     }
@@ -1508,5 +1595,10 @@ struct CoverArtView: View, Equatable {
         }
         customImage = nil
         onPalette?(signature.palette)
+        // 回程序化封面：缓存图可能已被自定义图
+        // 期间清掉，入队补渲染（显示先走 Canvas）
+        MidiCoverArtEngine.renderAndCache(
+            signature: signature,
+            template: templateOverride ?? signature.template)
     }
 }

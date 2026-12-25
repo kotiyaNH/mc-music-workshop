@@ -2107,6 +2107,15 @@ object MusicExporter {
         opt: ExportOptions,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
+        /**
+         * 注入副本加密状态默认跟随原存档：原存档加密而
+         * [ExportOptions.saveEncryption] 为默认明文时，副本
+         * 保持加密（沿用原密钥），不默认转明文——网易加密
+         * 存档转明文副本进游戏可能读不了/被当损坏。用户在
+         * 界面显式选了明文时传 false，才按选项解密。
+         * （与 syntaxAutoDetect 同口径：默认跟随、显式优先。）
+         */
+        saveEncryptionAutoFollow: Boolean = true,
     ): InjectResult {
         require(saveFile.isFile) { "存档文件不存在" }
         val parent = outFile.absoluteFile.parentFile
@@ -2145,6 +2154,7 @@ object MusicExporter {
         try {
             val result = injectStreaming(
                 saveFile, temp, song, opt, onProgress, checkCancelled,
+                saveEncryptionAutoFollow,
             )
             require(originalSnapshot() == originalBefore) {
                 "原存档在注入期间被修改，已放弃发布，请关闭游戏后重试"
@@ -2164,6 +2174,7 @@ object MusicExporter {
         opt: ExportOptions,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit,
+        saveEncryptionAutoFollow: Boolean = true,
     ): InjectResult {
         val buffer = ByteArray(64 * 1024)
         fun readEntryBytes(
@@ -2257,6 +2268,18 @@ object MusicExporter {
             }
             val mixedCrypto = encryptedNames.isNotEmpty() &&
                 encryptedNames.size < cryptoEntryCount
+            // 输出加密状态：默认跟随原存档（加密进来保持加密，
+            // 不默认转明文）；显式选择（autoFollow=false）或
+            // 选项已选加密时按选项。只升不降：明文进来不会被
+            // 跟随逻辑擅自加密。
+            val encryptionFollowed = saveEncryptionAutoFollow &&
+                inputEncryption == SaveEncryption.ENCRYPTED &&
+                opt.saveEncryption == SaveEncryption.DECRYPTED
+            val effectiveEncryption = if (encryptionFollowed) {
+                SaveEncryption.ENCRYPTED
+            } else {
+                opt.saveEncryption
+            }
             require(
                 encryptedNames.isEmpty() ||
                     (dbPrefix + "CURRENT") in encryptedNames,
@@ -2265,7 +2288,15 @@ object MusicExporter {
                     "已拒绝注入。请先用存档解密工具处理后重试。"
             }
             // WAL 检查：实际读 1 字节判空（entry.size=-1 的数据
-            // 描述符条目旧版被 size>0 条件绕过）
+            // 描述符条目旧版被 size>0 条件绕过）。非空只警告
+            // 不拒绝：真实网易存档 .log 常非空，一票否决会让
+            // 注入恒失败。注入是往副本里加新表+追加 MANIFEST，
+            // 原 .log 原样保留进副本，游戏打开时自行回放；
+            // 风险是日志里未落盘的改动与注入表同键时以日志
+            // 为准（模板键一般不冲突），警告透传到结果让
+            // 用户知情，而不是替用户把路堵死。
+            var warning: String? = null
+            val walNonEmpty = mutableListOf<String>()
             for (entry in entries) {
                 if (!entry.name.startsWith(dbPrefix)) continue
                 val rest = entry.name.removePrefix(dbPrefix)
@@ -2277,19 +2308,27 @@ object MusicExporter {
                 val nonEmpty = zip.getInputStream(entry).use {
                     it.read() >= 0
                 }
-                require(!nonEmpty) {
-                    "存档数据库还有未落盘的日志（db/$rest 非空），" +
-                        "直接注入可能丢数据或损坏存档，已拒绝注入。" +
-                        "请先在游戏里打开这个存档，正常保存退出后，" +
-                        "再重新导出/解密存档，然后重试注入。"
-                }
+                if (nonEmpty) walNonEmpty += rest
+            }
+            if (walNonEmpty.isNotEmpty()) {
+                warning = "警告：存档数据库还有未落盘的日志" +
+                    "（${walNonEmpty.joinToString("、") { "db/$it" }} 非空），" +
+                    "已原样保留进副本、游戏打开时自行回放；" +
+                    "若进游戏发现最近的改动丢失或异常，" +
+                    "请先在游戏里打开原存档正常保存退出，" +
+                    "再重新导出后重试注入"
             }
             // ---- 探测目标存档平台语法 + 命令开关（防成功但无声）----
             var detectedSyntax: CommandSyntax? = null
             var commandsPatched = false
             var patchedLevelDat: ByteArray? = null
             var levelDatEntryName: String? = null
-            var warning: String? = null
+            // warning 已在 WAL 检查处声明（可能已带 WAL 警告），
+            // 后续探测警告一律追加合并，不覆盖。
+            fun addWarning(text: String) {
+                warning = listOfNotNull(warning, text)
+                    .joinToString("；")
+            }
             val levelDatEntry = byName["level.dat"] ?: entries
                 .filter { it.name.endsWith("/level.dat") }
                 .minByOrNull { it.name.length }
@@ -2342,16 +2381,22 @@ object MusicExporter {
                         levelDatEntryName = levelDatEntry.name
                         commandsPatched = true
                     } else if (flagNames.all { flag(it) == null }) {
-                        warning = "存档 level.dat 未声明命令开关，" +
-                            "若进游戏无声请在世界设置里开启作弊/命令方块"
+                        addWarning(
+                            "存档 level.dat 未声明命令开关，" +
+                                "若进游戏无声请在世界设置里开启作弊/命令方块",
+                        )
                     }
                 } catch (e: Exception) {
-                    warning = "未能探测存档平台（${e.message}），" +
-                        "已按所选语法注入；若无声请换语法重试"
+                    addWarning(
+                        "未能探测存档平台（${e.message}），" +
+                            "已按所选语法注入；若无声请换语法重试",
+                    )
                 }
             } else {
-                warning = "存档里找不到 level.dat，未能探测平台语法，" +
-                    "已按所选语法注入；若无声请换语法重试"
+                addWarning(
+                    "存档里找不到 level.dat，未能探测平台语法，" +
+                        "已按所选语法注入；若无声请换语法重试",
+                )
             }
             // 显式选择不被探测改写：仅自动档按探测选语法；
             // 显式与探测不一致时只警告，用户决定是否换语法重导。
@@ -2411,7 +2456,7 @@ object MusicExporter {
                     raw
                 }
             fun outputDbBytes(plain: ByteArray): ByteArray =
-                if (opt.saveEncryption == SaveEncryption.ENCRYPTED) {
+                if (effectiveEncryption == SaveEncryption.ENCRYPTED) {
                     SaveCrypto.encrypt(plain, outputKey)
                 } else {
                     plain
@@ -2569,7 +2614,7 @@ object MusicExporter {
                     }
                 }
                 val outputEncrypted =
-                    opt.saveEncryption == SaveEncryption.ENCRYPTED
+                    effectiveEncryption == SaveEncryption.ENCRYPTED
                 for (entry in entries) {
                     checkCancelled()
                     outZip.putNextEntry(ZipEntry(entry.name))
@@ -2625,7 +2670,7 @@ object MusicExporter {
                     val raw = readEntryBytes(verify, entry, maxBytes)
                     SaveCrypto.requireNotOldMagic(raw, entry.name)
                     return if (
-                        opt.saveEncryption == SaveEncryption.ENCRYPTED
+                        effectiveEncryption == SaveEncryption.ENCRYPTED
                     ) {
                         require(SaveCrypto.hasMagic(raw)) {
                             "注入回校验失败：${entry.name} 未加密"
@@ -2705,7 +2750,7 @@ object MusicExporter {
                             SaveCrypto.requireNotOldMagic(head, e.name)
                             require(
                                 SaveCrypto.hasMagic(head) == (
-                                    opt.saveEncryption ==
+                                    effectiveEncryption ==
                                         SaveEncryption.ENCRYPTED
                                     ),
                             ) {
@@ -2733,7 +2778,7 @@ object MusicExporter {
                 }
                 append(
                     when {
-                        opt.saveEncryption == SaveEncryption.DECRYPTED ->
+                        effectiveEncryption == SaveEncryption.DECRYPTED ->
                             if (inputEncryption ==
                                 SaveEncryption.ENCRYPTED
                             ) {
@@ -2741,6 +2786,8 @@ object MusicExporter {
                             } else {
                                 "，副本明文"
                             }
+                        encryptionFollowed ->
+                            "，副本默认跟随原存档保持加密（沿用原密钥）"
                         inputEncryption == SaveEncryption.ENCRYPTED ->
                             "，副本保持加密（沿用原密钥）"
                         else -> "，副本已加密（默认密钥）"
@@ -2758,7 +2805,7 @@ object MusicExporter {
                 sequence = seq,
                 warning = warning,
                 inputEncryption = inputEncryption,
-                outputEncryption = opt.saveEncryption,
+                outputEncryption = effectiveEncryption,
                 encryptionNote = encryptionNote,
             )
         }
@@ -2773,6 +2820,7 @@ object MusicExporter {
         opt: ExportOptions,
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
+        saveEncryptionAutoFollow: Boolean = true,
     ): ByteArray {
         val input = File.createTempFile("ws-inject-in", ".zip")
         val output = File.createTempFile("ws-inject-out", ".zip")
@@ -2780,6 +2828,7 @@ object MusicExporter {
             input.writeBytes(saveZip)
             injectIntoSaveZipToFile(
                 input, output, song, opt, onProgress, checkCancelled,
+                saveEncryptionAutoFollow,
             )
             return output.readBytes()
         } finally {

@@ -356,9 +356,20 @@ extension AnyTransition {
 /// 依次进场。优雅动画关/减弱动态时瞬时呈现。
 struct UI2StaggerAppear: ViewModifier {
     var index: Int
+    /// 首入标识：同 key 只播一次（2026-12-25
+    /// 安全区统一：入场上浮只首入播，切 tab
+    /// 销毁重建页面不再重播上浮/模糊）。
+    var key: String = ""
     @State private var shown = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    /// 已播 key 集（进程内；冷启重置即首入）。
+    @MainActor private static var playedKeys:
+        Set<String> = []
+
+    private var playKey: String {
+        key.isEmpty ? "stagger-\(index)" : key
+    }
 
     func body(content: Content) -> some View {
         content
@@ -366,6 +377,11 @@ struct UI2StaggerAppear: ViewModifier {
             .blur(radius: shown ? 0 : 6)
             .offset(y: shown ? 0 : 18)
             .onAppear {
+                if Self.playedKeys.contains(playKey) {
+                    shown = true
+                    return
+                }
+                Self.playedKeys.insert(playKey)
                 withAnimation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
                     UI2Motion.pageCurve)?
@@ -378,8 +394,9 @@ struct UI2StaggerAppear: ViewModifier {
 
 extension View {
     /// 入场错峰（见 UI2StaggerAppear），index 越大越晚。
-    func ui2StaggerAppear(_ index: Int) -> some View {
-        modifier(UI2StaggerAppear(index: index))
+    func ui2StaggerAppear(_ index: Int,
+                          key: String = "") -> some View {
+        modifier(UI2StaggerAppear(index: index, key: key))
     }
 
     /// 卡片滚动连续变换：滑入视口时由下沉/缩小/
@@ -1015,7 +1032,9 @@ struct WhiteCapsuleButton: View {
             Text(title)
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(DesignTokens.primaryInk)
-                .frame(maxWidth: .infinity, minHeight: 56)
+                .frame(maxWidth: .infinity,
+                       minHeight: DesignTokens
+                           .capsulePrimaryHeight)
                 .background(Capsule().fill(DesignTokens.primaryFill))
                 .contentShape(Capsule())
         }
@@ -1103,7 +1122,8 @@ struct GlassSegmented<T: Hashable>: View {
                         .fixedSize(horizontal: true,
                                    vertical: false)
                         .padding(.horizontal, 16)
-                        .frame(minHeight: 38)
+                        .frame(minHeight: DesignTokens
+                               .capsuleSecondaryHeight - 8)
                         .background {
                             if selection == option.value {
                                 Color.clear

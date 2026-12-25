@@ -614,14 +614,18 @@ struct ProjectView: View {
         fragmentsKey = key
         var result: [Int: [(Double, Double)]] = [:]
         for note in parsed.notes {
-            var channelFragments = result[note.channel] ?? []
-            if var last = channelFragments.last, note.start - last.1 < 0.9 {
-                last.1 = max(last.1, note.end)
-                channelFragments[channelFragments.count - 1] = last
+            // 字典下标 _modify 原地改：旧版先把整条
+            // 通道片段数组拷出再写回，每音一次 COW
+            // 全拷贝，片段多时平方级拷贝卡主线程。
+            if let last = result[note.channel]?.last,
+               note.start - last.1 < 0.9 {
+                let index = (result[note.channel]?.count ?? 1) - 1
+                result[note.channel]?[index].1 =
+                    max(last.1, note.end)
             } else {
-                channelFragments.append((note.start, note.end))
+                result[note.channel, default: []]
+                    .append((note.start, note.end))
             }
-            result[note.channel] = channelFragments
         }
         fragments = result
     }
@@ -1386,10 +1390,40 @@ struct LanesCanvas: View, Equatable {
                 }
                 let color = Palette.channelColor(info.channel, dark: pal.isDark)
                 let isDimmed = dimmed.contains(info.channel)
-                for fragment in fragments[info.channel] ?? []
-                where fragment.1 > start && fragment.0 < end {
-                    let x1 = CGFloat((fragment.0 - start) * pxPerSecond)
-                    let x2 = CGFloat((fragment.1 - start) * pxPerSecond)
+                // 片段带像素列聚合：份额 600（+音符
+                // 3000+网格 <4000/帧）；二分跳过窗前
+                // 片段，不再每行全扫本通道全部片段。
+                let channelFragments = fragments[info.channel] ?? []
+                var fragLo = 0
+                var fragHi = channelFragments.count
+                while fragLo < fragHi {
+                    let mid = (fragLo + fragHi) / 2
+                    if channelFragments[mid].1 <= start {
+                        fragLo = mid + 1
+                    } else { fragHi = mid }
+                }
+                var fragItems: [DrawCell] = []
+                var fragIndex = fragLo
+                while fragIndex < channelFragments.count,
+                      channelFragments[fragIndex].0 < end {
+                    let fragment = channelFragments[fragIndex]
+                    fragItems.append(DrawCell(
+                        minX: (fragment.0 - start) * pxPerSecond,
+                        maxX: (fragment.1 - start) * pxPerSecond,
+                        row: row, velocity: 0,
+                        selected: false, count: 1))
+                    fragIndex += 1
+                }
+                // 每行份额按行数均分，总量恒 ≤600
+                let fragBudget = max(1, 600
+                    / max(1, channels.count))
+                let fragCells = PixelColumnAggregation
+                    .aggregate(fragItems,
+                               width: Double(size.width),
+                               budget: fragBudget)
+                for cell in fragCells {
+                    let x1 = CGFloat(cell.minX)
+                    let x2 = CGFloat(cell.maxX)
                     let rect = CGRect(x: x1, y: y + 4,
                                       width: max(3, x2 - x1),
                                       height: rowHeight - 8)
@@ -1404,19 +1438,37 @@ struct LanesCanvas: View, Equatable {
                 divider.addLine(to: CGPoint(x: size.width, y: y + rowHeight))
                 context.stroke(divider, with: .color(pal.grid), lineWidth: 0.5)
             }
-            // 可见窗音符单趟绘制（parsed.notes 二分定位起点）
+            // 可见窗音符单趟绘制（parsed.notes 二分定位起点）。
+            // 像素列聚合份额 3000：row 打包
+            // 通道行*128+音高，聚合后行内纵位置
+            // （音高映射）与通道色都不串。
             let pitchSpan = Double(max(1, parsed.maxPitch - parsed.minPitch))
+            var items: [DrawCell] = []
             for note in parsed.notesOverlapping(from: start, to: end) {
                 guard let row = rowOfChannel[note.channel] else { continue }
+                items.append(DrawCell(
+                    minX: (note.start - start) * pxPerSecond,
+                    maxX: (note.end - start) * pxPerSecond,
+                    row: row * 128 + note.pitch,
+                    velocity: note.velocity,
+                    selected: false, count: 1))
+            }
+            let cells = PixelColumnAggregation.aggregate(
+                items, width: Double(size.width), budget: 3000)
+            for cell in cells {
+                let row = cell.row / 128
+                let pitch = cell.row % 128
+                guard channels.indices.contains(row) else { continue }
+                let channel = channels[row].channel
                 let y = CGFloat(row) * rowHeight
-                let x = CGFloat((note.start - start) * pxPerSecond)
-                let w = max(2, CGFloat((note.end - note.start) * pxPerSecond))
-                let frac = Double(note.pitch - parsed.minPitch) / pitchSpan
+                let x = CGFloat(cell.minX)
+                let w = max(2, CGFloat(cell.maxX - cell.minX))
+                let frac = Double(pitch - parsed.minPitch) / pitchSpan
                 let ny = y + rowHeight - 7 - CGFloat(frac) * (rowHeight - 14)
-                let color = Palette.channelColor(note.channel, dark: pal.isDark)
+                let color = Palette.channelColor(channel, dark: pal.isDark)
                 context.fill(Path(CGRect(x: x, y: ny, width: w, height: 3)),
                              with: .color(color.opacity(
-                                dimmed.contains(note.channel) ? 0.3 : 1)))
+                                dimmed.contains(channel) ? 0.3 : 1)))
             }
         }
         .background(pal.laneBG)

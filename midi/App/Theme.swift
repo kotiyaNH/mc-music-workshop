@@ -37,15 +37,20 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// 全局布局规范（治混乱：间距/圆角/栏高只此一套，各页引用，
-/// 不再 6/8/10/12/16 随手混用）：页边距 12、卡内距 12、
-/// 工具栏高 40、卡圆角 14、胶囊控件、窗口圆角 16。
+/// 旧 DAW 布局名（清退中）：数值全部转发
+/// DesignTokens 单一口径（2026-12-25 安全区
+/// 统一：DAW 二级边距 16、圆角 28/16、次胶囊
+/// 44），不再自成第二套 token。DAW 文件
+/// （卷帘/乐谱/编辑器等）改名迁移前经此转发
+/// 自动跟随新规范；新代码直接用 DesignTokens。
 enum Layout {
-    static let page: CGFloat = 12
-    static let card: CGFloat = 12
+    static let page: CGFloat = DesignTokens.dawMargin
+    static let card: CGFloat = DesignTokens.gap
     static let gap: CGFloat = 8
-    static let toolbar: CGFloat = 40
-    static let cardRadius: CGFloat = 28
+    static let toolbar: CGFloat =
+        DesignTokens.capsuleSecondaryHeight
+    static let cardRadius: CGFloat =
+        DesignTokens.cardRadius
     static let chipHeight: CGFloat = 32
 }
 
@@ -642,13 +647,13 @@ struct ModuleCard<Content: View, Trailing: View>: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius, style: .continuous)
                 .fill(LinearGradient(
                     colors: [Color.white.opacity(pal.isDark ? 0.14 : 0.42),
                              Color.white.opacity(pal.isDark ? 0.05 : 0.22)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
         }
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.cardRadius, style: .continuous)
             .stroke(Color.white.opacity(pal.isDark ? 0.22 : 0.55),
                     lineWidth: 1))
         .moduleEntrance(entranceIndex)
@@ -714,9 +719,9 @@ struct StatTiles: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(pal.cardFill,
-                            in: RoundedRectangle(cornerRadius: 18,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                  style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18,
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                           style: .continuous)
                     .stroke(LinearGradient(
                         colors: [pal.glassHighlight, .clear],
@@ -804,11 +809,15 @@ extension View {
 /// 原生布局 token（学开源 SoundOne Design.swift 的量级自定）：
 /// 页边距 20、卡间距 12、分区距 26、封面圆角随尺寸放大。
 enum NativeLayout {
-    static let margin: CGFloat = 20
-    static let gap: CGFloat = 12
-    static let sectionGap: CGFloat = 26
-    static let heroRadius: CGFloat = 28
-    static let panelRadius: CGFloat = 24
+    // 转发 DesignTokens 单一口径（见 Layout 注释）
+    static let margin: CGFloat = DesignTokens.margin
+    static let gap: CGFloat = DesignTokens.gap
+    static let sectionGap: CGFloat =
+        DesignTokens.sectionGap
+    static let heroRadius: CGFloat =
+        DesignTokens.cardRadius
+    static let panelRadius: CGFloat =
+        DesignTokens.cardRadius
     /// 自适应档位：竖屏单列主模块，横屏/iPad 双列 bento。
     static func isWide(_ width: CGFloat) -> Bool { width >= 640 }
     /// bento 网格列数：窄屏 2 小卡，宽屏 3，大屏 4。
@@ -1087,7 +1096,7 @@ struct BentoTile: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: 28,
+                RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                  style: .continuous)
                     .fill(LinearGradient(
                         colors: [
@@ -1098,11 +1107,11 @@ struct BentoTile: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing))
             }
-            .overlay(RoundedRectangle(cornerRadius: 28,
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                       style: .continuous)
                 .stroke(Color.white.opacity(
                     pal.isDark ? 0.24 : 0.60), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 28,
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())

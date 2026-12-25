@@ -1,5 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -56,14 +60,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +83,7 @@ import ci.kz.kotiya.midiplayer.McSimulator3DModule
 import ci.kz.kotiya.midiplayer.McSimulatorModule
 import ci.kz.kotiya.midiplayer.Song
 import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.WorkshopPrefs
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.libraryDisplayNames
@@ -94,6 +102,8 @@ import ci.kz.kotiya.midiplayer.core2.CoreMidi
 import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
 import ci.kz.kotiya.midiplayer.workshop.MidiSong
 import ci.kz.kotiya.midiplayer.workshop.NoteEvent
+import ci.kz.kotiya.midiplayer.workshop.McArchiveImport
+import ci.kz.kotiya.midiplayer.workshop.McPlaysoundScan
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
 import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
 import ci.kz.kotiya.midiplayer.workshop.Sound
@@ -337,6 +347,8 @@ internal fun Ui2WorkshopPanel(
     transpose: Int = 0,
     savePick: Pair<File, Long>? = null,
     onPickSave: () -> Unit = {},
+    archivePick: Pair<File, Long>? = null,
+    onPickArchive: () -> Unit = {},
     onExport: (File, String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -448,33 +460,62 @@ internal fun Ui2WorkshopPanel(
     // 导出目的地（选择项，不强制）：只导出文件（默认）/
     // 直接导入 MC（失败回退保存文件）
     var directImportMc by rememberSaveable { mutableStateOf(false) }
-    // 存档加密选择：默认解密（明文）保持现行导出；落盘到
-    // 与 WorkshopPrefs 同一 prefs 文件的独立键（该文件并行
-    // 路在改，本路不碰），重启/杀进程后仍在。
+    // 存档加密选择：落盘到与 WorkshopPrefs 同一 prefs
+    // 文件的独立键，重启/杀进程后仍在。显式标记单独
+    // 一键：没点选过（explicit=false）注入副本默认跟随
+    // 原存档加密状态（saveEncryptionAutoFollow=true），
+    // 不默认把网易加密存档转明文；用户显式点选明文/加密
+    // 后才按选择输出（autoFollow=false）。旧版无显式键：
+    // 存的是加密必是本人点选过，按显式算；存的是明文
+    // 分不清默认还是点选，按未显式算（点一次即显式）。
+    // 新建世界（无原存档可跟随）未显式时默认明文。
+    val encryptionPrefs = remember {
+        context.applicationContext.getSharedPreferences(
+            "midi_player",
+            android.content.Context.MODE_PRIVATE,
+        )
+    }
     var saveEncryptionName by rememberSaveable {
         mutableStateOf(
-            context.applicationContext
-                .getSharedPreferences(
-                    "midi_player",
-                    android.content.Context.MODE_PRIVATE,
-                )
+            encryptionPrefs
                 .getString("workshop_save_encryption", null)
                 ?.takeIf { name ->
                     SaveEncryption.entries.any { it.name == name }
                 } ?: SaveEncryption.DECRYPTED.name,
         )
     }
+    var saveEncryptionExplicit by rememberSaveable {
+        mutableStateOf(
+            if (encryptionPrefs.contains(
+                    "workshop_save_encryption_explicit",
+                )
+            ) {
+                encryptionPrefs.getBoolean(
+                    "workshop_save_encryption_explicit", false,
+                )
+            } else {
+                saveEncryptionName ==
+                    SaveEncryption.ENCRYPTED.name
+            },
+        )
+    }
     val saveEncryption = SaveEncryption.entries.firstOrNull {
         it.name == saveEncryptionName
     } ?: SaveEncryption.DECRYPTED
-    LaunchedEffect(saveEncryptionName) {
-        context.applicationContext
-            .getSharedPreferences(
-                "midi_player",
-                android.content.Context.MODE_PRIVATE,
-            )
-            .edit()
+    // 导出选项实际值：未显式时新建世界默认明文（注入靠
+    // autoFollow 跟随原存档，选项值此时不决定副本状态）
+    val effectiveSaveEncryption = if (saveEncryptionExplicit) {
+        saveEncryption
+    } else {
+        SaveEncryption.DECRYPTED
+    }
+    LaunchedEffect(saveEncryptionName, saveEncryptionExplicit) {
+        encryptionPrefs.edit()
             .putString("workshop_save_encryption", saveEncryptionName)
+            .putBoolean(
+                "workshop_save_encryption_explicit",
+                saveEncryptionExplicit,
+            )
             .apply()
     }
     var applyMixer by rememberSaveable { mutableStateOf(false) }
@@ -522,6 +563,248 @@ internal fun Ui2WorkshopPanel(
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
+
+    // 存档压缩包导入识别（同步 iOS 27.4.8）：进来状态
+    // 明示、打包保持状态、加密/解密选了才改。安卓不做
+    // 文件夹授权入口（Android/data 选不到），压缩包主路。
+    var archiveSaves by remember {
+        mutableStateOf<List<McArchiveImport.SaveEntry>>(emptyList())
+    }
+    var archiveBusy by remember { mutableStateOf(false) }
+    // playsound 扫描转换（函数导入）：按存档目录存结果，
+    // 输出名默认存档名、改名实时跟随文件名与播放指令。
+    var archiveScans by remember {
+        mutableStateOf<Map<String, McPlaysoundScan.ScanResult>>(
+            emptyMap(),
+        )
+    }
+    var archiveOutputNames by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    var copiedPlayCommand by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(archivePick) {
+        val pick = archivePick ?: return@LaunchedEffect
+        archiveBusy = true
+        try {
+            val result = withContext(Dispatchers.IO) {
+                McArchiveImport.importArchive(
+                    pick.first,
+                    File(context.cacheDir, "mc-archive-imports"),
+                )
+            }
+            archiveSaves = result.saves
+            archiveScans = emptyMap()
+            archiveOutputNames = emptyMap()
+            copiedPlayCommand = null
+            status = "已导入「${result.archiveName}」：" +
+                result.saves.joinToString("；") {
+                    "${it.name}（进来是${it.encryptionLabel}）"
+                }
+            statusError = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            archiveSaves = emptyList()
+            status = "导入压缩包失败：${e.message ?: "未知错误"}"
+            statusError = true
+        } finally {
+            archiveBusy = false
+        }
+    }
+    fun archiveAction(
+        entry: McArchiveImport.SaveEntry,
+        action: String,
+    ) {
+        if (archiveBusy) return
+        archiveBusy = true
+        scope.launch {
+            try {
+                when (action) {
+                    "repackage" -> {
+                        val out = withContext(Dispatchers.IO) {
+                            val dir = File(
+                                context.cacheDir, "exports",
+                            ).apply { mkdirs() }
+                            val target = File(
+                                dir,
+                                entry.name.replace(
+                                    Regex("[\\/:*?\"<>|]"), "_",
+                                ) + ".zip",
+                            )
+                            McArchiveImport.repackage(
+                                entry.dir, target,
+                            ).outFile
+                        }
+                        status = "已按进来状态打包「${entry.name}」" +
+                            "（${entry.encryptionLabel}），选择保存位置"
+                        statusError = false
+                        onExport(out, out.name)
+                    }
+                    else -> {
+                        val toEncrypted = action == "encrypt"
+                        val result = withContext(Dispatchers.IO) {
+                            McArchiveImport.transformEncryption(
+                                entry.dir, toEncrypted,
+                            )
+                        }
+                        archiveSaves = archiveSaves.map {
+                            if (it.dir == entry.dir) {
+                                it.copy(
+                                    encryptionState =
+                                        result.stateAfter,
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                        archiveScans[entry.dir.path]?.let { scanned ->
+                            val currentNote = when (
+                                result.stateAfter.label
+                            ) {
+                                "网易加密" -> "现在是网易加密：" +
+                                    "识别结果保留，磁盘已加密回去。"
+                                "解密明文" -> "现在是解密明文：" +
+                                    "识别结果保留，需要时可一键" +
+                                    "加密回去。"
+                                else -> scanned.warnings.firstOrNull()
+                                    ?: ""
+                            }
+                            archiveScans = archiveScans +
+                                (entry.dir.path to scanned.copy(
+                                    encryptionState =
+                                        result.stateAfter,
+                                    warnings = listOf(currentNote) +
+                                        scanned.warnings.drop(1),
+                                ))
+                        }
+                        status = result.message
+                        statusError = result.warning != null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "操作失败：${e.message ?: "未知错误"}"
+                statusError = true
+            } finally {
+                archiveBusy = false
+            }
+        }
+    }
+    fun scanArchive(entry: McArchiveImport.SaveEntry) {
+        if (archiveBusy) return
+        archiveBusy = true
+        val key = entry.dir.path
+        if (key !in archiveOutputNames) {
+            archiveOutputNames = archiveOutputNames + (key to entry.name)
+        }
+        status = "「${entry.name}」进来时是${entry.encryptionLabel}。" +
+            if (entry.encryptionLabel == "解密明文") {
+                "只读识别 playsound 序列中…"
+            } else {
+                "自动解密只读识别中…"
+            }
+        statusError = false
+        scope.launch {
+            try {
+                val scanned = withContext(Dispatchers.IO) {
+                    McPlaysoundScan.scan(entry.dir, entry.name)
+                }
+                archiveScans = archiveScans + (key to scanned)
+                if (scanned.playsoundCount > 0) {
+                    status = "识别完成：${scanned.playsoundCount} 音 · " +
+                        "${scanned.sequenceCount} 条序列 · " +
+                        "${scanned.durationTicks} tick。输出前可改名。"
+                    statusError = false
+                } else {
+                    status = "识别完成：${scanned.commandBlockCount} " +
+                        "个命令方块里没有 playsound。"
+                    statusError = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "识别失败：${e.message ?: "未知错误"}"
+                statusError = true
+            } finally {
+                archiveBusy = false
+            }
+        }
+    }
+    fun generateArchiveFunction(
+        entry: McArchiveImport.SaveEntry,
+        withBeatTableZip: Boolean,
+    ) {
+        if (archiveBusy) return
+        val scanned = archiveScans[entry.dir.path] ?: return
+        if (scanned.playsoundCount == 0) return
+        archiveBusy = true
+        val outputName = archiveOutputNames[entry.dir.path]
+            ?: entry.name
+        scope.launch {
+            try {
+                val out = withContext(Dispatchers.IO) {
+                    val files = McPlaysoundScan.makeExportFiles(
+                        scanned, outputName,
+                    )
+                    val dir = File(
+                        context.cacheDir, "exports",
+                    ).apply { mkdirs() }
+                    if (withBeatTableZip) {
+                        val base = McPlaysoundScan.sanitizeOutputName(
+                            outputName, "playsound",
+                        )
+                        val zipFile = File(dir, "$base-函数导入.zip")
+                        java.util.zip.ZipOutputStream(
+                            zipFile.outputStream().buffered(),
+                        ).use { zip ->
+                            for (file in files) {
+                                zip.putNextEntry(
+                                    java.util.zip.ZipEntry(file.fileName),
+                                )
+                                zip.write(file.bytes)
+                                zip.closeEntry()
+                            }
+                        }
+                        zipFile
+                    } else {
+                        val fn = files[1]
+                        File(dir, fn.fileName).apply {
+                            writeBytes(fn.bytes)
+                        }
+                    }
+                }
+                status = if (withBeatTableZip) {
+                    "已生成节拍表与函数文件（zip），" +
+                        "解压后把 .mcfunction 放进行为包 " +
+                        "functions 文件夹即可导入。"
+                } else {
+                    "已生成函数文件，把它放进行为包 " +
+                        "functions 文件夹后进游戏输入播放指令。"
+                }
+                statusError = false
+                onExport(out, out.name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "生成失败：${e.message ?: "未知错误"}"
+                statusError = true
+            } finally {
+                archiveBusy = false
+            }
+        }
+    }
+    fun copyPlayCommand(command: String) {
+        val clipboard = context.getSystemService(
+            Context.CLIPBOARD_SERVICE,
+        ) as? ClipboardManager
+        clipboard?.setPrimaryClip(
+            ClipData.newPlainText("播放指令", command),
+        )
+        copiedPlayCommand = command
+        status = "播放指令已复制：$command"
+        statusError = false
+    }
     // 上次导出绑 songId：切歌后不把上一首的「再次保存」
     // 挂在新曲名下，切回原曲才再显示。
     var lastExport by remember {
@@ -620,7 +903,7 @@ internal fun Ui2WorkshopPanel(
             soundOverrides = soundOverrides.filterKeys { it in 0..15 },
             layerEnabled = layerEnabled,
             layerSound = layerSound,
-            saveEncryption = saveEncryption,
+            saveEncryption = effectiveSaveEncryption,
             syntax = previewSyntax,
             inventoryPreset = InventoryPreset(
                 enabled = presetEnabled,
@@ -900,6 +1183,10 @@ internal fun Ui2WorkshopPanel(
                                 MusicExporter.injectIntoSaveZipToFile(
                                     save, cacheFile, current, options,
                                     onProgress, checkCancelled,
+                                    // 显式选过才按选项；未显式
+                                    // 默认跟随原存档加密状态
+                                    saveEncryptionAutoFollow =
+                                        !saveEncryptionExplicit,
                                 )
                             injectNote = "注入完成：模板 " +
                                 result.templateName + "，语法 " +
@@ -1072,7 +1359,7 @@ internal fun Ui2WorkshopPanel(
                     .clip(Ui2.CardRadius)
                     .background(Ui2.CardFill)
                     .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                    .padding(20.dp),
+                    .padding(ShellTokens.PageMargin),
             ) {
                 Text(
                     "注入存档副本？",
@@ -1095,10 +1382,17 @@ internal fun Ui2WorkshopPanel(
                         } else {
                             "（按你的显式选择，不强制改写）"
                         } + "\n存档加密：自动识别（加密/解密均可），副本" +
-                        if (saveEncryption == SaveEncryption.ENCRYPTED) {
-                            "加密（沿用原存档密钥，明文输入用默认密钥）"
+                        if (!saveEncryptionExplicit) {
+                            "默认跟随原存档（原存档加密则保持加密，" +
+                                "明文则保持明文；想改先在导出设置里" +
+                                "点选明文/加密）"
+                        } else if (
+                            saveEncryption == SaveEncryption.ENCRYPTED
+                        ) {
+                            "按你的显式选择加密" +
+                                "（沿用原存档密钥，明文输入用默认密钥）"
                         } else {
-                            "解密（明文 db）"
+                            "按你的显式选择解密（明文 db）"
                         } + "\n原存档不动，生成注入副本后另选保存位置。",
                     color = Win.TextDim, fontSize = 13.sp,
                 )
@@ -1151,12 +1445,13 @@ internal fun Ui2WorkshopPanel(
             maxWidth >= 1080.dp -> 304.dp
             else -> 248.dp
         }
-        val pagePad = when {
-            maxWidth >= 1400.dp -> 28.dp
-            wide -> 20.dp
-            maxWidth >= 600.dp -> 18.dp
-            else -> 14.dp
-        }
+        // 左右边距统一 20（窄窗靠顶栏收纳保标题，不靠缩边距）
+        val pagePad = ShellTokens.PageMargin
+        // 窄窗顶栏收纳：<420dp 段标签缩短+胶囊紧凑内边距，
+        // 320dp/大字体下标题仍有截断空间不溢出
+        val compactBar = maxWidth < 420.dp
+        // 大字体再收一档：段标签缩到两字，标题不被压没
+        val hugeFont = LocalDensity.current.fontScale > 1.3f
         // 详情区实际可用宽（宽窗扣轨+间距，窄窗即整宽）
         val detailW = if (wide) {
             maxWidth - pagePad * 2 - railW - 16.dp
@@ -1594,8 +1889,8 @@ internal fun Ui2WorkshopPanel(
                 }
                 else -> {
                     // 存档加密选择（世界 zip/注入生效，结构无 db
-                    // 不适用）：解密明文默认，加密为网易 db 加密；
-                    // 注入输入加密/解密自动识别，副本按此输出。
+                    // 不适用）：未点选时注入副本默认跟随原存档、
+                    // 新建世界默认明文；点选后按显式选择输出。
                     Text(
                         "存档加密",
                         color = Color.White,
@@ -1611,7 +1906,7 @@ internal fun Ui2WorkshopPanel(
                             Triple(
                                 SaveEncryption.DECRYPTED,
                                 "解密存档",
-                                "明文 db · 国际版/通用（默认）",
+                                "明文 db · 国际版/通用",
                             ),
                             Triple(
                                 SaveEncryption.ENCRYPTED,
@@ -1619,7 +1914,10 @@ internal fun Ui2WorkshopPanel(
                                 "网易 db 加密 · 注入沿用原密钥",
                             ),
                         )) {
-                            val sel = saveEncryption == value
+                            // 未显式点选时两边都不打勾：
+                            // 注入走默认跟随，不是已选明文
+                            val sel = saveEncryptionExplicit &&
+                                saveEncryption == value
                             Column(
                                 Modifier.weight(1f)
                                     .clip(Ui2.InnerRadius)
@@ -1641,6 +1939,7 @@ internal fun Ui2WorkshopPanel(
                                     )
                                     .clickable(enabled = !exporting) {
                                         saveEncryptionName = value.name
+                                        saveEncryptionExplicit = true
                                     }
                                     .padding(
                                         horizontal = 14.dp,
@@ -1669,6 +1968,26 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (saveEncryptionExplicit) {
+                            "已显式选择" +
+                                if (saveEncryption ==
+                                    SaveEncryption.ENCRYPTED
+                                ) {
+                                    "加密存档"
+                                } else {
+                                    "解密明文"
+                                } +
+                                "：注入副本按此输出。"
+                        } else {
+                            "未显式选择：注入副本默认跟随原存档" +
+                                "加密状态，新建世界默认明文。" +
+                                "点选上方任一项即按你的选择输出。"
+                        },
+                        color = Color.White.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                    )
                     Spacer(Modifier.height(12.dp))
                     Ui2SwitchRow(
                         "直接导入 MC",
@@ -1741,6 +2060,243 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "存档压缩包导入识别",
+                        color = Color.White, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "1 导入存档压缩包（.zip / .mcworld），" +
+                            "加密/明文自动识别\n" +
+                            "2 点存档自动解密只读识别，" +
+                            "输出前可以改名\n" +
+                            "3 生成后复制播放指令；" +
+                            "需要时一键加密回去\n" +
+                            "打包保持进来状态，加密/解密" +
+                            "你点了才改，原包不动。",
+                        color = Color.White.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Ui2PrimaryButton(
+                        if (archiveBusy) "处理中…" else
+                            "导入存档压缩包",
+                        Modifier.fillMaxWidth(),
+                    ) {
+                        if (!archiveBusy) onPickArchive()
+                    }
+                    for (entry in archiveSaves) {
+                        Spacer(Modifier.height(8.dp))
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(Ui2.InnerRadius)
+                                .background(
+                                    Color.Black.copy(alpha = 0.35f),
+                                )
+                                .padding(12.dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                entry.name,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "进来是${entry.encryptionLabel}",
+                                color = Color.White.copy(
+                                    alpha = 0.75f,
+                                ),
+                                fontSize = 12.sp,
+                            )
+                            // 窄窗/大字体按钮全纵排整宽，
+                            // 不挤压截断尾字
+                            Ui2GhostButton(
+                                "按进来状态打包导出",
+                                Modifier.fillMaxWidth(),
+                            ) {
+                                archiveAction(entry, "repackage")
+                            }
+                            Ui2GhostButton(
+                                "统一为网易加密",
+                                Modifier.fillMaxWidth(),
+                            ) {
+                                archiveAction(entry, "encrypt")
+                            }
+                            Ui2GhostButton(
+                                "统一为解密明文",
+                                Modifier.fillMaxWidth(),
+                            ) {
+                                archiveAction(entry, "decrypt")
+                            }
+                            Ui2GhostButton(
+                                if (archiveBusy) "处理中…" else
+                                    "识别 playsound 并生成函数",
+                                Modifier.fillMaxWidth(),
+                            ) {
+                                scanArchive(entry)
+                            }
+                            archiveScans[entry.dir.path]?.let { scanned ->
+                                val outputName =
+                                    archiveOutputNames[entry.dir.path]
+                                        ?: entry.name
+                                val base =
+                                    McPlaysoundScan.sanitizeOutputName(
+                                        outputName, "playsound",
+                                    )
+                                val playCommand =
+                                    McPlaysoundScan.playCommand(
+                                        outputName,
+                                    )
+                                Text(
+                                    "${scanned.playsoundCount} 音 · " +
+                                        "${scanned.sequenceCount} " +
+                                        "条序列 · " +
+                                        "${scanned.durationTicks} " +
+                                        "tick · 命令方块 " +
+                                        "${scanned.commandBlockCount} 个",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "当前：${scanned.encryptionState.label}",
+                                    color = Color.White.copy(
+                                        alpha = 0.85f,
+                                    ),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                for (warning in scanned.warnings) {
+                                    Text(
+                                        warning,
+                                        color = Color.White.copy(
+                                            alpha = 0.65f,
+                                        ),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                Text(
+                                    "输出名称（文件名与函数名）",
+                                    color = Color.White.copy(
+                                        alpha = 0.8f,
+                                    ),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .clip(Ui2.InnerRadius)
+                                        .background(
+                                            Color.White.copy(
+                                                alpha = 0.14f,
+                                            ),
+                                        )
+                                        .heightIn(min = 48.dp)
+                                        .padding(
+                                            horizontal = 12.dp,
+                                            vertical = 10.dp,
+                                        ),
+                                ) {
+                                    if (outputName.isEmpty()) {
+                                        Text(
+                                            "输出名称",
+                                            color = Color.White.copy(
+                                                alpha = 0.5f,
+                                            ),
+                                            fontSize = 14.sp,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = outputName,
+                                        onValueChange = { value ->
+                                            archiveOutputNames =
+                                                archiveOutputNames +
+                                                (entry.dir.path to value)
+                                            copiedPlayCommand = null
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                        ),
+                                        cursorBrush = SolidColor(
+                                            Color.White,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                Text(
+                                    "将生成 $base-节拍表.json 与 " +
+                                        "$base.mcfunction",
+                                    color = Color.White.copy(
+                                        alpha = 0.65f,
+                                    ),
+                                    fontSize = 11.sp,
+                                )
+                                Text(
+                                    "播放指令（把 .mcfunction " +
+                                        "放进行为包 functions " +
+                                        "文件夹后，进游戏输入）",
+                                    color = Color.White.copy(
+                                        alpha = 0.8f,
+                                    ),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                // 窄窗指令与复制钮纵排，长函数名
+                                // 换行不截断
+                                Text(
+                                    playCommand,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Ui2GhostButton(
+                                    if (copiedPlayCommand ==
+                                        playCommand
+                                    ) {
+                                        "已复制播放指令"
+                                    } else {
+                                        "复制播放指令"
+                                    },
+                                    Modifier.fillMaxWidth(),
+                                    enabled =
+                                        scanned.playsoundCount > 0,
+                                ) {
+                                    if (scanned.playsoundCount > 0) {
+                                        copyPlayCommand(playCommand)
+                                    }
+                                }
+                                Ui2GhostButton(
+                                    "生成函数文件（.mcfunction）",
+                                    Modifier.fillMaxWidth(),
+                                    enabled =
+                                        scanned.playsoundCount > 0,
+                                ) {
+                                    generateArchiveFunction(
+                                        entry,
+                                        withBeatTableZip = false,
+                                    )
+                                }
+                                Ui2GhostButton(
+                                    "生成节拍表+函数（zip）",
+                                    Modifier.fillMaxWidth(),
+                                    enabled =
+                                        scanned.playsoundCount > 0,
+                                ) {
+                                    generateArchiveFunction(
+                                        entry,
+                                        withBeatTableZip = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (exporting) {
                         Spacer(Modifier.height(12.dp))
                         val animated by animateFloatAsState(
@@ -1808,7 +2364,10 @@ internal fun Ui2WorkshopPanel(
             // 顶栏：标题 + 双段胶囊 + 快速导出白圆钮
             Row(
                 Modifier.fillMaxWidth()
-                    .padding(vertical = if (wide) 16.dp else 12.dp),
+                    .padding(
+                        top = ShellTokens.TopBarGap,
+                        bottom = 12.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1819,6 +2378,7 @@ internal fun Ui2WorkshopPanel(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier.clip(Ui2.Capsule)
                         .background(Ui2.CardFillSoft)
@@ -1826,14 +2386,20 @@ internal fun Ui2WorkshopPanel(
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Ui2Chip("流水线", tab == 0) { tab = 0 }
-                    Ui2Chip("导出记录", tab == 1) { tab = 1 }
+                    Ui2Chip(
+                        if (compactBar && hugeFont) "步骤" else "流水线",
+                        tab == 0, compact = compactBar,
+                    ) { tab = 0 }
+                    Ui2Chip(
+                        if (compactBar) "记录" else "导出记录",
+                        tab == 1, compact = compactBar,
+                    ) { tab = 1 }
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 val quickInteraction = remember { MutableInteractionSource() }
                 val quickScale = rememberPressScale(quickInteraction)
                 Box(
-                    Modifier.size(if (wide) 48.dp else 44.dp)
+                    Modifier.size(ShellTokens.RoundButtonSize)
                         .graphicsLayer {
                             scaleX = quickScale; scaleY = quickScale
                         }
@@ -1888,7 +2454,7 @@ internal fun Ui2WorkshopPanel(
                     Column(
                         Modifier.width(railW).fillMaxHeight()
                             .verticalScroll(rememberScrollState())
-                            .padding(bottom = 18.dp),
+                            .padding(bottom = ShellTokens.PageMargin),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Ui2Steps.forEachIndexed { index, step ->
@@ -1908,7 +2474,7 @@ internal fun Ui2WorkshopPanel(
                     Column(
                         Modifier.weight(1f).fillMaxHeight()
                             .verticalScroll(rememberScrollState())
-                            .padding(bottom = 18.dp),
+                            .padding(bottom = ShellTokens.PageMargin),
                     ) {
                         // 详情按步骤轨上下顺序纵滑：选下面的步
                         // 内容从下进、选上面的从上进。
@@ -1958,7 +2524,7 @@ internal fun Ui2WorkshopPanel(
                 Column(
                     Modifier.fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(bottom = 18.dp),
+                        .padding(bottom = ShellTokens.PageMargin),
                 ) {
                     Ui2Steps.forEachIndexed { index, step ->
                         val isOpen = expanded == index
@@ -2041,7 +2607,7 @@ private fun Ui2StepCard(
         Box(Modifier.matchParentSize().background(Ui2.Scrim))
         Column(
             Modifier.padding(
-                horizontal = if (large) 20.dp else 18.dp,
+                horizontal = ShellTokens.PageMargin,
                 vertical = if (large) 16.dp else 14.dp,
             ),
         ) {
@@ -2097,7 +2663,7 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
     val records = remember(tick) { ExportHistoryStore.load(context) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(bottom = 18.dp),
+            .padding(bottom = ShellTokens.PageMargin),
         verticalArrangement = Arrangement.spacedBy(if (wide) 12.dp else 10.dp),
     ) {
         if (records.isEmpty()) {

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import ci.kz.kotiya.midiplayer.DesktopStore
+import ci.kz.kotiya.midiplayer.LyricsChordsPanel
 
 /**
  * ui2 壳根容器（parent 集成入口）：
@@ -70,7 +71,9 @@ import ci.kz.kotiya.midiplayer.DesktopStore
  * - Win11 式底部居中任务栏与开始菜单；平板横屏默认平铺窗口。
  * - content 未注册的窗口不出现在开始菜单，Dock 常驻四入口
  *   若未注册则点按无内容——parent 必须注册全部 Win2Kind，
- *   集成时按此清单核对，禁摆设。
+ *   集成时按此清单核对，禁摆设。例外：LYRICS 未注册时壳内
+ *   兜底注入 LyricsChordsPanel（自接线 CorePlayer），开始菜单/
+ *   桌面图标/Dock 运行位照常出现；parent 注册后以注册内容为准。
  */
 @Composable
 fun ShellRoot(
@@ -119,6 +122,19 @@ fun ShellRoot(
             shellPrefs.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
+    // 歌词与和弦窗兜底注册：parent 未传 content 时壳内注入，
+    // 面板自接线 CorePlayer（parsed/position/seek），空状态
+    // 「去曲库」真开曲库窗；已注册则不覆盖。
+    val effectiveContent =
+        if (Win2Kind.LYRICS in content) {
+            content
+        } else {
+            content + (Win2Kind.LYRICS to {
+                LyricsChordsPanel(
+                    onGoLibrary = { manager.open(Win2Kind.LIBRARY) },
+                )
+            })
+        }
     // 隐藏即关窗：焦点/Dock 运行态同步，不留隐藏的聚焦窗
     LaunchedEffect(hiddenKinds) {
         for (kind in hiddenKinds) {
@@ -169,7 +185,10 @@ fun ShellRoot(
         if (desktopConfig.showIcons) {
             Column(
                 Modifier.align(Alignment.TopStart)
-                    .padding(start = 14.dp, top = 18.dp)
+                    .padding(
+                        start = ShellTokens.PageMargin,
+                        top = ShellTokens.PageMargin,
+                    )
                     // 快捷方式再多也不溢出到 Dock 后：限高滚动
                     .heightIn(max = (desktopH - 140f).coerceAtLeast(120f).dp)
                     .verticalScroll(rememberScrollState()),
@@ -179,14 +198,14 @@ fun ShellRoot(
                     val kind = Win2Kind.entries
                         .firstOrNull { it.name == shortcut.kindName }
                         ?: continue
-                    if (kind in hiddenKinds || kind !in content) continue
+                    if (kind in hiddenKinds || kind !in effectiveContent) continue
                     val iconInteraction = remember(kind) {
                         MutableInteractionSource()
                     }
                     Column(
                         Modifier.width(72.dp)
                             .pressScale(iconInteraction)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                             .clickable(
                                 interactionSource = iconInteraction,
                                 indication = null,
@@ -196,13 +215,13 @@ fun ShellRoot(
                     ) {
                         Box(
                             Modifier.size(46.dp)
-                                .clip(RoundedCornerShape(13.dp))
+                                .clip(RoundedCornerShape(ShellTokens.CornerSmall))
                                 .background(
                                     ShellTokens.GlassTint.copy(alpha = 0.72f),
                                 )
                                 .border(
                                     0.5.dp, ShellTokens.GlassBorder,
-                                    RoundedCornerShape(13.dp),
+                                    RoundedCornerShape(ShellTokens.CornerSmall),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -235,19 +254,22 @@ fun ShellRoot(
             Column(
                 Modifier.align(Alignment.TopEnd)
                     .pressScale(widgetInteraction)
-                    .padding(end = 14.dp, top = 18.dp)
+                    .padding(
+                        end = ShellTokens.PageMargin,
+                        top = ShellTokens.PageMargin,
+                    )
                     .width(if (desktopW < ShellTokens.TabletMinWidthDp) 184.dp else 220.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(ShellTokens.CornerMedium))
                     .background(ShellTokens.GlassTint.copy(alpha = 0.78f))
                     .border(
                         0.5.dp, ShellTokens.GlassBorder,
-                        RoundedCornerShape(18.dp),
+                        RoundedCornerShape(ShellTokens.CornerMedium),
                     )
                     .clickable(
                         interactionSource = widgetInteraction,
                         indication = null,
                     ) { onCoverClick() }
-                    .padding(14.dp),
+                    .padding(ShellTokens.CardPadding),
             ) {
                 Text(
                     if (cover.isPlaying) "正在播放" else "已暂停",
@@ -280,7 +302,7 @@ fun ShellRoot(
 
         // 窗口层：按 z 升序绘制，聚焦窗在最上
         val ordered = Win2Kind.entries
-            .filter { it in content && it !in hiddenKinds }
+            .filter { it in effectiveContent && it !in hiddenKinds }
             .sortedBy { manager.state(it).z }
         for (kind in ordered) {
             key(kind) {
@@ -294,7 +316,7 @@ fun ShellRoot(
                         ambient = ambient,
                         manager = manager,
                     ) {
-                        content.getValue(kind).invoke()
+                        effectiveContent.getValue(kind).invoke()
                     }
                 }
             }
@@ -322,8 +344,8 @@ fun ShellRoot(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(
-                    start = if (desktopW >= ShellTokens.TabletMinWidthDp) 24.dp else 12.dp,
-                    end = if (desktopW >= ShellTokens.TabletMinWidthDp) 24.dp else 12.dp,
+                    start = ShellTokens.PageMargin,
+                    end = ShellTokens.PageMargin,
                     bottom = ShellTokens.BottomSafeInset + 10.dp,
                 )
                 .zIndex(1_000_001f),
@@ -332,7 +354,7 @@ fun ShellRoot(
             StartMenu(
                 visible = startMenuOpen,
                 manager = manager,
-                registered = content.keys - hiddenKinds,
+                registered = effectiveContent.keys - hiddenKinds,
                 importActions = importActions,
                 landscape = landscape,
                 ambient = ambient,
@@ -342,7 +364,8 @@ fun ShellRoot(
                         max = if (desktopW >= 688f) {
                             ShellTokens.StartMenuMaxWidth
                         } else {
-                            (desktopW - 24f).coerceAtLeast(280f).dp
+                            (desktopW - ShellTokens.PageMargin.value * 2f)
+                                .coerceAtLeast(240f).dp
                         },
                     )
                     .fillMaxWidth(),
@@ -355,7 +378,7 @@ fun ShellRoot(
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = ShellTokens.PageMargin)
                 .zIndex(1_000_002f),
         ) {
             ShellDock(

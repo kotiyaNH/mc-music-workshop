@@ -140,7 +140,32 @@ private data class PanelMetrics(
     val isWide: Boolean get() = columns >= 3
 }
 
-private fun panelMetrics(width: Dp): PanelMetrics = when {
+/**
+ * 手机自适应：宽高双档。横屏手机宽≥720 但高很矮，
+ * 只看宽会吃平板档把内容挤没；矮高时按容器实高
+ * 反推降封面/大卡/条带高，字号不降（字体缩放另算）。
+ */
+private fun panelMetrics(
+    width: Dp,
+    height: Dp = Dp.Infinity,
+): PanelMetrics {
+    val base = panelMetricsByWidth(width)
+    if (height >= 560.dp) return base
+    val ratio = when {
+        height >= 460.dp -> 0.78f
+        height >= 380.dp -> 0.62f
+        else -> 0.5f
+    }
+    return base.copy(
+        cover = base.cover * ratio.coerceAtLeast(0.72f),
+        featuredW = base.featuredW * ratio,
+        featuredH = base.featuredH * ratio,
+        strip = base.strip * ratio,
+        gap = base.gap * 0.8f,
+    )
+}
+
+private fun panelMetricsByWidth(width: Dp): PanelMetrics = when {
     width >= 1040.dp -> PanelMetrics(
         columns = 3, pad = 24.dp, gap = 16.dp, cover = 72.dp,
         titleSp = 17.sp, bodySp = 14.sp, subSp = 13.sp,
@@ -564,7 +589,7 @@ internal fun Ui2LibraryPanel(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val panelWidth = maxWidth
-    val m = panelMetrics(panelWidth)
+    val m = panelMetrics(panelWidth, maxHeight)
     Column(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
@@ -1210,7 +1235,7 @@ internal fun Ui2SearchPanel(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
@@ -1220,11 +1245,17 @@ internal fun Ui2SearchPanel(
             Ui2Chip("音色库", segment == 1) { segment = 1 }
             Spacer(Modifier.weight(1f))
             if (segment == 0) {
-                Text(
-                    "${results.size} 首", color = Win.TextDim,
-                    fontSize = m.subSp,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
+                // 窄窗（320dp 最小窗宽）先让位：计数隐藏，
+                // 按钮文字不被挤成省略号
+                if (maxWidth >= 430.dp) {
+                    Text(
+                        "${results.size} 首", color = Win.TextDim,
+                        fontSize = m.subSp,
+                        modifier = Modifier.align(
+                            Alignment.CenterVertically,
+                        ),
+                    )
+                }
                 Ui2GhostButton("导入 MIDI") { onImportMidi() }
             } else {
                 Ui2GhostButton("打开音色窗") { onOpenWindow(Win2Kind.SOUND) }
@@ -1350,7 +1381,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
     val playerState by CorePlayer.state.collectAsState()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val m = panelMetrics(maxWidth)
+        val m = panelMetrics(maxWidth, maxHeight)
         // 发声模式卡：窄窗整列、平板左栏，共用同一份真接线。
         val modeCard: @Composable (Modifier) -> Unit = { cardModifier ->
             Ui2Card(cardModifier) {
@@ -1510,7 +1541,7 @@ internal fun Ui2ControlPanel(
     val current = playerState.currentTrack
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val m = panelMetrics(maxWidth, maxHeight)
     // 正在播放卡：窄/双栏整行，>=1040 与工坊卡并排。
     val nowPlayingCard: @Composable (Modifier) -> Unit = { cardModifier ->
         Ui2Card(cardModifier) {
@@ -1797,7 +1828,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
     val nextLyric = lyrics.getOrNull(currentLyricIndex + 1)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val m = panelMetrics(maxWidth, maxHeight)
     // 大封面 + 压字（黑罩保白字对比），高度随宽档放大。
     val coverCard: @Composable () -> Unit = {
         Box(
@@ -2225,7 +2256,7 @@ internal fun Ui2AboutPanel() {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
@@ -2287,7 +2318,7 @@ internal fun Ui2AboutPanel() {
 @Composable
 internal fun Ui2LicensePanel() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
@@ -2407,7 +2438,7 @@ internal fun Ui2LicensePanel() {
 @Composable
 internal fun Ui2HelpPanel() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth)
+    val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())

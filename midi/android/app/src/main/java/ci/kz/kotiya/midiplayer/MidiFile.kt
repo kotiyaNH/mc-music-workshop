@@ -61,6 +61,8 @@ class ParsedMidi private constructor(
     /** 每拍（四分音符）的时间点，标尺画小节/拍线用；SMPTE 曲为空。 */
     val beatTimes: List<Double>,
     val beatsPerBar: Int,
+    /** 拍号分母（4 = 四分音符一拍，6/8 时为 8；无拍号/非法回退 4）。 */
+    val beatUnit: Int = 4,
     /** 调号升降数 -7..7（meta 0x59，无元数据为 0=C 调）。 */
     val keyFifths: Int = 0,
     /** 调号是否为小调。 */
@@ -129,13 +131,110 @@ class ParsedMidi private constructor(
         return start until endExclusive
     }
 
-    /** position 处正在响的音符（seek/取消静音恢复用），窗口扫描不全表。 */
+    /**
+     * 同 [channelNoteRangeInWindow]，但长音回看有界：窗前最多回扫
+     * [maxLookbackNotes] 个起音，不因一支超长音把区间拉回曲首。
+     * 更早起音且仍跨入窗口的超长音不在区间内，绘制侧用
+     * [longNotesInChannelWindow] 补齐（乐谱 collect 已接）。
+     */
+    fun channelNoteRangeInWindowBounded(
+        channel: Int,
+        from: Double,
+        to: Double,
+        maxLookbackNotes: Int = MAX_LOOKBACK_NOTES,
+    ): IntRange {
+        val list = notesByChannel[channel] ?: return IntRange.EMPTY
+        if (list.isEmpty() || to < from) return IntRange.EMPTY
+        fun firstAfter(time: Double): Int {
+            var lo = 0
+            var hi = list.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (list[mid].start <= time) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+        val endExclusive = firstAfter(to)
+        val windowFirst = firstAfter(from)
+        // 精确回退（一个最长音时长）与数量封顶取交集：
+        // 短音曲不白扫、长音曲不回扫到曲首。
+        var exactFirst = firstAfter(from - maxNoteDuration)
+        if (exactFirst > 0) exactFirst -= 1
+        val start = maxOf(
+            exactFirst,
+            windowFirst - maxLookbackNotes.coerceAtLeast(0),
+            0,
+        )
+        return start until endExclusive
+    }
+
+    /** 时长超过 [LONG_NOTE_SECONDS] 的音符侧表（按 id 升序）。 */
+    private val longNotes: List<MidiNote> by lazy {
+        if (maxNoteDuration <= LONG_NOTE_SECONDS) {
+            emptyList()
+        } else {
+            notes.filter { it.end - it.start > LONG_NOTE_SECONDS }
+        }
+    }
+
+    /**
+     * 某通道内与 [from,to] 相交、且起音早于有界回看区间的超长音
+     * 在该通道列表中的下标（[beforeIndex] 为有界区间起始下标，
+     * 只返回 < beforeIndex 的，避免与区间扫描重复）。
+     */
+    fun longNoteIndicesInChannelWindow(
+        channel: Int,
+        from: Double,
+        to: Double,
+        beforeIndex: Int,
+    ): List<Int> {
+        if (longNotes.isEmpty() || beforeIndex <= 0) return emptyList()
+        val list = notesByChannel[channel] ?: return emptyList()
+        val result = ArrayList<Int>()
+        // 通道内下标与全局 id 无固定对应，逐个核对通道内位置：
+        // 长音侧表通常极小，线性核对可接受且有界于侧表大小。
+        for (note in longNotes) {
+            // 侧表本身封顶：病态曲目十万支超长音也不让绘制全扫
+            if (result.size >= 4096) break
+            if (note.channel != channel) continue
+            if (note.start > to || note.end < from) continue
+            // 二分找该音在通道列表中的位置（start 相同再按 id 对齐）
+            var lo = 0
+            var hi = minOf(beforeIndex, list.size)
+            var foundAt = -1
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                val candidate = list[mid]
+                when {
+                    candidate.id == note.id -> {
+                        foundAt = mid
+                        break
+                    }
+                    candidate.start < note.start ||
+                        (candidate.start == note.start &&
+                            candidate.id < note.id) -> lo = mid + 1
+                    else -> hi = mid
+                }
+            }
+            if (foundAt >= 0) result.add(foundAt)
+        }
+        return result
+    }
+
+    /** position 处正在响的音符（seek/取消静音恢复用），回看有界。 */
     fun activeNotesAt(position: Double): List<MidiNote> {
-        val range = noteIndexRangeInWindow(position, position)
-        if (range.isEmpty()) return emptyList()
+        if (!position.isFinite()) return emptyList()
+        val endExclusive = firstIndexStartingAfter(position)
+        var exactFirst = firstIndexStartingAfter(position - maxNoteDuration)
+        if (exactFirst > 0) exactFirst -= 1
+        val scanFirst = maxOf(exactFirst, endExclusive - MAX_LOOKBACK_NOTES, 0)
         val result = ArrayList<MidiNote>()
-        for (i in range) {
+        for (i in scanFirst until endExclusive) {
             val note = notes[i]
+            if (note.start < position && position < note.end) result.add(note)
+        }
+        for (note in longNotes) {
+            if (note.id >= scanFirst) break
             if (note.start < position && position < note.end) result.add(note)
         }
         return result
@@ -189,7 +288,44 @@ class ParsedMidi private constructor(
         private const val MAX_META_BYTES = 1 * 1024 * 1024
         private const val MAX_TICK = 1_000_000_000
 
-        fun parse(data: ByteArray): ParsedMidi {
+        /** 窗口回看最多回扫的起音数（更早超长音走侧表）。 */
+        const val MAX_LOOKBACK_NOTES = 65_536
+
+        /** 超过此时长的音符进长音侧表（秒）。 */
+        const val LONG_NOTE_SECONDS = 16.0
+
+        /**
+         * 双解析器降级阈值：播放已用 core2 解析时，旧解析器
+         * （编辑/乐谱/工坊）再全量解析一份，30 万音符以上双份
+         * 对象图约 150-300MB。已知 core 音符数超阈值时入口应
+         * 明示降级（关乐谱/编辑入口并说明），不要再调 [parse]。
+         */
+        const val LEGACY_DUAL_PARSE_NOTE_LIMIT = 300_000
+
+        /**
+         * 入口判断：[knownNoteCount] 为 core2 已解析音符数，
+         * 超阈值返回明示降级文案（调用方直接展示），未超返回 null。
+         */
+        fun legacyDegradeReason(knownNoteCount: Int): String? =
+            if (knownNoteCount > LEGACY_DUAL_PARSE_NOTE_LIMIT) {
+                "本曲 $knownNoteCount 个音符，超过 " +
+                    "$LEGACY_DUAL_PARSE_NOTE_LIMIT 个的双解析上限，" +
+                    "乐谱/编辑已降级关闭以避免双份解析占满内存；" +
+                    "播放与钢琴卷帘不受影响"
+            } else {
+                null
+            }
+
+        /**
+         * 解析旧格式对象图。[noteLimit] 为音符上限：双解析场景
+         * 传 [LEGACY_DUAL_PARSE_NOTE_LIMIT]，超限在解析中途即抛
+         * 明示降级异常，不把整份对象图建完再丢弃；默认保持旧
+         * 100 万硬上限，单解析调用方行为不变。
+         */
+        fun parse(
+            data: ByteArray,
+            noteLimit: Int = MAX_NOTES,
+        ): ParsedMidi {
             if (data.size > MAX_INPUT_BYTES) {
                 throw MidiParseException("文件太大了（超过 64MB），不是正常的 MIDI")
             }
@@ -224,6 +360,7 @@ class ParsedMidi private constructor(
             val rawLyrics = mutableListOf<Pair<Int, String>>()
             val rawTexts = mutableListOf<Pair<Int, String>>()
             var beatsPerBar = 4
+            var beatUnit = 4
             var keyFifths = 0
             var keyMinor = false
             var keySeen = false
@@ -336,7 +473,22 @@ class ParsedMidi private constructor(
                                 }
                                 if (type == 0x58 && len >= 1) {
                                     val numerator = payload[0].toInt() and 0xFF
-                                    if (numerator in 1..16) beatsPerBar = numerator
+                                    if (numerator in 1..16) {
+                                        beatsPerBar = numerator
+                                        // 第二字节是分母的 2 的幂次
+                                        // （6/8 为 3）；分母须在 1..64，
+                                        // 缺字节/越界回退 4，分子分母同事件配对
+                                        val denPow = if (len >= 2) {
+                                            payload[1].toInt() and 0xFF
+                                        } else {
+                                            -1
+                                        }
+                                        beatUnit = if (denPow in 0..6) {
+                                            1 shl denPow
+                                        } else {
+                                            4
+                                        }
+                                    }
                                 }
                                 if (type == 0x05 || type == 0x01) {
                                     val text = decodeMetaText(payload)
@@ -411,9 +563,22 @@ class ParsedMidi private constructor(
                                 )
                                 when {
                                     kind == 0x90 && d2 > 0 -> {
-                                        if (++notesSeen > MAX_NOTES) {
+                                        if (++notesSeen >
+                                            minOf(noteLimit, MAX_NOTES)
+                                        ) {
                                             throw MidiParseException(
-                                                "MIDI 音符太多，文件可能已损坏"
+                                                if (noteLimit < MAX_NOTES) {
+                                                    "本曲音符超过 " +
+                                                        "$noteLimit 个，" +
+                                                        "乐谱/编辑已降级" +
+                                                        "关闭以避免双份" +
+                                                        "解析占满内存；" +
+                                                        "播放与钢琴卷帘" +
+                                                        "不受影响"
+                                                } else {
+                                                    "MIDI 音符太多，" +
+                                                        "文件可能已损坏"
+                                                }
                                             )
                                         }
                                         val key = (channel shl 8) or d1
@@ -540,6 +705,7 @@ class ParsedMidi private constructor(
                     beats
                 },
                 beatsPerBar = beatsPerBar,
+                beatUnit = beatUnit,
                 keyFifths = keyFifths,
                 keyMinor = keyMinor,
                 lyrics = (if (rawLyrics.isNotEmpty()) rawLyrics else rawTexts)

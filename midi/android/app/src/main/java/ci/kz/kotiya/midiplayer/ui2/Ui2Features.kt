@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -76,6 +78,7 @@ import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlaylist
 import ci.kz.kotiya.midiplayer.core2.CorePlaylistStore
 import ci.kz.kotiya.midiplayer.core2.CoreMidi
+import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
 import ci.kz.kotiya.midiplayer.core2.CoreSmartList
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
@@ -88,29 +91,45 @@ import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.net.ssl.SSLException
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * 27.1 新功能面板：歌单 / 最近·收藏智能列表 / 批量导出 /
- * 节拍器·调音器。独立文件挂曲库窗入口，不动并行路文件。
+ * 新功能面板：歌单 / 智能推荐 / 最近·收藏智能列表 /
+ * 在线曲库（粘贴直链下载）/ 批量导出 / 节拍器·调音器。
+ * 独立文件挂曲库窗入口，不动并行路文件。
  * 全部真接线：歌单落盘 CorePlaylistStore，播放走 CorePlayer
- * 队列，批量导出走 MusicExporter 真引擎逐首回执打包 zip，
- * 节拍器/参考音走 AudioTrack 真发声。
+ * 队列，推荐只读本地信号打分，在线下载流式限读 64MB 后
+ * 走 CoreLibrary.importBytesWithResult 真回执，批量导出走
+ * MusicExporter 真引擎逐首回执打包 zip，节拍器/参考音走
+ * AudioTrack 真发声。
  */
 
 private enum class FeatureTab(val label: String) {
     PLAYLISTS("歌单"),
+    RECOMMEND("推荐"),
     SMART("智能列表"),
+    ONLINE("在线曲库"),
     BATCH("批量导出"),
     TOOLS("节拍器·调音器"),
 }
@@ -213,7 +232,7 @@ internal fun Ui2FeaturesPanel(
         Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "歌单与工具",
+                "曲库与工具",
                 color = Win.TextMain,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -222,9 +241,13 @@ internal fun Ui2FeaturesPanel(
             Ui2GhostButton("关闭") { onClose() }
         }
         Spacer(Modifier.height(10.dp))
-        FlowRow(
+        // 六页签窄窗（320dp）横滑：Row 在横滚容器里按
+        // 固有宽度排布，胶囊不被挤压/截断，宽窗一排全显
+        Row(
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             FeatureTab.entries.forEach { item ->
                 Ui2Chip(item.label, tab == item) { tab = item }
@@ -259,6 +282,13 @@ internal fun Ui2FeaturesPanel(
                     titleOf = ::titleOf,
                     onPlay = ::playQueue,
                 )
+                FeatureTab.RECOMMEND -> RecommendTab(
+                    cols = cols,
+                    library = library,
+                    tracks = tracks,
+                    titleOf = ::titleOf,
+                    onPlay = ::playQueue,
+                )
                 FeatureTab.SMART -> SmartTab(
                     cols = cols,
                     library = library,
@@ -266,6 +296,7 @@ internal fun Ui2FeaturesPanel(
                     titleOf = ::titleOf,
                     onPlay = ::playQueue,
                 )
+                FeatureTab.ONLINE -> OnlineTab(library = library)
                 FeatureTab.BATCH -> BatchTab(
                     cols = cols,
                     tracks = tracks,
@@ -284,6 +315,7 @@ private fun FeatureTextField(
     value: String,
     hint: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onChange: (String) -> Unit,
 ) {
     Box(
@@ -300,8 +332,12 @@ private fun FeatureTextField(
         BasicTextField(
             value = value,
             onValueChange = onChange,
+            enabled = enabled,
             singleLine = true,
-            textStyle = TextStyle(color = Win.TextMain, fontSize = 13.sp),
+            textStyle = TextStyle(
+                color = if (enabled) Win.TextMain else Win.TextDim,
+                fontSize = 13.sp,
+            ),
             cursorBrush = SolidColor(Win.AccentBright),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -595,6 +631,339 @@ private fun PlaylistsTab(
     }
 }
 
+// MARK: 智能推荐（本地信号打分，点按整队播放）
+
+/**
+ * 一条推荐：曲目 + 分数 + 理由。只读本地信号（与 iOS
+ * UI2Recommender 同口径）：收藏作相似度种子（无收藏用
+ * 最近播放前 10 作种子）、最近播放时刻（刚听过降权、
+ * 久未听加分）、从未播放、14 天内新加入，以及与种子
+ * 画像（时长/通道数/音符数中位数）的相似度。安卓
+ * CoreLibrary 无播放次数计数，不编造该信号。不联网、
+ * 不编造热度。候选默认排除收藏曲（种子不是推荐对象），
+ * 全库皆收藏时才把收藏曲本身按久未听排。
+ */
+private data class FeatureRecommendation(
+    val track: CoreTrack,
+    val score: Double,
+    val reason: String,
+)
+
+private const val RECOMMEND_LIMIT = 12
+
+private fun recommendTracks(
+    tracks: List<CoreTrack>,
+    favorites: Set<String>,
+    lastPlayed: Map<String, Double>,
+    excludingId: String?,
+    nowSeconds: Double,
+): List<FeatureRecommendation> {
+    if (tracks.isEmpty()) return emptyList()
+    val byId = tracks.associateBy { it.id }
+    val favoriteTracks = tracks.filter { it.id in favorites }
+    val seedIsFavorite = favoriteTracks.isNotEmpty()
+    val seed = if (seedIsFavorite) {
+        favoriteTracks
+    } else {
+        lastPlayed.entries.sortedByDescending { it.value }
+            .take(10).mapNotNull { byId[it.key] }
+    }
+    val seedIds = seed.map { it.id }.toSet()
+    val baseProfile = recommendProfile(seed)
+
+    var candidates = tracks.filter { it.id !in favorites }
+    if (candidates.isEmpty()) candidates = tracks
+    if (candidates.size > 1 && excludingId != null) {
+        candidates = candidates.filter { it.id != excludingId }
+    }
+    return candidates.map { track ->
+        scoreRecommendation(
+            track, seed, seedIds, baseProfile, seedIsFavorite,
+            lastPlayed, nowSeconds,
+        )
+    }.sortedWith(
+        compareByDescending<FeatureRecommendation> { it.score }
+            // 同分定序防抖：从未播放优先，再按 id
+            .thenBy { if (lastPlayed[it.track.id] == null) 0 else 1 }
+            .thenBy { it.track.id },
+    ).take(RECOMMEND_LIMIT)
+}
+
+/** 种子画像：三维中位数，缺失维度为 null 不计权重。 */
+private data class RecommendProfile(
+    val duration: Double?,
+    val channels: Double?,
+    val notes: Double?,
+)
+
+private fun recommendProfile(seed: List<CoreTrack>): RecommendProfile =
+    RecommendProfile(
+        duration = medianOf(
+            seed.map { it.duration }.filter { it > 0 && it.isFinite() },
+        ),
+        channels = medianOf(
+            seed.map { it.channelCount.toDouble() }.filter { it > 0 },
+        ),
+        notes = medianOf(
+            seed.map { it.noteCount.toDouble() }.filter { it > 0 },
+        ),
+    )
+
+private fun medianOf(values: List<Double>): Double? {
+    if (values.isEmpty()) return null
+    val sorted = values.sorted()
+    val mid = sorted.size / 2
+    return if (sorted.size % 2 == 0) {
+        (sorted[mid - 1] + sorted[mid]) / 2
+    } else {
+        sorted[mid]
+    }
+}
+
+/**
+ * 相似度 0..1：时长/音符数按倍率接近度（min/max），
+ * 通道数按差值衰减；缺失维度不计入权重。
+ */
+private fun recommendSimilarity(
+    track: CoreTrack,
+    profile: RecommendProfile,
+): Double? {
+    var weighted = 0.0
+    var weights = 0.0
+    fun add(weight: Double, closeness: Double) {
+        weighted += weight * closeness
+        weights += weight
+    }
+    val targetDuration = profile.duration
+    if (targetDuration != null && track.duration > 0 &&
+        track.duration.isFinite()
+    ) {
+        add(
+            0.35,
+            minOf(track.duration, targetDuration) /
+                maxOf(track.duration, targetDuration),
+        )
+    }
+    val targetChannels = profile.channels
+    if (targetChannels != null && track.channelCount > 0) {
+        val diff = abs(track.channelCount - targetChannels)
+        add(0.30, 1 / (1 + diff / 3))
+    }
+    val targetNotes = profile.notes
+    if (targetNotes != null && track.noteCount > 0) {
+        val notes = track.noteCount.toDouble()
+        add(0.35, minOf(notes, targetNotes) / maxOf(notes, targetNotes))
+    }
+    return if (weights > 0) weighted / weights else null
+}
+
+private fun scoreRecommendation(
+    track: CoreTrack,
+    seed: List<CoreTrack>,
+    seedIds: Set<String>,
+    baseProfile: RecommendProfile,
+    seedIsFavorite: Boolean,
+    lastPlayed: Map<String, Double>,
+    nowSeconds: Double,
+): FeatureRecommendation {
+    // 种子含候选本身（无收藏用最近播放作种子、全库
+    // 皆收藏）时剔除自己再算画像，免自相似灌分
+    val profile = if (track.id in seedIds) {
+        recommendProfile(seed.filter { it.id != track.id })
+    } else {
+        baseProfile
+    }
+    val similarity = recommendSimilarity(track, profile)
+    // 无种子时相似度取中性值，只让其它信号定序，
+    // 理由文案不声称相似
+    var score = (similarity ?: 0.35) * 55
+    val last = lastPlayed[track.id]
+    val days = last?.let { maxOf(0.0, (nowSeconds - it) / 86_400) }
+    val isNewArrival = track.addedAtMillis > 0 &&
+        nowSeconds * 1000 - track.addedAtMillis <= 14 * 86_400_000L
+    if (last == null) {
+        score += 18
+        if (isNewArrival) score += 6
+    } else if (days != null) {
+        score += minOf(days, 60.0) / 60 * 18
+        when {
+            days < 1 -> score -= 25
+            days < 3 -> score -= 12
+            days < 7 -> score -= 5
+        }
+    }
+    val similar = (similarity ?: 0.0) >= 0.72
+    val similarReason = if (seedIsFavorite) {
+        "与你的收藏相近"
+    } else {
+        "与最近听的相近"
+    }
+    val reason = when {
+        last == null && isNewArrival -> "新加入，还没听过"
+        last == null && similar -> "还没听过，$similarReason"
+        last == null -> "还没听过"
+        days != null && similar && days >= 30 ->
+            "$similarReason，久未听"
+        similar -> similarReason
+        days != null && days >= 365 -> "一年多没听了"
+        days != null && days >= 60 -> "${(days / 30).toInt()} 个月没听了"
+        days != null && days >= 30 -> "久未听，上次是 ${days.toInt()} 天前"
+        days != null && days >= 7 -> "有些日子没听了"
+        days != null && days >= 1 -> "最近播放过"
+        else -> "刚听过不久"
+    }
+    return FeatureRecommendation(track, score, reason)
+}
+
+@Composable
+private fun RecommendTab(
+    cols: Int,
+    library: CoreLibrary,
+    tracks: List<CoreTrack>,
+    titleOf: (CoreTrack) -> String,
+    onPlay: (List<CoreTrack>, CoreTrack) -> Unit,
+) {
+    val favorites by library.favorites.collectAsState()
+    val isLoading by library.isLoading.collectAsState()
+    // 快照列表：进页/点刷新/曲库增删时重算。点播写
+    // lastPlayed、点收藏改 favorites 都不触发重算，
+    // 列表不跳行、收藏可原地撤销（同 iOS 口径）
+    // 首帧同步算好不闪空态；之后靠下方 effect/刷新更新
+    var items by remember {
+        mutableStateOf(
+            recommendTracks(
+                tracks = tracks,
+                favorites = library.favorites.value,
+                lastPlayed = library.lastPlayed.value,
+                excludingId = CorePlayer.state.value.currentTrack?.id,
+                nowSeconds = System.currentTimeMillis() / 1000.0,
+            ),
+        )
+    }
+    var hasSignal by remember {
+        mutableStateOf(
+            library.favorites.value.isNotEmpty() ||
+                library.lastPlayed.value.isNotEmpty(),
+        )
+    }
+    fun refresh() {
+        val favs = library.favorites.value
+        val played = library.lastPlayed.value
+        hasSignal = favs.isNotEmpty() || played.isNotEmpty()
+        items = recommendTracks(
+            tracks = tracks,
+            favorites = favs,
+            lastPlayed = played,
+            excludingId = CorePlayer.state.value.currentTrack?.id,
+            nowSeconds = System.currentTimeMillis() / 1000.0,
+        )
+    }
+    // 曲库增删（id 集合变化）才重算；播放/收藏不进 key
+    LaunchedEffect(tracks.map { it.id }) { refresh() }
+
+    Column(Modifier.fillMaxSize()) {
+        // 窄窗按钮不挤压：FlowRow 排不下自动换行
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Ui2PrimaryButton(
+                "播放全部", enabled = items.isNotEmpty(),
+            ) {
+                val queue = items.map { it.track }
+                onPlay(queue, queue.first())
+            }
+            Ui2GhostButton("刷新") { refresh() }
+        }
+        Spacer(Modifier.height(10.dp))
+        when {
+            tracks.isEmpty() -> Ui2EmptyState(
+                if (isLoading) "正在读取曲库…" else "曲库是空的",
+                if (isLoading) {
+                    null
+                } else {
+                    "先导入 MIDI，或到「在线曲库」粘贴直链下载。"
+                },
+            )
+            items.isEmpty() -> Ui2EmptyState(
+                "暂时没有可推荐的曲目",
+                "曲库里只有正在播放的这一首，播完或导入新曲后再看。",
+            )
+            else -> {
+                if (!hasSignal) {
+                    // 无收藏/播放记录时明说依据，不假装懂你
+                    Ui2StatusLine(
+                        "还没有收藏或播放记录，先按新加入、" +
+                            "还没听过推荐；听几首、收藏几首后会更准。",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(cols.coerceAtLeast(1)),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    gridItems(items, key = { it.track.id }) { item ->
+                        val track = item.track
+                        val title = titleOf(track)
+                        val fav = track.id in favorites
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(Ui2.InnerRadius)
+                                .background(Ui2.CardFillSoft)
+                                .clickable {
+                                    onPlay(items.map { it.track }, track)
+                                }
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    title,
+                                    color = Win.TextMain,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    item.reason,
+                                    color = Win.AccentBright,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    track.subtitleFor(title),
+                                    color = Win.TextDim,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "▶",
+                                color = Win.TextDim,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Ui2GhostButton(
+                                if (fav) "♥ 已收藏" else "♡ 收藏",
+                            ) { library.toggleFavorite(track.id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: 智能列表
 
 @Composable
@@ -659,6 +1028,563 @@ private fun SmartTab(
     }
 }
 
+// MARK: 在线曲库（粘贴 MIDI 直链下载导入）
+//
+// 只下载用户粘贴的直链，不内置目录、不预置曲目（同 iOS
+// UI2OnlineLibraryView 口径）。校验链：只收 https + 主机名、
+// 手动跟随重定向并逐跳复验 scheme、HTTP 状态、流式落
+// 临时文件限读 64MB（超限中止删半成品，不整包进内存）、
+// MThd 文件头；入库走 CoreLibrary.importBytesWithResult，
+// 以其真回执（duplicate 标记）报成功/已存在，绝不假成功。
+// 文件名只取 URL 路径最后一段并 sanitize（剥路径分隔符
+// 防穿越），不信响应头建议名。
+
+private enum class OnlinePhase { IDLE, DOWNLOADING, IMPORTING }
+
+/** 下载/校验失败的人话原因，直接展示。 */
+private class OnlineDownloadFailure(message: String) : Exception(message)
+
+/**
+ * 当前连接句柄：取消时 disconnect 真中断阻塞中的
+ * connect/read（只 cancel 协程打不断阻塞 IO）。
+ */
+private class OnlineConnectionHolder {
+    @Volatile var connection: HttpURLConnection? = null
+    @Volatile var cancelled: Boolean = false
+}
+
+@Composable
+private fun OnlineTab(library: CoreLibrary) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var urlText by remember { mutableStateOf("") }
+    var phase by remember { mutableStateOf(OnlinePhase.IDLE) }
+    var downloadedBytes by remember { mutableLongStateOf(0L) }
+    var totalBytes by remember { mutableLongStateOf(-1L) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    val holder = remember { OnlineConnectionHolder() }
+
+    // 切页签/关对话框取消下载：断连接打断阻塞读，
+    // 不留后台任务完成后往已销毁视图塞状态
+    DisposableEffect(Unit) {
+        onDispose {
+            holder.cancelled = true
+            holder.connection?.disconnect()
+            job?.cancel()
+        }
+    }
+
+    fun fail(message: String) {
+        status = message
+        statusIsError = true
+    }
+
+    fun start() {
+        if (phase != OnlinePhase.IDLE) return
+        val text = urlText.trim()
+        if (text.isEmpty()) {
+            fail("先粘贴 MIDI 直链。")
+            return
+        }
+        val url = try {
+            parseOnlineUrl(text)
+        } catch (e: OnlineDownloadFailure) {
+            fail(e.message ?: "链接格式不对，确认复制完整。")
+            return
+        }
+        phase = OnlinePhase.DOWNLOADING
+        downloadedBytes = 0L
+        totalBytes = -1L
+        status = "正在下载…"
+        statusIsError = false
+        holder.cancelled = false
+        job = scope.launch {
+            try {
+                // NonCancellable：导入段是同步落盘，协程取消
+                // 打不断它，若此时报「已取消未导入」而曲子
+                // 其实已入库就是假回执。下载段的取消靠
+                // holder.cancelled + disconnect 真中断，
+                // 导入开始后只以 importBytesWithResult
+                // 的真回执为准。
+                val receipt = withContext(
+                    NonCancellable + Dispatchers.IO,
+                ) {
+                    downloadAndImportOnline(
+                        cacheDir = context.cacheDir,
+                        library = library,
+                        url = url,
+                        holder = holder,
+                        onProgress = { done, total ->
+                            if (!holder.cancelled) {
+                                downloadedBytes = done
+                                totalBytes = total
+                            }
+                        },
+                        onImporting = {
+                            phase = OnlinePhase.IMPORTING
+                            status = "下载完成，正在导入…"
+                            statusIsError = false
+                        },
+                    )
+                }
+                status = receipt
+                statusIsError = false
+            } catch (e: CancellationException) {
+                status = "已取消下载，未导入。"
+                statusIsError = false
+                throw e
+            } catch (e: OnlineDownloadFailure) {
+                fail(e.message ?: "下载失败，请重试。")
+            } catch (e: CoreMidiParseException) {
+                // 入库解析校验的人话原因原样展示
+                fail(e.message ?: "导入失败，文件可能已损坏。")
+            } catch (e: Exception) {
+                fail(humanOnlineError(e))
+            } finally {
+                phase = OnlinePhase.IDLE
+                holder.connection = null
+            }
+        }
+    }
+
+    fun cancel() {
+        if (phase != OnlinePhase.DOWNLOADING) return
+        holder.cancelled = true
+        // 先断连接打断阻塞读，再取消协程
+        holder.connection?.disconnect()
+        job?.cancel()
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ui2Card(Modifier.fillMaxWidth()) {
+            Text(
+                "粘贴 MIDI 直链",
+                color = Win.TextMain,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "下载后存入曲库，单文件上限 64MB。" +
+                    "要 .mid 文件直链，网页链接不行。",
+                color = Win.TextDim,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            // 输入与按钮上下排：320dp 窄窗按钮不挤压输入框，
+            // 横屏/宽窗同样整宽可读
+            FeatureTextField(
+                urlText,
+                "https://…/song.mid",
+                Modifier.fillMaxWidth(),
+                enabled = phase == OnlinePhase.IDLE,
+            ) { urlText = it }
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (phase) {
+                    OnlinePhase.DOWNLOADING -> Ui2GhostButton(
+                        "取消下载", danger = true,
+                    ) { cancel() }
+                    OnlinePhase.IMPORTING -> Ui2PrimaryButton(
+                        "导入中…", enabled = false,
+                    ) {}
+                    OnlinePhase.IDLE -> Ui2PrimaryButton("下载导入") {
+                        start()
+                    }
+                }
+            }
+            if (phase == OnlinePhase.DOWNLOADING) {
+                Spacer(Modifier.height(12.dp))
+                val total = totalBytes
+                if (total > 0) {
+                    val fraction = (downloadedBytes.toFloat() / total)
+                        .coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth()
+                            .height(6.dp)
+                            .clip(Ui2.Capsule),
+                        color = Win.AccentBright,
+                        trackColor = Win.ButtonBg,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth()
+                            .height(6.dp)
+                            .clip(Ui2.Capsule),
+                        color = Win.AccentBright,
+                        trackColor = Win.ButtonBg,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    onlineProgressText(downloadedBytes, totalBytes),
+                    color = Win.TextDim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        status?.let { Ui2StatusLine(it, isError = statusIsError) }
+        Text(
+            "只下载你粘贴的直链，不内置曲目目录。下载中超过 " +
+                "64MB 会自动停止并删除半成品；内容不是 MIDI" +
+                "（没有 MThd 文件头）不会入库；与曲库已有曲目" +
+                "内容相同则不重复导入。",
+            color = Win.TextDim,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+private fun onlineProgressText(done: Long, total: Long): String {
+    val doneMb = String.format(
+        java.util.Locale.US, "%.1f", done / 1_048_576.0,
+    )
+    if (total <= 0) return "已下载 $doneMb MB"
+    val totalMb = String.format(
+        java.util.Locale.US, "%.1f", total / 1_048_576.0,
+    )
+    val pct = (done * 100 / total).coerceIn(0, 100)
+    return "已下载 $doneMb MB / $totalMb MB（$pct%）"
+}
+
+/**
+ * 解析并校验直链：只收 https 且带主机名（与界面文案一致，
+ * http 明文在入口即拒，不等系统 cleartext 拦截报错；
+ * 重定向逐跳复用本函数，跳到 http 同样拒绝）。
+ * 中文/空格路径先百分号编码（已编码的 % 不双重编码）。
+ */
+private fun parseOnlineUrl(text: String): URL {
+    val encoded = buildString(text.length) {
+        for (ch in text) {
+            if (ch.code > 127 || ch == ' ' || ch in "\"<>^`{|}\\") {
+                for (byte in ch.toString().toByteArray(Charsets.UTF_8)) {
+                    append('%')
+                    append(
+                        String.format(
+                            java.util.Locale.US, "%02X",
+                            byte.toInt() and 0xFF,
+                        ),
+                    )
+                }
+            } else {
+                append(ch)
+            }
+        }
+    }
+    val url = try {
+        URL(encoded)
+    } catch (_: Exception) {
+        throw OnlineDownloadFailure("链接格式不对，确认复制完整。")
+    }
+    val scheme = url.protocol.lowercase()
+    if (scheme != "https") {
+        throw OnlineDownloadFailure(
+            "链接要以 https:// 开头，只收 https 直链。",
+        )
+    }
+    if (url.host.isNullOrEmpty()) {
+        throw OnlineDownloadFailure("链接不完整，确认复制完整。")
+    }
+    return url
+}
+
+/**
+ * 下载到临时文件 → MThd 校验 → importBytesWithResult
+ * 入库，返回真回执文案。临时目录整包清掉（成功/失败/
+ * 取消都不留半成品）。阻塞调用，须 IO 线程。
+ */
+private fun downloadAndImportOnline(
+    cacheDir: File,
+    library: CoreLibrary,
+    url: URL,
+    holder: OnlineConnectionHolder,
+    onProgress: (Long, Long) -> Unit,
+    onImporting: () -> Unit,
+): String {
+    val parent = File(cacheDir, "online-import").apply { mkdirs() }
+    val dir = File(parent, "dl-${System.nanoTime()}")
+    if (!dir.mkdirs() && !dir.isDirectory) {
+        throw OnlineDownloadFailure("下载文件保存失败，请重试。")
+    }
+    try {
+        val fileName = onlineFileName(url)
+        val dest = File(dir, fileName)
+        // 防穿越第二层：落盘目标必须仍在临时目录内
+        if (dest.canonicalFile.parentFile != dir.canonicalFile) {
+            throw OnlineDownloadFailure("链接文件名不合法，换一条直链试试。")
+        }
+        downloadOnlineToFile(url, dest, holder, onProgress)
+        if (!hasMidiHeader(dest)) {
+            throw OnlineDownloadFailure(
+                "下载到的不是 MIDI 文件，确认是 .mid 直链而不是网页。",
+            )
+        }
+        if (holder.cancelled) {
+            throw CancellationException("已取消下载")
+        }
+        onImporting()
+        // 下载段已限读 64MB，读入字节与其它导入路径同口径
+        val result = library.importBytesWithResult(
+            dest.readBytes(), fileName,
+        )
+        val title = library.displayTitles.value[result.track.id]
+            ?: result.track.title
+        return if (result.duplicate) {
+            "已在曲库中，未重复导入：$title"
+        } else {
+            "已导入曲库：$title"
+        }
+    } finally {
+        dir.listFiles()?.forEach { it.delete() }
+        dir.delete()
+    }
+}
+
+/**
+ * 流式下载落盘：手动跟随至多 5 跳重定向（逐跳复验
+ * http/https + 主机名，防跳到 file:// 等协议），
+ * 逐块计数限读 64MB，超限立即中止（半成品由调用方
+ * finally 删除）。gzip 响应流式解压同样按解压后
+ * 字节计数限读，不整包进内存。
+ */
+private fun downloadOnlineToFile(
+    startUrl: URL,
+    dest: File,
+    holder: OnlineConnectionHolder,
+    onProgress: (Long, Long) -> Unit,
+) {
+    var current = startUrl
+    var redirects = 0
+    while (true) {
+        val connection = try {
+            current.openConnection() as HttpURLConnection
+        } catch (_: ClassCastException) {
+            throw OnlineDownloadFailure(
+                "链接要以 https:// 开头，只收 https 直链。",
+            )
+        }
+        holder.connection = connection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.requestMethod = "GET"
+            connection.setRequestProperty(
+                "User-Agent", "MC-Music-Workshop Android",
+            )
+            connection.setRequestProperty(
+                "Accept",
+                "audio/midi, audio/x-midi, " +
+                    "application/octet-stream, */*",
+            )
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            val code = connection.responseCode
+            if (code in intArrayOf(301, 302, 303, 307, 308)) {
+                val location = connection.getHeaderField("Location")
+                    ?: throw OnlineDownloadFailure(
+                        "服务器跳转但没给新地址，下载失败。",
+                    )
+                if (++redirects > 5) {
+                    throw OnlineDownloadFailure(
+                        "链接跳转次数太多，确认直链无误。",
+                    )
+                }
+                // 相对跳转按当前 URL 解析，逐跳复验协议/主机
+                val resolved = try {
+                    URL(current, location)
+                } catch (_: Exception) {
+                    throw OnlineDownloadFailure(
+                        "服务器跳转地址不合法，下载失败。",
+                    )
+                }
+                current = parseOnlineUrl(resolved.toString())
+                continue
+            }
+            if (code !in 200..299) {
+                throw OnlineDownloadFailure(onlineHttpMessage(code))
+            }
+            val gzipped = connection.contentEncoding
+                ?.contains("gzip", ignoreCase = true) == true
+            // gzip 时 contentLength 是压缩长，进度按未知总长走
+            val total = if (gzipped) -1L else connection.contentLengthLong
+            if (total > CoreMidi.MAX_INPUT_BYTES) {
+                throw OnlineDownloadFailure(
+                    "文件超过 64MB 上限，已停止下载。",
+                )
+            }
+            onProgress(0L, total)
+            var written = 0L
+            var lastReported = 0L
+            val rawInput = connection.inputStream
+            val input = if (gzipped) {
+                GZIPInputStream(rawInput)
+            } else {
+                rawInput
+            }
+            input.use { stream ->
+                dest.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (holder.cancelled) {
+                            throw CancellationException("已取消下载")
+                        }
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        written += read
+                        if (written > CoreMidi.MAX_INPUT_BYTES) {
+                            throw OnlineDownloadFailure(
+                                "文件超过 64MB 上限，已停止下载。",
+                            )
+                        }
+                        output.write(buffer, 0, read)
+                        if (written - lastReported >= 256 * 1024 ||
+                            written == total
+                        ) {
+                            lastReported = written
+                            onProgress(written, total)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            if (written == 0L) {
+                throw OnlineDownloadFailure(
+                    "下载到的文件是空的，确认直链有效。",
+                )
+            }
+            onProgress(written, total)
+            return
+        } catch (e: Exception) {
+            // 取消触发的 disconnect 会让阻塞读抛 IOException，
+            // 统一转成取消，不误报网络错误
+            if (holder.cancelled && e !is CancellationException) {
+                throw CancellationException("已取消下载")
+            }
+            throw e
+        } finally {
+            runCatching { connection.disconnect() }
+            if (holder.connection === connection) {
+                holder.connection = null
+            }
+        }
+    }
+}
+
+/** MThd 文件头 + 最小头长 14 字节（与入库校验同口径）。 */
+private fun hasMidiHeader(file: File): Boolean {
+    if (!file.isFile || file.length() < 14) return false
+    val head = ByteArray(14)
+    var read = 0
+    file.inputStream().use { stream ->
+        while (read < head.size) {
+            val n = stream.read(head, read, head.size - read)
+            if (n < 0) break
+            read += n
+        }
+    }
+    return read >= 14 &&
+        head[0] == 'M'.code.toByte() &&
+        head[1] == 'T'.code.toByte() &&
+        head[2] == 'h'.code.toByte() &&
+        head[3] == 'd'.code.toByte()
+}
+
+/**
+ * 入库文件名：只取 URL 路径最后一段，百分号解码后
+ * 剥路径分隔符/控制字符/非法字符（%2F、%5C 解码后
+ * 同样被剥，防目录穿越），扩展名归一 .mid/.midi，
+ * 主名限长 100 字，空名回退「下载曲目」。
+ */
+private fun onlineFileName(url: URL): String {
+    val segment = url.path?.substringAfterLast('/') ?: ""
+    val decoded = percentDecode(segment)
+    val cleaned = buildString(decoded.length) {
+        for (ch in decoded) {
+            append(
+                if (ch in "/\\<>:\"|?*" || ch.code < 0x20 ||
+                    ch.code == 0x7F
+                ) {
+                    '_'
+                } else {
+                    ch
+                },
+            )
+        }
+    }.trim().trimStart('.', ' ')
+    val dot = cleaned.lastIndexOf('.')
+    val ext = if (dot > 0) {
+        cleaned.substring(dot + 1).lowercase()
+    } else {
+        ""
+    }
+    val stemRaw = if (dot > 0) cleaned.substring(0, dot) else cleaned
+    val stem = stemRaw.trim().trim('.', ' ')
+        .take(100).trimEnd('.', ' ')
+        .ifBlank { "下载曲目" }
+    return "$stem.${if (ext == "midi") "midi" else "mid"}"
+}
+
+/** 路径段百分号解码（+ 不转空格，与 query 语义区分）。 */
+private fun percentDecode(text: String): String {
+    if ('%' !in text) return text
+    val bytes = ByteArrayOutputStream(text.length)
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        if (ch == '%' && i + 2 < text.length) {
+            val hex = text.substring(i + 1, i + 3).toIntOrNull(16)
+            if (hex != null) {
+                bytes.write(hex)
+                i += 3
+                continue
+            }
+        }
+        bytes.write(ch.toString().toByteArray(Charsets.UTF_8))
+        i++
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
+}
+
+private fun onlineHttpMessage(code: Int): String = when (code) {
+    403 -> "服务器拒绝下载（403），可能需要登录或链接已过期。"
+    404 -> "链接不存在（404），确认直链无误。"
+    else -> "服务器返回错误（$code），下载失败。"
+}
+
+/** 网络异常人话化，不把英文堆栈甩给用户。 */
+private fun humanOnlineError(e: Exception): String = when (e) {
+    is UnknownHostException ->
+        "连不上这个地址，确认链接无误或检查网络。"
+    is SocketTimeoutException ->
+        "下载超时，检查网络后重试。"
+    is SSLException ->
+        "安全连接失败，服务器证书可能有问题。"
+    is ConnectException ->
+        "连不上服务器，确认链接无误或检查网络。"
+    is IOException -> {
+        val message = e.message ?: ""
+        if (message.contains("Cleartext", ignoreCase = true)) {
+            "该链接是 http 明文，系统不允许下载，请换 https 直链。"
+        } else if (message.isBlank()) {
+            "下载失败，检查网络后重试。"
+        } else {
+            "下载失败：$message，检查网络后重试。"
+        }
+    }
+    else -> "下载失败：${e.message ?: "未知错误"}"
+}
+
 // MARK: 批量导出
 
 private enum class BatchKind(val label: String, val ext: String) {
@@ -704,7 +1630,11 @@ private fun BatchTab(
         if (syntax == CommandSyntax.INTERNATIONAL) "国际新语法" else "网易旧语法"
     // 存档加密跟随工坊选择器（同一 prefs 键）：旧版批量
     // 平坦/mcworld 恒明文，用户在工坊选了加密批量却悄悄
-    // 出明文。结构包无 db 不受影响，文案明说。
+    // 出明文。结构包无 db 不受影响，文案明说。批量是
+    // 新建世界、没有原存档可跟随，不走注入的
+    // saveEncryptionAutoFollow；未在工坊显式点选时默认
+    // 明文，显式选了加密才出加密（显式标记与工坊同键，
+    // 旧版存加密按显式算、存明文按未显式算）。
     val saveEncryption = remember {
         val name = context.applicationContext
             .getSharedPreferences(
@@ -714,12 +1644,23 @@ private fun BatchTab(
         SaveEncryption.entries.firstOrNull { it.name == name }
             ?: SaveEncryption.DECRYPTED
     }
-    val encryptionLabel = if (
-        saveEncryption == SaveEncryption.ENCRYPTED
-    ) {
-        "存档加密"
-    } else {
-        "存档明文"
+    val saveEncryptionExplicit = remember {
+        val prefs = context.applicationContext
+            .getSharedPreferences(
+                "midi_player", android.content.Context.MODE_PRIVATE,
+            )
+        if (prefs.contains("workshop_save_encryption_explicit")) {
+            prefs.getBoolean(
+                "workshop_save_encryption_explicit", false,
+            )
+        } else {
+            saveEncryption == SaveEncryption.ENCRYPTED
+        }
+    }
+    val encryptionLabel = when {
+        !saveEncryptionExplicit -> "存档明文（默认，未显式选择）"
+        saveEncryption == SaveEncryption.ENCRYPTED -> "存档加密"
+        else -> "存档明文"
     }
     val mismatch = style != CommandStyle.FOLLOW && (
         (kind == BatchKind.MCWORLD &&
@@ -760,14 +1701,32 @@ private fun BatchTab(
             CommandStyle.NETEASE -> CommandSyntax.NETEASE
             CommandStyle.INTERNATIONAL -> CommandSyntax.INTERNATIONAL
         }
-        val freshEncryption = SaveEncryption.entries.firstOrNull {
-            it.name == context.applicationContext
-                .getSharedPreferences(
-                    "midi_player",
-                    android.content.Context.MODE_PRIVATE,
+        val freshPrefs = context.applicationContext
+            .getSharedPreferences(
+                "midi_player",
+                android.content.Context.MODE_PRIVATE,
+            )
+        val freshExplicit = if (
+            freshPrefs.contains("workshop_save_encryption_explicit")
+        ) {
+            freshPrefs.getBoolean(
+                "workshop_save_encryption_explicit", false,
+            )
+        } else {
+            freshPrefs.getString(
+                "workshop_save_encryption", null,
+            ) == SaveEncryption.ENCRYPTED.name
+        }
+        // 未显式选择：批量新建世界默认明文，不拿残留值出加密
+        val freshEncryption = if (!freshExplicit) {
+            SaveEncryption.DECRYPTED
+        } else {
+            SaveEncryption.entries.firstOrNull {
+                it.name == freshPrefs.getString(
+                    "workshop_save_encryption", null,
                 )
-                .getString("workshop_save_encryption", null)
-        } ?: SaveEncryption.DECRYPTED
+            } ?: SaveEncryption.DECRYPTED
+        }
         val chosen = tracks.filter { it.id in effectiveSelected }
         if (chosen.isEmpty() || exporting) return
         if (mismatch && !confirmMismatch) {

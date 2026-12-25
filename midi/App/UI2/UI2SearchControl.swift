@@ -25,10 +25,13 @@ struct UI2SearchSoundView: View {
     /// 末行滚得到批量栏上方，不被盖住点不着。
     /// 键盘升起批量栏隐藏时不加（结果区不留空带）。
     private var listBottomMargin: CGFloat {
+        // 批量栏底在 Dock 顶上方 10、栏高
+        // 52/46、末行再留 8：相对物理避让 84
+        // 的增量 = 栏高 + 2（逐项推导，见 batchBar）
         dockClearance
             + (selecting && segment == .search
                && !searchFocused
-               ? (isLandscape ? 46 : 52) + 18 : 0)
+               ? (isLandscape ? 46 : 52) + 2 : 0)
     }
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
@@ -148,8 +151,10 @@ struct UI2SearchSoundView: View {
                                 .transition(.gradientBlurPop)
                         }
                     }
-                    .padding(.top, 6)
-                    .padding(.bottom, 6)
+                    .padding(.top, DesignTokens.scaled(
+                        DesignTokens.topBarInset,
+                        landscape: true))
+                    .padding(.bottom, 8)
                 } else {
                     VStack(spacing: 12) {
                         GlassSegmented(
@@ -164,8 +169,8 @@ struct UI2SearchSoundView: View {
                                 .transition(.gradientBlurPop)
                         }
                     }
-                    .padding(.top, 12)
-                    .padding(.bottom, 10)
+                    .padding(.top, DesignTokens.topBarInset)
+                    .padding(.bottom, 8)
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
@@ -203,7 +208,9 @@ struct UI2SearchSoundView: View {
             if selecting, segment == .search, !searchFocused {
                 batchBar
                     .padding(.horizontal, DesignTokens.margin)
-                    .padding(.bottom, dockClearance + 10)
+                    // 批量栏底 = Dock 顶 + 10（物理），
+                    // 相对末行避让 84 减 6
+                    .padding(.bottom, dockClearance - 6)
                     .transition(.gradientBlurPop)
             }
         }
@@ -294,7 +301,9 @@ struct UI2SearchSoundView: View {
             }
         }
         .padding(.horizontal, DesignTokens.margin)
-        .frame(minHeight: isLandscape ? 44 : 50)
+        .frame(minHeight: DesignTokens.scaled(
+            DesignTokens.capsulePrimaryHeight,
+            landscape: isLandscape))
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
@@ -643,7 +652,7 @@ struct UI2SearchSoundView: View {
                     .frame(width: isLandscape ? 40 : 46,
                            height: isLandscape ? 40 : 46)
                     .clipShape(RoundedRectangle(
-                        cornerRadius: 12, style: .continuous))
+                        cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: isLandscape ? 15 : 16,
@@ -791,7 +800,9 @@ struct UI2ControlView: View {
                 bentoGrid
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, isLandscape ? 10 : 16)
+            .padding(.top, DesignTokens.scaled(
+                DesignTokens.topBarInset,
+                landscape: isLandscape))
             .padding(.bottom, dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -888,11 +899,11 @@ struct UI2ControlView: View {
                     .frame(width: isLandscape ? 60 : 76,
                            height: isLandscape ? 60 : 76)
                     .clipShape(RoundedRectangle(
-                        cornerRadius: 16, style: .continuous))
+                        cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
                     .overlay {
                         if isCurrent {
                             RoundedRectangle(
-                                cornerRadius: 16,
+                                cornerRadius: DesignTokens.smallCardRadius,
                                 style: .continuous)
                                 .stroke(DesignTokens.accent,
                                         lineWidth: 1.5)

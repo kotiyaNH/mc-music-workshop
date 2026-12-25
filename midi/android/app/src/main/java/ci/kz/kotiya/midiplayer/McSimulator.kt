@@ -199,7 +199,25 @@ private class SimAudio {
     }
 
     private fun renderLoop(gen: Int) {
-        val sampleRate = 44100
+        // 采样率回退链（每次启动重探，路由变化后重进
+        // 模块即生效，与主引擎口径一致）：原生率 48k 用
+        // 48k；原生率明示其他值用原生率免恒重采样（旧版
+        // 只看 getMinBufferSize>0，44.1k 设备也误判 48k）；
+        // 原生率未知时 48k 缓冲合法用 48k，否则 44100。
+        fun bufferOk(rate: Int) = AudioTrack.getMinBufferSize(
+            rate, AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ) > 0
+        val nativeRate = AudioTrack.getNativeOutputSampleRate(
+            android.media.AudioManager.STREAM_MUSIC,
+        )
+        val sampleRate = when {
+            nativeRate == 48_000 && bufferOk(48_000) -> 48_000
+            nativeRate in 22_050..96_000 && bufferOk(nativeRate) ->
+                nativeRate
+            bufferOk(48_000) -> 48_000
+            else -> 44_100
+        }
         var track: AudioTrack? = null
         var myHandle = 0L
         try {

@@ -63,10 +63,37 @@ class CorePlaylistStore(context: Context) {
             .distinct()
             .take(MAX_TRACKS)
 
+    /** 原文备份（不覆盖已有不同备份）；true = 已安全备份。 */
+    private fun backupRaw(backupKey: String, raw: String): Boolean {
+        val existing = prefs.getString(backupKey, null)
+        if (existing == raw) return true
+        val target = if (existing == null) {
+            backupKey
+        } else {
+            var candidate = "$backupKey.${System.currentTimeMillis()}"
+            var counter = 2
+            while (prefs.contains(candidate) &&
+                prefs.getString(candidate, null) != raw
+            ) {
+                candidate =
+                    "$backupKey.${System.currentTimeMillis()}-$counter"
+                counter++
+            }
+            if (prefs.getString(candidate, null) == raw) return true
+            candidate
+        }
+        return prefs.edit().putString(target, raw).commit()
+    }
+
     private fun load(): List<CorePlaylist> {
         val raw = prefs.getString(KEY, null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
+            if (arr.length() > MAX_PLAYLISTS) {
+                // 超上限截断前备份全文：下一次 mutate 落盘会
+                // 把截掉的歌单永久抹掉，先留原文可恢复。
+                backupRaw(KEY + "_overflow_backup", raw)
+            }
             val seenIds = mutableSetOf<String>()
             buildList {
                 for (i in 0 until arr.length()) {
@@ -105,9 +132,13 @@ class CorePlaylistStore(context: Context) {
                 }
             }.take(MAX_PLAYLISTS)
         } catch (_: Exception) {
-            // 损坏数据不锁死：备份原文后回空，歌单可重建
-            prefs.edit().putString(KEY + "_corrupt_backup", raw)
-                .remove(KEY).commit()
+            // 损坏数据不锁死：备份原文后回空，歌单可重建。
+            // 备份键不覆盖旧备份（已有不同原文另存时间戳键）；
+            // 备份落盘失败则保留损坏原文不删，下次读再试，
+            // 绝不先冲掉原文再报已备份。
+            if (backupRaw(KEY + "_corrupt_backup", raw)) {
+                prefs.edit().remove(KEY).commit()
+            }
             emptyList()
         }
     }

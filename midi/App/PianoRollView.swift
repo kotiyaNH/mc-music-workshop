@@ -311,18 +311,37 @@ struct RollCanvas: View, Equatable {
                              with: .color(pal.loopYellow))
             }
             drawGrid(context: context, size: size, end: end)
-            // 可见窗音符（二分定位）：选中轨力度色阶，其他轨轨道色淡显
+            // 可见窗音符（二分定位）：选中轨力度色阶，其他轨轨道色淡显。
+            // 像素列聚合封顶：卷帘份额 2800（+力度 800+
+            // 键盘/网格 <4000/帧）；未超限逐音原样画。
+            // row 打包 pitch*32+channel（channel<16 不串），
+            // 聚合后仍能分选中轨/其他轨与音高行。
+            var items: [DrawCell] = []
             for note in parsed.notesOverlapping(from: start, to: end)
             where note.pitch >= rangeLow && note.pitch <= rangeHigh {
-                let selected = note.channel == selectedChannel
-                let x = CGFloat((note.start - start) * pxPerSecond)
-                let w = max(3, CGFloat((note.end - note.start) * pxPerSecond))
-                let y = CGFloat(rangeHigh - note.pitch) * rowH
+                items.append(DrawCell(
+                    minX: (note.start - start) * pxPerSecond,
+                    maxX: (note.end - start) * pxPerSecond,
+                    row: note.pitch * 32 + note.channel,
+                    velocity: note.velocity,
+                    selected: note.channel == selectedChannel,
+                    count: 1))
+            }
+            let cells = PixelColumnAggregation.aggregate(
+                items, width: Double(size.width), budget: 2800)
+            for cell in cells {
+                let pitch = cell.row / 32
+                let channel = cell.row % 32
+                let x = CGFloat(cell.minX)
+                let w = max(3, CGFloat(cell.maxX - cell.minX))
+                let y = CGFloat(rangeHigh - pitch) * rowH
                 let rect = CGRect(x: x, y: y + 0.5, width: w,
                                   height: max(2.5, rowH - 1))
-                let color = selected
-                    ? Palette.velocityColor(note.velocity, dark: pal.isDark)
-                    : Palette.channelColor(note.channel, dark: pal.isDark)
+                let color = cell.selected
+                    ? Palette.velocityColor(cell.velocity,
+                                            dark: pal.isDark)
+                    : Palette.channelColor(channel,
+                                           dark: pal.isDark)
                         .opacity(0.28)
                 context.fill(Path(roundedRect: rect, cornerRadius: 1.5),
                              with: .color(color))
@@ -379,11 +398,25 @@ struct VelocityCanvas: View, Equatable {
             base.move(to: CGPoint(x: 0, y: size.height - 0.5))
             base.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
             context.stroke(base, with: .color(pal.gridBeat), lineWidth: 1)
+            // 力度杆像素列聚合：份额 800，同列取最大
+            // 力度（峰值不被弱音盖掉）；未超限逐音原样。
+            var items: [DrawCell] = []
             for note in parsed.notesOverlapping(from: start, to: end)
             where note.channel == selectedChannel {
-                let x = CGFloat((note.start - start) * pxPerSecond)
-                let h = CGFloat(note.velocity) / 127 * (size.height - 8)
-                let color = Palette.velocityColor(note.velocity, dark: pal.isDark)
+                let x = (note.start - start) * pxPerSecond
+                items.append(DrawCell(
+                    minX: x, maxX: x, row: 0,
+                    velocity: note.velocity,
+                    selected: true, count: 1))
+            }
+            let cells = PixelColumnAggregation.aggregate(
+                items, width: Double(size.width), budget: 800)
+            for cell in cells {
+                let x = CGFloat(cell.minX)
+                let h = CGFloat(cell.velocity) / 127
+                    * (size.height - 8)
+                let color = Palette.velocityColor(cell.velocity,
+                                                  dark: pal.isDark)
                 var stem = Path()
                 stem.move(to: CGPoint(x: x, y: size.height))
                 stem.addLine(to: CGPoint(x: x, y: size.height - h))

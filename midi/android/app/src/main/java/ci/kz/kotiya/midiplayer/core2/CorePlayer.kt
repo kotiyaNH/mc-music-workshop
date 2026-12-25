@@ -3,6 +3,8 @@ package ci.kz.kotiya.midiplayer.core2
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -27,6 +29,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -109,9 +112,30 @@ object CorePlayer {
     const val MIN_VOLUME = 0.05f
     val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f)
 
-    // 设备原生采样率（init 探测）：合成与 AudioTrack 同率直出，
-    // 避免 AudioFlinger 重采样；探测不到/离谱回退 44100。
+    // 采样率（init 探测）：48kHz 优先（与 iOS
+    // setPreferredSampleRate(48000) 对齐，合成与 AudioTrack
+    // 同率）；设备不支持 48k 时回退原生率，探测不到/离谱
+    // 回退 44100。
     @Volatile private var sampleRate = 44100
+
+    // 路由变化（蓝牙/USB/耳机插拔）后重探得到的新采样率：
+    // 播放/试听中不中途换合成器（会断声+丢状态），挂起
+    // 到下次开播/试听前应用，见 applyPendingSampleRateLocked。
+    @Volatile private var pendingSampleRate: Int? = null
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(
+            addedDevices: Array<out AudioDeviceInfo>?,
+        ) {
+            controlExecutor.execute { reprobeSampleRate() }
+        }
+
+        override fun onAudioDevicesRemoved(
+            removedDevices: Array<out AudioDeviceInfo>?,
+        ) {
+            controlExecutor.execute { reprobeSampleRate() }
+        }
+    }
 
     // 2048 帧/块：事件按帧偏移在块内分段派发（调度提前量 = 一块 +
     // AudioTrack 缓冲，锚点按已排队帧数补偿回可听位置）；
@@ -331,6 +355,35 @@ object CorePlayer {
     private val channelPans = FloatArray(16)
     private val channelBends = FloatArray(16) // 半音
     private val channelPedals = BooleanArray(16)
+    // CC66 选择延音（sostenuto）/ CC67 弱音踏板 / CC1 调制轮
+    // 跟踪：SF2 的 TSF 不保证实现 66/67，语义在 Kotlin 层
+    // 统一实现（66 计数扣留、67 增益减半），1 转发 SF2、
+    // 音符盒走 native 颤音。chase/seek 靠跟踪恢复。
+    private val channelSostenuto = BooleanArray(16)
+    private val channelSoftPedals = BooleanArray(16)
+    private val channelModulations = FloatArray(16)
+    // CC7/CC11 增益曲线缓存 (v/127)^1.6（与 iOS ccGainTable
+    // 同口径）：noteOn 热路径免逐音两次 pow。
+    private val channelVolumeCurves = FloatArray(16) {
+        (100.0 / 127.0).pow(1.6).toFloat()
+    }
+    private val channelExpressionCurves = FloatArray(16) { 1f }
+
+    // noteOn/noteOff 计数配对表（下标 channel*128+移调后音高）：
+    // Kestrel 合并的 N 个重复音只发一个声部，N 个 noteOff
+    // 逐个递减、归零才真正转发释放，不误杀同音高合法长音；
+    // 预算/过期丢弃的 noteOn 不计数，其 noteOff 到达时计数
+    // 为 0 直接抑制。补触发按活跃音总数计数。seek/reset/
+    // 静音/CC120/CC123 清表。渲染/试听/control 经 synthOps
+    // 串行化后访问，不加锁。
+    private val noteHoldCounts = IntArray(16 * 128)
+    // CC66 踩下瞬间正在保持的音高快照 + 已计数归零但被
+    // sostenuto 扣留待抬起释放的音高。
+    private val sostenutoCaptured = BooleanArray(16 * 128)
+    private val sostenutoPendingRelease = BooleanArray(16 * 128)
+    // CC120/CC123 最近发生位置：取消静音补触发时不复活
+    // 已被全停的长音（seek 时清零，见 applyStateAt）。
+    private val channelAllOffAt = DoubleArray(16) { -1.0 }
     // RPN 弯音范围（半音，默认 ±2）：吉他/合成曲常设 ±12，
     // 固定 ±2 换算弯音幅度全错。
     private val channelBendRanges = FloatArray(16) { 2f }
@@ -422,15 +475,16 @@ object CorePlayer {
         // 曲库单例尽早建立：面板/服务/断点读写共用同一实例。
         runCatching { CoreLibrary.getInstance(appContext) }
         try {
+            sampleRate = probeSampleRate()
+            // 路由变化重探：蓝牙/USB 输出的原生率常与扬声器
+            // 不同，旧版 init 探一次定终身，换路由后合成器/
+            // AudioTrack 恒被系统重采样甚至初始化失败。
             val audioManager = appContext.getSystemService(
                 Context.AUDIO_SERVICE,
             ) as? AudioManager
-            val nativeRate = audioManager
-                ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
-                ?.toIntOrNull()
-            if (nativeRate != null && nativeRate in 22_050..96_000) {
-                sampleRate = nativeRate
-            }
+            audioManager?.registerAudioDeviceCallback(
+                audioDeviceCallback, null,
+            )
         } catch (_: Exception) {
             // 探测失败保持 44100，不影响播放
         }
@@ -548,6 +602,122 @@ object CorePlayer {
         _state.update {
             it.copy(errorMessage = message, isPreparing = false)
         }
+    }
+
+    /**
+     * 采样率探测回退链（init 与路由变化共用）：
+     * 1. 输出设备明示支持 48k（getSampleRates 含 48000 或
+     *    原生率即 48000）且缓冲合法 → 48000（与 iOS
+     *    setPreferredSampleRate(48000) 对齐）；
+     * 2. 设备明示采样率集不含 48k → 用原生率/44100，避免
+     *    恒被系统重采样（旧版只看 getMinBufferSize>0，
+     *    44.1k 设备也误判支持 48k）；
+     * 3. 无设备信息 → 48k 缓冲合法则 48k，否则原生率，
+     *    再不行 44100。
+     */
+    private fun probeSampleRate(): Int {
+        fun bufferOk(rate: Int): Boolean = try {
+            AudioTrack.getMinBufferSize(
+                rate, AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ) > 0
+        } catch (_: Exception) {
+            false
+        }
+        val audioManager = if (::appContext.isInitialized) {
+            appContext.getSystemService(Context.AUDIO_SERVICE)
+                as? AudioManager
+        } else {
+            null
+        }
+        val nativeRate = audioManager
+            ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+            ?.toIntOrNull()
+        val deviceRates = try {
+            audioManager
+                ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                ?.flatMap { it.sampleRates.asIterable() }
+                ?.filter { it in 8_000..192_000 }
+                ?.toSet()
+                ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        return when {
+            (48_000 in deviceRates || nativeRate == 48_000) &&
+                bufferOk(48_000) -> 48_000
+            deviceRates.isNotEmpty() -> when {
+                nativeRate != null && nativeRate in deviceRates &&
+                    bufferOk(nativeRate) -> nativeRate
+                44_100 in deviceRates && bufferOk(44_100) -> 44_100
+                bufferOk(48_000) -> 48_000
+                else -> 44_100
+            }
+            bufferOk(48_000) -> 48_000
+            nativeRate != null && nativeRate in 22_050..96_000 &&
+                bufferOk(nativeRate) -> nativeRate
+            else -> 44_100
+        }
+    }
+
+    /** 路由变化重探（control 线程）：播放中挂起，下次开播应用。 */
+    private fun reprobeSampleRate() {
+        val probed = try {
+            probeSampleRate()
+        } catch (_: Exception) {
+            return
+        }
+        if (probed == sampleRate) {
+            pendingSampleRate = null
+            return
+        }
+        if (_state.value.isPlaying || renderThread?.isAlive == true ||
+            previewActive()
+        ) {
+            pendingSampleRate = probed
+        } else {
+            applySampleRateLocked(probed)
+        }
+    }
+
+    /** 开播/试听前应用挂起采样率（渲染与试听已停时调用）。 */
+    private fun applyPendingSampleRateLocked() {
+        val pending = pendingSampleRate ?: return
+        if (pending == sampleRate) {
+            pendingSampleRate = null
+            return
+        }
+        if (renderThread?.isAlive == true || previewActive()) return
+        applySampleRateLocked(pending)
+    }
+
+    /**
+     * 换采样率重建合成器句柄：音符盒与 SF2 都按采样率
+     * 创建，旧句柄销毁后按新率重建（SF2 走原回退链）。
+     * 调用方保证渲染/试听线程已停。
+     */
+    private fun applySampleRateLocked(newRate: Int) {
+        pendingSampleRate = null
+        if (newRate == sampleRate) return
+        sampleRate = newRate
+        if (noteBlockHandle != 0L) {
+            NoteBlockSynth.destroy(noteBlockHandle)
+            noteBlockHandle = 0L
+            invalidateNoteBlockSent()
+        }
+        if (fontHandle != 0L) {
+            NativeSynth.destroy(fontHandle)
+            fontHandle = 0L
+            loadedFontId = null
+        }
+        updateRenderSnapshot()
+        try {
+            ensureNoteBlockLocked()
+            if (soundMode == SoundMode.REAL) ensureFontLocked()
+        } catch (_: Exception) {
+            // 重建失败留给开播路径报错/回退，不在此处崩
+        }
+        updateRenderSnapshot()
     }
 
     private fun prefs() = appContext.getSharedPreferences(
@@ -1422,10 +1592,16 @@ object CorePlayer {
                 for (channel in 0 until 16) {
                     if (channel == 9) continue
                     soundsOffRouted(channel)
+                    // 计数表按移调后音高索引：旧移调计数作废，
+                    // 补触发按新音高重新计数；鼓通道未停声
+                    // 计数与声部原样保留，也不重复补触发。
+                    clearHoldCounts(channel)
                 }
                 val parsed = _state.value.parsed
                 if (_state.value.isPlaying && parsed != null) {
-                    retriggerActiveNotes(parsed, dispatchPosition)
+                    retriggerActiveNotes(
+                        parsed, dispatchPosition, excludeDrums = true,
+                    )
                 }
             }
         }
@@ -1689,10 +1865,10 @@ object CorePlayer {
         ((effectivePan(channel) + 1f) * 63.5f).roundToInt()
             .coerceIn(0, 127)
 
-    /** CC7 原始值按用户音量×主音量×duck 缩放后送 SF2 合成器。 */
+    /** CC7 原始值按用户音量×主音量×duck×弱音踏板缩放送 SF2。 */
     private fun scaledVolumeValue(channel: Int, rawValue: Int): Int {
         val scaled = rawValue * userVolumes[channel] * masterVolume *
-            duckFactor
+            duckFactor * softPedalFactor(channel)
         return if (scaled.isFinite()) {
             scaled.roundToInt().coerceIn(0, 127)
         } else {
@@ -1700,12 +1876,21 @@ object CorePlayer {
         }
     }
 
-    /** 音符盒通道有效增益：曲目 CC7×CC11×用户音量×主音量×duck。 */
+    /** CC67 弱音踏板增益因子（una corda 近似减半）。 */
+    private fun softPedalFactor(channel: Int): Float =
+        if (channelSoftPedals[channel]) 0.5f else 1f
+
+    /**
+     * 音符盒通道有效增益：(CC7/127)^1.6×(CC11/127)^1.6×
+     * 用户音量×主音量×duck×弱音因子，与 iOS applyChannelGain
+     * 同曲线（旧版线性×钳 2.0，低音量通道过响、动态压扁，
+     * 且通道增益可达 1.5 把合并音顶进饱和）。钳 0..1。
+     */
     private fun effectiveNoteBlockGain(channel: Int): Float {
-        val gain = channelVolumes[channel] *
-            channelExpressions[channel] * userVolumes[channel] *
-            masterVolume * duckFactor
-        return if (gain.isFinite()) gain.coerceIn(0f, 2f) else 0f
+        val gain = channelVolumeCurves[channel] *
+            channelExpressionCurves[channel] * userVolumes[channel] *
+            masterVolume * duckFactor * softPedalFactor(channel)
+        return if (gain.isFinite()) gain.coerceIn(0f, 1f) else 0f
     }
 
     private fun refreshChannelVolume(channel: Int) {
@@ -1752,37 +1937,293 @@ object CorePlayer {
             val position = dispatchPosition
             if (!nowAudible) {
                 soundsOffRouted(channel)
+                // 静音期事件不计数：清表防取消静音后旧计数
+                // 把新长音的 noteOff 扣住不释放。
+                clearHoldCounts(channel)
                 return@postSynthOp
             }
             if (!_state.value.isPlaying) return@postSynthOp
             val parsed = _state.value.parsed ?: return@postSynthOp
             applyChannelStateAt(parsed, channel, position)
-            for (note in activeNotesAt(parsed, position)) {
-                if (note.channel == channel) triggerNote(note)
+            retriggerActiveNotes(parsed, position, onlyChannel = channel)
+            captureSostenutoIfDown(channel)
+        }
+    }
+
+    // 补触发合并条目：best 为同键力度最大音，gainCount 为
+    // 与 best 同力度的重复数（增益相加封顶 8），totalCount
+    // 为同键活跃音总数（noteOff 计数配对用），ringing 为
+    // 踏板延音恢复音（触发后立即 noteOff 交踏板扣留）。
+    private class RetriggerEntry(
+        var note: CoreNote,
+        var gainCount: Int,
+        var totalCount: Int,
+        val ringing: Boolean,
+    )
+
+    /**
+     * 补触发 position 处可听长音（seek chase/移调/取消静音/
+     * 渲染失败回退共用）：封顶 96 + Kestrel 合并（与 iOS
+     * retriggerActiveNotes 同口径，192/64 声部留一半给落点
+     * 后事件流；黑 MIDI 落点数千活跃音逐个触发只会把声部
+     * 池挤光且只有最后一批活下来）。同通道同音高同力度
+     * 合并增益相加，其余同音高留力度最大；按力度降序取
+     * 前 96。踏板踩着时额外恢复踏板踩下后已结束、仍应
+     * 延音的音（触发后立即 noteOff，native/TSF 踏板扣留，
+     * 抬踏板统一释放）。[countHolds]=false 仅渲染失败回退
+     * 用（计数表仍代表原保持数，不重复计数）。
+     */
+    private fun retriggerActiveNotes(
+        parsed: CoreParsed,
+        position: Double,
+        onlyChannel: Int = -1,
+        excludeDrums: Boolean = false,
+        countHolds: Boolean = true,
+    ) {
+        if (position <= 0) return
+        val byKey = LinkedHashMap<Int, RetriggerEntry>()
+        fun offer(note: CoreNote, ringing: Boolean) {
+            if (!isAudible(note.channel)) return
+            if (onlyChannel >= 0 && note.channel != onlyChannel) return
+            if (excludeDrums && note.channel == 9) return
+            if (note.start >= position) return
+            // 已被 CC120/CC123 全停的长音不复活（取消静音
+            // 补触发路径；seek 时该标记已清，见 applyStateAt）
+            if (note.start < channelAllOffAt[note.channel]) return
+            val key = note.channel * 128 + note.pitch.coerceIn(0, 127)
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = RetriggerEntry(note, 1, 1, ringing)
+                return
+            }
+            if (ringing != existing.ringing) {
+                // 同音高已有活跃音时延音恢复音跳过（声部已在
+                // 响，重复触发只会重起包络）；活跃音后到则
+                // 顶替延音条目并继承总数。
+                if (ringing) return
+                // 延音音的 noteOff 已过去不计数，只计活跃音本身
+                byKey[key] = RetriggerEntry(note, 1, 1, false)
+                return
+            }
+            existing.totalCount += 1
+            when {
+                note.velocity == existing.note.velocity ->
+                    existing.gainCount += 1
+                note.velocity > existing.note.velocity -> {
+                    existing.note = note
+                    existing.gainCount = 1
+                }
+            }
+        }
+        for (note in activeNotesAt(parsed, position)) offer(note, false)
+        // seek 延音恢复：踏板踩下之后结束的音本应仍在延音，
+        // 旧版只补活跃音，seek 进踏板段落延音整片消失。
+        val pedalChannels = (0 until 16).filter {
+            channelPedals[it] && (onlyChannel < 0 || it == onlyChannel) &&
+                !(excludeDrums && it == 9)
+        }
+        if (pedalChannels.isNotEmpty()) {
+            val sinceByChannel = pedalChannels.associateWith {
+                pedalDownSince(parsed, it, position)
+            }
+            val notes = parsed.notes
+            // notes 按 start 升序：从 position 前向后扫，
+            // 只看近 8 秒内结束的（更早的延音听感已衰减完，
+            // 且扫描量封顶防黑 MIDI 落点卡渲染线程）。
+            var hi = notes.size
+            var lo = 0
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (notes[mid].start < position) lo = mid + 1
+                else hi = mid
+            }
+            var scanned = 0
+            var i = lo - 1
+            while (i >= 0 && scanned < 50_000) {
+                val note = notes[i]
+                if (note.start < position - 8.0 - maxNoteDuration) break
+                scanned += 1
+                i -= 1
+                if (note.channel !in pedalChannels) continue
+                if (note.end > position || note.end <= position - 8.0) {
+                    continue
+                }
+                val since = sinceByChannel[note.channel]
+                if (since != null && note.end <= since) continue
+                offer(note, ringing = true)
+            }
+        }
+        val selected = byKey.values
+            .sortedWith(
+                compareBy<RetriggerEntry> { it.ringing }
+                    .thenByDescending { it.note.velocity },
+            )
+            .take(96)
+        for (entry in selected) {
+            val note = entry.note
+            val shifted = shiftedPitch(note.channel, note.pitch)
+            if (shifted < 0) continue
+            if (countHolds) {
+                // 已在响（取消静音 op 与事件派发竞态下事件
+                // 先触发）不重复触发/计数，防双响+计数多一
+                // 导致 noteOff 扣住不释放。
+                val existingHold =
+                    noteHoldCounts[note.channel * 128 + shifted]
+                if (!entry.ringing && existingHold > 0) {
+                    // 声音已在响不重触发，但计数补齐到活跃
+                    // 总数，noteOff 配对不提前释放。
+                    if (entry.totalCount > existingHold) {
+                        noteHoldCounts[note.channel * 128 + shifted] =
+                            entry.totalCount
+                    }
+                    continue
+                }
+                // 延音恢复只占一个声部且立即释放，计数只加 1
+                // （重复延音音的 noteOff 早已过去，不能按总数
+                // 计数否则扣住永不释放）
+                noteHoldCounts[note.channel * 128 + shifted] +=
+                    if (entry.ringing) 1 else entry.totalCount
+            }
+            triggerNote(note, entry.gainCount)
+            if (entry.ringing) {
+                // 立即释放交踏板扣留；计数同步递减归零转发，
+                // 抬踏板时 native/TSF 统一释放延音。
+                if (countHolds) {
+                    if (noteOffCounted(note.channel, shifted)) {
+                        routeNoteOff(note.channel, shifted)
+                    }
+                } else {
+                    routeNoteOff(note.channel, shifted)
+                }
             }
         }
     }
 
-    /** 补触发 position 处全部可听长音（seek chase/移调共用）。 */
-    private fun retriggerActiveNotes(parsed: CoreParsed, position: Double) {
-        if (position <= 0) return
-        for (note in activeNotesAt(parsed, position)) {
-            if (isAudible(note.channel)) triggerNote(note)
+    /**
+     * 当前踏板踩下区间的起始时刻（position 前最近一次
+     * CC64>=64 且其后无抬起/重置的连续区间起点）；向后
+     * 扫描封顶 20 万事件，超限返回 null（延音恢复退化为
+     * 只按近 8 秒窗口，注明为近似）。
+     */
+    private fun pedalDownSince(
+        parsed: CoreParsed,
+        channel: Int,
+        position: Double,
+    ): Double? {
+        val events = parsed.events
+        var index = eventIndexAt(parsed, position) - 1
+        var since: Double? = null
+        var scanned = 0
+        while (index >= 0 && scanned < 200_000) {
+            val event = events[index]
+            index -= 1
+            scanned += 1
+            if (event.channel != channel || event.kind != 0xB0) continue
+            when (event.data1) {
+                64 -> if (event.data2 >= 64) {
+                    since = event.time
+                } else {
+                    return since
+                }
+                121 -> return since
+            }
         }
+        return since
     }
 
-    /** 按当前模式触发一个音符（长音补触发用，音高已含移调处理）。 */
-    private fun triggerNote(note: CoreNote) {
+    /** 按当前模式触发一个音符（补触发用，[count] 为合并重复数）。 */
+    private fun triggerNote(note: CoreNote, count: Int = 1) {
         if (useSf2()) {
             val shifted = shiftedPitch(note.channel, note.pitch)
             if (shifted >= 0) {
                 NativeSynth.noteOn(
                     fontHandle, note.channel, shifted,
-                    note.velocity.coerceIn(1, 127),
+                    mergedSf2Velocity(note.velocity, count),
                 )
             }
         } else {
-            noteBlockNoteOn(note.channel, note.pitch, note.velocity)
+            noteBlockNoteOn(
+                note.channel, note.pitch, note.velocity,
+                gainMultiplier = minOf(count, 8).toFloat(),
+            )
+        }
+    }
+
+    /**
+     * SF2 合并等效力度：无逐音增益接口，按力度曲线
+     * (v/127)^1.35 换算 v'=v*count^(1/1.35) 使振幅约乘
+     * 重复数（封顶 8 倍）；v 已 127 时无余量，只省声部。
+     */
+    private fun mergedSf2Velocity(velocity: Int, count: Int): Int {
+        val base = velocity.coerceIn(1, 127)
+        if (count <= 1) return base
+        val scaled = base *
+            minOf(count, 8).toDouble().pow(1.0 / 1.35)
+        return scaled.roundToInt().coerceIn(1, 127)
+    }
+
+    /** 清计数表（单通道或全部），含 sostenuto 捕获/扣留。 */
+    private fun clearHoldCounts(channel: Int = -1) {
+        if (channel in 0..15) {
+            val base = channel * 128
+            noteHoldCounts.fill(0, base, base + 128)
+            sostenutoCaptured.fill(false, base, base + 128)
+            sostenutoPendingRelease.fill(false, base, base + 128)
+        } else {
+            noteHoldCounts.fill(0)
+            sostenutoCaptured.fill(false)
+            sostenutoPendingRelease.fill(false)
+        }
+    }
+
+    /**
+     * noteOff 计数配对：递减保持数，归零才返回 true 转发
+     * 真正释放；计数已 0（丢弃音的 noteOff/重复 noteOff）
+     * 返回 false 抑制，不误杀同音高长音。sostenuto 捕获
+     * 且仍踩着时扣留，抬起时统一释放。
+     */
+    private fun noteOffCounted(channel: Int, shiftedPitch: Int): Boolean {
+        val index = channel * 128 + shiftedPitch
+        val count = noteHoldCounts[index]
+        if (count <= 0) return false
+        noteHoldCounts[index] = count - 1
+        if (count > 1) return false
+        if (channelSostenuto[channel] && sostenutoCaptured[index]) {
+            sostenutoPendingRelease[index] = true
+            return false
+        }
+        return true
+    }
+
+    /** 直接向当前模式合成器转发一个 noteOff（移调后音高）。 */
+    private fun routeNoteOff(channel: Int, shiftedPitch: Int) {
+        if (useSf2()) {
+            NativeSynth.noteOff(fontHandle, channel, shiftedPitch)
+        } else if (noteBlockHandle != 0L) {
+            NoteBlockSynth.noteOff(noteBlockHandle, channel, shiftedPitch)
+        }
+    }
+
+    /** CC66 踩下/补触发后快照当前保持音高为 sostenuto 捕获集。 */
+    private fun captureSostenutoIfDown(channel: Int) {
+        if (!channelSostenuto[channel]) return
+        val base = channel * 128
+        for (pitch in 0 until 128) {
+            if (noteHoldCounts[base + pitch] > 0) {
+                sostenutoCaptured[base + pitch] = true
+            }
+        }
+    }
+
+    /** sostenuto 抬起/CC121：释放全部扣留音并清捕获集。 */
+    private fun flushSostenutoPending(channel: Int) {
+        val base = channel * 128
+        for (pitch in 0 until 128) {
+            if (sostenutoPendingRelease[base + pitch]) {
+                sostenutoPendingRelease[base + pitch] = false
+                routeNoteOff(channel, pitch)
+            }
+            sostenutoCaptured[base + pitch] = false
         }
     }
 
@@ -1796,44 +2237,93 @@ object CorePlayer {
         return if (shifted in 0..127) shifted else -1
     }
 
-    /** 音符盒发声：按通道当前 program 映射乐器（鼓按音高分鼓件）。 */
-    private fun noteBlockNoteOn(channel: Int, pitch: Int, velocity: Int) {
+    /**
+     * 音符盒发声：按通道当前 program 映射乐器（鼓按音高分鼓件）。
+     * [gainMultiplier] 为 Kestrel 合并倍率（重复数，封顶 8）：
+     * 只乘本声部增益，channelGain 仍传未乘值，sentNoteBlockGain
+     * 跟踪与同通道已有长音都不被污染（native 侧倍率进 baseAmp）。
+     */
+    private fun noteBlockNoteOn(
+        channel: Int,
+        pitch: Int,
+        velocity: Int,
+        gainMultiplier: Float = 1f,
+        // 试听借道参数：乐器/增益/声像/弯音可显式指定且
+        // 不移调、不改跟踪与已发送缓存（鼓试听借旋律通道
+        // 也发鼓音色，见 auditionNoteOn）。
+        instrumentOverride: Int = -1,
+        applyTranspose: Boolean = true,
+        gainOverride: Float = Float.NaN,
+        panOverride: Float = Float.NaN,
+        bendOverride: Float = Float.NaN,
+        syncChannelState: Boolean = true,
+    ) {
         if (noteBlockHandle == 0L) return
-        val shifted = shiftedPitch(channel, pitch)
+        val shifted = if (applyTranspose) {
+            shiftedPitch(channel, pitch)
+        } else {
+            pitch.coerceIn(0, 127)
+        }
         if (shifted < 0) return
         // 同步通道增益/声像/弯音（已有长音跟随最新值）：
-        // 与已发送值相同则跳过 JNI，静音期/试听借道改的
-        // 跟踪值会在此被差值检出并补发。
-        val gain = effectiveNoteBlockGain(channel)
-        if (gain != sentNoteBlockGain[channel]) {
-            NoteBlockSynth.setChannelGain(
-                noteBlockHandle, channel, gain,
-            )
-            sentNoteBlockGain[channel] = gain
-        }
-        val pan = effectivePan(channel)
-        if (pan != sentNoteBlockPan[channel]) {
-            NoteBlockSynth.setChannelPan(
-                noteBlockHandle, channel, pan,
-            )
-            sentNoteBlockPan[channel] = pan
-        }
-        val bend = channelBends[channel]
-        if (bend != sentNoteBlockBend[channel]) {
-            NoteBlockSynth.setChannelBend(
-                noteBlockHandle, channel, bend,
-            )
-            sentNoteBlockBend[channel] = bend
-        }
-        val instrument = if (channel == 9) {
-            NoteBlockMapping.drumInstrumentForPitch(pitch)
+        // 与已发送值相同则跳过 JNI，静音期跟踪值会在此
+        // 被差值检出并补发。试听借道不走同步，免污染
+        // 借用通道的长音与已发送缓存。
+        val gain = if (gainOverride.isFinite()) {
+            gainOverride.coerceIn(0f, 1f)
         } else {
-            NoteBlockMapping.instrumentForProgram(channelPrograms[channel])
+            effectiveNoteBlockGain(channel)
         }
-        NoteBlockSynth.noteOn(
-            noteBlockHandle, channel, instrument, shifted,
-            velocity.coerceIn(1, 127), gain, pan, bend,
-        )
+        val pan = if (panOverride.isFinite()) {
+            panOverride.coerceIn(-1f, 1f)
+        } else {
+            effectivePan(channel)
+        }
+        val bend = if (bendOverride.isFinite()) {
+            bendOverride
+        } else {
+            channelBends[channel]
+        }
+        if (syncChannelState) {
+            if (gain != sentNoteBlockGain[channel]) {
+                NoteBlockSynth.setChannelGain(
+                    noteBlockHandle, channel, gain,
+                )
+                sentNoteBlockGain[channel] = gain
+            }
+            if (pan != sentNoteBlockPan[channel]) {
+                NoteBlockSynth.setChannelPan(
+                    noteBlockHandle, channel, pan,
+                )
+                sentNoteBlockPan[channel] = pan
+            }
+            if (bend != sentNoteBlockBend[channel]) {
+                NoteBlockSynth.setChannelBend(
+                    noteBlockHandle, channel, bend,
+                )
+                sentNoteBlockBend[channel] = bend
+            }
+        }
+        val instrument = when {
+            instrumentOverride >= 0 -> instrumentOverride
+            channel == 9 ->
+                NoteBlockMapping.drumInstrumentForPitch(pitch)
+            else -> NoteBlockMapping.instrumentForProgram(
+                channelPrograms[channel],
+            )
+        }
+        if (gainMultiplier > 1f) {
+            NoteBlockSynth.noteOnMerged(
+                noteBlockHandle, channel, instrument, shifted,
+                velocity.coerceIn(1, 127), gain, pan, bend,
+                gainMultiplier.coerceIn(1f, 8f),
+            )
+        } else {
+            NoteBlockSynth.noteOn(
+                noteBlockHandle, channel, instrument, shifted,
+                velocity.coerceIn(1, 127), gain, pan, bend,
+            )
+        }
     }
 
     // MARK: - 音色模式与 SF2 音色库
@@ -1867,6 +2357,7 @@ object CorePlayer {
                 ensureFontLocked()
                 _state.update { it.copy(soundFontLoading = false) }
             }
+            updateRenderSnapshot()
             if (wasPlaying) {
                 startLocked(fromPosition = position)
             }
@@ -1909,6 +2400,7 @@ object CorePlayer {
             }
             ensureFontLocked()
             _state.update { it.copy(soundFontLoading = false) }
+            updateRenderSnapshot()
             if (wasPlaying) {
                 startLocked(fromPosition = position)
             }
@@ -1956,6 +2448,7 @@ object CorePlayer {
             }
         }
         soundMode = SoundMode.NOTEBLOCK
+        updateRenderSnapshot()
         if (::appContext.isInitialized) {
             prefs().edit()
                 .putString(PREF_SOUND_MODE, SoundMode.NOTEBLOCK.name)
@@ -1987,12 +2480,17 @@ object CorePlayer {
     }
 
     private fun updateRenderSnapshot() {
-        renderFontHandles = if (fontHandle != 0L) {
-            longArrayOf(fontHandle)
+        // 只渲染当前发声模式一路：旧版恒传双句柄，音符盒
+        // 模式下 SF2、SF2 模式下音符盒每块空转渲染
+        // （renderMix 双合成器恒渲染）。模式切换/回退/
+        // 句柄变化处都须刷新本快照。
+        if (useSf2()) {
+            renderFontHandles = longArrayOf(fontHandle)
+            renderNoteBlockHandle = 0L
         } else {
-            emptyFontHandles
+            renderFontHandles = emptyFontHandles
+            renderNoteBlockHandle = noteBlockHandle
         }
-        renderNoteBlockHandle = noteBlockHandle
     }
 
     private fun ensureNoteBlockLocked() {
@@ -2143,8 +2641,12 @@ object CorePlayer {
 
     /**
      * 试听一个音（琴键/音轨预览）：用当前发声模式触发。
-     * 播放中混进正在渲染的合成器（借空闲通道，不掐原音）；
-     * 未播放时临时渲染约 0.9 秒 PCM 播出。移调同样生效（鼓除外）。
+     * 播放中混进正在渲染的合成器（借空闲通道，不掐原音、
+     * 不改借用通道跟踪状态）；未播放时临时渲染约 0.9 秒
+     * PCM 播出。移调同样生效（鼓除外，鼓借旋律通道也发
+     * 鼓音色且不移调）。16 通道全占用且播放中时不借原
+     * 通道硬发（会掐原音/改乐器污染播放状态），仅当乐器
+     * 与原通道一致且同音高未在响时才在原通道发声。
      */
     fun audition(
         channel: Int,
@@ -2158,6 +2660,9 @@ object CorePlayer {
         val vel = velocity.coerceIn(1, 127)
         controlExecutor.execute {
             try {
+                if (!_state.value.isPlaying) {
+                    applyPendingSampleRateLocked()
+                }
                 ensureNoteBlockLocked()
                 if (soundMode == SoundMode.REAL &&
                     (fontHandle == 0L ||
@@ -2167,24 +2672,37 @@ object CorePlayer {
                     if (!cancelPreviewAndWait()) return@execute
                     ensureFontLocked()
                 }
-                // 借空闲通道试听：同通道同音高叠加双声部，且延时
-                // noteOff 会掐掉正在播的原音。
+                // 借空闲通道试听：优先未用旋律通道，其次未用
+                // 鼓通道（乐器显式指定，借道不改其身份）；
+                // 全占用时 spare=-1 走原通道受限路径。
                 val spare = (15 downTo 0).firstOrNull {
                     it != 9 && it !in usedChannels
-                } ?: ch
+                } ?: if (9 !in usedChannels) 9 else -1
                 if (_state.value.isPlaying) {
+                    if (spare < 0) {
+                        val sameInstrument = ch == 9 ||
+                            prog == channelPrograms[ch]
+                        val onPitch = if (ch == 9) {
+                            notePitch
+                        } else {
+                            shiftedPitch(ch, notePitch)
+                        }
+                        val pitchBusy = onPitch >= 0 &&
+                            noteHoldCounts[ch * 128 + onPitch] > 0
+                        if (!sameInstrument || pitchBusy || onPitch < 0) {
+                            return@execute
+                        }
+                    }
                     val genAtOn = previewGeneration.get()
                     postSynthOp {
-                        val onPitch = auditionNoteOn(
+                        val handle = auditionNoteOn(
                             spare, ch, prog, notePitch, vel,
-                        )
+                        ) ?: return@postSynthOp
                         previewOffExecutor.schedule(Runnable {
                             // 期间切歌/暂停/重播已 reset 合成器，
                             // 旧释放不许误杀新曲同通道。
                             if (genAtOn == previewGeneration.get()) {
-                                postSynthOp {
-                                    auditionNoteOff(spare, ch, onPitch)
-                                }
+                                postSynthOp { auditionNoteOff(handle) }
                             }
                         }, 600, TimeUnit.MILLISECONDS)
                     }
@@ -2214,84 +2732,166 @@ object CorePlayer {
     fun previewNote(channel: Int, program: Int, pitch: Int) =
         audition(channel, program, pitch)
 
-    // 试听借通道时保存的跟踪状态（noteOff 后恢复，不污染曲目状态）。
-    private data class AuditionSaved(
-        val program: Int, val volume: Float, val expression: Float,
-        val pan: Float, val bend: Float,
+    // 试听句柄：seq 区分连点试听，只有最新一次的释放负责
+    // 恢复借用通道 preset/CC；旧释放只关自己的音高，不把
+    // 后一次试听改过的状态当原状态恢复（旧版单槽 saved
+    // 连点即串状态）。borrowed=false 为原通道受限路径，
+    // 释放时若原曲同音高已起音则不关（防掐原音）。
+    private data class AuditionHandle(
+        val seq: Int,
+        val spare: Int,
+        val channel: Int,
+        val onPitch: Int,
+        val borrowed: Boolean,
     )
 
-    @Volatile private var auditionSaved: AuditionSaved? = null
+    private val auditionSeq =
+        java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var auditionActive: AuditionHandle? = null
 
-    /** 在 spare 通道触发试听音，返回实际发声音高（越界 null）。 */
+    /**
+     * 在 spare 通道触发试听音（spare=-1 为原通道受限路径），
+     * 返回句柄（音高越界 null）。不写任何通道跟踪数组：
+     * 音符盒乐器/增益/声像/弯音显式传入，SF2 只改借用
+     * 通道 preset/CC 且释放时按跟踪值恢复。鼓试听显式
+     * 鼓乐器/鼓 preset 且不移调（旧版借旋律通道发旋律
+     * 音色、还被移调，鼓试听全错）。
+     */
     private fun auditionNoteOn(
         spare: Int, channel: Int, program: Int, pitch: Int, velocity: Int,
-    ): Int? {
-        auditionSaved = AuditionSaved(
-            channelPrograms[spare], channelVolumes[spare],
-            channelExpressions[spare], channelPans[spare],
-            channelBends[spare],
+    ): AuditionHandle? {
+        val isDrums = channel == 9
+        val borrowed = spare >= 0
+        val target = if (borrowed) spare else channel
+        val onPitch = if (isDrums) {
+            pitch
+        } else {
+            shiftedPitch(target, pitch)
+        }
+        if (onPitch < 0) return null
+        val handle = AuditionHandle(
+            auditionSeq.incrementAndGet(), target, channel,
+            onPitch, borrowed,
         )
-        val shifted = shiftedPitch(spare, pitch)
-        val onPitch = if (shifted >= 0) shifted else null
+        auditionActive = handle
         if (useSf2()) {
-            if (spare != channel) {
+            if (borrowed) {
                 NativeSynth.setPreset(
-                    fontHandle, spare, program, spare == 9,
+                    fontHandle, target, program, isDrums,
                 )
                 NativeSynth.control(
-                    fontHandle, spare, 7,
+                    fontHandle, target, 7,
                     scaledVolumeValue(channel, 100),
                 )
-                NativeSynth.control(fontHandle, spare, 11, 127)
+                NativeSynth.control(fontHandle, target, 11, 127)
+                NativeSynth.control(
+                    fontHandle, target, 10, panCcValue(channel),
+                )
+                // 借用通道踏板/弯音残留会扣住试听音/偏音高，
+                // 先清零，释放时按跟踪值恢复。
+                NativeSynth.control(fontHandle, target, 64, 0)
+                NativeSynth.pitchWheel(
+                    fontHandle, target,
+                    if (isDrums) {
+                        8192
+                    } else {
+                        (8192 + channelBends[channel] /
+                            channelBendRanges[channel].coerceAtLeast(0.01f) *
+                            8192f).roundToInt().coerceIn(0, 16383)
+                    },
+                )
             }
-            if (onPitch != null) {
-                NativeSynth.noteOn(fontHandle, spare, onPitch, velocity)
-            }
+            NativeSynth.noteOn(fontHandle, target, onPitch, velocity)
         } else {
-            channelPrograms[spare] = program
-            channelVolumes[spare] = channelVolumes[channel]
-            channelExpressions[spare] = channelExpressions[channel]
-            channelPans[spare] = channelPans[channel]
-            channelBends[spare] = channelBends[channel]
-            noteBlockNoteOn(spare, pitch, velocity)
+            if (borrowed) {
+                // 踏板残留扣住试听音：先抬起，释放时恢复。
+                NoteBlockSynth.setPedal(noteBlockHandle, target, false)
+            }
+            // 传已算好的 onPitch 且不再移调：借鼓通道发
+            // 旋律试听时 shiftedPitch(9) 不移调会偏音高。
+            noteBlockNoteOn(
+                target, onPitch, velocity,
+                instrumentOverride = if (isDrums) {
+                    NoteBlockMapping.drumInstrumentForPitch(pitch)
+                } else {
+                    NoteBlockMapping.instrumentForProgram(program)
+                },
+                applyTranspose = false,
+                gainOverride = effectiveNoteBlockGain(channel),
+                panOverride = effectivePan(channel),
+                bendOverride = if (isDrums) {
+                    0f
+                } else {
+                    channelBends[channel]
+                },
+                syncChannelState = false,
+            )
         }
-        return onPitch
+        return handle
     }
 
-    /** 释放试听音并恢复借用通道的 preset/CC/跟踪状态。 */
-    private fun auditionNoteOff(spare: Int, channel: Int, onPitch: Int?) {
-        val saved = auditionSaved
-        auditionSaved = null
+    /** 释放试听音；最新一次负责恢复借用通道 preset/CC。 */
+    private fun auditionNoteOff(handle: AuditionHandle) {
+        val isLatest = auditionActive?.seq == handle.seq
+        if (isLatest) auditionActive = null
+        val target = handle.spare
+        // 原通道路径：原曲同音高已起音时不关，防掐原音
+        // （试听声部与原音同声部合并，原音 noteOff 会一并
+        // 释放；音符盒触发式衰减也不会粘住）。
+        val pitchTakenOver = !handle.borrowed &&
+            noteHoldCounts[target * 128 + handle.onPitch] > 0
         if (useSf2()) {
-            if (onPitch != null) {
-                NativeSynth.noteOff(fontHandle, spare, onPitch)
+            if (!pitchTakenOver) {
+                NativeSynth.noteOff(fontHandle, target, handle.onPitch)
             }
-            if (spare != channel && saved != null) {
+            if (handle.borrowed && isLatest) {
                 NativeSynth.setPreset(
-                    fontHandle, spare, saved.program, spare == 9,
+                    fontHandle, target, channelPrograms[target],
+                    target == 9,
                 )
                 NativeSynth.control(
-                    fontHandle, spare, 7,
+                    fontHandle, target, 7,
                     scaledVolumeValue(
-                        spare, (saved.volume * 127f).roundToInt(),
+                        target,
+                        (channelVolumes[target] * 127f).roundToInt(),
                     ),
                 )
                 NativeSynth.control(
-                    fontHandle, spare, 11,
-                    (saved.expression * 127f).roundToInt()
+                    fontHandle, target, 11,
+                    (channelExpressions[target] * 127f).roundToInt()
                         .coerceIn(0, 127),
                 )
+                NativeSynth.control(
+                    fontHandle, target, 10, panCcValue(target),
+                )
+                NativeSynth.control(
+                    fontHandle, target, 64,
+                    if (channelPedals[target]) 127 else 0,
+                )
+                NativeSynth.pitchWheel(
+                    fontHandle, target,
+                    (8192 + channelBends[target] /
+                        channelBendRanges[target].coerceAtLeast(0.01f) *
+                        8192f).roundToInt().coerceIn(0, 16383),
+                )
             }
-        } else {
-            if (onPitch != null && noteBlockHandle != 0L) {
-                NoteBlockSynth.noteOff(noteBlockHandle, spare, onPitch)
+        } else if (noteBlockHandle != 0L) {
+            if (!pitchTakenOver) {
+                NoteBlockSynth.noteOff(
+                    noteBlockHandle, target, handle.onPitch,
+                )
             }
-            if (saved != null) {
-                channelPrograms[spare] = saved.program
-                channelVolumes[spare] = saved.volume
-                channelExpressions[spare] = saved.expression
-                channelPans[spare] = saved.pan
-                channelBends[spare] = saved.bend
+            if (handle.borrowed && isLatest) {
+                // 恢复借用通道 native 状态到跟踪口径：试听
+                // noteOn 在 native 内部同步过增益/声像/弯音，
+                // 不恢复会让该通道后续长音带试听参数；已
+                // 发送缓存一并失效，下个音重新差值同步。
+                NoteBlockSynth.setPedal(
+                    noteBlockHandle, target, channelPedals[target],
+                )
+                sendNoteBlockGain(target)
+                sendNoteBlockPan(target)
+                sendNoteBlockBend(target, channelBends[target])
             }
         }
     }
@@ -2306,6 +2906,7 @@ object CorePlayer {
         velocity: Int,
     ) {
         var track: AudioTrack? = null
+        var auditionHandle: AuditionHandle? = null
         try {
             val minBuffer = AudioTrack.getMinBufferSize(
                 sampleRate, AudioFormat.CHANNEL_OUT_STEREO,
@@ -2320,7 +2921,7 @@ object CorePlayer {
             }
             val buffer = ByteBuffer.allocateDirect(CHUNK_FRAMES * 4)
                 .order(ByteOrder.nativeOrder())
-            val onPitch = auditionNoteOn(
+            auditionHandle = auditionNoteOn(
                 spare, channel, program, pitch, velocity,
             )
             track.play()
@@ -2331,7 +2932,8 @@ object CorePlayer {
                 if (chunk == 12) {
                     // 两模式都要 noteOff：音符盒长音不释放会一直
                     // 保持 sustain，SF2 长音同理。
-                    auditionNoteOff(spare, channel, onPitch)
+                    auditionHandle?.let { auditionNoteOff(it) }
+                    auditionHandle = null
                 }
                 renderChunk(buffer, 0, CHUNK_FRAMES)
                 buffer.clear()
@@ -2355,14 +2957,11 @@ object CorePlayer {
         } catch (_: Exception) {
             // 试听失败不打扰主流程（开播/切歌作废也走这里收尾）
         } finally {
-            // 若在 noteOff 前被作废，补释放并恢复通道状态；
-            // auditionSaved 为 null 说明已正常释放过。
-            if (auditionSaved != null) {
+            // 若在 noteOff 前被作废，补释放并恢复借用通道；
+            // 句柄已置 null 说明正常释放过。
+            auditionHandle?.let { handle ->
                 try {
-                    auditionNoteOff(
-                        spare, channel,
-                        shiftedPitch(spare, pitch).takeIf { it >= 0 },
-                    )
+                    auditionNoteOff(handle)
                 } catch (_: Exception) {
                 }
             }
@@ -2424,6 +3023,9 @@ object CorePlayer {
         renderThread = null
         _state.update { it.copy(isPreparing = true) }
         try {
+            // 路由变化挂起的采样率在开播前应用（渲染已停，
+            // 重建句柄不打断发声）。
+            applyPendingSampleRateLocked()
             ensureNoteBlockLocked()
             if (soundMode == SoundMode.REAL) {
                 // 加载失败内部回退（TimGM6mb→音符盒）并报错，
@@ -2525,6 +3127,7 @@ object CorePlayer {
             NoteBlockSynth.reset(noteBlockHandle)
             invalidateNoteBlockSent()
         }
+        clearHoldCounts()
         return true
     }
 
@@ -2618,6 +3221,76 @@ object CorePlayer {
                 .order(ByteOrder.nativeOrder())
             var lastReported = -1.0
             var framesWrittenTotal = 0L
+            // Kestrel 黑 MIDI 同 tick 窗口聚合（渲染线程局部，
+            // 随代际生灭）：同 tick 内同 (channel,pitch,
+            // velocity) 重复 noteOn 不论相邻与否都合并计数，
+            // flush 时合一声部、增益按重复数相加（封顶 8
+            // 倍）。旧版只合相邻重复，多轨黑 MIDI 重复音被
+            // 其他轨道音符隔开，命中率近零。控制事件只
+            // flush 本通道待发音（乐器/CC/弯音顺序不被打
+            // 乱），noteOff 只 flush 同通道同音高待发音
+            // （同 tick on-off-on 重触发语义保留），其余
+            // 通道聚合不受影响。每块结束必 flush，块边界
+            // 缓冲恒空；暂停/seek/切歌停线程丢弃不串段。
+            // noteOff 计数配对在 dispatch 内（合并 N 音的
+            // N 个 noteOff 归零才释放，踏板计数同理）。
+            class MergeEntry(var event: CoreEvent, var count: Int)
+            val mergePending = LinkedHashMap<Int, MergeEntry>()
+            val mergePool = ArrayDeque<MergeEntry>()
+            // 单块 noteOn 预算（合并组占 1）：iOS 512/25ms
+            // tick，按安卓块歌曲时长等比换算（48k 一块
+            // 42.7ms ≈ 874），速率口径一致约 2 万音/秒。
+            var noteOnBudget = 0
+            fun flushEntry(entry: MergeEntry) {
+                if (noteOnBudget > 0) {
+                    noteOnBudget -= 1
+                    dispatch(entry.event, entry.count)
+                }
+                // 预算超额整组丢弃：不计数，其 noteOff 到达
+                // 时计数为 0 被抑制，不误杀同音高长音。
+                if (mergePool.size < 512) mergePool.addLast(entry)
+            }
+            fun flushAllMerged() {
+                if (mergePending.isEmpty()) return
+                val entries = mergePending.values.toList()
+                mergePending.clear()
+                for (entry in entries) flushEntry(entry)
+            }
+            fun flushMergedBefore(time: Double) {
+                if (mergePending.isEmpty()) return
+                val iterator = mergePending.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next().value
+                    if (entry.event.time < time) {
+                        iterator.remove()
+                        flushEntry(entry)
+                    }
+                }
+            }
+            fun flushMergedChannel(channel: Int) {
+                if (mergePending.isEmpty()) return
+                val iterator = mergePending.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next().value
+                    if (entry.event.channel == channel) {
+                        iterator.remove()
+                        flushEntry(entry)
+                    }
+                }
+            }
+            fun flushMergedPitch(channel: Int, pitch: Int) {
+                if (mergePending.isEmpty()) return
+                val iterator = mergePending.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next().value
+                    if (entry.event.channel == channel &&
+                        entry.event.data1 == pitch
+                    ) {
+                        iterator.remove()
+                        flushEntry(entry)
+                    }
+                }
+            }
             // 可听位置下限（AB/单曲跳回后重置，防锚点被旧缓冲拉回）。
             var audibleFloor = startPosition
             track.play()
@@ -2664,22 +3337,98 @@ object CorePlayer {
                 val chunkFrames = ((chunkEnd - chunkStart) / currentRate *
                     sr).roundToInt().coerceIn(1, CHUNK_FRAMES)
                 var frameCursor = 0
+                // 黑 MIDI 防摆烂三闸（与 iOS 同口径）：
+                // 1. 过期丢弃：落后派发前沿 >90ms 的 noteOn
+                //    直接丢（控制/释放照常保状态），不把过期
+                //    音一口气砸进声部池追赶致死亡螺旋；
+                // 2. 单块 noteOn 预算：按 iOS 512/25ms 换算
+                //    本块歌曲时长，合并组占 1，超额丢后段；
+                // 3. 单块扫描上限 20000 事件：病态文件同块
+                //    百万事件也只占一块，余量下块按过期消化，
+                //    游标/位置永不被密度拖垮。
+                noteOnBudget = (512.0 * chunkSeconds * currentRate /
+                    0.025).roundToInt().coerceAtLeast(512)
+                var scanned = 0
                 while (eventIndex < eventCount &&
                     events[eventIndex].time <= chunkEnd
                 ) {
+                    if (scanned >= 20_000) break
+                    scanned += 1
                     val event = events[eventIndex]
+                    eventIndex += 1
                     val eventFrame = ((event.time - chunkStart) /
                         currentRate * sr).roundToInt()
                         .coerceIn(frameCursor, chunkFrames)
                     if (eventFrame - frameCursor >= MIN_SEGMENT_FRAMES) {
+                        // 段渲染前 flush 更早时刻的合并音（同
+                        // 时刻的留到段后在本帧发声，不提前）。
+                        flushMergedBefore(event.time)
                         renderChunk(
                             buffer, frameCursor, eventFrame - frameCursor,
                         )
                         frameCursor = eventFrame
                     }
-                    dispatch(event)
-                    eventIndex += 1
+                    val mergeable = event.kind == 0x90 &&
+                        event.data2 > 0 &&
+                        event.channel in 0..15 &&
+                        isAudible(event.channel)
+                    when {
+                        mergeable &&
+                            event.time < chunkStart - 0.09 -> {
+                            // 过期 noteOn 丢弃（闸 1）：不计数，
+                            // 其 noteOff 后到时被计数表抑制。
+                        }
+                        mergeable -> {
+                            val key = (event.channel * 128 +
+                                event.data1.coerceIn(0, 127)) * 128 +
+                                event.data2.coerceIn(1, 127)
+                            val existing = mergePending[key]
+                            if (existing != null &&
+                                existing.event.tick == event.tick
+                            ) {
+                                existing.count += 1
+                            } else {
+                                if (existing != null) {
+                                    // 同键不同 tick：先发旧组
+                                    mergePending.remove(key)
+                                    flushEntry(existing)
+                                }
+                                if (mergePending.size >= 2048) {
+                                    flushAllMerged()
+                                }
+                                val entry = mergePool.removeLastOrNull()
+                                    ?: MergeEntry(event, 1)
+                                entry.event = event
+                                entry.count = 1
+                                mergePending[key] = entry
+                            }
+                        }
+                        event.kind == 0x80 ||
+                            (event.kind == 0x90 && event.data2 == 0) -> {
+                            // noteOff 前 flush 同音高待发组，
+                            // 保证 on 在 off 前发声且计数配对。
+                            if (event.channel in 0..15) {
+                                flushMergedPitch(
+                                    event.channel, event.data1,
+                                )
+                            }
+                            dispatch(event)
+                        }
+                        else -> {
+                            // 控制/program/弯音只 flush 本通道，
+                            // 其他通道同 tick 聚合不被打断。
+                            if (event.channel in 0..15) {
+                                flushMergedChannel(event.channel)
+                            }
+                            dispatch(event)
+                        }
+                    }
                 }
+                // chunk 结束必 flush，且在尾段渲染之前，
+                // 合并音在本块内发声、块边界缓冲恒空。扫描
+                // 上限截断时同样 flush 已聚合组，余量事件
+                // 下块按过期/预算闸消化。
+                flushAllMerged()
                 if (frameCursor < chunkFrames) {
                     renderChunk(
                         buffer, frameCursor, chunkFrames - frameCursor,
@@ -2889,24 +3638,24 @@ object CorePlayer {
         val first = !sf2RenderFailed
         sf2RenderFailed = true
         soundMode = SoundMode.NOTEBLOCK
-        renderFontHandles = emptyFontHandles
+        updateRenderSnapshot()
         if (!first) return
         // 正在响的长音在 SF2 侧已丢：按跟踪的 program/CC/踏板
-        // 在音符盒补触发（noteBlockNoteOn 逐音同步增益/声像/弯音）。
+        // 在音符盒补触发（封顶 96+合并；计数表仍代表原
+        // 保持数，不重复计数，noteOff 配对不变）。
         val parsed = _state.value.parsed
         if (parsed != null && noteBlockHandle != 0L) {
             for (channel in 0 until 16) {
                 NoteBlockSynth.setPedal(
                     noteBlockHandle, channel, channelPedals[channel],
                 )
+                NoteBlockSynth.setModulation(
+                    noteBlockHandle, channel, channelModulations[channel],
+                )
             }
-            for (note in activeNotesAt(parsed, dispatchPosition)) {
-                if (isAudible(note.channel)) {
-                    noteBlockNoteOn(
-                        note.channel, note.pitch, note.velocity,
-                    )
-                }
-            }
+            retriggerActiveNotes(
+                parsed, dispatchPosition, countHolds = false,
+            )
         }
         controlExecutor.execute {
             if (::appContext.isInitialized) {
@@ -3092,14 +3841,7 @@ object CorePlayer {
     private fun resetChannelTracking() {
         for (channel in 0 until 16) {
             channelPrograms[channel] = 0
-            channelVolumes[channel] = 100f / 127f
-            channelExpressions[channel] = 1f
-            channelPans[channel] = 0f
-            channelBends[channel] = 0f
-            channelPedals[channel] = false
-            channelBendRanges[channel] = 2f
-            rpnMsb[channel] = -1
-            rpnLsb[channel] = -1
+            resetChannelTrackingOne(channel)
         }
     }
 
@@ -3116,6 +3858,10 @@ object CorePlayer {
             invalidateNoteBlockSent()
         }
         resetChannelTracking()
+        // seek/循环跳回：旧保持计数与全停标记作废，补触发
+        // 按落点活跃音重新计数（延音恢复音计数见 retrigger）。
+        clearHoldCounts()
+        channelAllOffAt.fill(-1.0)
         val snapshot = chaseSnapshot(parsed, position)
         val chase = snapshot.events
         // 跟踪遍：先按表序更新；RPN 数据入口可能排在选择之前
@@ -3146,12 +3892,19 @@ object CorePlayer {
                 NoteBlockSynth.setPedal(
                     noteBlockHandle, channel, channelPedals[channel],
                 )
+                NoteBlockSynth.setModulation(
+                    noteBlockHandle, channel, channelModulations[channel],
+                )
                 sendNoteBlockGain(channel)
                 sendNoteBlockPan(channel)
                 sendNoteBlockBend(channel, channelBends[channel])
             }
         }
         retriggerActiveNotes(parsed, position)
+        // seek 落点 sostenuto 已踩着：捕获集按落点保持音
+        // 近似恢复（原踩下瞬间的保持集 chase 快照拿不到，
+        // 落点后新起音不被捕获，语义近似注明）。
+        for (channel in 0 until 16) captureSostenutoIfDown(channel)
         return eventIndexAt(parsed, position)
     }
 
@@ -3175,10 +3928,16 @@ object CorePlayer {
 
     private fun resetChannelTrackingOne(channel: Int) {
         channelVolumes[channel] = 100f / 127f
+        channelVolumeCurves[channel] =
+            (100.0 / 127.0).pow(1.6).toFloat()
         channelExpressions[channel] = 1f
+        channelExpressionCurves[channel] = 1f
         channelPans[channel] = 0f
         channelBends[channel] = 0f
         channelPedals[channel] = false
+        channelSostenuto[channel] = false
+        channelSoftPedals[channel] = false
+        channelModulations[channel] = 0f
         channelBendRanges[channel] = 2f
         rpnMsb[channel] = -1
         rpnLsb[channel] = -1
@@ -3239,12 +3998,16 @@ object CorePlayer {
             NativeSynth.control(handle, channel, 11, 127)
             NativeSynth.control(handle, channel, 10, panCcValue(channel))
             NativeSynth.control(handle, channel, 64, 0)
+            NativeSynth.control(handle, channel, 1, 0)
             NativeSynth.pitchWheel(handle, channel, 8192)
         }
         for (event in chase) {
             if (event.kind != 0xB0 || event.channel !in 0..15) continue
+            // CC66/CC67 语义在 Kotlin 层（计数扣留/增益
+            // 缩放已含在 scaledVolumeValue），不转发 TSF
+            // 防双重处理；CC1 转发走 TSF 调制。
             when (event.data1) {
-                0, 32, 120, 121, 123 -> continue
+                0, 32, 66, 67, 120, 121, 123 -> continue
             }
             val value = when (event.data1) {
                 7 -> scaledVolumeValue(event.channel, event.data2)
@@ -3299,11 +4062,13 @@ object CorePlayer {
             NativeSynth.control(handle, channel, 11, 127)
             NativeSynth.control(handle, channel, 10, panCcValue(channel))
             NativeSynth.control(handle, channel, 64, 0)
+            NativeSynth.control(handle, channel, 1, 0)
             NativeSynth.pitchWheel(handle, channel, 8192)
             for (event in chase) {
                 when {
                     event.kind == 0xB0 &&
                         event.data1 != 0 && event.data1 != 32 &&
+                        event.data1 != 66 && event.data1 != 67 &&
                         event.data1 != 120 && event.data1 != 121 &&
                         event.data1 != 123 -> {
                         val value = when (event.data1) {
@@ -3326,9 +4091,12 @@ object CorePlayer {
             // 且上面 CC121 可能残留旧范围：显式补发对齐跟踪。
             sendBendRangeSf2(handle, channel)
         } else if (noteBlockHandle != 0L) {
-            // 静音期间踏板事件只更新跟踪未转发，补音前先同步。
+            // 静音期间踏板/CC1 事件只更新跟踪未转发，补音前同步。
             NoteBlockSynth.setPedal(
                 noteBlockHandle, channel, channelPedals[channel],
+            )
+            NoteBlockSynth.setModulation(
+                noteBlockHandle, channel, channelModulations[channel],
             )
             sendNoteBlockGain(channel)
             sendNoteBlockPan(channel)
@@ -3338,16 +4106,30 @@ object CorePlayer {
 
     // MARK: - 事件派发与控制器跟踪
 
-    /** 跟踪 CC7/CC11/CC10/CC64，供音符盒模式与缩放基准使用。 */
+    /** 跟踪 CC7/11/10/64/66/67/1，供音符盒与缩放基准使用。 */
     private fun trackControl(channel: Int, controller: Int, value: Int) {
         when (controller) {
-            7 -> channelVolumes[channel] =
-                (value.coerceIn(0, 127) / 127f).coerceIn(0f, 1f)
-            11 -> channelExpressions[channel] =
-                (value.coerceIn(0, 127) / 127f).coerceIn(0f, 1f)
+            7 -> {
+                val fraction =
+                    (value.coerceIn(0, 127) / 127f).coerceIn(0f, 1f)
+                channelVolumes[channel] = fraction
+                channelVolumeCurves[channel] =
+                    fraction.toDouble().pow(1.6).toFloat()
+            }
+            11 -> {
+                val fraction =
+                    (value.coerceIn(0, 127) / 127f).coerceIn(0f, 1f)
+                channelExpressions[channel] = fraction
+                channelExpressionCurves[channel] =
+                    fraction.toDouble().pow(1.6).toFloat()
+            }
             10 -> channelPans[channel] =
                 ((value.coerceIn(0, 127) - 64) / 64f).coerceIn(-1f, 1f)
             64 -> channelPedals[channel] = value >= 64
+            66 -> channelSostenuto[channel] = value >= 64
+            67 -> channelSoftPedals[channel] = value >= 64
+            1 -> channelModulations[channel] =
+                (value.coerceIn(0, 127) / 127f).coerceIn(0f, 1f)
         }
     }
 
@@ -3386,13 +4168,24 @@ object CorePlayer {
     /**
      * 派发一个播放事件：跟踪状态无论静音与否都更新（取消静音后
      * 乐器/音量/踏板才是对的），发声按静音/solo 与模式路由。
-     * 控制器保真：踏板 CC64、音量 7（缩放）、声像 10（叠用户
-     * Pan）、表情 11、RPN 弯音范围、弯音实时作用于长音；
-     * 0xD0/0xA0 触后 TinySoundFont 与音符盒均不支持，忽略。
+     * 控制器保真：踏板 CC64、选择延音 CC66（Kotlin 计数
+     * 扣留）、弱音 CC67（增益减半）、调制 CC1（SF2 转发/
+     * 音符盒颤音）、音量 7（缩放）、声像 10（叠用户 Pan）、
+     * 表情 11、RPN 弯音范围、弯音实时作用于长音；CC120
+     * 立即全停、CC123 逐音释放（踏板扣留）、CC121 复位
+     * 含踏板/延音释放。半踏板（CC64 中间值）两合成器均
+     * 只认开关量，按 >=64 踩下处理。0xD0/0xA0 触后
+     * TinySoundFont 与音符盒均不支持，忽略。
      */
-    private fun dispatch(event: CoreEvent) {
+    /**
+     * [mergeCount] > 1 表示 Kestrel 合并后的 noteOn（同通道
+     * 同音高同力度同时刻重复音合一声部）：增益按重复数相加、
+     * 封顶 8 倍，只占一个声部，密集段少丢声部。
+     */
+    private fun dispatch(event: CoreEvent, mergeCount: Int = 1) {
         val channel = event.channel
         if (channel !in 0..15) return
+        val sostenutoWasDown = channelSostenuto[channel]
         when (event.kind) {
             0xC0 -> channelPrograms[channel] =
                 event.data1.coerceIn(0, 127)
@@ -3406,15 +4199,80 @@ object CorePlayer {
                 channel, event.data1 or (event.data2 shl 7),
             )
         }
-        if (!isAudible(channel)) return
+        if (!isAudible(channel)) {
+            // 静音期只更跟踪；全停时刻记下防取消静音复活。
+            if (event.kind == 0xB0 &&
+                (event.data1 == 120 || event.data1 == 123)
+            ) {
+                channelAllOffAt[channel] = event.time
+            }
+            return
+        }
+        // noteOn/noteOff 计数配对（见 noteHoldCounts）：
+        // 合并组按重复数计数，noteOff 归零才转发释放。
+        if (event.kind == 0x90 && event.data2 > 0) {
+            val shifted = shiftedPitch(channel, event.data1)
+            if (shifted < 0) return
+            noteHoldCounts[channel * 128 + shifted] += mergeCount
+        } else if (event.kind == 0x80 ||
+            (event.kind == 0x90 && event.data2 == 0)
+        ) {
+            val shifted = shiftedPitch(channel, event.data1)
+            if (shifted < 0) return
+            if (!noteOffCounted(channel, shifted)) return
+        } else if (event.kind == 0xB0) {
+            when (event.data1) {
+                66 -> {
+                    // 选择延音 Kotlin 层语义：踩下快照保持
+                    // 集，抬起释放扣留音；不转发合成器。
+                    if (!sostenutoWasDown && channelSostenuto[channel]) {
+                        captureSostenutoIfDown(channel)
+                    } else if (sostenutoWasDown &&
+                        !channelSostenuto[channel]
+                    ) {
+                        flushSostenutoPending(channel)
+                    }
+                    return
+                }
+                123 -> {
+                    // All Notes Off：逐音 noteOff（踏板踩着
+                    // 时由踏板扣留延音，与 120 立即全停
+                    // 区分；旧版两模式都 soundsOff 硬停且
+                    // 不清计数，后续 noteOff 误杀新音）。
+                    channelAllOffAt[channel] = event.time
+                    val base = channel * 128
+                    for (pitch in 0 until 128) {
+                        if (noteHoldCounts[base + pitch] > 0 ||
+                            sostenutoPendingRelease[base + pitch]
+                        ) {
+                            routeNoteOff(channel, pitch)
+                        }
+                    }
+                    clearHoldCounts(channel)
+                    return
+                }
+                120 -> {
+                    // All Sound Off：立即全停（含踏板延音），
+                    // 计数清零，路由到模式 soundsOff。
+                    channelAllOffAt[channel] = event.time
+                    clearHoldCounts(channel)
+                }
+                121 -> {
+                    // Reset All Controllers 含 sostenuto 抬起：
+                    // 先释放扣留音，跟踪已在上方复位（含
+                    // 踏板/弱音/CC1），模式路由补发默认值。
+                    flushSostenutoPending(channel)
+                }
+            }
+        }
         if (useSf2()) {
-            dispatchSf2(event)
+            dispatchSf2(event, mergeCount)
         } else {
-            dispatchNoteBlock(event)
+            dispatchNoteBlock(event, mergeCount)
         }
     }
 
-    private fun dispatchSf2(event: CoreEvent) {
+    private fun dispatchSf2(event: CoreEvent, mergeCount: Int = 1) {
         val handle = fontHandle
         val channel = event.channel
         when (event.kind) {
@@ -3424,7 +4282,7 @@ object CorePlayer {
                     if (event.data2 > 0) {
                         NativeSynth.noteOn(
                             handle, channel, shifted,
-                            event.data2.coerceIn(1, 127),
+                            mergedSf2Velocity(event.data2, mergeCount),
                         )
                     } else {
                         NativeSynth.noteOff(handle, channel, shifted)
@@ -3442,6 +4300,12 @@ object CorePlayer {
                 channel == 9,
             )
             0xB0 -> {
+                if (event.data1 == 67) {
+                    // 弱音踏板 Kotlin 层缩放（scaledVolumeValue
+                    // 已含因子），不转发 TSF 防双重处理。
+                    refreshChannelVolume(channel)
+                    return
+                }
                 NativeSynth.control(
                     handle, channel, event.data1,
                     when (event.data1) {
@@ -3451,6 +4315,10 @@ object CorePlayer {
                     },
                 )
                 if (event.data1 == 121) {
+                    // 踏板/CC1 显式清零（TSF 的 121 不保证
+                    // 清踏板，残留会扣住后续全部 noteOff）。
+                    NativeSynth.control(handle, channel, 64, 0)
+                    NativeSynth.control(handle, channel, 1, 0)
                     // CC121 把合成器音量/声像重置为默认，立即补发
                     // 缩放 CC7 与叠用户 Pan 的 CC10，才不被冲掉；
                     // 弯音范围跟踪已复位 ±2（与 chase 口径一致），
@@ -3473,12 +4341,18 @@ object CorePlayer {
         }
     }
 
-    private fun dispatchNoteBlock(event: CoreEvent) {
+    private fun dispatchNoteBlock(
+        event: CoreEvent,
+        mergeCount: Int = 1,
+    ) {
         if (noteBlockHandle == 0L) return
         val channel = event.channel
         when (event.kind) {
             0x90 -> if (event.data2 > 0) {
-                noteBlockNoteOn(channel, event.data1, event.data2)
+                noteBlockNoteOn(
+                    channel, event.data1, event.data2,
+                    gainMultiplier = minOf(mergeCount, 8).toFloat(),
+                )
             } else {
                 val shifted = shiftedPitch(channel, event.data1)
                 if (shifted >= 0) {
@@ -3498,18 +4372,28 @@ object CorePlayer {
                 }
             }
             0xB0 -> when (event.data1) {
-                120, 123 -> NoteBlockSynth.soundsOff(
+                // CC123 已在 dispatch 逐音释放（踏板扣留），
+                // 这里只剩 CC120 立即全停。
+                120 -> NoteBlockSynth.soundsOff(
                     noteBlockHandle, channel,
                 )
                 64 -> NoteBlockSynth.setPedal(
                     noteBlockHandle, channel, event.data2 >= 64,
                 )
-                // CC7/CC11 实时作用于正在响的长音
-                7, 11 -> sendNoteBlockGain(channel)
+                // CC7/CC11/CC67 实时作用于正在响的长音
+                // （67 弱音因子已含在 effectiveNoteBlockGain）
+                7, 11, 67 -> sendNoteBlockGain(channel)
                 10 -> sendNoteBlockPan(channel)
+                1 -> NoteBlockSynth.setModulation(
+                    noteBlockHandle, channel,
+                    channelModulations[channel],
+                )
                 121 -> {
                     NoteBlockSynth.setPedal(
                         noteBlockHandle, channel, false,
+                    )
+                    NoteBlockSynth.setModulation(
+                        noteBlockHandle, channel, 0f,
                     )
                     sendNoteBlockGain(channel)
                     sendNoteBlockPan(channel)

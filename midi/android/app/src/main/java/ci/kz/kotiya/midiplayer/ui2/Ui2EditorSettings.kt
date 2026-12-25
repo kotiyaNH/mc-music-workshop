@@ -35,7 +35,9 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.AppLog
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
+import ci.kz.kotiya.midiplayer.LibrarySyncStore
 import ci.kz.kotiya.midiplayer.MidiEditorScreen
 import ci.kz.kotiya.midiplayer.ParsedMidi
 import ci.kz.kotiya.midiplayer.RepeatMode
@@ -103,6 +106,9 @@ import kotlin.math.sin
 internal fun Ui2EditorPanel(
     parsed: ParsedMidi?,
     title: String,
+    // 双解析降级/解析失败文案：parsed 为 null 且本项非空
+    // 时明示原因，不装「未打开曲目」
+    degradeReason: String? = null,
     onExportWithResult: (
         ByteArray, String, (Boolean) -> Unit,
     ) -> Unit,
@@ -110,7 +116,7 @@ internal fun Ui2EditorPanel(
     onGoLibrary: () -> Unit,
 ) {
     if (parsed == null) {
-        Ui2EmptyPanel("未打开曲目", onGoLibrary)
+        Ui2EmptyPanel(degradeReason ?: "未打开曲目", onGoLibrary)
         return
     }
     var dirty by remember(parsed) { mutableStateOf(false) }
@@ -466,10 +472,23 @@ private fun Ui2SettingsDetail(
     }
     var fileStatus by remember { mutableStateOf<String?>(null) }
     var fileStatusError by remember { mutableStateOf(false) }
+    // 同步状态损坏闸门：进文件页时查，恢复/重置后复查；
+    // 闸门下导出/导入暂停并给恢复入口，不让用户撞报错
+    var corruptGate by remember {
+        mutableStateOf(
+            LibrarySyncStore.isCorruptGateActive(context),
+        )
+    }
+    var gateStatus by remember { mutableStateOf<String?>(null) }
+    var gateStatusError by remember { mutableStateOf(false) }
+    var gateBusy by remember { mutableStateOf(false) }
+    var confirmGateReset by remember { mutableStateOf(false) }
     val trash by library.trash.collectAsState()
     val displayNames by library.displayTitles.collectAsState()
     LaunchedEffect(library, category) {
         if (category == Ui2SettingsCat.FILES) {
+            corruptGate =
+                LibrarySyncStore.isCorruptGateActive(context)
             withContext(Dispatchers.IO) { library.trashFiles() }
         }
     }
@@ -486,6 +505,71 @@ private fun Ui2SettingsDetail(
     var logTick by remember { mutableIntStateOf(0) }
     val entries = remember(logTick) {
         AppLog.entries().takeLast(60)
+    }
+    if (confirmGateReset) {
+        AlertDialog(
+            onDismissRequest = { confirmGateReset = false },
+            containerColor = Win.DialogGlass,
+            titleContentColor = Win.TextMain,
+            textContentColor = Win.TextDim,
+            title = { Text("确认重置同步状态？") },
+            text = {
+                Text(
+                    "将清掉本机同步歌单条目与删除记录" +
+                        "（收藏/音色/播放记忆/别名不受影响，" +
+                        "导出时会自动重新生成）。已删条目可能" +
+                        "被旧同步包带回，重置后首次导入请核对。" +
+                        "损坏原文会先备份。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !gateBusy,
+                    onClick = {
+                        confirmGateReset = false
+                        gateBusy = true
+                        gateStatus = null
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    LibrarySyncStore
+                                        .confirmResetCorruptState(
+                                            context,
+                                        )
+                                }
+                                corruptGate = LibrarySyncStore
+                                    .isCorruptGateActive(context)
+                                gateStatus =
+                                    "同步状态已重置，闸门已解除，" +
+                                        "可以重新导出/导入；" +
+                                        "首次导入请核对已删条目" +
+                                        "是否被带回。"
+                                gateStatusError = false
+                            } catch (e: Exception) {
+                                corruptGate = LibrarySyncStore
+                                    .isCorruptGateActive(context)
+                                gateStatus =
+                                    "确认重置失败：" +
+                                        (e.message ?: "未知错误") +
+                                        "。闸门仍在，请重试。"
+                                gateStatusError = true
+                            } finally {
+                                gateBusy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text("确认重置", color = Win.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmGateReset = false },
+                ) {
+                    Text("取消")
+                }
+            },
+        )
     }
     // 瀑布流自适应网格：列数按详情实际宽算（格 >=320dp），
     // 卡高各算各的紧贴排布。旧 FlowRow 按行取最高卡，
@@ -870,9 +954,81 @@ private fun Ui2SettingsDetail(
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("03", "同步包")
                     Spacer(Modifier.height(10.dp))
+                    if (corruptGate) {
+                        Text(
+                            "本机同步状态已损坏（原文已备份），" +
+                                "为防删除记录丢失导致已删内容复活、" +
+                                "空状态覆盖另一台设备，导出/导入" +
+                                "已暂停。先从备份恢复，或确认重置" +
+                                "后再同步。",
+                            color = Win.TextDim, fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(10.dp),
+                        ) {
+                            Ui2PrimaryButton(
+                                "从备份恢复",
+                                enabled = !gateBusy,
+                            ) {
+                                gateBusy = true
+                                gateStatus = null
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            LibrarySyncStore
+                                                .recoverFromBackup(
+                                                    context,
+                                                )
+                                        }
+                                        corruptGate = LibrarySyncStore
+                                            .isCorruptGateActive(
+                                                context,
+                                            )
+                                        gateStatus =
+                                            "已从备份恢复同步状态，" +
+                                                "闸门已解除，可以" +
+                                                "重新导出/导入。"
+                                        gateStatusError = false
+                                    } catch (e: Exception) {
+                                        corruptGate = LibrarySyncStore
+                                            .isCorruptGateActive(
+                                                context,
+                                            )
+                                        gateStatus =
+                                            "从备份恢复失败：" +
+                                                (e.message
+                                                    ?: "未知错误") +
+                                                "。闸门仍在，" +
+                                                "可确认重置。"
+                                        gateStatusError = true
+                                    } finally {
+                                        gateBusy = false
+                                    }
+                                }
+                            }
+                            Ui2GhostButton(
+                                "确认重置",
+                                enabled = !gateBusy,
+                                danger = true,
+                            ) { confirmGateReset = true }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Ui2PrimaryButton("导出同步包") { onExportSync() }
-                        Ui2GhostButton("导入合并") { onImportSync() }
+                        Ui2PrimaryButton(
+                            "导出同步包",
+                            enabled = !corruptGate && !gateBusy,
+                        ) { onExportSync() }
+                        Ui2GhostButton(
+                            "导入合并",
+                            enabled = !corruptGate && !gateBusy,
+                        ) { onImportSync() }
+                    }
+                    gateStatus?.let {
+                        Spacer(Modifier.height(10.dp))
+                        Ui2StatusLine(it, gateStatusError)
                     }
                     if (syncStatus.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))

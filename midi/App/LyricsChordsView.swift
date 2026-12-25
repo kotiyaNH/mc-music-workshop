@@ -918,9 +918,9 @@ struct LyricsChordsView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, isCurrent ? 9 : 6)
             .background(isCurrent ? pal.greenSoft : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 10,
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -987,10 +987,10 @@ struct LyricsChordsView: View {
                                 .background(isCurrent ? pal.accent
                                             : pal.glassFill,
                                             in: RoundedRectangle(
-                                                cornerRadius: 14,
+                                                cornerRadius: DesignTokens.smallCardRadius,
                                                 style: .continuous))
                                 .overlay(RoundedRectangle(
-                                    cornerRadius: 14, style: .continuous)
+                                    cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
                                     .stroke(LinearGradient(
                                         colors: [isCurrent ? .clear
                                                  : pal.glassHighlight,

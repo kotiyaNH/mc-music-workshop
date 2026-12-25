@@ -94,10 +94,12 @@ object McDirectImport {
         val tmp = File(root, ".mcws-import-${System.nanoTime()}")
         return try {
             require(tmp.mkdirs()) { "建临时目录失败" }
-            // 解压总量上限：2GB 与剩余空间取小，边写边查，
-            // 膨胀包不填满公共存储才失败
+            // 解压上限与 iOS/存档导入同口径：总量 1GB
+            // （McArchiveImport.MAX_TOTAL_BYTES）、单条
+            // 128MB（MAX_ENTRY_BYTES）；总量再与剩余空间
+            // 取小，边写边查，膨胀包不填满公共存储才失败
             val maxBytes = minOf(
-                2L * 1024 * 1024 * 1024,
+                McArchiveImport.MAX_TOTAL_BYTES,
                 root.usableSpace.takeIf { it > 0 } ?: Long.MAX_VALUE,
             )
             var totalBytes = 0L
@@ -116,16 +118,38 @@ object McDirectImport {
                     if (e.isDirectory) {
                         out.mkdirs()
                     } else {
+                        // 单条 128MB：声明大小先粗筛，实际
+                        // 读出字节再把关（防 zip 头谎报）
+                        require(
+                            e.size < 0 ||
+                                e.size <=
+                                McArchiveImport.MAX_ENTRY_BYTES,
+                        ) {
+                            "世界包里有文件过大（${e.name} 超过" +
+                                " 128MB），已拒绝导入"
+                        }
                         out.parentFile?.mkdirs()
+                        var entryBytes = 0L
                         zf.getInputStream(e).use { input ->
                             out.outputStream().buffered().use { output ->
                                 val buffer = ByteArray(64 * 1024)
                                 while (true) {
                                     val read = input.read(buffer)
                                     if (read < 0) break
+                                    entryBytes += read
                                     totalBytes += read
+                                    require(
+                                        entryBytes <=
+                                            McArchiveImport
+                                                .MAX_ENTRY_BYTES,
+                                    ) {
+                                        "世界包里有文件过大" +
+                                            "（${e.name} 解压后超过" +
+                                            " 128MB），已拒绝导入"
+                                    }
                                     require(totalBytes <= maxBytes) {
-                                        "世界包解压后过大或存储空间不足"
+                                        "世界包解压后过大（超过 1GB）" +
+                                            "或存储空间不足"
                                     }
                                     output.write(buffer, 0, read)
                                 }

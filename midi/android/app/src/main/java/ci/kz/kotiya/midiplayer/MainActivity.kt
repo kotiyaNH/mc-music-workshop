@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -28,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -48,10 +51,14 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import ci.kz.kotiya.midiplayer.core2.CoreCoverEngine
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
+import ci.kz.kotiya.midiplayer.core2.CoreMidi
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
+import ci.kz.kotiya.midiplayer.core2.ZipImportProbe
 import ci.kz.kotiya.midiplayer.ui2.Ui2AboutPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2ControlPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2EditorPanel
@@ -77,6 +84,7 @@ import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -251,6 +259,122 @@ private fun copyFileAtomically(source: File, target: File) {
     }
 }
 
+/**
+ * 从 zip 流式限读单个条目到内存：声明大小先粗筛、实际
+ * 读出字节再把关，超限抛错。条目名只作查找键，永不
+ * 拼落盘路径，无 Zip Slip 面。阻塞调用，须 IO 线程。
+ */
+private fun readZipEntryLimited(
+    zipFile: File,
+    entryName: String,
+    maxBytes: Long,
+    tooLargeMessage: String,
+): ByteArray {
+    java.util.zip.ZipFile(zipFile).use { zip ->
+        val entry = zip.getEntry(entryName)
+            ?: throw java.io.IOException(
+                "压缩包里找不到条目：$entryName",
+            )
+        require(entry.size < 0 || entry.size <= maxBytes) {
+            tooLargeMessage
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        zip.getInputStream(entry).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                require(total <= maxBytes) { tooLargeMessage }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
+}
+
+/**
+ * 把 zip 单个音色条目流式解到 cache 自选临时名（包内
+ * 路径只取净化后的文件名，canonical 父目录复验）：
+ * 上限与音色库直导入写入硬顶一致（4GB-1），剩余空间
+ * 不足先拒；边写边查，失败删半成品。调用方用后删除。
+ * 阻塞调用，须 IO 线程。
+ */
+private fun extractZipEntryToCache(
+    cacheDir: File,
+    zipFile: File,
+    entryName: String,
+): File {
+    val dir = File(cacheDir, "shared-archives").apply { mkdirs() }
+    val safeName = sanitizeExportName(
+        entryName.substringAfterLast('/')
+            .substringAfterLast('\\'),
+        "音色库.sf2",
+    )
+    val target = File(
+        dir,
+        System.currentTimeMillis().toString() + "-" + safeName,
+    )
+    require(target.canonicalFile.parentFile == dir.canonicalFile) {
+        "音色条目文件名不合法：$entryName"
+    }
+    val maxBytes = 4_294_967_295L
+    try {
+        java.util.zip.ZipFile(zipFile).use { zip ->
+            val entry = zip.getEntry(entryName)
+                ?: throw java.io.IOException(
+                    "压缩包里找不到条目：$entryName",
+                )
+            require(entry.size < 0 || entry.size <= maxBytes) {
+                "音色库文件大小异常，导入已取消"
+            }
+            val usable = dir.usableSpace
+            require(
+                entry.size < 0 || usable <= 0 ||
+                    entry.size <= usable,
+            ) { "存储空间不足，音色库导入已取消" }
+            val buffer = ByteArray(256 * 1024)
+            var total = 0L
+            zip.getInputStream(entry).use { input ->
+                target.outputStream().buffered().use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        require(total <= maxBytes) {
+                            "音色库文件大小异常，导入已取消"
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) {
+        target.delete()
+        throw e
+    }
+    return target
+}
+
+/** UTF-8 严格解码：坏字节明示拒绝，不替换字符蒙混。 */
+private fun decodeUtf8Strict(bytes: ByteArray, label: String): String =
+    try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(
+                java.nio.charset.CodingErrorAction.REPORT,
+            )
+            .onUnmappableCharacter(
+                java.nio.charset.CodingErrorAction.REPORT,
+            )
+            .decode(java.nio.ByteBuffer.wrap(bytes))
+            .toString()
+    } catch (_: Exception) {
+        throw java.io.IOException(
+            "$label 不是有效的 UTF-8 文本。",
+        )
+    }
+
 private fun CoreTrack.toSong(): Song =
     Song(id = id, title = title, file = file, duration = duration,
         channelCount = channelCount, noteCount = noteCount)
@@ -279,6 +403,10 @@ private fun McApp(
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
     var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
     var workshopSavePick by remember { mutableStateOf<Pair<File, Long>?>(null) }
+    var workshopArchivePick by remember {
+        mutableStateOf<Pair<File, Long>?>(null)
+    }
+    var pickerForArchive by remember { mutableStateOf(false) }
     var followPlayhead by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(true) }
     var shellManager by remember { mutableStateOf<Win2Manager?>(null) }
@@ -445,7 +573,7 @@ private fun McApp(
         }
     }
 
-    suspend fun importSyncText(text: String) {
+    suspend fun importSyncText(text: String): String {
             try {
                 val report = withContext(Dispatchers.IO) {
                     // 用导入当刻的曲库/音色快照，不用组合期捕获的旧值
@@ -490,6 +618,7 @@ private fun McApp(
                 syncStatus = "同步包导入失败：${e.message ?: "未知错误"}"
                 errorMessage = syncStatus
             }
+            return syncStatus
     }
 
 
@@ -510,9 +639,181 @@ private fun McApp(
         }
     }
 
+    /**
+     * 压缩包探包分发：先 ZipImportProbe.probe 按内容路由，
+     * 不再一律当 MC 存档丢工坊。MC_WORLD 走工坊存档导入；
+     * MIDI 逐条限读走曲库批量导入；音色逐条解到 cache
+     * 临时件走音色库 importFromFile（校验/硬顶同直导入）；
+     * 同步包逐条限读合并；MIXED 能导的都导并逐项汇报；
+     * UNKNOWN 明示拒绝。条目永不按包内路径落盘（只流式
+     * 读字节/自选临时名），无 Zip Slip 面。
+     */
+    suspend fun importZipArchive(file: File, displayName: String) {
+        val probe = withContext(Dispatchers.IO) {
+            ZipImportProbe.probe(file)
+        }
+        if (probe.kind == ZipImportProbe.Kind.UNKNOWN) {
+            file.delete()
+            errorMessage = "无法导入「$displayName」：" +
+                (probe.note ?: "压缩包内容无法识别") +
+                "。已拒绝导入，没有当作 MC 存档处理。"
+            return
+        }
+        if (probe.kind == ZipImportProbe.Kind.MC_WORLD) {
+            workshopArchivePick = file to System.currentTimeMillis()
+            openWindow(Win2Kind.WORKSHOP)
+            return
+        }
+        val receipts = mutableListOf<String>()
+        var failures = 0
+        probe.note?.let {
+            failures += 1
+            receipts += "注意：$it，未探到的条目没有导入"
+        }
+        var firstTrack: CoreTrack? = null
+        var lastFont: SoundFontEntry? = null
+
+        val midiEntries = probe.midiEntries.distinct()
+        if (midiEntries.size != probe.midiEntries.size) {
+            receipts += "压缩包里有重名 MIDI 条目，只按第一条导入"
+        }
+        if (midiEntries.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                library.prepareBatchImport()
+            }
+            try {
+                for (entryName in midiEntries) {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            val bytes = readZipEntryLimited(
+                                file, entryName,
+                                CoreMidi.MAX_INPUT_BYTES.toLong(),
+                                "MIDI 条目超过 64MB 上限",
+                            )
+                            library.importBytesWithResult(
+                                bytes,
+                                entryName.substringAfterLast('/')
+                                    .substringAfterLast('\\'),
+                                deferReload = true,
+                            )
+                        }
+                        if (firstTrack == null) {
+                            firstTrack = result.track
+                        }
+                        receipts += if (result.duplicate) {
+                            "MIDI 已存在跳过：$entryName"
+                        } else {
+                            "MIDI 已导入：$entryName"
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failures += 1
+                        receipts += "MIDI 失败：$entryName" +
+                            "（${e.message ?: "未知错误"}）"
+                    }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    library.reload()
+                }
+            }
+        }
+
+        val fontEntries = probe.soundFontEntries.distinct()
+        if (fontEntries.size != probe.soundFontEntries.size) {
+            receipts += "压缩包里有重名音色条目，只按第一条导入"
+        }
+        for (entryName in fontEntries) {
+            try {
+                val entry = withContext(Dispatchers.IO) {
+                    val temp = extractZipEntryToCache(
+                        context.cacheDir, file, entryName,
+                    )
+                    try {
+                        soundFontStore.importFromFile(temp)
+                    } finally {
+                        temp.delete()
+                    }
+                }
+                lastFont = entry
+                receipts += "音色库已导入：$entryName" +
+                    "（${entry.name}）"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += 1
+                receipts += "音色库失败：$entryName" +
+                    "（${e.message ?: "未知错误"}）"
+            }
+        }
+        lastFont?.let { CorePlayer.selectSoundFont(it) }
+
+        val syncEntries = probe.syncPackageEntries.distinct()
+        if (syncEntries.size != probe.syncPackageEntries.size) {
+            receipts += "压缩包里有重名同步包条目，只按第一条导入"
+        }
+        for (entryName in syncEntries) {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    val bytes = readZipEntryLimited(
+                        file, entryName,
+                        LibrarySyncProtocol.MAX_PACKAGE_BYTES
+                            .toLong(),
+                        "同步包超过 2 MB 上限，已拒绝导入。",
+                    )
+                    decodeUtf8Strict(bytes, "同步包")
+                }
+                val status = importSyncText(text)
+                if (status.contains("失败")) {
+                    failures += 1
+                    receipts += "同步包失败：$entryName（$status）"
+                } else {
+                    receipts += "同步包已合并：$entryName（$status）"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += 1
+                receipts += "同步包失败：$entryName" +
+                    "（${e.message ?: "未知错误"}）"
+            }
+        }
+
+        if (probe.isMcWorld) {
+            workshopArchivePick = file to System.currentTimeMillis()
+            receipts += "MC 存档：已送工坊，请在工坊确认导入"
+        } else {
+            file.delete()
+        }
+        firstTrack?.let { playTrack(it) }
+        if (probe.isMcWorld) openWindow(Win2Kind.WORKSHOP)
+        if (failures > 0 ||
+            probe.kind == ZipImportProbe.Kind.MIXED
+        ) {
+            val shown = receipts.take(50)
+            errorMessage = "「$displayName」导入结果：" +
+                "成功 ${receipts.size - failures} 项、" +
+                "失败/未导 $failures 项\n" +
+                shown.joinToString("\n") +
+                if (receipts.size > shown.size) {
+                    "\n…还有 ${receipts.size - shown.size} 项未列出"
+                } else {
+                    ""
+                }
+        } else if (receipts.size == 1) {
+            snackbar.showSnackbar(receipts[0])
+        } else {
+            snackbar.showSnackbar(
+                "「$displayName」导入完成，共 ${receipts.size} 项",
+            )
+        }
+    }
+
     // 外部 App 分享/打开分发（与 iOS 同口径）：MIDI/kar/rmi
     // 及无扩展名靠解析验证导入播放，SF2/SF3/DLS 导入并启用，
-    // JSON 同步包合并；成败都明说，不再只认 MIDI 静默失败。
+    // JSON 同步包合并，zip/mcworld/mcpack 先探包按内容
+    // 分发（见 importZipArchive）；成败都明说。
     fun importExternalUri(uri: Uri) {
         scope.launch {
             try {
@@ -538,6 +839,48 @@ private fun McApp(
                 val ext = name.substringAfterLast('.', "")
                     .lowercase()
                 when {
+                    ext in listOf("zip", "mcworld", "mcpack") -> {
+                        val file = withContext(Dispatchers.IO) {
+                            val input = context.contentResolver
+                                .openInputStream(uri)
+                                ?: throw java.io.IOException(
+                                    "读不到这个存档压缩包",
+                                )
+                            val dir = File(
+                                context.cacheDir, "shared-archives",
+                            ).apply { mkdirs() }
+                            val safeName = name
+                                .substringAfterLast('/')
+                                .substringAfterLast('\\')
+                                .ifBlank { "存档.zip" }
+                            val target = File(
+                                dir,
+                                System.currentTimeMillis()
+                                    .toString() + "-" + safeName,
+                            )
+                            input.use { src ->
+                                target.outputStream().use { out ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    var total = 0L
+                                    while (true) {
+                                        val read = src.read(buffer)
+                                        if (read < 0) break
+                                        total += read
+                                        require(
+                                            total <=
+                                                2L * 1024 * 1024 * 1024,
+                                        ) {
+                                            "存档压缩包超过 2 GB，" +
+                                                "已拒绝导入。"
+                                        }
+                                        out.write(buffer, 0, read)
+                                    }
+                                }
+                            }
+                            target
+                        }
+                        importZipArchive(file, name)
+                    }
                     ext in listOf("sf2", "sf3", "dls") -> {
                         // 走音色库自带 importFromUri：大小申报
                         // 校验+硬顶+校验落盘，不无上限拷 cache
@@ -630,16 +973,48 @@ private fun McApp(
         val controller = WindowCompat.getInsetsController(
             act.window, act.window.decorView,
         )
+        // 刘海区短边延伸：全屏时内容不因挖孔留黑边/跳变
+        if (Build.VERSION.SDK_INT >= 28) {
+            act.window.attributes =
+                act.window.attributes.apply {
+                    layoutInDisplayCutoutMode = android.view
+                        .WindowManager.LayoutParams
+                        .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+        }
         if (fullscreen) {
+            // 固定瞬时栏行为：滑动短暂露出后自动隐，
+            // 布局 insets 由 Scaffold 侧固定（见下），
+            // 露出期间桌面不被顶起浮动。
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
     LaunchedEffect(fullscreen) { applyFullscreen() }
+    // 从文件选择器/后台回来系统栏常被系统恢复显示：
+    // ON_RESUME 重申全屏，不等用户再切一次开关。
+    DisposableEffect(activity, fullscreen) {
+        val lifecycle = activity?.let {
+            (it as? ComponentActivity)?.lifecycle
+        }
+        if (lifecycle == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    applyFullscreen()
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+    }
     // 曲库刷新/导入只保序同步队列，不重置用户队列与当前曲。
     LaunchedEffect(tracks) {
         CorePlayer.refreshQueueFromLibrary(tracks)
@@ -696,20 +1071,64 @@ private fun McApp(
         },
     )
 
-    // 编辑器解析（当前曲或首曲，后台解析）
+    // 编辑器解析（当前曲或首曲，后台解析）。双解析降级：
+    // core2 已知音符数（当前曲用播放解析结果，未播的首曲
+    // 用曲库扫描音符数）超阈值先明示降级、不打开编辑，
+    // 不让旧解析器再建第二份全量对象图；未超才解析且
+    // 带 noteLimit 中途把关（乐谱入口同口径，见 Ui2Panels）。
     val editorTrack = state.currentTrack ?: tracks.firstOrNull()
-    val editorParsed by produceState<ParsedMidi?>(
-        initialValue = null, editorTrack?.id,
+    val editorKnownNotes = if (
+        state.currentTrack?.id != null &&
+        state.currentTrack?.id == editorTrack?.id
     ) {
-        value = null
+        state.parsed?.notes?.size ?: editorTrack?.noteCount ?: 0
+    } else {
+        editorTrack?.noteCount ?: 0
+    }
+    val editorState by produceState<Pair<ParsedMidi?, String?>>(
+        initialValue = null to null,
+        editorTrack?.id, editorKnownNotes,
+    ) {
+        value = null to null
         val track = editorTrack ?: return@produceState
-        value = withContext(Dispatchers.IO) {
-            runCatching { ParsedMidi.parse(track.file.readBytes()) }.getOrNull()
+        val degrade = ParsedMidi.legacyDegradeReason(
+            editorKnownNotes,
+        )
+        if (degrade != null) {
+            value = null to degrade
+            return@produceState
+        }
+        value = withContext<Pair<ParsedMidi?, String?>>(
+            Dispatchers.IO,
+        ) {
+            runCatching {
+                ParsedMidi.parse(
+                    track.file.readBytes(),
+                    noteLimit =
+                        ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT,
+                )
+            }.fold(
+                onSuccess = { it to null },
+                onFailure = {
+                    null to "编辑器解析失败：" +
+                        (it.message ?: "未知错误")
+                },
+            )
         }
     }
+    val editorParsed = editorState.first
+    val editorDegrade = editorState.second
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        // insets 不跳变：全屏恒 0（瞬时栏露出不顶桌面），
+        // 非全屏用忽略可见性的系统栏高（栏显隐不改布局）。
+        // 只随 fullscreen 开关本身变一次，不随瞬时栏变。
+        contentWindowInsets = if (fullscreen) {
+            WindowInsets(0, 0, 0, 0)
+        } else {
+            WindowInsets.systemBarsIgnoringVisibility
+        },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             ShellRoot(
@@ -750,7 +1169,15 @@ private fun McApp(
                             channelUserVolumes = state.channelUserVolumes,
                             transpose = state.transpose,
                             savePick = workshopSavePick,
-                            onPickSave = { pickerMode = PickerMode.WORKSHOP_SAVE },
+                            onPickSave = {
+                                pickerForArchive = false
+                                pickerMode = PickerMode.WORKSHOP_SAVE
+                            },
+                            archivePick = workshopArchivePick,
+                            onPickArchive = {
+                                pickerForArchive = true
+                                pickerMode = PickerMode.WORKSHOP_SAVE
+                            },
                             onExport = { file, name ->
                                 requestSave(file, name, "MC 工坊")
                             },
@@ -803,6 +1230,7 @@ private fun McApp(
                     Win2Kind.EDITOR to {
                         Ui2EditorPanel(
                             parsed = editorParsed,
+                            degradeReason = editorDegrade,
                             title = editorTrack?.let {
                                 displayTitles[it.id] ?:
                                     library.displayTitle(it)
@@ -903,7 +1331,13 @@ private fun McApp(
                         files.firstOrNull()?.let { importSoundFontFile(it) }
                     PickerMode.WORKSHOP_SAVE ->
                         files.firstOrNull()?.let { file ->
-                            workshopSavePick = file to System.currentTimeMillis()
+                            if (pickerForArchive) {
+                                workshopArchivePick =
+                                    file to System.currentTimeMillis()
+                            } else {
+                                workshopSavePick =
+                                    file to System.currentTimeMillis()
+                            }
                             openWindow(Win2Kind.WORKSHOP)
                         }
                     PickerMode.SYNC_IMPORT ->

@@ -149,14 +149,19 @@ void sanitizeRegions(SynthWrapper* wrapper) {
     }
 }
 
-// 软削波（防爆音限幅）：小信号近线性，峰值压回 [-1,1]。
+// 软削波（防爆音限幅）：小信号近线性，天花板 -1dB。
+// SF2 render 与 renderMix（SF2+音符盒统一混音）共用本函数，
+// 两条链路同一限幅口径。
 float softClip(float x) {
     if (!std::isfinite(x)) return 0.0f;  // NaN/Inf 转 int16 是 UB
     // tanh 全程连续：旧分段公式在 |x|=1.5 处值≈0.929 却直接
     // 跳 1.0，密集段穿越阈值产生 0.07 阶跃咔哒/失真。
-    // tanh 小信号与旧曲线几乎重合（x=0.5:0.462/0.466），
-    // 大信号平滑渐近 ±1，无阶跃。
-    return std::tanh(x);
+    // 天花板降到 -1dB（0.891）：y = 0.891*tanh(x/0.891)，
+    // 膝点按原比例缩放（输入膝点同步 ×0.891），零点斜率
+    // 仍为 1，小信号音量不变，峰值平滑渐近 ±0.891，
+    // 给后级重采样/编码留 1dB 余量防真峰值过冲。
+    constexpr float kCeiling = 0.891f;  // -1dB
+    return kCeiling * std::tanh(x / kCeiling);
 }
 
 // TPDF 抖动转 PCM16：旧版 float 直接截断转 int16，低电平
@@ -598,7 +603,10 @@ Java_ci_kz_kotiya_midiplayer_NativeSynth_renderMix(
         }
     }
     auto* noteBlock = noteBlockFromHandle(noteBlockHandle);
-    if (noteBlock != nullptr) {
+    // 无活跃声部/淡出尾时跳过音符盒整段渲染（旧版恒双
+    // 渲染：SF2 模式下音符盒每块空转清零+扫描 64 声部）。
+    // Kotlin 侧快照已按模式只传一路句柄，这里再兜一层。
+    if (noteBlock != nullptr && noteBlock->hasActiveVoices()) {
         noteBlock->renderFloat(scratch, frames, true);
     }
     int16_t* out = data + offsetFrames * 2;
@@ -665,9 +673,27 @@ Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_noteOn(
         synth->noteOn(channel, clampInt(instrument, 0, 127),
                       clampInt(pitch, 0, 127),
                       clampInt(velocity, 0, 127),
-                      clampFinite(channelGain, 0.0f, 2.0f, 0.0f),
+                      clampFinite(channelGain, 0.0f, 1.0f, 0.0f),
                       clampFinite(pan, -1.0f, 1.0f, 0.0f),
                       clampFinite(bendSemitones, -24.0f, 24.0f, 0.0f));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_noteOnMerged(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint channel,
+    jint instrument, jint pitch, jint velocity, jfloat channelGain,
+    jfloat pan, jfloat bendSemitones, jfloat gainMultiplier) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth = noteBlockFromHandle(handle);
+    if (synth != nullptr && validChannel(channel)) {
+        synth->noteOn(channel, clampInt(instrument, 0, 127),
+                      clampInt(pitch, 0, 127),
+                      clampInt(velocity, 0, 127),
+                      clampFinite(channelGain, 0.0f, 1.0f, 0.0f),
+                      clampFinite(pan, -1.0f, 1.0f, 0.0f),
+                      clampFinite(bendSemitones, -24.0f, 24.0f, 0.0f),
+                      clampFinite(gainMultiplier, 1.0f, 8.0f, 1.0f));
     }
 }
 
@@ -694,6 +720,18 @@ Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_setPedal(
 }
 
 JNIEXPORT void JNICALL
+Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_setModulation(
+    JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint channel,
+    jfloat depth) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto* synth = noteBlockFromHandle(handle);
+    if (synth != nullptr && validChannel(channel)) {
+        synth->setModulation(channel,
+                             clampFinite(depth, 0.0f, 1.0f, 0.0f));
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_setChannelGain(
     JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jint channel,
     jfloat gain) {
@@ -701,7 +739,7 @@ Java_ci_kz_kotiya_midiplayer_NoteBlockSynth_setChannelGain(
     auto* synth = noteBlockFromHandle(handle);
     if (synth != nullptr && validChannel(channel)) {
         synth->setChannelGain(channel,
-                              clampFinite(gain, 0.0f, 2.0f, 0.0f));
+                              clampFinite(gain, 0.0f, 1.0f, 0.0f));
     }
 }
 

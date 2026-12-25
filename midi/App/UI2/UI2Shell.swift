@@ -34,9 +34,13 @@ enum UI2Landscape {
         _ sizeClass: UserInterfaceSizeClass?) -> Bool {
         sizeClass == .compact
     }
-    /// 横屏 Dock 避让高：胶囊 46 + 底距 6 + 余量，
+    /// 横屏 Dock 避让：物理口径 84×0.85≈71
+    /// 减底部安全区（DesignTokens 单一推导），
     /// 各页滚动内容末行滚出 Dock 之上用。
-    static let dockClearance: CGFloat = 46
+    static var dockClearance: CGFloat {
+        DesignTokens.bottomClearancePadding(
+            landscape: true)
+    }
 }
 
 // MARK: - Tab
@@ -267,7 +271,7 @@ struct UI2Backdrop: View {
 /// 三段悬浮 Dock（本屏唯一玻璃层）：
 /// 左 48 圆玻璃「+」Menu（导入 MIDI / .sf2 / 同步包，
 /// 菜单由系统锚定按钮向上弹出，不压 Dock）；
-/// 中 52 高玻璃胶囊 4 纯图标，选中半透明液态高光
+/// 中 56 高玻璃胶囊（主胶囊档） 4 纯图标，选中半透明液态高光
 /// 滑块 matchedGeometryEffect 滑动（禁死白实心）；
 /// 右 48 圆形封面 + 2pt 进度环，点击开播放页。
 /// 每个按钮均接线：导入走回调、tab 走绑定、
@@ -293,10 +297,13 @@ struct UI2Dock: View {
         UI2Landscape.isCompact(verticalSizeClass)
     }
     private var roundSize: CGFloat {
-        isLandscape ? 44 : DesignTokens.dockRoundSize
+        DesignTokens.scaled(DesignTokens.dockRoundSize,
+                            landscape: isLandscape)
     }
     private var capsuleHeight: CGFloat {
-        isLandscape ? 46 : DesignTokens.dockCapsuleHeight
+        DesignTokens.scaled(
+            DesignTokens.dockCapsuleHeight,
+            landscape: isLandscape)
     }
     private var iconSize: CGFloat { isLandscape ? 19 : 22 }
 
@@ -312,7 +319,8 @@ struct UI2Dock: View {
 
     var body: some View {
         GlassEffectContainer(spacing: 12) {
-            HStack(spacing: isLandscape ? 10 : 12) {
+            HStack(alignment: .bottom,
+                   spacing: isLandscape ? 10 : 12) {
                 importMenuButton
                 tabCapsule
                 if !desktop.isHidden(.transport) {
@@ -324,9 +332,10 @@ struct UI2Dock: View {
         // 横屏限宽居中（安全区内，左右避灵动岛），
         // 不再横贯整屏压内容
         .frame(maxWidth: isLandscape ? 560 : .infinity)
-        .padding(.horizontal, 14)
-        .padding(.bottom, isLandscape ? 8
-                 : DesignTokens.dockBottomInset)
+        .padding(.horizontal, DesignTokens.margin)
+        .padding(.bottom, DesignTokens.scaled(
+            DesignTokens.dockBottomInset,
+            landscape: isLandscape))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
@@ -415,8 +424,8 @@ struct UI2Dock: View {
     private var selectionSlider: some View {
         Circle()
             .fill(Color.black.opacity(0.72))
-            .frame(width: isLandscape ? 38 : 48,
-                   height: isLandscape ? 38 : 48)
+            .frame(width: capsuleHeight - 8,
+                   height: capsuleHeight - 8)
             .matchedGeometryEffect(id: "ui2DockSelection",
                                    in: dockNS)
     }
@@ -429,7 +438,7 @@ struct UI2Dock: View {
 /// 外圈 2pt 进度环 = position / duration。
 /// 独立叶子订阅 engine，position 高频发布只重绘本钮。
 struct UI2DockCoverButton: View {
-    /// 总径（竖屏 56 / 横屏紧凑 44，由 Dock 传入）
+    /// 总径（竖屏 48 / 横屏 ×0.85，由 Dock 传入）
     var size: CGFloat = DesignTokens.dockRoundSize
     let action: () -> Void
 
@@ -609,7 +618,7 @@ struct UI2RootView: View {
                 ZStack {
                     UI2Backdrop()
                     content
-                        .ui2StaggerAppear(1)
+                        .ui2StaggerAppear(1, key: "shell-content")
                     dockLayer
                 }
             }) {
@@ -678,7 +687,7 @@ struct UI2RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottom)
-        .ui2StaggerAppear(2)
+        .ui2StaggerAppear(2, key: "shell-dock")
         // 贴物理底边：安全区只避 Home 指示条，
         // 悬浮 Dock 与原生 tab bar 同口径压进
         // 指示条区，底距由 dockBottomInset 定

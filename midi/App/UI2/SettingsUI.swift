@@ -213,8 +213,8 @@ struct UI2SettingsSheet: View {
                     }
                 }
                 .padding(.horizontal, DesignTokens.margin)
-                .padding(.top, isLandscape ? 4 : 8)
-                .padding(.bottom, isLandscape ? 24 : 40)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
                 .frame(maxWidth: isLandscape ? 980 : 680,
                        alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -250,15 +250,20 @@ struct UI2SettingsSheet: View {
                         isLandscape ? 22 : 30))
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
-                WhiteCircleButton(systemImage: "checkmark",
-                                  size: isLandscape ? 44 : 48) {
+                WhiteCircleButton(
+                    systemImage: "checkmark",
+                    size: DesignTokens.scaled(
+                        DesignTokens.roundButtonSize,
+                        landscape: isLandscape)) {
                     dismiss()
                 }
                 .accessibilityLabel("完成并关闭设置")
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, isLandscape ? 8 : 14)
-            .padding(.bottom, isLandscape ? 6 : 10)
+            .padding(.top, DesignTokens.scaled(
+                DesignTokens.topBarInset,
+                landscape: isLandscape))
+            .padding(.bottom, 8)
             .frame(maxWidth: isLandscape ? 980 : 680)
             .frame(maxWidth: .infinity)
             // D2：顶栏加背景材质（.bar 随深浅自适应），
@@ -686,12 +691,12 @@ struct UI2SettingsSheet: View {
             // 不再同色卡套卡 + 描边硬撑；选中才描边
             .background(DesignTokens.cardStrong,
                         in: RoundedRectangle(
-                            cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20,
+                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
                 .stroke(DesignTokens.accent, lineWidth: 2)
                 .opacity(selected ? 1 : 0))
-            .contentShape(RoundedRectangle(cornerRadius: 20,
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                            style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -960,7 +965,7 @@ struct UI2SettingsSheet: View {
             ForEach(library.tracks) { track in
                 HStack(spacing: 10) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 11,
+                        RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous)
                             .fill(DesignTokens.cardStrong)
                         Image(systemName: "music.note")
@@ -1044,6 +1049,9 @@ struct UI2SettingsSheet: View {
                 }
             }
             Divider().overlay(DesignTokens.glassStroke)
+            LibrarySyncCorruptRecoveryView {
+                library.reloadAfterSyncImport()
+            }
             actionRow("导出同步包", icon: "square.and.arrow.up") {
                 exportSync()
             }
@@ -1291,7 +1299,7 @@ struct UI2SettingsSheet: View {
                 .frame(height: isLandscape ? 140 : 240)
                 .padding(12)
                 .background(DesignTokens.card,
-                            in: RoundedRectangle(cornerRadius: 14,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                  style: .continuous))
             }
         }

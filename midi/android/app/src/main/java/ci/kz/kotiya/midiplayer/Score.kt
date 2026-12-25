@@ -32,10 +32,10 @@ import kotlin.math.min
  * - Paint/缓冲区为成员复用：draw/noteTimeAt 全程 synchronized；exportPng 只在
  *   逐行渲染时短暂持锁，PNG 压缩与落盘在锁外（调用方仍须在后台线程调用，
  *   压缩本身耗时）。导出写同目录临时文件后原子 rename，失败不毁旧导出。
- * - 拍号分母：ParsedMidi 模型暂无 beatUnit 字段（解析器只读了分子），
- *   beatTimes 按四分音符拍推进、小节 = beatsPerBar 个四分拍，故谱面按
- *   本模型的拍单位画分母 4（与实际小节长度自洽），不再画「?」占位；
- *   原曲若为 6/8 等，分母与真实拍号的差异待解析器补 beatUnit 后修正。
+ * - 拍号：分子 beatsPerBar / 分母 beatUnit 均为原曲真值（6/8 画
+ *   6/8）。beatTimes 仍是四分音符网格，小节长度折合四分拍数
+ *   beatsPerBar*4/beatUnit（6/8 = 3、3/2 = 6、3/8 = 1.5），
+ *   小节线可落在四分拍之间（拍间插值定位）。
  * - 屏幕绘制为电脑 DAW 式多行系统分页：线距有绝对钳制（见 MAX_GAP），
  *   缩放同时改变线距与每行小节数/每页行数；单页音符数有硬上限抽稀，
  *   大曲只渲染当前页可见行，不整曲入缓冲。谱号/临时记号/休止符全部
@@ -110,6 +110,10 @@ object ScoreRenderer {
     // 17481 音大曲整曲落入一页也不会溢出/逐音绘制。
     private const val MAX_DRAW_NOTES = 2600
     private const val MAX_NOTES_PER_GROUP = 16
+    // 单行 collect 扫描封顶：窗口内音符再多也只等距抽样扫这么多，
+    // 不让黑 MIDI 一页把每帧扫描拖到十万级（抽稀只影响谱面密度，
+    // 与 MAX_DRAW_NOTES 同口径降级；正常曲目远低于此值不触发）。
+    private const val MAX_COLLECT_SCAN = 16_384
     private const val MAX_ROWS_PER_PAGE = 6
     private const val MAX_BARS_PER_ROW = 8
 
@@ -372,21 +376,15 @@ object ScoreRenderer {
         }
         val bpb = max(1, parsed.beatsPerBar)
         val beatLen0 = beatLenAt(parsed, 0.0)
-        val barDur0 = bpb * beatLen0
+        val barDur0 = barQuarters(parsed) * beatLen0
         val beats = parsed.beatTimes
-        // 小节起始时间表（纯读 parsed，锁外算）
-        val barStarts: DoubleArray
-        val totalBars: Int
-        if (beats.isNotEmpty()) {
-            totalBars = max(1, (beats.size + bpb - 1) / bpb)
-            barStarts = DoubleArray(totalBars) { k ->
-                val bi = k * bpb
-                if (bi < beats.size) beats[bi] else beats[beats.size - 1] + (bi - beats.size + 1) * beatLen0
-            }
+        // 小节起始时间表（纯读 parsed，锁外算；barStartAt 纯函数）
+        val totalBars: Int = if (beats.isNotEmpty()) {
+            max(1, ceil(beats.size / barQuarters(parsed)).toInt())
         } else {
-            totalBars = max(1, ceil(max(parsed.duration, 0.0) / barDur0).toInt())
-            barStarts = DoubleArray(totalBars) { k -> k * barDur0 }
+            max(1, ceil(max(parsed.duration, 0.0) / barDur0).toInt())
         }
+        val barStarts = DoubleArray(totalBars) { k -> barStartAt(parsed, k) }
         val endTime = max(parsed.duration, barStarts[totalBars - 1]) + beatLen0 * 0.5
 
         val mode = synchronized(this) { modeFor(parsed, channel) }
@@ -439,8 +437,7 @@ object ScoreRenderer {
                 } else {
                     MAJOR_NAMES[fifths + 7] + " 大调"
                 }
-                // 分母按本模型四分拍单位画 4（见类注释），不画「?」占位
-                val sub = "通道 ${channel + 1} · $bpb/4 拍号" +
+                val sub = "通道 ${channel + 1} · $bpb/${beatUnitOf(parsed)} 拍号" +
                     " · $keyName · 共 $totalBars 小节"
                 canvas.drawText(ellipsize(sub, imgW - 96f), 48f, 118f, textPaint)
             }
@@ -595,7 +592,7 @@ object ScoreRenderer {
         val headerGaps = 0.35f + 0.15f + 2.05f + keyW + 1.45f + 0.55f
         val musicW = max(areaWidth - headerGaps * gap, 4f * gap)
         val barsPerRow = (musicW / (12.5f * gap)).toInt().coerceIn(1, MAX_BARS_PER_ROW)
-        val barDur = max(1, parsed.beatsPerBar) * beatLenAt(parsed, viewStart)
+        val barDur = barQuarters(parsed) * beatLenAt(parsed, viewStart)
         val pageDur = rows * barsPerRow * barDur
         val pageStart = if (viewStart > 0.0 && pageDur < windowSeconds) {
             max(0.0, viewStart + windowSeconds * 0.25 - pageDur * 0.25)
@@ -754,12 +751,53 @@ object ScoreRenderer {
         return i
     }
 
-    private fun barIndexAt(parsed: ParsedMidi, time: Double, beatLen: Double): Int {
-        val bpb = max(1, parsed.beatsPerBar)
+    /** 拍号分母消毒：解析器已校验 1..64 的 2 的幂，非法回退 4。 */
+    private fun beatUnitOf(parsed: ParsedMidi): Int =
+        parsed.beatUnit.takeIf { it in setOf(1, 2, 4, 8, 16, 32, 64) } ?: 4
+
+    /**
+     * 每小节折合四分拍数：6/8 = 3、3/2 = 6、3/8 = 1.5。
+     * beatTimes 是四分网格，故小节线可落在四分拍之间。
+     */
+    private fun barQuarters(parsed: ParsedMidi): Double =
+        max(1, parsed.beatsPerBar) * 4.0 / beatUnitOf(parsed)
+
+    /**
+     * 第 [bar] 小节起始时间（bar 从 0 起）：其四分拍位置在
+     * beatTimes 间插值，超出拍表按末拍长外推；无拍表（SMPTE）
+     * 按首拍长推算。
+     */
+    private fun barStartAt(parsed: ParsedMidi, bar: Int): Double {
+        val q = bar * barQuarters(parsed)
         val beats = parsed.beatTimes
-        if (beats.isEmpty()) return Math.floor(time / (beatLen * bpb)).toInt()
+        if (beats.isEmpty()) return q * beatLenAt(parsed, 0.0)
+        if (q <= 0.0) return beats[0] + q * beatLenAt(parsed, beats[0])
+        val i = Math.floor(q).toInt()
+        val frac = q - i
+        return when {
+            i >= beats.size - 1 -> beats[beats.size - 1] +
+                (q - (beats.size - 1)) * beatLenAt(parsed, beats[beats.size - 1])
+            frac <= 0.0 -> beats[i]
+            else -> beats[i] + frac * (beats[i + 1] - beats[i])
+        }
+    }
+
+    private fun barIndexAt(parsed: ParsedMidi, time: Double, beatLen: Double): Int {
+        val barQ = barQuarters(parsed)
+        val beats = parsed.beatTimes
+        if (beats.isEmpty()) {
+            return Math.floor(time / (beatLen * barQ) + 1e-9).toInt()
+        }
         val i = firstIndexAfter(beats, time) - 1
-        return if (i < 0) 0 else i / bpb
+        if (i < 0) return 0
+        // time 的四分拍位置（拍间插值；表外按 beatLen 外推）
+        val q = if (i + 1 < beats.size) {
+            val span = beats[i + 1] - beats[i]
+            i + if (span > 1e-9) (time - beats[i]) / span else 0.0
+        } else {
+            i + if (beatLen > 1e-9) (time - beats[i]) / beatLen else 0.0
+        }
+        return Math.floor(q / barQ + 1e-9).toInt()
     }
 
     private fun classify(beats: Double): Int {
@@ -779,22 +817,8 @@ object ScoreRenderer {
     // ================= 收集可见音符并分组 =================
 
     /** time 所在小节的起始时间（临时记号预扫的起点）。 */
-    private fun barStartTime(parsed: ParsedMidi, time: Double): Double {
-        val bpb = max(1, parsed.beatsPerBar)
-        val beatLen = beatLenAt(parsed, time)
-        val bar = barIndexAt(parsed, time, beatLen)
-        val beats = parsed.beatTimes
-        if (beats.isNotEmpty()) {
-            val idx = bar * bpb
-            return when {
-                idx in beats.indices -> beats[idx]
-                idx < 0 -> beats[0] + idx * beatLen
-                else -> beats[beats.size - 1] +
-                    (idx - beats.size + 1) * beatLen
-            }
-        }
-        return bar * bpb * beatLen
-    }
+    private fun barStartTime(parsed: ParsedMidi, time: Double): Double =
+        barStartAt(parsed, barIndexAt(parsed, time, beatLenAt(parsed, time)))
 
     private fun collect(
         parsed: ParsedMidi,
@@ -808,12 +832,22 @@ object ScoreRenderer {
     ) {
         val windowSeconds = viewEnd - viewStart
         val notes = parsed.notesByChannel[channel].orEmpty()
-        val range = parsed.channelNoteRangeInWindow(channel, viewStart, viewEnd)
+        // 长音回看有界（窗前回扫封顶），更早的超长音走侧表补齐
+        val range = parsed.channelNoteRangeInWindowBounded(
+            channel, viewStart, viewEnd,
+        )
+        val longExtra = if (range.isEmpty()) {
+            emptyList()
+        } else {
+            parsed.longNoteIndicesInChannelWindow(
+                channel, viewStart, viewEnd, range.first,
+            )
+        }
         buf.count = 0
         buf.groupCount = 0
         buf.seqCount = 0
         collectInputSorted = true
-        if (notes.isEmpty() || range.isEmpty()) return
+        if (notes.isEmpty() || (range.isEmpty() && longExtra.isEmpty())) return
 
         // 临时记号预扫：窗口从小节中间开始时，同小节窗口外先出现的
         // 升/降/还原必须计入状态，否则窗口内同音级漏标/多标读错音高。
@@ -839,14 +873,21 @@ object ScoreRenderer {
         // 乱序时按 start 重排本趟扫描下标，不让错误静默扩散；
         // 注：range 的二分选取本身仍依赖该契约，乱序输入可能漏选窗口外音。
         var sorted = true
-        for (i in scanFirst + 1..range.last) {
+        // 排序校验本身也封顶：超大窗口信任解析器契约（start 升序），
+        // 不为校验再全窗扫一遍；小窗口保持原校验+重排兜底。
+        val sortedCheckLast = if (range.isEmpty()) {
+            scanFirst - 1
+        } else {
+            min(range.last, scanFirst + MAX_COLLECT_SCAN)
+        }
+        for (i in scanFirst + 1..sortedCheckLast) {
             if (notes[i].start < notes[i - 1].start - 1e-9) {
                 sorted = false
                 break
             }
         }
         collectInputSorted = sorted
-        val order: IntArray? = if (sorted) {
+        val order: IntArray? = if (sorted || range.isEmpty()) {
             null
         } else {
             (scanFirst..range.last)
@@ -855,7 +896,11 @@ object ScoreRenderer {
         }
         // 抽稀步长：窗口音数超单页预算时按起音组整组抽稀（见 MAX_DRAW_NOTES），
         // 缓冲只按预算分配，不随整曲音数膨胀
-        val windowCount = range.last - range.first + 1
+        val windowCount = if (range.isEmpty()) {
+            longExtra.size
+        } else {
+            range.last - range.first + 1 + longExtra.size
+        }
         val thinStride = max(1, (windowCount + MAX_DRAW_NOTES - 1) / MAX_DRAW_NOTES)
         buf.ensure(min(windowCount, MAX_DRAW_NOTES + MAX_NOTES_PER_GROUP))
 
@@ -867,9 +912,24 @@ object ScoreRenderer {
         var groupOrdinal = -1
         var groupStartTime = Double.NEGATIVE_INFINITY
         var keptInGroup = 0
-        val scanCount = range.last - scanFirst + 1
-        for (pos in 0 until scanCount) {
-            val i = order?.get(pos) ?: (scanFirst + pos)
+        val scanCount = if (range.isEmpty()) 0 else range.last - scanFirst + 1
+        // 扫描封顶：超限等距抽样（覆盖全窗不截尾）；超长音侧表
+        // 全量先行（起音更早，记号状态顺序才对，数量通常极小）。
+        val scanStride = if (scanCount > MAX_COLLECT_SCAN) {
+            (scanCount + MAX_COLLECT_SCAN - 1) / MAX_COLLECT_SCAN
+        } else {
+            1
+        }
+        var extraPos = 0
+        var mainPos = 0
+        while (extraPos < longExtra.size || mainPos < scanCount) {
+            val i = if (extraPos < longExtra.size) {
+                longExtra[extraPos++]
+            } else {
+                val idx = order?.get(mainPos) ?: (scanFirst + mainPos)
+                mainPos += scanStride
+                idx
+            }
             val note = notes[i]
             if (note.start > viewEnd) continue
             if (!includeEnd && note.start >= viewEnd - 1e-9) continue
@@ -1281,10 +1341,9 @@ object ScoreRenderer {
         finalBar: Boolean,
     ) {
         val g = layout.gap
-        val bpb = max(1, parsed.beatsPerBar)
         val viewEnd = viewStart + windowSeconds
         // 小节间距估算：太密时小节号隔几个画一个
-        val barDur = bpb * beatLenAt(parsed, viewStart)
+        val barDur = barQuarters(parsed) * beatLenAt(parsed, viewStart)
         val barSpacingPx = (layout.musicRight - layout.musicLeft) * (barDur / windowSeconds).toFloat()
         val numberStep = if (barSpacingPx > 0f) {
             max(1, ceil(2.8f * g / barSpacingPx).toInt())
@@ -1315,25 +1374,16 @@ object ScoreRenderer {
             }
         }
 
-        val beats = parsed.beatTimes
-        if (beats.isNotEmpty()) {
-            var i = firstIndexAfter(beats, viewStart - 1e-6)
-            // 回退到不大于 viewStart 的最近小节线（恰在窗首时也要画小节号）
-            var barBeat = (i / bpb) * bpb
-            if (barBeat >= beats.size) barBeat = ((beats.size - 1) / bpb) * bpb
-            i = barBeat
-            while (i < beats.size && beats[i] <= viewEnd + 1e-6) {
-                if (beats[i] >= viewStart - 1e-6) barLine(i / bpb, beats[i])
-                i += bpb
-            }
-        } else {
-            val barDurEst = bpb * beatLenAt(parsed, 0.0)
-            var k = Math.floor(viewStart / barDurEst).toInt()
-            if (k < 0) k = 0
-            while (k * barDurEst <= viewEnd + 1e-6) {
-                if (k * barDurEst >= viewStart - 1e-6) barLine(k, k * barDurEst)
-                k++
-            }
+        // 从窗首所在小节起逐条画（恰在窗首时也要画小节号）；
+        // 小节线位置由 barStartAt 按真拍号插值，guard 防极端拍号死循环
+        var bar = barIndexAt(parsed, viewStart, beatLenAt(parsed, viewStart))
+        if (bar < 0) bar = 0
+        var guard = 0
+        while (guard++ < 200_000) {
+            val t = barStartAt(parsed, bar)
+            if (t > viewEnd + 1e-6) break
+            if (t >= viewStart - 1e-6) barLine(bar, t)
+            bar++
         }
 
         if (finalBar) {
@@ -1356,12 +1406,12 @@ object ScoreRenderer {
         if (layout.mode != MODE_BASS) {
             drawClef(canvas, treble = true, top = layout.trebleTop, bottom = layout.trebleBottom, color = noteColor)
             drawKeySig(canvas, fifths, treble = true, color = noteColor)
-            if (showTimeSig) drawTimeSig(canvas, parsed.beatsPerBar, layout.trebleTop, noteColor)
+            if (showTimeSig) drawTimeSig(canvas, parsed.beatsPerBar, beatUnitOf(parsed), layout.trebleTop, noteColor)
         }
         if (layout.mode != MODE_TREBLE) {
             drawClef(canvas, treble = false, top = layout.bassTop, bottom = layout.bassBottom, color = noteColor)
             drawKeySig(canvas, fifths, treble = false, color = noteColor)
-            if (showTimeSig) drawTimeSig(canvas, parsed.beatsPerBar, layout.bassTop, noteColor)
+            if (showTimeSig) drawTimeSig(canvas, parsed.beatsPerBar, beatUnitOf(parsed), layout.bassTop, noteColor)
         }
     }
 
@@ -1448,19 +1498,30 @@ object ScoreRenderer {
         }
     }
 
-    private fun drawTimeSig(canvas: Canvas, beatsPerBar: Int, staffTop: Float, color: Int) {
+    private fun drawTimeSig(
+        canvas: Canvas,
+        beatsPerBar: Int,
+        beatUnit: Int,
+        staffTop: Float,
+        color: Int,
+    ) {
         val g = layout.gap
         textPaint.typeface = serifBold
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 1.95f * g
         textPaint.color = color
         val cx = layout.timeX + 0.72f * g
         val bpb = max(1, beatsPerBar)
         val numerator = if (bpb in DIGITS.indices) DIGITS[bpb] else bpb.toString()
+        // 两位数（分子 10..16 / 分母 16、32、64）缩小字号免溢出拍号区
+        textPaint.textSize = if (numerator.length > 1) 1.5f * g else 1.95f * g
         canvas.drawText(numerator, cx, staffTop + 1.68f * g, textPaint)
-        // 分母：本模型拍单位为四分音符（见类注释），画 4 与小节长度自洽，
-        // 不再画「?」占位
-        canvas.drawText("4", cx, staffTop + 3.68f * g, textPaint)
+        val denominator = if (beatUnit in DIGITS.indices) {
+            DIGITS[beatUnit]
+        } else {
+            beatUnit.toString()
+        }
+        textPaint.textSize = if (denominator.length > 1) 1.5f * g else 1.95f * g
+        canvas.drawText(denominator, cx, staffTop + 3.68f * g, textPaint)
     }
 
     /** 画一个升/降/还原记号，中心 (cx, cy) 对准音级线/间。全部手绘，不依赖字体字形。 */
@@ -1537,23 +1598,16 @@ object ScoreRenderer {
         staff: Int,
         noteColor: Int,
     ) {
-        val bpb = max(1, parsed.beatsPerBar)
         var segStart = gapStart
         var guard = 0
         while (segStart < gapEnd - 1e-9 && guard++ < 64) {
             // 本段结束 = 下一条小节线或间隔结束
             var segEnd = gapEnd
-            val beats = parsed.beatTimes
-            if (beats.isNotEmpty()) {
-                var i = firstIndexAfter(beats, segStart + 1e-6)
-                val rem = i % bpb
-                if (rem != 0) i += bpb - rem
-                if (i < beats.size && beats[i] < segEnd) segEnd = beats[i]
-            } else {
-                val barDur = bpb * beatLenAt(parsed, 0.0)
-                val nextBar = (Math.floor(segStart / barDur) + 1.0) * barDur
-                if (nextBar < segEnd) segEnd = nextBar
-            }
+            val nextBar = barStartAt(
+                parsed,
+                barIndexAt(parsed, segStart, beatLenAt(parsed, segStart)) + 1,
+            )
+            if (nextBar > segStart + 1e-9 && nextBar < segEnd) segEnd = nextBar
             val beatLen = beatLenAt(parsed, segStart)
             val segBeats = (segEnd - segStart) / beatLen
             if (segBeats >= 0.92) {
@@ -1620,7 +1674,6 @@ object ScoreRenderer {
         val notes = parsed.notesByChannel[channel].orEmpty()
         if (notes.isEmpty()) return
         val g = layout.gap
-        val bpb = max(1, parsed.beatsPerBar)
         strokePaint.strokeWidth = max(1.2f, 0.15f * g)
         for (i in 0 until buf.count) {
             val note = notes[buf.idx[i]]
@@ -1647,18 +1700,11 @@ object ScoreRenderer {
             }
             if (tieEndX < 0f) {
                 // 时值跨小节：从音符头画弧线到音符结束处（简化，不拆分音符）
-                val beats = parsed.beatTimes
-                var crosses = false
-                if (beats.isNotEmpty()) {
-                    var bi = firstIndexAfter(beats, note.start + 1e-6)
-                    val rem = bi % bpb
-                    if (rem != 0) bi += bpb - rem
-                    crosses = bi < beats.size && beats[bi] < note.end - 1e-6
-                } else {
-                    val barDur = bpb * beatLenAt(parsed, 0.0)
-                    val nextBar = (Math.floor(note.start / barDur) + 1.0) * barDur
-                    crosses = nextBar < note.end - 1e-6
-                }
+                val nextBar = barStartAt(
+                    parsed,
+                    barIndexAt(parsed, note.start, beatLenAt(parsed, note.start)) + 1,
+                )
+                val crosses = nextBar < note.end - 1e-6
                 if (crosses) {
                     tieEndX = if (note.end >= viewEnd) {
                         layout.musicRight

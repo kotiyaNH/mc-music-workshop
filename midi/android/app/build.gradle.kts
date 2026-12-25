@@ -5,20 +5,48 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 签名密钥只从环境变量读取（CI 里由 GitHub Secrets 注入 KEYSTORE_B64 /
-// KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD），不进仓库。
-// 本地无 secret 时不设固定签名，回退 Android 默认 debug 签名，不崩。
-val keystoreB64 = System.getenv("KEYSTORE_B64")?.replace(Regex("\\s"), "")
-val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
-val keyAliasEnv = System.getenv("KEY_ALIAS") ?: "midiplayer"
-val keyPasswordEnv = System.getenv("KEY_PASSWORD") ?: keystorePassword
-val fixedKeystoreFile = layout.buildDirectory.file("signing/fixed.p12").get().asFile
-val hasFixedSigning = !keystoreB64.isNullOrEmpty() && !keystorePassword.isNullOrEmpty()
-if (hasFixedSigning) {
-    fixedKeystoreFile.parentFile.mkdirs()
-    fixedKeystoreFile.writeBytes(Base64.getDecoder().decode(keystoreB64))
-}
+// 签名密钥只从环境变量读取，绝不进仓库。CI 约定变量名
+// （GitHub Secrets / Codemagic 加密变量同名注入）：
+//   ANDROID_KEYSTORE_B64       新签名 keystore（PKCS12）文件的 base64
+//   ANDROID_KEYSTORE_PASSWORD  keystore 口令
+//   ANDROID_KEY_ALIAS          密钥别名（缺省 midiplayer）
+//   ANDROID_KEY_PASSWORD       密钥口令（缺省同 keystore 口令）
+// 旧名 KEYSTORE_B64 / KEYSTORE_PASSWORD / KEY_ALIAS /
+// KEY_PASSWORD 仅作回退读取，新配置一律用上面的 ANDROID_* 名。
+// 说实话：无密钥时构建不崩，但 release 产出的是未签名包
+// （app-release-unsigned.apk），不能直接安装、也不能覆盖
+// 已装版本，必须补齐 Secrets 重新构建出签名包再分发；
+// 有密钥时 release/debug 都用这把新钥签名，与旧签名断
+// 覆盖（装新版前先在旧版导出同步包，再卸载重装）。
+fun signingEnv(primary: String, legacy: String): String? =
+    System.getenv(primary)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(legacy)?.takeIf { it.isNotBlank() }
 
+val keystoreB64 = signingEnv("ANDROID_KEYSTORE_B64", "KEYSTORE_B64")
+    ?.replace(Regex("\\s"), "")
+val keystorePassword =
+    signingEnv("ANDROID_KEYSTORE_PASSWORD", "KEYSTORE_PASSWORD")
+val keyAliasEnv =
+    signingEnv("ANDROID_KEY_ALIAS", "KEY_ALIAS") ?: "midiplayer"
+val keyPasswordEnv =
+    signingEnv("ANDROID_KEY_PASSWORD", "KEY_PASSWORD")
+        ?: keystorePassword
+val releaseKeystoreFile =
+    layout.buildDirectory.file("signing/release.p12").get().asFile
+val hasReleaseSigning =
+    !keystoreB64.isNullOrEmpty() && !keystorePassword.isNullOrEmpty()
+if (hasReleaseSigning) {
+    releaseKeystoreFile.parentFile.mkdirs()
+    releaseKeystoreFile.writeBytes(
+        Base64.getDecoder().decode(keystoreB64),
+    )
+} else {
+    println(
+        "警告：未注入 ANDROID_KEYSTORE_B64/" +
+            "ANDROID_KEYSTORE_PASSWORD，本次 release 为未签名包" +
+            "（不能直接安装），补齐 Secrets 后重新构建。",
+    )
+}
 android {
     namespace = "ci.kz.kotiya.midiplayer"
     compileSdk {
@@ -31,8 +59,8 @@ android {
         applicationId = "ci.kz.kotiya.midiplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 60
-        versionName = "27.3.5"
+        versionCode = 62
+        versionName = "27.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -45,9 +73,9 @@ android {
     }
 
     signingConfigs {
-        if (hasFixedSigning) {
-            getByName("debug") {
-                storeFile = fixedKeystoreFile
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
                 storeType = "PKCS12"
                 storePassword = keystorePassword
                 keyAlias = keyAliasEnv
@@ -58,10 +86,20 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debug")
+            // 有新钥时 debug 与 release 同钥，方便覆盖互装；
+            // 无钥时保持 Android 默认 debug 签名。
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
             isMinifyEnabled = false
+            isDebuggable = false
+            // 无密钥时不设签名：产出未签名 release 包，
+            // 构建不崩（见文件头警告），补 Secrets 再出签名包。
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

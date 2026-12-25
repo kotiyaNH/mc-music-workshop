@@ -7,8 +7,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- 自研 Windows 文件选择器浏览全部目录需要「所有文件访问」：
-         Android 11+ 只能跳系统设置页由用户打开开关，App 内自动跳转 -->
+    <!-- 「所有文件访问」用途（最高档存储权限，只为本地选文件）：
+         自研 Windows 文件选择器要浏览全部目录选 MIDI/音色/
+         存档压缩包，并直导 MC 存档目录（Android/data 下系统
+         选择器选不到）；不给也能用，只是只能走系统选择器
+         逐个选文件。Android 11+ 只能跳系统设置页由用户亲手
+         打开开关（FilePicker.openAllFilesAccessSettings），
+         用户可随时在系统设置关闭；App 不因此上传任何文件。 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -81,6 +86,17 @@
                 <data android:pathPattern=".*\\.JSON" />
                 <data android:pathPattern=".*\\..*\\.json" />
                 <data android:pathPattern=".*\\..*\\.JSON" />
+                <!-- 存档压缩包分享/打开进工坊识别 -->
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\.zip" />
+                <data android:pathPattern=".*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\.mcworld" />
+                <data android:pathPattern=".*\\.MCWORLD" />
+                <data android:pathPattern=".*\\..*\\.mcworld" />
+                <data android:pathPattern=".*\\..*\\.MCWORLD" />
+                <data android:pathPattern=".*\\.mcpack" />
+                <data android:pathPattern=".*\\..*\\.mcpack" />
             </intent-filter>
             <intent-filter android:label="用 MC音乐工坊打开">
                 <action android:name="android.intent.action.SEND" />
@@ -91,6 +107,8 @@
                 <data android:mimeType="application/x-midi" />
                 <data android:mimeType="application/json" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
         </activity>
 

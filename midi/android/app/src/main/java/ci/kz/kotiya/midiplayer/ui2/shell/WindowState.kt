@@ -23,6 +23,7 @@ enum class Win2Kind(val title: String, val minWidthDp: Float, val minHeightDp: F
     ROLL("钢琴卷帘", 360f, 300f),
     MIXER("混音台", 340f, 300f),
     SCORE("五线谱", 340f, 320f),
+    LYRICS("歌词与和弦", 320f, 380f),
     EDITOR("MIDI 编辑器", 360f, 360f),
     SOUND("音色", 320f, 340f),
     SETTINGS("设置", 340f, 380f),
@@ -395,6 +396,8 @@ class Win2Manager(context: Context) {
                 Win2Kind.ROLL, Win2Kind.SCORE, Win2Kind.EDITOR ->
                     centered(minOf(availW, if (landscape) 1240f else 920f), availH)
                 Win2Kind.SEARCH -> centered(640f, minOf(availH, 820f))
+                // 歌词行多吃高度：宽封顶 620、高尽量吃满可用区
+                Win2Kind.LYRICS -> centered(620f, minOf(availH, 860f))
                 Win2Kind.CONTROL, Win2Kind.SOUND ->
                     centered(560f, minOf(availH, 820f))
                 Win2Kind.SETTINGS -> centered(620f, minOf(availH, 840f))

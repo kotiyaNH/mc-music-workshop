@@ -8,7 +8,6 @@ import UIKit
 struct ScoreView: View {
     var embedded = false
     @EnvironmentObject private var engine: CorePlayer
-    @EnvironmentObject private var clock: PlaybackClock
     @ObservedObject private var selection = CoreChannelSelection.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion)
@@ -26,91 +25,29 @@ struct ScoreView: View {
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
         if let parsed = engine.parsed {
-            let measuresPerPage = max(2, min(8, Int((4.0 / zoom).rounded())))
-            let totalMeasures = max(1, Int(parsed.tick(
-                atSeconds: engine.duration) / parsed.ticksPerBar) + 1)
-            let totalPages = max(1, (totalMeasures + measuresPerPage - 1)
-                                        / measuresPerPage)
-            let currentMeasure = Int(parsed.tick(
-                atSeconds: clock.position) / parsed.ticksPerBar)
-            let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
-                              : min(totalPages - 1, max(0, manualPage))
-            VStack(spacing: 0) {
-                // 窄屏两行完整显示（旧版一行塞选轨+翻页+跟随+
-                // 缩放+导出，手机必溢出）；宽屏一行。
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        if !embedded {
-                            ModuleHeader(number: "01", title: "五线谱", pal: pal)
-                        }
-                        TrackPicker()
-                        Spacer(minLength: 8)
-                        pageControls(pal: pal, page: page,
-                                     totalPages: totalPages)
-                        zoomControls(pal: pal, flexible: false)
-                        exportButton(parsed: parsed, page: page,
-                                     measuresPerPage: measuresPerPage,
-                                     pal: pal, iconOnly: false)
-                    }
-                    .padding(.horizontal, Layout.page)
-                    .frame(minHeight: 36)
-                    .fixedSize(horizontal: true, vertical: false)
-                    VStack(spacing: 2) {
-                        HStack(spacing: 8) {
-                            if !embedded {
-                                ModuleHeader(number: "01", title: "五线谱",
-                                             pal: pal).fixedSize()
-                            }
-                            TrackPicker().layoutPriority(1)
-                            Spacer(minLength: 2)
-                            exportButton(parsed: parsed, page: page,
-                                         measuresPerPage: measuresPerPage,
-                                         pal: pal, iconOnly: true)
-                        }
-                        HStack(spacing: 8) {
-                            pageControls(pal: pal, page: page,
-                                         totalPages: totalPages)
-                            zoomControls(pal: pal, flexible: true)
-                        }
-                    }
-                    .padding(.horizontal, Layout.page)
-                    .padding(.vertical, 4)
-                }
-                .frame(maxWidth: .infinity)
-                .background(pal.headerBG)
-                Divider()
-                // D6 矮面板/横屏不硬裁：谱面内容高下限
-                // 134（线距 7 时双谱 14×7=98 + 上下
-                // 各 18 呼吸）；可用高不足时纵滚够得着
-                // 低音谱，不再硬裁。可用高足够时内容高
-                // = 可用高、无滚动，行为与旧版一致。
-                GeometryReader { geo in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        ScoreCanvas(
-                            parsed: parsed,
-                            songID: engine.currentTrack?.id ?? "",
-                            channel: selection
-                                .effectiveChannel(in: parsed),
-                            page: page,
-                            measuresPerPage: measuresPerPage,
-                            zoom: zoom, position: clock.position,
-                            pal: pal) { time in
-                            engine.seek(to: time)
-                        }
-                        .frame(width: geo.size.width,
-                               height: max(geo.size.height, 134))
-                    }
-                    .scrollDisabled(geo.size.height >= 134)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(pal.border, lineWidth: 1)
-                        .padding(4)
-                        .allowsHitTesting(false)
-                }
-                .moduleEntrance(1)
-            }
+            // 时钟只进叶子层算页码：旧版整页观察
+            // PlaybackClock，15fps 全页 body+谱面
+            // Canvas 全量重绘；现内容 Equatable，
+            // 页码/缩放/通道不变时整页跳过重绘，
+            // 高亮由独立叶子层单独画。
+            ScoreClockLeaf(
+                embedded: embedded, parsed: parsed,
+                songID: engine.currentTrack?.id ?? "",
+                channel: selection.effectiveChannel(in: parsed),
+                duration: engine.duration,
+                zoom: $zoom, follow: $follow,
+                manualPage: manualPage,
+                reduceMotion: reduceMotion, pal: pal,
+                onManualPage: { page in
+                    follow = false
+                    manualPage = page
+                },
+                onExportPNG: { page, measuresPerPage in
+                    exportPNG(parsed: parsed, page: page,
+                              measuresPerPage: measuresPerPage,
+                              pal: pal)
+                },
+                onSeek: { engine.seek(to: $0) })
             .sheet(item: $shareImage) { item in
                 ShareSheet(items: [item.image])
             }
@@ -119,12 +56,192 @@ struct ScoreView: View {
         }
     }
 
-    private func pageControls(pal: Palette, page: Int,
-                              totalPages: Int) -> some View {
+    @MainActor
+    private func exportPNG(parsed: CoreParsedMIDI, page: Int,
+                           measuresPerPage: Int, pal: Palette) {
+        let content = ScoreCanvas(parsed: parsed,
+                                  songID: engine.currentTrack?.id ?? "",
+                                  channel: selection.effectiveChannel(in: parsed),
+                                  page: page,
+                                  measuresPerPage: measuresPerPage,
+                                  zoom: zoom,
+                                  position: engine.playbackClock.position,
+                                  pal: pal) { _ in }
+            .frame(width: 1200, height: 640)
+            .background(pal.staffBG)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        if let image = renderer.uiImage {
+            shareImage = ShareImage(image: image)
+        }
+    }
+}
+
+/// 时钟叶子：15fps 只重算页码整数，内容层
+/// Equatable 命中即整页不重绘（见 ScoreContent）。
+private struct ScoreClockLeaf: View {
+    let embedded: Bool
+    let parsed: CoreParsedMIDI
+    let songID: String
+    let channel: Int
+    let duration: Double
+    @Binding var zoom: Double
+    @Binding var follow: Bool
+    let manualPage: Int
+    let reduceMotion: Bool
+    let pal: Palette
+    let onManualPage: (Int) -> Void
+    let onExportPNG: (Int, Int) -> Void
+    let onSeek: (Double) -> Void
+    @EnvironmentObject private var clock: PlaybackClock
+
+    var body: some View {
+        let measuresPerPage = max(2, min(8, Int((4.0 / zoom).rounded())))
+        let totalMeasures = max(1, Int(parsed.tick(
+            atSeconds: duration) / parsed.ticksPerBar) + 1)
+        let totalPages = max(1, (totalMeasures + measuresPerPage - 1)
+                                    / measuresPerPage)
+        let currentMeasure = Int(parsed.tick(
+            atSeconds: clock.position) / parsed.ticksPerBar)
+        let page = follow ? min(totalPages - 1, currentMeasure / measuresPerPage)
+                          : min(totalPages - 1, max(0, manualPage))
+        ScoreContent(
+            embedded: embedded, parsed: parsed, songID: songID,
+            channel: channel, page: page, totalPages: totalPages,
+            measuresPerPage: measuresPerPage,
+            zoom: $zoom, follow: $follow,
+            reduceMotion: reduceMotion, pal: pal,
+            onManualPage: onManualPage,
+            onExportPNG: onExportPNG, onSeek: onSeek)
+        .equatable()
+    }
+}
+
+/// 谱面内容（工具栏+静态谱面）：Equatable 挡住
+/// 时钟 15fps 与 engine 无关发布（如 program
+/// 变化）的整页失效；播放高亮走独立叶子层。
+private struct ScoreContent: View, Equatable {
+    let embedded: Bool
+    let parsed: CoreParsedMIDI
+    let songID: String
+    let channel: Int
+    let page: Int
+    let totalPages: Int
+    let measuresPerPage: Int
+    @Binding var zoom: Double
+    @Binding var follow: Bool
+    let reduceMotion: Bool
+    let pal: Palette
+    let onManualPage: (Int) -> Void
+    let onExportPNG: (Int, Int) -> Void
+    let onSeek: (Double) -> Void
+
+    static func == (lhs: ScoreContent, rhs: ScoreContent) -> Bool {
+        lhs.embedded == rhs.embedded
+            && lhs.songID == rhs.songID
+            && lhs.channel == rhs.channel
+            && lhs.page == rhs.page
+            && lhs.totalPages == rhs.totalPages
+            && lhs.measuresPerPage == rhs.measuresPerPage
+            && lhs.zoom == rhs.zoom
+            && lhs.follow == rhs.follow
+            && lhs.reduceMotion == rhs.reduceMotion
+            && lhs.pal.isDark == rhs.pal.isDark
+            && lhs.parsed.notes.count == rhs.parsed.notes.count
+            && lhs.parsed.duration == rhs.parsed.duration
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 窄屏两行完整显示（旧版一行塞选轨+翻页+跟随+
+            // 缩放+导出，手机必溢出）；宽屏一行。
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    if !embedded {
+                        ModuleHeader(number: "01", title: "五线谱", pal: pal)
+                    }
+                    TrackPicker()
+                    Spacer(minLength: 8)
+                    pageControls
+                    zoomControls(flexible: false)
+                    exportButton(iconOnly: false)
+                }
+                .padding(.horizontal, Layout.page)
+                .frame(minHeight: 36)
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(spacing: 2) {
+                    HStack(spacing: 8) {
+                        if !embedded {
+                            ModuleHeader(number: "01", title: "五线谱",
+                                         pal: pal).fixedSize()
+                        }
+                        TrackPicker().layoutPriority(1)
+                        Spacer(minLength: 2)
+                        exportButton(iconOnly: true)
+                    }
+                    HStack(spacing: 8) {
+                        pageControls
+                        zoomControls(flexible: true)
+                    }
+                }
+                .padding(.horizontal, Layout.page)
+                .padding(.vertical, 4)
+            }
+            .frame(maxWidth: .infinity)
+            .background(pal.headerBG)
+            Divider()
+            // D6 矮面板/横屏不硬裁：谱面内容高下限
+            // 134（线距 7 时双谱 14×7=98 + 上下
+            // 各 18 呼吸）；可用高不足时纵滚够得着
+            // 低音谱，不再硬裁。可用高足够时内容高
+            // = 可用高、无滚动，行为与旧版一致。
+            GeometryReader { geo in
+                let contentHeight = max(geo.size.height, 134)
+                ScrollView(.vertical, showsIndicators: false) {
+                    ZStack {
+                        // 静态谱面：position=-1 无高亮，
+                        // Equatable 命中不重绘
+                        ScoreCanvas(
+                            parsed: parsed, songID: songID,
+                            channel: channel, page: page,
+                            measuresPerPage: measuresPerPage,
+                            zoom: zoom, position: -1,
+                            pal: pal,
+                            width: geo.size.width,
+                            height: contentHeight) { time in
+                            onSeek(time)
+                        }
+                        .equatable()
+                        // 高亮叶子：15fps 只画当前小节
+                        // 底色+活跃音符头，不重绘全谱
+                        ScoreHighlightLeaf(
+                            parsed: parsed, songID: songID,
+                            channel: channel, page: page,
+                            measuresPerPage: measuresPerPage,
+                            zoom: zoom, pal: pal,
+                            width: geo.size.width,
+                            height: contentHeight)
+                    }
+                    .frame(width: geo.size.width,
+                           height: contentHeight)
+                }
+                .scrollDisabled(geo.size.height >= 134)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(pal.border, lineWidth: 1)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+            .moduleEntrance(1)
+        }
+    }
+
+    private var pageControls: some View {
         HStack(spacing: 6) {
             Button {
-                follow = false
-                manualPage = max(0, page - 1)
+                onManualPage(max(0, page - 1))
             } label: { Image(systemName: "chevron.left") }
             .buttonStyle(ChipButtonStyle(pal: pal))
             // 到界禁用明示，不再点了无反应装死
@@ -139,8 +256,7 @@ struct ScoreView: View {
                     reduceMotion: reduceMotion,
                     .easeInOut(duration: 0.25)), value: page)
             Button {
-                follow = false
-                manualPage = min(totalPages - 1, page + 1)
+                onManualPage(min(totalPages - 1, page + 1))
             } label: { Image(systemName: "chevron.right") }
             .buttonStyle(ChipButtonStyle(pal: pal))
             .disabled(page >= totalPages - 1)
@@ -151,7 +267,7 @@ struct ScoreView: View {
         }
     }
 
-    private func zoomControls(pal: Palette, flexible: Bool) -> some View {
+    private func zoomControls(flexible: Bool) -> some View {
         HStack(spacing: 6) {
             CompactSlider(value: $zoom, range: 0.6...2.0,
                           tint: pal.controlTint)
@@ -163,12 +279,9 @@ struct ScoreView: View {
         }
     }
 
-    private func exportButton(parsed: CoreParsedMIDI, page: Int,
-                              measuresPerPage: Int, pal: Palette,
-                              iconOnly: Bool) -> some View {
+    private func exportButton(iconOnly: Bool) -> some View {
         Button {
-            exportPNG(parsed: parsed, page: page,
-                      measuresPerPage: measuresPerPage, pal: pal)
+            onExportPNG(page, measuresPerPage)
         } label: {
             if iconOnly {
                 Image(systemName: "square.and.arrow.up")
@@ -179,24 +292,31 @@ struct ScoreView: View {
         .buttonStyle(ChipButtonStyle(pal: pal))
         .accessibilityLabel("导出 PNG")
     }
+}
 
-    @MainActor
-    private func exportPNG(parsed: CoreParsedMIDI, page: Int,
-                           measuresPerPage: Int, pal: Palette) {
-        let content = ScoreCanvas(parsed: parsed,
-                                  songID: engine.currentTrack?.id ?? "",
-                                  channel: selection.effectiveChannel(in: parsed),
-                                  page: page,
-                                  measuresPerPage: measuresPerPage,
-                                  zoom: zoom, position: clock.position,
-                                  pal: pal) { _ in }
-            .frame(width: 1200, height: 640)
-            .background(pal.staffBG)
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = 2
-        if let image = renderer.uiImage {
-            shareImage = ShareImage(image: image)
-        }
+/// 播放高亮叶子：只观察时钟，15fps 只重绘
+/// 当前小节底色与活跃音符（布局走缓存）。
+private struct ScoreHighlightLeaf: View {
+    let parsed: CoreParsedMIDI
+    let songID: String
+    let channel: Int
+    let page: Int
+    let measuresPerPage: Int
+    let zoom: Double
+    let pal: Palette
+    let width: CGFloat
+    let height: CGFloat
+    @EnvironmentObject private var clock: PlaybackClock
+
+    var body: some View {
+        ScoreCanvas(
+            parsed: parsed, songID: songID,
+            channel: channel, page: page,
+            measuresPerPage: measuresPerPage,
+            zoom: zoom, position: clock.position,
+            pal: pal, width: width, height: height,
+            highlightOnly: true) { _ in }
+        .allowsHitTesting(false)
     }
 }
 
@@ -218,7 +338,7 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 // MARK: - 谱面绘制
 
-struct ScoreCanvas: View {
+struct ScoreCanvas: View, Equatable {
     let parsed: CoreParsedMIDI
     /// 曲目稳定标识（CoreTrack.id），布局缓存键的一部分（P1-1）。
     var songID: String = ""
@@ -228,7 +348,29 @@ struct ScoreCanvas: View {
     let zoom: Double
     let position: Double
     let pal: Palette
+    /// 画布尺寸（Equatable 比较用；0=导出等
+    /// 一次性渲染不参与比较优化）。
+    var width: CGFloat = 0
+    var height: CGFloat = 0
+    /// 只画播放高亮（当前小节底色+活跃音符），
+    /// 静态谱面由另一层 Equatable 画布承担。
+    var highlightOnly = false
     var onTapNote: (Double) -> Void
+
+    static func == (lhs: ScoreCanvas, rhs: ScoreCanvas) -> Bool {
+        lhs.songID == rhs.songID
+            && lhs.channel == rhs.channel
+            && lhs.page == rhs.page
+            && lhs.measuresPerPage == rhs.measuresPerPage
+            && lhs.zoom == rhs.zoom
+            && lhs.position == rhs.position
+            && lhs.width == rhs.width
+            && lhs.height == rhs.height
+            && lhs.highlightOnly == rhs.highlightOnly
+            && lhs.pal.isDark == rhs.pal.isDark
+            && lhs.parsed.notes.count == rhs.parsed.notes.count
+            && lhs.parsed.duration == rhs.parsed.duration
+    }
 
     /// 音高 → (谱面级数, 是否升号)：以 C 为 0 级的自然音阶
     private func staffStep(_ pitch: Int) -> (step: Int, sharp: Bool) {
@@ -244,9 +386,14 @@ struct ScoreCanvas: View {
         GeometryReader { geo in
             let layout = cachedLayout(size: geo.size)
             Canvas { context, size in
-                draw(context: context, size: size, layout: layout)
+                if highlightOnly {
+                    drawHighlight(context: context, size: size,
+                                  layout: layout)
+                } else {
+                    draw(context: context, size: size, layout: layout)
+                }
             }
-            .background(pal.staffBG)
+            .background(highlightOnly ? Color.clear : pal.staffBG)
             .contentShape(Rectangle())
             // 点按选音用 SpatialTapGesture：旧
             // DragGesture(0) 与外层纵滚抢手势，
@@ -379,8 +526,11 @@ struct ScoreCanvas: View {
         let startTick = firstMeasure * parsed.ticksPerBar
         let endTick = startTick + Int64(measuresPerPage) * parsed.ticksPerBar
         var placed: [PlacedNote] = []
-        for note in parsed.notes where note.channel == channel
-            && note.startTick >= startTick && note.startTick < endTick {
+        // 二分切片取本页音符：旧版每页布局全表
+        // 扫描过滤，50 万音符翻页即全扫一遍。
+        for note in parsed.notes(startTickFrom: startTick,
+                                 to: endTick)
+        where note.channel == channel {
             let measure = Int(note.startTick / parsed.ticksPerBar
                               - firstMeasure)
             let frac = Double(note.startTick % parsed.ticksPerBar)
@@ -401,6 +551,33 @@ struct ScoreCanvas: View {
             placed.append(PlacedNote(note: note, point: CGPoint(x: x, y: y),
                                      treble: treble, sharp: sharp,
                                      dotted: dotted, flag: durationBeats < 0.9))
+        }
+        // 绘制封顶：本页音符超 1000 时按像素列+
+        // 谱面行聚合取代表音（每音符头/符干/符尾
+        // 多个图元，1000 音 ≈ ≤4000 图元/帧）；
+        // 未超限原样，常规乐谱零视觉差。聚合后
+        // beam/tie/休止判定都以代表集为准。
+        if placed.count > 1000 {
+            var items: [DrawCell] = []
+            items.reserveCapacity(placed.count)
+            for (index, placedNote) in placed.enumerated() {
+                let row = Int((placedNote.point.y
+                               / max(1, lineGap / 2)).rounded())
+                    + (placedNote.treble ? 0 : 1000)
+                items.append(DrawCell(
+                    minX: Double(placedNote.point.x),
+                    maxX: Double(placedNote.point.x),
+                    row: row,
+                    velocity: placedNote.note.velocity,
+                    selected: false, count: 1,
+                    representative: index))
+            }
+            let cells = PixelColumnAggregation.aggregate(
+                items, width: Double(size.width), budget: 1000)
+            let keep = Set(cells.map(\.representative))
+            placed = placed.enumerated()
+                .filter { keep.contains($0.offset) }
+                .map(\.element)
         }
         // 休止判定预计算：placed 即本页本通道起始音符，
         // 无起始音符的小节偏移集合（与旧逐小节 contains 等价）。
@@ -517,7 +694,8 @@ struct ScoreCanvas: View {
         let ink = pal.text
         // 当前小节底色
         let currentMeasure = parsed.tick(atSeconds: position) / parsed.ticksPerBar
-        if currentMeasure >= layout.firstMeasure,
+        // position<0 = 静态层：不画小节底色（高亮层画）
+        if position >= 0, currentMeasure >= layout.firstMeasure,
            currentMeasure < layout.firstMeasure
                + Int64(measuresPerPage) {
             let x = layout.leftMargin
@@ -706,6 +884,52 @@ struct ScoreCanvas: View {
                          at: CGPoint(x: size.width / 2,
                                      y: layout.trebleTop - 24),
                          anchor: .center)
+        }
+    }
+
+    /// 高亮层绘制：当前小节底色 + 活跃音符头/符干
+    /// accent 重描（几何与静态层同口径），其余不画。
+    private func drawHighlight(context: GraphicsContext,
+                               size: CGSize, layout: Layout) {
+        let lineGap = layout.lineGap
+        let staffHeight = lineGap * 4
+        let currentMeasure = parsed.tick(atSeconds: position)
+            / parsed.ticksPerBar
+        if currentMeasure >= layout.firstMeasure,
+           currentMeasure < layout.firstMeasure
+               + Int64(measuresPerPage) {
+            let x = layout.leftMargin
+                + CGFloat(currentMeasure - layout.firstMeasure)
+                * layout.measureWidth
+            context.fill(Path(CGRect(
+                x: x, y: layout.trebleTop - 14,
+                width: layout.measureWidth,
+                height: staffHeight * 2 + lineGap * 6 + 28)),
+                with: .color(pal.accent.opacity(0.10)))
+        }
+        let headW = lineGap * 1.25
+        let headH = lineGap * 0.92
+        for (noteIndex, placed) in layout.notes.enumerated()
+        where placed.note.start <= position
+            && position < placed.note.end {
+            let top = placed.treble ? layout.trebleTop
+                                    : layout.bassTop
+            let head = CGRect(x: placed.point.x - headW / 2,
+                              y: placed.point.y - headH / 2,
+                              width: headW, height: headH)
+            context.fill(Path(ellipseIn: head),
+                         with: .color(pal.accent))
+            let stemUp = layout.beamUp[noteIndex]
+                ?? (placed.point.y > top + staffHeight / 2)
+            let stemX = stemUp ? head.maxX - 1 : head.minX + 1
+            let stemEndY = layout.beamStemEnd[noteIndex]
+                ?? (stemUp ? placed.point.y - lineGap * 3.2
+                           : placed.point.y + lineGap * 3.2)
+            var stem = Path()
+            stem.move(to: CGPoint(x: stemX, y: placed.point.y))
+            stem.addLine(to: CGPoint(x: stemX, y: stemEndY))
+            context.stroke(stem, with: .color(pal.accent),
+                           lineWidth: 1.4)
         }
     }
 

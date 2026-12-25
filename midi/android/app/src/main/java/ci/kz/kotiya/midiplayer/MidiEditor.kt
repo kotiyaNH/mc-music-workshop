@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,9 +48,11 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
@@ -57,6 +60,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
@@ -98,8 +102,8 @@ import kotlinx.coroutines.withContext
  * 导出的是全新 SMF（format 1：指挥轨 + 每通道一轨，含标题/拍号/
  * 调号/速度图/每通道 program），属**有损重写**：原曲的 CC、弯音、
  * 歌词、SysEx、触后、标记不保留，中途换音色只剩每通道一个
- * program，拍号分母按文档 beatUnit 写出（解析器不暴露原分母，
- * fromParsed 恒 4，6/8 等会变 x/4）。导出前 UI 明示清单并建议
+ * program，拍号按文档 beatsPerBar/beatUnit 写出（fromParsed 取
+ * 原曲真分母，6/8 等导出仍为 6/8）。导出前 UI 明示清单并建议
  * 另存新文件；父级不得把字节回写原曲路径。需要保真合并时在
  * 集成层另行处理。
  *
@@ -188,7 +192,7 @@ data class MidiEditorDocument(
     init {
         require(division in 1..0x7FFF) { "division 越界: $division" }
         require(beatsPerBar in 1..255) { "beatsPerBar 越界: $beatsPerBar" }
-        require(beatUnit in setOf(1, 2, 4, 8, 16, 32)) {
+        require(beatUnit in setOf(1, 2, 4, 8, 16, 32, 64)) {
             "beatUnit 必须是 2 的幂: $beatUnit"
         }
         require(keyFifths in -7..7) { "keyFifths 越界: $keyFifths" }
@@ -340,12 +344,27 @@ class MidiEditorState(initial: MidiEditorDocument) {
     /** 出现过的通道（含只有 program 无音符的通道），升序。 */
     val channels: List<Int> get() = channelsCache
 
-    private fun computeChannels(list: List<EditableNote>): List<Int> =
-        (document.programs.keys + list.map { it.channel })
-            .distinct().sorted()
+    private fun computeChannels(list: List<EditableNote>): List<Int> {
+        // 无分配扫描：旧版每编辑 map+distinct+sorted 全表建中间表，
+        // 大曲一次编辑白分配几十万装箱整数。
+        val present = BooleanArray(16)
+        for (ch in document.programs.keys) {
+            if (ch in 0..15) present[ch] = true
+        }
+        for (note in list) present[note.channel] = true
+        val result = ArrayList<Int>(16)
+        for (ch in 0 until 16) if (present[ch]) result.add(ch)
+        return result
+    }
 
     private fun refreshDirty() {
-        dirtyCache = notes != (exportedNotes ?: initialNotes)
+        val baseline = exportedNotes ?: initialNotes
+        dirtyCache = when {
+            notes === baseline -> false
+            // 增删音后大小必不同，O(1) 判 dirty，不全表比对
+            notes.size != baseline.size -> true
+            else -> notes != baseline
+        }
     }
 
     /**
@@ -480,7 +499,11 @@ class MidiEditorState(initial: MidiEditorDocument) {
 
     fun deleteSelected(): Boolean {
         val note = selectedNote ?: return false
-        commit(notes.filter { it.id != note.id })
+        val index = notes.indexOfFirst { it.id == note.id }
+        if (index < 0) return false
+        val next = ArrayList(notes)
+        next.removeAt(index)
+        commitSorted(next)
         selectedId = null
         return true
     }
@@ -509,7 +532,7 @@ class MidiEditorState(initial: MidiEditorDocument) {
             channel = channel.coerceIn(0, 15),
             velocity = velocity.coerceIn(1, 127),
         )
-        commit(notes + note)
+        commitSorted(insertSorted(notes, note))
         selectedId = note.id
         return note.id
     }
@@ -533,6 +556,7 @@ class MidiEditorState(initial: MidiEditorDocument) {
         if (undoStack.isEmpty()) return false
         redoStack.addLast(notes)
         notes = undoStack.removeLast()
+        trimUndoStacks()
         afterNotesReplaced()
         return true
     }
@@ -541,8 +565,38 @@ class MidiEditorState(initial: MidiEditorDocument) {
         if (redoStack.isEmpty()) return false
         undoStack.addLast(notes)
         notes = redoStack.removeLast()
+        trimUndoStacks()
         afterNotesReplaced()
         return true
+    }
+
+    /** 当前撤销+重做快照估算字节（封顶校验/自检用）。 */
+    val undoRedoBytes: Long
+        get() = undoStack.sumOf { snapshotBytes(it) } +
+            redoStack.sumOf { snapshotBytes(it) }
+
+    /**
+     * 撤销栈按字节封顶：undo+redo 合计 <= [MAX_UNDO_BYTES]（64MB），
+     * 超限从最旧快照开始丢（深度上限 [MAX_UNDO] 同时生效）。
+     * 至少保留最新一份快照——单份本身超限时（>140 万音，超出
+     * 解析上限不会发生）宁可超一点也不让撤销直接失效。
+     */
+    private fun trimUndoStacks() {
+        while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        while (redoStack.size > MAX_UNDO) redoStack.removeFirst()
+        var total = undoRedoBytes
+        while (total > MAX_UNDO_BYTES &&
+            undoStack.size + redoStack.size > 1
+        ) {
+            // 先丢更旧一侧：undo 栈底最旧，redo 栈底次之
+            val dropped = when {
+                undoStack.size > 1 -> undoStack.removeFirst()
+                redoStack.size > 1 -> redoStack.removeFirst()
+                undoStack.isNotEmpty() -> undoStack.removeFirst()
+                else -> redoStack.removeFirst()
+            }
+            total -= snapshotBytes(dropped)
+        }
     }
 
     private fun afterNotesReplaced() {
@@ -559,21 +613,53 @@ class MidiEditorState(initial: MidiEditorDocument) {
     val minDurationTicks: Int get() = max(1, document.gridTicks / 2)
 
     private fun replace(updated: EditableNote): Boolean {
-        commit(notes.map { if (it.id == updated.id) updated else it })
+        val index = notes.indexOfFirst { it.id == updated.id }
+        if (index < 0) return false
+        val old = notes[index]
+        if (old == updated) return false
+        // 排序键（start/channel/pitch）未变时原位替换，
+        // 变了则摘下后二分插入；不再每编辑全量 map+排序。
+        val next = ArrayList(notes)
+        if (old.startTick == updated.startTick &&
+            old.channel == updated.channel &&
+            old.pitch == updated.pitch
+        ) {
+            next[index] = updated
+            commitSorted(next)
+        } else {
+            next.removeAt(index)
+            commitSorted(insertSorted(next, updated))
+        }
         return true
     }
 
-    private fun commit(next: List<EditableNote>) {
-        undoStack.addLast(notes)
-        // 整表快照栈：大曲降低深度，防万级音符 ×100 份常驻内存
-        val maxUndo = when {
-            notes.size > 20_000 -> 10
-            notes.size > 5_000 -> 25
-            else -> MAX_UNDO
+    /** 二分定位插入点（排序键 start/channel/pitch/id），O(log n) 比较。 */
+    private fun insertSorted(
+        sorted: List<EditableNote>,
+        note: EditableNote,
+    ): List<EditableNote> {
+        var lo = 0
+        var hi = sorted.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (compareNotes(sorted[mid], note) < 0) lo = mid + 1 else hi = mid
         }
-        while (undoStack.size > maxUndo) undoStack.removeFirst()
+        val next = ArrayList<EditableNote>(sorted.size + 1)
+        next.addAll(sorted.subList(0, lo))
+        next.add(note)
+        next.addAll(sorted.subList(lo, sorted.size))
+        return next
+    }
+
+    /**
+     * 提交已排序的新表：入撤销栈（字节封顶）、清重做栈。
+     * 调用方保证 [next] 按排序键升序，不再全量排序。
+     */
+    private fun commitSorted(next: List<EditableNote>) {
+        undoStack.addLast(notes)
         redoStack.clear()
-        notes = sortNotes(next)
+        trimUndoStacks()
+        notes = next
         afterNotesReplaced()
     }
 
@@ -585,13 +671,31 @@ class MidiEditorState(initial: MidiEditorDocument) {
     companion object {
         const val MAX_UNDO = 100
 
+        /** 撤销+重做快照合计字节上限（64MB）。 */
+        const val MAX_UNDO_BYTES: Long = 64L * 1024 * 1024
+
+        /**
+         * 单份快照估算字节：EditableNote 6 个 Int 字段 + 对象头
+         * 约 40B，列表引用 8B，按 48B/音保守估算（宁可早丢
+         * 旧快照，不让真实占用冲过上限太多）。
+         */
+        internal fun snapshotBytes(list: List<EditableNote>): Long =
+            64L + list.size.toLong() * 48L
+
+        internal fun compareNotes(a: EditableNote, b: EditableNote): Int {
+            if (a.startTick != b.startTick) {
+                return a.startTick.compareTo(b.startTick)
+            }
+            if (a.channel != b.channel) return a.channel.compareTo(b.channel)
+            if (a.pitch != b.pitch) return a.pitch.compareTo(b.pitch)
+            return a.id.compareTo(b.id)
+        }
+
         /** 安卓侧重建 tick 用的固定 PPQ（见文件头说明）。 */
         const val EDITOR_PPQ = 480
 
         private fun sortNotes(list: List<EditableNote>): List<EditableNote> =
-            list.sortedWith(
-                compareBy({ it.startTick }, { it.channel }, { it.pitch }, { it.id }),
-            )
+            list.sortedWith { a, b -> compareNotes(a, b) }
 
         /**
          * 从已解析曲目建编辑会话：秒 -> tick（PPQ 480，速度段分段
@@ -601,8 +705,8 @@ class MidiEditorState(initial: MidiEditorDocument) {
          * 首个速度事件不在 0 秒时前置同 BPM 段，早期音符按比例
          * 落 tick 而非全塌到 0；tick 全程 Long 计算并钳到
          * [MIDI_EDITOR_MAX_TICK]；秒->tick 二分找速度段。
-         * 调号从 parsed 保留；拍号分母解析器不暴露，恒 4
-         * （有损项，导出确认 UI 明示）。
+         * 调号与拍号分母从 parsed 保留（6/8 等编辑网格/小节与
+         * 导出拍号都按真分母）。
          */
         fun fromParsed(parsed: ParsedMidi, title: String? = null): MidiEditorState {
             val rawSegments = parsed.tempoSegments
@@ -687,7 +791,11 @@ class MidiEditorState(initial: MidiEditorDocument) {
                     division = EDITOR_PPQ,
                     // 解析器只收分子 1..16；此处放宽到 64 不再静默改拍号
                     beatsPerBar = parsed.beatsPerBar.coerceIn(1, 64),
-                    beatUnit = 4,
+                    // 解析器已校验 1..64 的 2 的幂；此处再消毒防
+                    // 手工构造的 ParsedMidi 越界触发文档 require
+                    beatUnit = parsed.beatUnit.takeIf {
+                        it in setOf(1, 2, 4, 8, 16, 32, 64)
+                    } ?: 4,
                     notes = notes,
                     programs = parsed.channels
                         .filter { it.channel in 0..15 }
@@ -838,7 +946,7 @@ object MidiSmfWriter {
             )
         }
         val denPow = when (document.beatUnit) {
-            1 -> 0; 2 -> 1; 4 -> 2; 8 -> 3; 16 -> 4; 32 -> 5
+            1 -> 0; 2 -> 1; 4 -> 2; 8 -> 3; 16 -> 4; 32 -> 5; 64 -> 6
             else -> 2
         }
         events.add(
@@ -1011,11 +1119,14 @@ object MidiSmfWriter {
 
 /**
  * 编辑草稿落盘：filesDir/midi_editor_drafts/<指纹>.draft，
- * 原子写（临时文件 + rename），只存音符表（元信息重开时由
- * fromParsed 重建）。指纹 = 曲目内容哈希（标题/时长/全部音符/
- * 速度段/拍号/调号），同名不同曲不会串草稿；同内容重导入
- * 命中同一草稿属预期。全部方法吞异常返回失败标记，草稿是
- * 兜底不是主路径，绝不因草稿 IO 崩编辑器。
+ * 原子写（唯一临时文件 + fsync + 原子改名，并发写不共用
+ * 同一 tmp 互相踩），只存音符表（元信息重开时由
+ * fromParsed 重建）。指纹 = 曲目内容哈希（时长/全部音符/
+ * 速度段/拍号/调号，不含标题——重命名曲目不丢草稿），
+ * 同名不同曲不会串草稿；同内容重导入命中同一草稿属预期。
+ * 旧版含标题指纹的草稿经 legacyKey 回退读取并迁移。
+ * 保存结果以 [SaveResult] 明示（超限/失败不静默），
+ * 绝不因草稿 IO 崩编辑器。
  */
 private object MidiEditorDraftStore {
     private const val DIR_NAME = "midi_editor_drafts"
@@ -1026,7 +1137,21 @@ private object MidiEditorDraftStore {
 
     data class Draft(val savedAtMs: Long, val notes: List<EditableNote>)
 
-    fun fingerprint(parsed: ParsedMidi, title: String): String {
+    /** 保存结果：超限/失败必须明示，不静默当已保存。 */
+    enum class SaveResult { SAVED, TOO_MANY_NOTES, FAILED }
+
+    /** 内容指纹（不含标题：重命名不丢草稿）。 */
+    fun fingerprint(parsed: ParsedMidi): String =
+        fingerprintInternal(parsed, title = null)
+
+    /** 旧版含标题指纹：仅回退读取旧草稿并迁移到新键。 */
+    fun legacyFingerprint(parsed: ParsedMidi, title: String): String =
+        fingerprintInternal(parsed, title = title)
+
+    private fun fingerprintInternal(
+        parsed: ParsedMidi,
+        title: String?,
+    ): String {
         var hash = -3750763034362895579L // FNV-1a 64 offset basis
         fun mix(value: Long) {
             var v = value
@@ -1036,7 +1161,7 @@ private object MidiEditorDraftStore {
                 v = v ushr 8
             }
         }
-        mix(title.hashCode().toLong())
+        if (title != null) mix(title.hashCode().toLong())
         mix(parsed.duration.toBits())
         mix(parsed.beatsPerBar.toLong())
         mix(parsed.keyFifths.toLong())
@@ -1060,7 +1185,28 @@ private object MidiEditorDraftStore {
     private fun draftFile(context: Context, key: String): File =
         File(File(context.filesDir, DIR_NAME), "$key.draft")
 
-    fun load(context: Context, key: String): Draft? {
+    fun load(
+        context: Context,
+        key: String,
+        legacyKey: String? = null,
+    ): Draft? {
+        loadOne(context, key)?.let { return it }
+        if (legacyKey != null && legacyKey != key) {
+            val legacy = loadOne(context, legacyKey)
+            if (legacy != null) {
+                // 迁移到内容指纹键（重命名后仍命中），旧键清掉
+                if (save(context, key, legacy.notes) ==
+                    SaveResult.SAVED
+                ) {
+                    delete(context, legacyKey)
+                }
+                return legacy
+            }
+        }
+        return null
+    }
+
+    private fun loadOne(context: Context, key: String): Draft? {
         return try {
             val file = draftFile(context, key)
             if (!file.isFile || file.length() > MAX_DRAFT_BYTES) return null
@@ -1095,19 +1241,27 @@ private object MidiEditorDraftStore {
         }
     }
 
-    /** 原子写草稿；成功 true。顺带清理过期/超量旧草稿。 */
+    /**
+     * 原子写草稿：唯一 tmp（防抖保存/关窗兜底/双窗口并发
+     * 写同一 tmp 互相踩出半截文件）+ fsync + 原子改名
+     * 替换。超音符上限回 [SaveResult.TOO_MANY_NOTES]
+     * 明示，不静默丢弃。顺带清理过期/超量旧草稿。
+     */
     fun save(
         context: Context,
         key: String,
         notes: List<EditableNote>,
-    ): Boolean {
-        if (notes.size > MAX_DRAFT_NOTES) return false
+    ): SaveResult {
+        if (notes.size > MAX_DRAFT_NOTES) {
+            return SaveResult.TOO_MANY_NOTES
+        }
+        val dir = File(context.filesDir, DIR_NAME)
+        val tmp = File(dir, "$key.${UUID.randomUUID()}.tmp")
         return try {
-            val dir = File(context.filesDir, DIR_NAME)
             if (!dir.exists()) dir.mkdirs()
             val target = File(dir, "$key.draft")
-            val tmp = File(dir, "$key.tmp")
-            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+            java.io.FileOutputStream(tmp).use { out ->
+                val writer = out.bufferedWriter(Charsets.UTF_8)
                 writer.write("v1\n")
                 writer.write("${System.currentTimeMillis()}\n")
                 for (note in notes) {
@@ -1116,22 +1270,39 @@ private object MidiEditorDraftStore {
                             "${note.pitch},${note.channel},${note.velocity}\n",
                     )
                 }
+                writer.flush()
+                out.fd.sync()
             }
-            val ok = tmp.renameTo(target) || run {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-                true
+            try {
+                java.nio.file.Files.move(
+                    tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
             }
             prune(dir, keep = target)
-            ok
+            SaveResult.SAVED
         } catch (e: Exception) {
-            false
+            tmp.delete()
+            SaveResult.FAILED
         }
     }
 
-    fun delete(context: Context, key: String) {
+    fun delete(
+        context: Context,
+        key: String,
+        legacyKey: String? = null,
+    ) {
         try {
             draftFile(context, key).delete()
+            if (legacyKey != null && legacyKey != key) {
+                draftFile(context, legacyKey).delete()
+            }
         } catch (e: Exception) {
             // 草稿清理失败不影响主流程
         }
@@ -1140,6 +1311,11 @@ private object MidiEditorDraftStore {
     private fun prune(dir: File, keep: File) {
         try {
             val now = System.currentTimeMillis()
+            // 被杀进程留下的唯一 tmp 残留顺带清（1 小时以上，
+            // 不误删并发正在写的 tmp）
+            dir.listFiles { f -> f.name.endsWith(".tmp") }
+                ?.filter { now - it.lastModified() > 60 * 60 * 1000L }
+                ?.forEach { it.delete() }
             val files = dir.listFiles { f -> f.name.endsWith(".draft") }
                 ?.sortedByDescending { it.lastModified() } ?: return
             files.forEachIndexed { index, file ->
@@ -1189,8 +1365,15 @@ fun MidiEditorScreen(
     enableDraft: Boolean = true,
 ) {
     val context = LocalContext.current.applicationContext
+    // 内容指纹键（重命名不丢草稿）；旧含标题键仅回退迁移
     val draftKey = remember(parsed) {
-        MidiEditorDraftStore.fingerprint(parsed, title)
+        MidiEditorDraftStore.fingerprint(parsed)
+    }
+    val legacyDraftKey = remember(parsed, title) {
+        MidiEditorDraftStore.legacyFingerprint(parsed, title)
+    }
+    var draftSaveWarning by remember(parsed) {
+        mutableStateOf<String?>(null)
     }
     var draftTick by remember(parsed) { mutableIntStateOf(0) }
     var bannerDismissed by remember(parsed) { mutableStateOf(false) }
@@ -1199,13 +1382,17 @@ fun MidiEditorScreen(
         val created = MidiEditorState.fromParsed(parsed, title)
         var restoredAt: Long? = null
         if (enableDraft) {
-            val draft = MidiEditorDraftStore.load(context, draftKey)
+            val draft = MidiEditorDraftStore.load(
+                context, draftKey, legacyDraftKey,
+            )
             if (draft != null && draft.notes != created.initialSnapshot()) {
                 created.restoreDraftNotes(draft.notes)
                 restoredAt = draft.savedAtMs
             } else if (draft != null) {
                 // 草稿与原曲一致（已导出/已放弃的残留），清掉
-                MidiEditorDraftStore.delete(context, draftKey)
+                MidiEditorDraftStore.delete(
+                    context, draftKey, legacyDraftKey,
+                )
             }
         }
         created to restoredAt
@@ -1216,12 +1403,24 @@ fun MidiEditorScreen(
         delay(600)
         val snapshot = state.notes
         val dirty = state.isDirty
-        withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             if (dirty) {
                 MidiEditorDraftStore.save(context, draftKey, snapshot)
             } else {
-                MidiEditorDraftStore.delete(context, draftKey)
+                MidiEditorDraftStore.delete(
+                    context, draftKey, legacyDraftKey,
+                )
+                MidiEditorDraftStore.SaveResult.SAVED
             }
+        }
+        // 超限/失败明示：草稿没存上绝不装作已自动保存
+        draftSaveWarning = when (result) {
+            MidiEditorDraftStore.SaveResult.SAVED -> null
+            MidiEditorDraftStore.SaveResult.TOO_MANY_NOTES ->
+                "音符太多，草稿自动保存已停用" +
+                    "（超过 20 万音符上限），请及时导出"
+            MidiEditorDraftStore.SaveResult.FAILED ->
+                "草稿自动保存失败，请及时导出以免丢失编辑"
         }
     }
     // 切模式/关窗离开组合时同步兜底写一份（大曲跳过，靠防抖那份）
@@ -1239,7 +1438,9 @@ fun MidiEditorScreen(
             { bytes, name, onResult ->
                 delegate(bytes, name) { ok ->
                     if (ok && enableDraft) {
-                        MidiEditorDraftStore.delete(context, draftKey)
+                        MidiEditorDraftStore.delete(
+                            context, draftKey, legacyDraftKey,
+                        )
                         // 防在途防抖保存把已删草稿写回：再触发一轮
                         // 对账（干净删草稿、又有新修改则存新草稿）
                         draftTick++
@@ -1248,7 +1449,9 @@ fun MidiEditorScreen(
                 }
             }
         }
-    val draftNotice = if (restoredAtMs != null && !bannerDismissed) {
+    val draftNotice = if (draftSaveWarning != null) {
+        draftSaveWarning
+    } else if (restoredAtMs != null && !bannerDismissed) {
         val time = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
             .format(Date(restoredAtMs))
         "已恢复未保存草稿（$time 自动保存），导出确认后自动清除"
@@ -1266,7 +1469,9 @@ fun MidiEditorScreen(
         onEdited = { draftTick++ },
         draftNotice = draftNotice,
         onDiscardDraft = {
-            MidiEditorDraftStore.delete(context, draftKey)
+            MidiEditorDraftStore.delete(
+                context, draftKey, legacyDraftKey,
+            )
             bannerDismissed = true
         },
         onDismissDraftNotice = { bannerDismissed = true },
@@ -1420,8 +1625,27 @@ fun MidiEditorScreen(
         }
     }
 
+    // 卷帘弹性高：容器够高时 240dp 正常高；容器不足时
+    // 按容器高收缩（下限 120dp 保可点选），不把下方
+    // 检查器/音符列表顶出窗外。460dp 为非卷帘固定堆叠
+    // 预留（设计高 700 - 卷帘 240，与 ShellTokens
+    // designContentHeightDp(EDITOR) 同口径）；容器再矮
+    // 时卷帘停在下限，剩余靠窗口侧定高滚动兜底。
+    val density = LocalDensity.current
+    var containerHeightDp by remember { mutableStateOf(0.dp) }
+    val rollHeightDp = if (containerHeightDp <= 0.dp) {
+        240.dp
+    } else {
+        (containerHeightDp - 460.dp).coerceIn(120.dp, 240.dp)
+    }
     Column(
-        modifier.fillMaxSize().padding(12.dp),
+        modifier.fillMaxSize()
+            .onSizeChanged { size ->
+                containerHeightDp = with(density) {
+                    size.height.toDp()
+                }
+            }
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (draftNotice != null) {
@@ -1584,6 +1808,7 @@ fun MidiEditorScreen(
             }
             Spacer(Modifier.height(8.dp))
             PianoRoll(
+                heightDp = rollHeightDp,
                 notes = visibleNotes,
                 selectedId = state.selectedId,
                 document = document,
@@ -1805,12 +2030,13 @@ fun MidiEditorScreen(
                 Text(
                     buildString {
                         append("导出的是重新生成的 MIDI，只保留音符、速度图、")
-                        append("拍号分子、调号与每通道一个音色。\n")
+                        append("拍号、调号与每通道一个音色。\n")
                         append("将丢弃：CC 控制器、弯音、歌词、SysEx、触后、")
                         append("标记等非音符事件；中途换音色只留一个。\n")
-                        if (document.beatUnit == 4) {
-                            append("拍号分母按 4 写出（原曲若为 6/8 等将变 x/4）。\n")
-                        }
+                        append(
+                            "拍号按 ${document.beatsPerBar}/" +
+                                "${document.beatUnit} 写出。\n",
+                        )
                         if (overlapCount > 0) {
                             append(
                                 "同通道同音高重叠 $overlapCount 处，" +
@@ -1892,6 +2118,8 @@ fun MidiEditorScreen(
 /** 卷帘画布：黑键行底纹 + 小节/拍网格 + 音符块 + 加音光标。 */
 @Composable
 private fun PianoRoll(
+    // 弹性高由调用方按容器高算（正常 240dp，不足收缩）
+    heightDp: Dp = 240.dp,
     notes: List<EditableNote>,
     selectedId: Int?,
     document: MidiEditorDocument,
@@ -1905,14 +2133,28 @@ private fun PianoRoll(
 ) {
     // 纵轴：音符范围外扩（含加音光标，不让光标落在卷帘外），
     // 至少两个八度；无音符时 C3..C5
+    // 音域按 notes 引用缓存：重组（光标移动等）不全表 min/max
+    val notePitchRange = remember(notes) {
+        if (notes.isEmpty()) {
+            null
+        } else {
+            var lo = Int.MAX_VALUE
+            var hi = Int.MIN_VALUE
+            for (note in notes) {
+                if (note.pitch < lo) lo = note.pitch
+                if (note.pitch > hi) hi = note.pitch
+            }
+            lo to hi
+        }
+    }
     val pitchLo: Int
     val pitchHi: Int
-    if (notes.isEmpty()) {
+    if (notePitchRange == null) {
         pitchLo = min(48, cursorPitch)
         pitchHi = max(72, cursorPitch)
     } else {
-        var lo = min(notes.minOf { it.pitch }, cursorPitch) - 2
-        var hi = max(notes.maxOf { it.pitch }, cursorPitch) + 2
+        var lo = min(notePitchRange.first, cursorPitch) - 2
+        var hi = max(notePitchRange.second, cursorPitch) + 2
         while (hi - lo < 24) {
             if (lo > 0) lo--
             if (hi < 127) hi++
@@ -1928,7 +2170,7 @@ private fun PianoRoll(
     val labelPaint = remember { Paint().apply { isAntiAlias = true } }
 
     Box(
-        Modifier.fillMaxWidth().height(240.dp)
+        Modifier.fillMaxWidth().height(heightDp)
             .clip(WinRadius.Inner)
             .background(Win.LaneEven)
             .border(
@@ -2049,29 +2291,121 @@ private fun PianoRoll(
                 }
                 tick += document.ticksPerBeat
             }
-            // 音符块（只画窗口内；灰度随力度，选中 accent 填充；
-            // notes 按 start 升序，越过窗口右界即停，不全表扫）
-            for (note in notes) {
-                if (note.startTick >= viewEndTick) break
-                if (note.endTick <= viewStartTick) continue
-                if (note.pitch !in pitchLo..pitchHi) continue
-                val x1 = max(gutterPx, xOf(note.startTick))
-                val x2 = min(size.width, xOf(note.endTick))
-                val y = yOf(note.pitch)
-                val isSelected = note.id == selectedId
-                val fill = if (isSelected) {
-                    Win.Accent
+            // 音符块：二分定位窗口（长音回看封顶 16384 个起音，
+            // 不从表头扫到窗口）；窗内音数超 4000 时按
+            // （音高行 x 像素列）聚合，绘制段恒 <=4000/帧，
+            // 选中音单独精确绘制不被聚合吞掉。
+            var winLo = 0
+            var winHi = notes.size
+            while (winLo < winHi) {
+                val mid = (winLo + winHi) ushr 1
+                if (notes[mid].startTick < viewStartTick) {
+                    winLo = mid + 1
                 } else {
-                    Win.TextDim.copy(
-                        alpha = 0.45f + 0.5f * note.velocity / 127f,
+                    winHi = mid
+                }
+            }
+            val scanFirst = max(0, winLo - 16_384)
+            var endLo = winLo
+            var endHi = notes.size
+            while (endLo < endHi) {
+                val mid = (endLo + endHi) ushr 1
+                if (notes[mid].startTick < viewEndTick) {
+                    endLo = mid + 1
+                } else {
+                    endHi = mid
+                }
+            }
+            val scanLast = endLo
+            val windowCount = scanLast - scanFirst
+            if (windowCount <= 4000) {
+                for (idx in scanFirst until scanLast) {
+                    val note = notes[idx]
+                    if (note.endTick <= viewStartTick) continue
+                    if (note.pitch !in pitchLo..pitchHi) continue
+                    val x1 = max(gutterPx, xOf(note.startTick))
+                    val x2 = min(size.width, xOf(note.endTick))
+                    val y = yOf(note.pitch)
+                    val fill = if (note.id == selectedId) {
+                        Win.Accent
+                    } else {
+                        Win.TextDim.copy(
+                            alpha = 0.45f + 0.5f * note.velocity / 127f,
+                        )
+                    }
+                    drawRoundRect(
+                        fill,
+                        Offset(x1, y + 1f),
+                        Size(
+                            max(3f, x2 - x1 - 1f),
+                            max(3f, rowHeight - 2f),
+                        ),
+                        CornerRadius(3f, 3f),
                     )
                 }
-                drawRoundRect(
-                    fill,
-                    Offset(x1, y + 1f),
-                    Size(max(3f, x2 - x1 - 1f), max(3f, rowHeight - 2f)),
-                    CornerRadius(3f, 3f),
-                )
+            } else {
+                val columns = max(8, 4000 / max(1, rows))
+                val colWidth = rollWidth / columns
+                // key = pitch * columns + col；value = [x1, x2, maxVel]
+                val buckets = HashMap<Int, FloatArray>()
+                var selectedNote: EditableNote? = null
+                // 扫描同样封顶：超限等距抽样覆盖全窗
+                val stride = (windowCount + 47_999) / 48_000
+                var idx = scanFirst
+                while (idx < scanLast) {
+                    val note = notes[idx]
+                    idx += stride
+                    if (note.endTick <= viewStartTick) continue
+                    if (note.pitch !in pitchLo..pitchHi) continue
+                    if (note.id == selectedId) {
+                        selectedNote = note
+                        continue
+                    }
+                    val x1 = max(gutterPx, xOf(note.startTick))
+                    val x2 = min(size.width, xOf(note.endTick))
+                    val col = ((x1 - gutterPx) / colWidth).toInt()
+                        .coerceIn(0, columns - 1)
+                    val key = note.pitch * columns + col
+                    val bucket = buckets[key]
+                    if (bucket == null) {
+                        buckets[key] = floatArrayOf(
+                            x1, x2, note.velocity.toFloat(),
+                        )
+                    } else {
+                        if (x1 < bucket[0]) bucket[0] = x1
+                        if (x2 > bucket[1]) bucket[1] = x2
+                        if (note.velocity > bucket[2]) {
+                            bucket[2] = note.velocity.toFloat()
+                        }
+                    }
+                }
+                for ((key, bucket) in buckets) {
+                    val pitch = key / columns
+                    drawRoundRect(
+                        Win.TextDim.copy(
+                            alpha = 0.45f + 0.5f * bucket[2] / 127f,
+                        ),
+                        Offset(bucket[0], yOf(pitch) + 1f),
+                        Size(
+                            max(3f, bucket[1] - bucket[0] - 1f),
+                            max(3f, rowHeight - 2f),
+                        ),
+                        CornerRadius(3f, 3f),
+                    )
+                }
+                selectedNote?.let { note ->
+                    val x1 = max(gutterPx, xOf(note.startTick))
+                    val x2 = min(size.width, xOf(note.endTick))
+                    drawRoundRect(
+                        Win.Accent,
+                        Offset(x1, yOf(note.pitch) + 1f),
+                        Size(
+                            max(3f, x2 - x1 - 1f),
+                            max(3f, rowHeight - 2f),
+                        ),
+                        CornerRadius(3f, 3f),
+                    )
+                }
             }
             // 加音光标：一格宽描边框
             if (cursorTick in viewStartTick until viewEndTick &&

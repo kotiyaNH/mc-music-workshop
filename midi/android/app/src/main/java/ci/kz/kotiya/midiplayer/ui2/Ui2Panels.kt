@@ -30,6 +30,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -133,7 +135,9 @@ internal fun Ui2EmptyPanel(
                 Text(
                     title,
                     color = Win.TextDim, fontSize = 14.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    // 降级说明是长文案：允许换行到 4 行
+                    // 再省略，不把原因截成一截
+                    maxLines = 4, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Spacer(Modifier.width(14.dp))
@@ -150,21 +154,36 @@ private fun rememberUi2State(): CorePlayerState {
 }
 
 /**
- * 播放位置：播放中逐帧时钟；暂停时跟随 positionFlow，
- * 暂停状态下点按时间轴 seek 后播放头立即到位（不冻在旧位置）。
+ * 播放位置（延迟读）：逐帧值只写 State，不在组合期读取——
+ * Canvas 在绘制阶段读 [State.value] 只失效绘制、不重组整屏；
+ * 暂停时跟随 positionFlow，seek 后播放头立即到位。
+ * 组合期需要位置（标题时间/BPM/小节）用 [rememberUi2Position]
+ * 的 0.25 秒量化值，整屏重组从逐帧降到每秒至多 4 次。
  */
 @Composable
-private fun rememberUi2Position(playing: Boolean): Double {
+private fun rememberUi2PositionState(playing: Boolean): State<Double> {
     val flowPos by CorePlayer.positionFlow.collectAsState()
-    var framePos by remember { mutableDoubleStateOf(CorePlayer.positionNow()) }
+    val framePos = remember {
+        mutableDoubleStateOf(CorePlayer.positionNow())
+    }
     LaunchedEffect(playing) {
-        framePos = CorePlayer.positionNow()
+        framePos.doubleValue = CorePlayer.positionNow()
         while (playing) {
             withFrameNanos { }
-            framePos = CorePlayer.positionNow()
+            framePos.doubleValue = CorePlayer.positionNow()
         }
     }
-    return if (playing) framePos else flowPos
+    val pausedPos = rememberUpdatedState(flowPos)
+    return if (playing) framePos else pausedPos
+}
+
+/** 组合期量化位置：0.25 秒一档，供文本/BPM/小节显示。 */
+@Composable
+private fun rememberUi2Position(positionState: State<Double>): Double {
+    val quantized by remember(positionState) {
+        derivedStateOf { (positionState.value * 4).toInt() / 4.0 }
+    }
+    return quantized
 }
 
 // ---------------- DAW 小控件 ----------------
@@ -450,43 +469,100 @@ private fun Ui2TrackHeader(
 // ---------------- 拍格模型 ----------------
 
 /**
- * 标尺/网格拍格：优先曲目 beatTimes（每拍时间点）+ beatsPerBar 拍号；
- * SMPTE/无拍点时按 BPM（bpmAt(0)，无速度段默认 120）与时长推导。
+ * 标尺/网格拍格：优先曲目 beatTimes（每四分音符拍时间点）
+ * + 拍号 beatsPerBar/beatUnit；SMPTE/无拍点时按 BPM
+ * （bpmAt(0)，无速度段默认 120）与时长推导。
+ *
+ * 小节长按 beatUnit 折算：每小节四分音符数 =
+ * beatsPerBar*4/beatUnit（6/8 = 3、3/8 = 1.5、3/2 = 6），
+ * 非 /4 拍号小节线落在四分拍之间时按时间插值定位，
+ * 不把分子当四分拍数硬算。
  */
 private class Ui2BeatGrid(
     val beatTimes: List<Double>,
     val beatsPerBar: Int,
+    val beatUnit: Int,
     val derived: Boolean,
 ) {
+    /** 每小节折合四分音符拍数（可为小数）。 */
+    val quartersPerBar: Double =
+        beatsPerBar * 4.0 / beatUnit.coerceAtLeast(1)
+
+    /** 四分拍位置（可小数）对应时间，段内线性插值。 */
+    fun timeAtQuarter(pos: Double): Double {
+        if (beatTimes.isEmpty()) return 0.0
+        if (pos <= 0.0) return beatTimes.first()
+        val idx = pos.toInt()
+        if (idx >= beatTimes.lastIndex) {
+            // 末拍之后按末段时长外推
+            val last = beatTimes.last()
+            if (beatTimes.size < 2) return last
+            val seg = beatTimes.last() - beatTimes[beatTimes.lastIndex - 1]
+            return last + (pos - beatTimes.lastIndex) * seg
+        }
+        val frac = pos - idx
+        return beatTimes[idx] +
+            (beatTimes[idx + 1] - beatTimes[idx]) * frac
+    }
+
     /** 首小节时长（估算横向密度决定刻度抽稀）。 */
     fun firstBarSeconds(fallbackBpm: Double): Double {
-        if (beatTimes.size > beatsPerBar) {
-            val d = beatTimes[beatsPerBar] - beatTimes[0]
+        if (beatTimes.size >= 2) {
+            val d = timeAtQuarter(quartersPerBar) - beatTimes[0]
             if (d > 0.01) return d
         }
         val bpm = if (fallbackBpm > 1.0) fallbackBpm else 120.0
-        return 60.0 / bpm * beatsPerBar
+        return 60.0 / bpm * quartersPerBar
     }
 
-    /** [time] 处拍序号（0 起，二分定位）。 */
+    /** [time] 处四分拍序号（0 起，二分定位）。 */
     fun beatIndexAt(time: Double): Int {
         if (beatTimes.isEmpty()) return 0
         val idx = beatTimes.binarySearch(time)
         return if (idx >= 0) idx else (-idx - 2).coerceAtLeast(0)
     }
+
+    /** [time] 处 (小节号, 小节内拍号) 均 1 起，拍号按 beatUnit 计。 */
+    fun barBeatAt(time: Double): Pair<Int, Int> {
+        if (beatTimes.isEmpty() || quartersPerBar <= 0.0) return 1 to 1
+        val idx = beatIndexAt(time)
+        val segStart = beatTimes[idx]
+        val segEnd = beatTimes.getOrNull(idx + 1)
+        val frac = if (segEnd != null && segEnd > segStart) {
+            ((time - segStart) / (segEnd - segStart))
+                .coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+        val quarterPos = idx + frac
+        val bar = (quarterPos / quartersPerBar).toInt()
+        val unitPos = (quarterPos - bar * quartersPerBar) *
+            beatUnit / 4.0
+        return (bar + 1) to (unitPos.toInt() + 1)
+            .coerceIn(1, beatsPerBar)
+    }
+
+    /** 第 [bar] 小节（0 起）起始时间。 */
+    fun barStartTime(bar: Int): Double =
+        timeAtQuarter(bar * quartersPerBar)
 }
 
 private fun ui2BeatGridOf(parsed: CoreParsed): Ui2BeatGrid {
-    val beatsPerBar = parsed.beatsPerBar.coerceIn(1, 12)
+    val beatsPerBar = parsed.beatsPerBar.coerceIn(1, 32)
+    val beatUnit = parsed.beatUnit
+        .takeIf { it in setOf(1, 2, 4, 8, 16, 32, 64) } ?: 4
     if (parsed.beatTimes.size >= 2) {
-        return Ui2BeatGrid(parsed.beatTimes, beatsPerBar, derived = false)
+        return Ui2BeatGrid(
+            parsed.beatTimes, beatsPerBar, beatUnit,
+            derived = false,
+        )
     }
     val bpm = parsed.bpmAt(0.0).let { if (it > 1.0) it else 120.0 }
     val beatDur = 60.0 / bpm
     val count = (parsed.duration / beatDur).toInt().coerceIn(0, 200_000)
     val times = ArrayList<Double>(count + 1)
     for (i in 0..count) times.add(i * beatDur)
-    return Ui2BeatGrid(times, beatsPerBar, derived = true)
+    return Ui2BeatGrid(times, beatsPerBar, beatUnit, derived = true)
 }
 
 private enum class Ui2DawKind { TRACKS, MIXER, ROLL }
@@ -503,7 +579,8 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
     }
     val scope = rememberCoroutineScope()
     val densityPx = LocalDensity.current.density
-    val position = rememberUi2Position(state.isPlaying)
+    val positionState = rememberUi2PositionState(state.isPlaying)
+    val position = rememberUi2Position(positionState)
     val duration = parsed.duration.coerceAtLeast(0.001)
     val beatGrid = remember(parsed) { ui2BeatGridOf(parsed) }
     val channelRow = remember(parsed) {
@@ -574,10 +651,12 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
     }
 
     fun zoomBy(factor: Float) {
-        val playheadX = (position * effectivePx * densityPx).toFloat() -
+        // 点击时刻读逐帧真值，不用组合期量化值
+        val posNow = positionState.value
+        val playheadX = (posNow * effectivePx * densityPx).toFloat() -
             hScroll.value
         if (viewportW > 0 && playheadX in 0f..viewportW.toFloat()) {
-            setZoom(effectivePx * factor, position, playheadX)
+            setZoom(effectivePx * factor, posNow, playheadX)
         } else {
             val centerX = viewportW / 2f
             val centerTime = (hScroll.value + centerX) /
@@ -613,11 +692,10 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
     // 跟随播放头：越出视口右缘/左缘时翻页（播放头落到视口 28% 处）
     // position 逐帧变化：用 snapshotFlow 收集，不以 position
     // 为 LaunchedEffect key 逐帧取消+重启协程
-    val positionNowState by rememberUpdatedState(position)
     val playingNowState by rememberUpdatedState(state.isPlaying)
-    LaunchedEffect(follow, effectivePx, viewportW) {
+    LaunchedEffect(follow, effectivePx, viewportW, positionState) {
         if (!follow || viewportW <= 0) return@LaunchedEffect
-        snapshotFlow { positionNowState }.collect { pos ->
+        snapshotFlow { positionState.value }.collect { pos ->
             if (!playingNowState) return@collect
             val px = (pos * effectivePx * densityPx).roundToInt()
             if (px < hScroll.value + 4 ||
@@ -651,7 +729,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
     // 后拿 px 阈值比，高密度屏刻度/小节号密约 3 倍互相压字。
     val barDp = (beatGrid.firstBarSeconds(parsed.bpmAt(0.0)) *
         effectivePx).toFloat()
-    val beatDp = barDp / beatGrid.beatsPerBar
+    val beatDp = (barDp / beatGrid.quartersPerBar).toFloat()
     val drawBeats = beatDp >= 8f
     val barStep = when {
         barDp >= 28f -> 1
@@ -667,9 +745,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
         else -> 16
     }
     val bpmNow = parsed.bpmAt(position).roundToInt()
-    val beatIdxNow = beatGrid.beatIndexAt(position)
-    val barNow = beatIdxNow / beatGrid.beatsPerBar + 1
-    val beatNow = beatIdxNow % beatGrid.beatsPerBar + 1
+    val (barNow, beatNow) = beatGrid.barBeatAt(position)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val outerWide = maxWidth >= 820.dp
@@ -833,7 +909,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                 kind = kind,
                 state = state,
                 parsed = parsed,
-                position = position,
+                positionState = positionState,
                 duration = duration,
                 beatGrid = beatGrid,
                 channelRow = channelRow,
@@ -870,7 +946,7 @@ private fun DawFrame(
     kind: Ui2DawKind,
     state: CorePlayerState,
     parsed: CoreParsed,
-    position: Double,
+    positionState: State<Double>,
     duration: Double,
     beatGrid: Ui2BeatGrid,
     channelRow: Map<Int, Int>,
@@ -962,6 +1038,27 @@ private fun DawFrame(
         }
         val contentW = (duration * effectivePx).dp + 64.dp
         val contentH = rowH * parsed.channels.size.coerceAtLeast(1)
+        // 像素列聚合缓存：窗内音数超 4000 才聚合，按滚动/缩放/窗宽
+        // 缓存——播放头逐帧移动不重算，翻页/滚动/缩放才重算。
+        val timelineWpx = ((maxWidth - headerW).value * densityPx)
+            .toInt().coerceAtLeast(1)
+        val aggSegments = remember(
+            parsed, scrollX, effectivePx, timelineWpx,
+        ) {
+            val t0 = (scrollX / pxPerSecPx).toDouble()
+            val t1 = ((scrollX + timelineWpx) / pxPerSecPx).toDouble()
+            val range = parsed.noteRangeIn(t0, t1)
+            val count = if (range.isEmpty()) {
+                0
+            } else {
+                range.last - range.first + 1
+            }
+            if (count > CoreParsed.MAX_DRAW_SEGMENTS) {
+                parsed.aggregatedDrawSegments(t0, t1, timelineWpx)
+            } else {
+                null
+            }
+        }
 
         Column(Modifier.fillMaxSize()) {
             // ---- 标尺行 ----
@@ -988,7 +1085,7 @@ private fun DawFrame(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        "♩ $bpmNow · ${beatGrid.beatsPerBar} 拍/小节",
+                        "♩ $bpmNow · ${beatGrid.beatsPerBar}/${beatGrid.beatUnit} 拍号",
                         color = Win.TextMain, fontSize = 12.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1,
                     )
@@ -1015,55 +1112,62 @@ private fun DawFrame(
                         },
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
+                        // 绘制阶段读逐帧位置：只失效绘制，不重组
+                        val position = positionState.value
                         val t0 = scrollX / pxPerSecPx
                         val t1 = (scrollX + size.width) / pxPerSecPx
-                        // 小节/拍刻度（密度抽稀，stride 跳步不逐拍扫）
-                        val stride = if (drawBeats) {
-                            1
-                        } else {
-                            beatGrid.beatsPerBar * barStep
-                        }
-                        var i = beatGrid.beatIndexAt(t0.toDouble())
-                        i -= i % stride
-                        while (i < beatGrid.beatTimes.size) {
-                            val bt = beatGrid.beatTimes[i]
-                            if (bt > t1) break
-                            val x = (bt * pxPerSecPx - scrollX).toFloat()
-                            val isBar = i % beatGrid.beatsPerBar == 0
-                            if (isBar) {
-                                drawLine(
-                                    Win.TextDim.copy(alpha = 0.55f),
-                                    Offset(x, size.height - 12.dp.toPx()),
-                                    Offset(x, size.height),
-                                    strokeWidth = 1.5f,
-                                )
-                                val barIndex = i / beatGrid.beatsPerBar
-                                if (barIndex % labelStep == 0 &&
-                                    x >= 0f && x < size.width - 24.dp.toPx()
-                                ) {
-                                    barPaint.textSize = barTextPx
-                                    barPaint.color = Win.TextMain.toArgb()
-                                    barPaint.isFakeBoldText = true
-                                    drawContext.canvas.nativeCanvas.drawText(
-                                        "${barIndex + 1}",
-                                        x + 4.dp.toPx(), 13.dp.toPx(), barPaint,
-                                    )
-                                    timePaint.textSize = timeTextPx
-                                    timePaint.color = Win.TextDim.toArgb()
-                                    drawContext.canvas.nativeCanvas.drawText(
-                                        coreFormatTime(bt),
-                                        x + 4.dp.toPx(), 25.dp.toPx(), timePaint,
-                                    )
-                                }
-                            } else {
+                        // 拍刻度（四分拍，密度抽稀）
+                        if (drawBeats) {
+                            var i = beatGrid.beatIndexAt(t0.toDouble())
+                            while (i < beatGrid.beatTimes.size) {
+                                val bt = beatGrid.beatTimes[i]
+                                if (bt > t1) break
+                                val x = (bt * pxPerSecPx - scrollX)
+                                    .toFloat()
                                 drawLine(
                                     Win.TextDim.copy(alpha = 0.30f),
                                     Offset(x, size.height - 7.dp.toPx()),
                                     Offset(x, size.height),
                                     strokeWidth = 1f,
                                 )
+                                i++
                             }
-                            i += stride
+                        }
+                        // 小节线按 beatUnit 折算定位（非 /4 时
+                        // 落在四分拍之间，时间插值）
+                        var barIndex = (
+                            beatGrid.beatIndexAt(t0.toDouble()) /
+                                beatGrid.quartersPerBar
+                            ).toInt().coerceAtLeast(0)
+                        barIndex -= barIndex % barStep
+                        while (true) {
+                            val bt = beatGrid.barStartTime(barIndex)
+                            if (bt > t1) break
+                            val x = (bt * pxPerSecPx - scrollX).toFloat()
+                            drawLine(
+                                Win.TextDim.copy(alpha = 0.55f),
+                                Offset(x, size.height - 12.dp.toPx()),
+                                Offset(x, size.height),
+                                strokeWidth = 1.5f,
+                            )
+                            if (barIndex % labelStep == 0 &&
+                                x >= 0f && x < size.width - 24.dp.toPx()
+                            ) {
+                                barPaint.textSize = barTextPx
+                                barPaint.color = Win.TextMain.toArgb()
+                                barPaint.isFakeBoldText = true
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    "${barIndex + 1}",
+                                    x + 4.dp.toPx(), 13.dp.toPx(), barPaint,
+                                )
+                                timePaint.textSize = timeTextPx
+                                timePaint.color = Win.TextDim.toArgb()
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    coreFormatTime(bt),
+                                    x + 4.dp.toPx(), 25.dp.toPx(), timePaint,
+                                )
+                            }
+                            barIndex += barStep
                         }
                         // AB 循环标记
                         if (abStart != null && abEnd != null) {
@@ -1159,6 +1263,7 @@ private fun DawFrame(
                         .onSizeChanged { onViewportWidth(it.width) },
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
+                        val position = positionState.value
                         val rowHpx = rowH.toPx()
                         val t0 = (scrollX / pxPerSecPx).toDouble()
                         val t1 = ((scrollX + size.width) / pxPerSecPx)
@@ -1250,33 +1355,98 @@ private fun DawFrame(
                                 size = Size(x1 - x0, size.height),
                             )
                         }
-                        // 小节/拍竖网格
-                        val stride = if (drawBeats) {
-                            1
-                        } else {
-                            beatGrid.beatsPerBar * barStep
+                        // 拍竖网格（四分拍）
+                        if (drawBeats) {
+                            var gi = beatGrid.beatIndexAt(t0)
+                            while (gi < beatGrid.beatTimes.size) {
+                                val bt = beatGrid.beatTimes[gi]
+                                if (bt > t1) break
+                                val x = (bt * pxPerSecPx - scrollX)
+                                    .toFloat()
+                                drawLine(
+                                    Win.GridLine.copy(alpha = 0.40f),
+                                    Offset(x, 0f),
+                                    Offset(x, size.height),
+                                    strokeWidth = 1f,
+                                )
+                                gi++
+                            }
                         }
-                        var gi = beatGrid.beatIndexAt(t0)
-                        gi -= gi % stride
-                        while (gi < beatGrid.beatTimes.size) {
-                            val bt = beatGrid.beatTimes[gi]
+                        // 小节竖线按 beatUnit 折算定位
+                        var gBar = (
+                            beatGrid.beatIndexAt(t0) /
+                                beatGrid.quartersPerBar
+                            ).toInt().coerceAtLeast(0)
+                        gBar -= gBar % barStep
+                        while (true) {
+                            val bt = beatGrid.barStartTime(gBar)
                             if (bt > t1) break
                             val x = (bt * pxPerSecPx - scrollX).toFloat()
-                            val isBar = gi % beatGrid.beatsPerBar == 0
                             drawLine(
-                                if (isBar) {
-                                    Win.GridLine.copy(alpha = 0.85f)
-                                } else {
-                                    Win.GridLine.copy(alpha = 0.40f)
-                                },
+                                Win.GridLine.copy(alpha = 0.85f),
                                 Offset(x, 0f), Offset(x, size.height),
-                                strokeWidth = if (isBar) 1.5f else 1f,
+                                strokeWidth = 1.5f,
                             )
-                            gi += stride
+                            gBar += barStep
                         }
-                        // 音符块：按通道行，行内按音高纵向定位，只画可见窗
+                        // 音符块：按通道行，行内按音高纵向定位，只画可见窗。
+                        // 窗内音数超 4000 时走像素列聚合（段数恒 <=4000/帧，
+                        // 扫描封顶+长音侧表，见 CoreParsed.aggregatedDrawSegments），
+                        // 正常密度保持逐音精确绘制与发声描边。
                         val noteRange = parsed.noteRangeIn(t0, t1)
-                        if (!noteRange.isEmpty()) {
+                        if (aggSegments != null) {
+                            for (seg in aggSegments) {
+                                val row = channelRow[seg.channel] ?: continue
+                                val rowY = row * rowHpx - scrollY
+                                if (rowY + rowHpx < 0f ||
+                                    rowY > size.height
+                                ) {
+                                    continue
+                                }
+                                val range = parsed.pitchRangeByChannel[
+                                    seg.channel] ?: (seg.pitch..seg.pitch)
+                                val lo = range.first
+                                val hi = range.last
+                                val span = (hi - lo + 1).coerceAtLeast(1)
+                                val noteH = (rowHpx / (span + 2) * 0.9f)
+                                    .coerceIn(
+                                        if (kind == Ui2DawKind.ROLL) {
+                                            4.dp.toPx()
+                                        } else {
+                                            3.dp.toPx()
+                                        },
+                                        rowHpx * 0.36f,
+                                    )
+                                val frac = (seg.pitch - lo).toFloat() /
+                                    (hi - lo).coerceAtLeast(1)
+                                val y = rowY + 3.dp.toPx() + (1f - frac) *
+                                    (rowHpx - 6.dp.toPx() - noteH)
+                                val x = (seg.start * pxPerSecPx - scrollX)
+                                    .toFloat()
+                                val w = ((seg.end - seg.start) * pxPerSecPx)
+                                    .toFloat()
+                                    .coerceAtLeast(2.5.dp.toPx())
+                                val sounding = position >= seg.start &&
+                                    position < seg.end
+                                val alpha = when {
+                                    seg.channel in mutedSet -> 0.22f
+                                    soloSet.isNotEmpty() &&
+                                        seg.channel !in soloSet -> 0.30f
+                                    sounding -> 1f
+                                    kind == Ui2DawKind.ROLL ->
+                                        0.55f + 0.40f * (seg.velocity / 127f)
+                                    else -> 0.80f
+                                }
+                                drawRoundRect(
+                                    color = Ui2TrackColors[
+                                        seg.channel % 16
+                                    ].copy(alpha = alpha),
+                                    topLeft = Offset(x, y),
+                                    size = Size(w, noteH),
+                                    cornerRadius = CornerRadius(2.5f, 2.5f),
+                                )
+                            }
+                        } else if (!noteRange.isEmpty()) {
                             for (ni in noteRange) {
                                 val n = parsed.notes[ni]
                                 if (n.end < t0 || n.start > t1) continue
@@ -1489,7 +1659,12 @@ internal fun Ui2ScorePanel(
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val position = rememberUi2Position(state.isPlaying)
+    val positionState = rememberUi2PositionState(state.isPlaying)
+    // 谱面绘制量化到 20fps：逐帧位置只失效 Canvas 绘制阶段，
+    // 且量化后每秒至多重绘 20 次，不逐帧全页 collect。
+    val scorePositionState = remember(positionState) {
+        derivedStateOf { (positionState.value * 20).toInt() / 20.0 }
+    }
     var channel by remember(parsed) {
         mutableIntStateOf(parsed.channels.firstOrNull()?.channel ?: 0)
     }
@@ -1498,7 +1673,6 @@ internal fun Ui2ScorePanel(
     var status by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
     val windowSec = 16.0
-    val viewStart = (position - windowSec * 0.25).coerceAtLeast(0.0)
     // 无 library 参数：原名去哈希前缀，纯哈希名显示「未命名曲目」
     val displayTitle = state.currentDisplayTitle
         ?: ui2TrackDisplayTitle(track.title)
@@ -1513,9 +1687,19 @@ internal fun Ui2ScorePanel(
     LaunchedEffect(track.id) {
         scoreParsed = null
         scoreError = null
+        // 双解析降级：core2 已解析本曲，音符超阈值不再让旧
+        // 解析器建第二份全量对象图，明示降级（播放/卷帘不受影响）。
+        val degrade = ParsedMidi.legacyDegradeReason(parsed.notes.size)
+        if (degrade != null) {
+            scoreError = degrade
+            return@LaunchedEffect
+        }
         try {
             scoreParsed = withContext(Dispatchers.IO) {
-                ParsedMidi.parse(track.file.readBytes())
+                ParsedMidi.parse(
+                    track.file.readBytes(),
+                    noteLimit = ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT,
+                )
             }
         } catch (e: Exception) {
             scoreError = "谱面解析失败：${e.message ?: "未知错误"}"
@@ -1580,9 +1764,8 @@ internal fun Ui2ScorePanel(
             }
         }
     }
-    // viewStart 逐帧变：不作 pointerInput key（每帧重启手势
-    // 协程，播放中点按跳转失效），手势内读最新值
-    val viewStartNow by rememberUpdatedState(viewStart)
+    // 位置不作 pointerInput key（重启手势协程致点按失效），
+    // 手势内读量化位置真值，与绘制口径一致
     val scaleNow by rememberUpdatedState(scale)
     val scoreBox: @Composable (Modifier) -> Unit = { mod ->
         Box(
@@ -1598,6 +1781,9 @@ internal fun Ui2ScorePanel(
                 .pointerInput(score, channel) {
                     if (score == null) return@pointerInput
                     detectTapGestures { offset ->
+                        val viewStartNow = (
+                            scorePositionState.value - windowSec * 0.25
+                            ).coerceAtLeast(0.0)
                         val hit = ScoreRenderer.noteTimeAt(
                             score, channel, viewStartNow, windowSec,
                             size.width.toFloat(), size.height.toFloat(),
@@ -1610,6 +1796,10 @@ internal fun Ui2ScorePanel(
         ) {
             if (score != null) {
                 Canvas(Modifier.fillMaxSize()) {
+                    // 绘制阶段读量化位置：只失效绘制、不重组整屏
+                    val position = scorePositionState.value
+                    val viewStart = (position - windowSec * 0.25)
+                        .coerceAtLeast(0.0)
                     with(drawContext.canvas.nativeCanvas) {
                         ScoreRenderer.draw(
                             this, score, channel, viewStart, windowSec,
