@@ -246,6 +246,8 @@ final class WCMcFolderStore: ObservableObject {
               let scanResult else { return }
         guard let gen = beginOperation() else { return }
         let name = outputName
+        let disp = songDisplayName.isEmpty
+            ? nil : songDisplayName
         let ext = (archiveName?.lowercased()
             .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
         Task.detached(priority: .userInitiated) {
@@ -254,8 +256,7 @@ final class WCMcFolderStore: ObservableObject {
                     name, fallback: save.name)
                 let files = try WCMcFolder.makeExportFiles(
                     result: scanResult, outputName: name,
-                    displayName: songDisplayName.isEmpty
-                        ? nil : songDisplayName)
+                    displayName: disp)
                 guard let pack = files.first(where: {
                     $0.fileName.hasSuffix(".mcpack") })
                 else { throw WCError("行为包生成失败") }
@@ -477,12 +478,13 @@ final class WCMcFolderStore: ObservableObject {
         guard let scanResult else { return }
         guard let gen = beginOperation() else { return }
         let name = outputName
+        let disp = songDisplayName.isEmpty
+            ? nil : songDisplayName
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> ([URL], String, Bool) in
                 let files = try WCMcFolder.makeExportFiles(
                     result: scanResult, outputName: name,
-                    displayName: songDisplayName.isEmpty
-                        ? nil : songDisplayName)
+                    displayName: disp)
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent(
                         "McFolderExports", isDirectory: true)
