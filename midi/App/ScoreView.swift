@@ -558,7 +558,11 @@ struct ScoreCanvas: View, Equatable {
         // →线距 8.9；高 134→线距 7；高 100→4.6 全谱
         // 可见（下限 4.5 防线距塌没，此时靠外层
         // 纵滚补足，见 ScoreView 内容高下限 134）。
-        let desiredGap = max(7, min(16, 10 * CGFloat(zoom)))
+        // 全屏高画布线距随高放大吃满（旧封顶
+        // 16，全屏谱面只占中间一小块上下空白）
+        let desiredGap = max(7, min(30, max(
+            10 * CGFloat(zoom),
+            (size.height - 36) / 14)))
         let gapByHeight = (size.height - 36) / 14
         let lineGap = min(desiredGap, max(4.5, gapByHeight))
         let staffHeight = lineGap * 4

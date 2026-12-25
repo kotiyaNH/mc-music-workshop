@@ -130,6 +130,16 @@ struct UI2StudioView: View {
     private func cyclePanelDetent() {
         setPanelDetent(panelDetent.next)
     }
+
+    /// 展开钮直达真全屏（27.6.6 真机：三档循环
+    /// 点一次只到中档，用户要的全屏仍是小块+
+    /// 上方空白）。半屏/中档点展开=全屏吃满
+    /// 中间区；全屏点收起=回半屏。中档只由
+    /// 拖动吸附/双击把手循环到达。
+    private func togglePanelFull() {
+        setPanelDetent(panelDetent == .full
+                       ? .half : .full)
+    }
     private enum Panel: Hashable {
         case none, lyrics, lcd, sound, tracksMixer, rollScore
     }
@@ -572,7 +582,8 @@ struct UI2StudioView: View {
                 }()
                 VStack(spacing: showMini ? 8 : 0) {
                     if showMini {
-                        miniTitleRow
+                        miniTitleRow(availableHeight:
+                                         remaining - 8)
                             .frame(height: remaining - 8)
                     } else if remaining > 0,
                               !absorbBlank {
@@ -633,13 +644,20 @@ struct UI2StudioView: View {
     /// 半屏上方标题行：余量区不留空白，歌名/收藏/
     /// 编辑半屏仍可达（曲目信息只在顶栏出现一次，
     /// 此处不再重复通道/音符小字）。
-    private var miniTitleRow: some View {
-        HStack(spacing: 12) {
+    /// mini 带弹性吃满余量：封面随余量长大
+    /// （52 下限、180 封顶），不再定高小行
+    /// 居中、上下全是空白（27.6.6 真机）。
+    private func miniTitleRow(
+        availableHeight: CGFloat) -> some View {
+        let coverSide = min(
+            180, max(52, availableHeight - 16))
+        return HStack(spacing: 12) {
             if let track {
                 CoverArtView(track: track,
                              menuEnabled: false)
                     .equatable()
-                    .frame(width: 52, height: 52)
+                    .frame(width: coverSide,
+                           height: coverSide)
                     .clipShape(RoundedRectangle(
                         cornerRadius: DesignTokens
                             .smallCardRadius,
@@ -1795,15 +1813,16 @@ extension UI2StudioView {
                 : "arrow.up.left.and.arrow.down.right",
             label: forcedFull
                 ? "已全屏，空间不足以半屏"
-                : "切换到\(panelDetent.next.label)",
+                : panelDetent == .full
+                    ? "收起到半屏" : "全屏",
             size: DesignTokens.scaled(
                 DesignTokens.roundButtonSize,
                 landscape: isCompactHeight)) {
             // 强制全屏（放不下半屏）时点按不改
             // 存储档，空间恢复自动回半屏
             guard !forcedFull else { return }
-            // 展开钮同双击：三档循环，动画根级单源
-            cyclePanelDetent()
+            // 展开钮直达真全屏/收回半屏
+            togglePanelFull()
         }
         .opacity(forcedFull ? 0.4 : 1)
         glassRoundButton("xmark", label: "关闭面板",
