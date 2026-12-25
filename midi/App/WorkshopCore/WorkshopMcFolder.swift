@@ -1070,8 +1070,13 @@ enum WCMcFolder {
             "scoreboard players set @a \(objective)p 0",
             "stopsound @a",
         ].joined(separator: "\n") + "\n"
+        // 只播最大一条序列：多序列同播乱音叠加。
+        let bySeq = Dictionary(grouping: result.events,
+                               by: \.sequence)
+        let mainSeq = bySeq.values.max {
+            $0.count < $1.count } ?? []
         var bucketEvents: [(tick: Int, command: String)] = []
-        for event in result.events {
+        for event in mainSeq {
             var command = commentSafe(event.command)
                 .trimmingCharacters(in: .whitespaces)
             if command.hasPrefix("/") {
@@ -1105,7 +1110,7 @@ enum WCMcFolder {
         let tickEntries = bucketedTickEntries(
             base: base, objective: objective,
             events: bucketEvents,
-            duration: result.durationTicks)
+            duration: mainSeq.map(\.tick).max() ?? 0)
         let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
         let manifest: [String: Any] = [
             "format_version": 2,
