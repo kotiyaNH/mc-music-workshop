@@ -327,11 +327,10 @@ struct UI2WorkshopView: View {
     }
 
     var body: some View {
-        // 原生栏结构：顶栏走 safeAreaBar，流水线/记录
-        // 滚动内容铺满全高滑到栏下，由系统 scroll edge
-        // effect (.soft) 逐级渐变模糊——旧版 VStack 固定
-        // 顶栏 + 下方滚动框 mask 淡出，在栏下切出直角
-        // 黑带（真机截图实证），禁止回退。
+        // 顶栏玻璃浮层（同歌单页参照）：分段胶囊
+        // + 两侧圆钮浮在内容上方，不占死高度；
+        // 内容首行留浮层高避让，滚动时从浮层下
+        // 滚过，顶部色雾渐变模糊不锐利透字。
         Group {
             if tab == 0 {
                 if isCompactHeight {
@@ -347,7 +346,14 @@ struct UI2WorkshopView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaBar(edge: .top, spacing: 0) { topBar }
+        .overlay(alignment: .top) {
+            GradientBlurScrim(
+                edge: .top,
+                height: isCompactHeight ? 96 : 160,
+                strength: 0.85)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        .overlay(alignment: .top) { topBar }
         // D7：键盘完成条（Theme.keyboardDoneBar），
         // 覆盖本页全部输入框（含 MC 存档输出名称）。
         .keyboardDoneBar()
@@ -555,91 +561,103 @@ struct UI2WorkshopView: View {
         session.transpose = snapshot.transpose
     }
 
-    // MARK: 顶栏（安全区内，不贴灵动岛）
+    // MARK: 顶栏玻璃浮层（同歌单页：分段居中浮层
+    // + 两侧圆钮，浮在内容上方不占死高度）
+
+    /// 浮层占高：顶距 10 + 胶囊 56 + 底呼吸 8；
+    /// 内容首行按此留白，滚动时从浮层下滚过。
+    private var topOverlayClearance: CGFloat {
+        DesignTokens.scaled(
+            DesignTokens.topBarInset
+                + DesignTokens.capsulePrimaryHeight + 8,
+            landscape: isCompactHeight)
+    }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("MC 工坊")
-                    .font(DesignTokens.titleFont(
-                        isCompactHeight ? 20 : 24))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(DesignTokens.ink)
-                Text(tab == 0
-                     ? "流水线 · 6 步"
-                     : "共 \(session.exportRecords.count) 条记录")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .lineLimit(1)
-            }
-            // SE 窄宽：标题先压缩截断，分段/圆钮
-            // 固定尺寸不溢出（几何残留）
-            .layoutPriority(-1)
-            Spacer(minLength: 4)
-            // SE 窄宽短标签：长标签 fixedSize 挤压
-            // 左侧标题截断，短标签还标题约 28pt
+        ZStack {
             GlassSegmented(
                 options: [(0, "流水线"), (1, "记录")],
                 selection: $tab)
                 .fixedSize(horizontal: true,
                            vertical: false)
-            Button {
-                withAnimation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    .snappy(duration: 0.3))) {
-                    tab = 0
-                    stepRaw = UI2WorkshopStep.export.rawValue
+            HStack {
+                topRoundButton(
+                    "info.circle",
+                    label: "当前步骤说明") {
+                    helpStep = expanded
                 }
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                    .frame(width: DesignTokens.scaled(
-                               DesignTokens.roundButtonSize,
-                               landscape: isCompactHeight),
-                           height: DesignTokens.scaled(
-                               DesignTokens.roundButtonSize,
-                               landscape: isCompactHeight))
-                    .liquidGlassSurface(in: Circle(),
-                                        interactive: true)
-                    .contentShape(Circle())
+                Spacer(minLength: 0)
+                topRoundButton(
+                    "square.and.arrow.up",
+                    label: "跳到导出步骤") {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.3))) {
+                        tab = 0
+                        stepRaw =
+                            UI2WorkshopStep.export.rawValue
+                    }
+                }
             }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel("跳到导出步骤")
         }
+        .frame(height: DesignTokens.scaled(
+            DesignTokens.capsulePrimaryHeight,
+            landscape: isCompactHeight))
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, DesignTokens.scaled(
             DesignTokens.topBarInset,
             landscape: isCompactHeight))
         .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
-        // D2：顶栏背景材质，滚动内容滑到栏下不再与
-        // 标题叠字；材质延伸到状态栏区。
-        .background {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea(edges: .top)
-        }
     }
 
-    // MARK: Wallet 层叠步骤卡
+    private func topRoundButton(
+        _ icon: String, label: String,
+        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(DesignTokens.ink)
+                .frame(width: DesignTokens.scaled(
+                           DesignTokens.roundButtonSize,
+                           landscape: isCompactHeight),
+                       height: DesignTokens.scaled(
+                           DesignTokens.roundButtonSize,
+                           landscape: isCompactHeight))
+                .liquidGlassSurface(in: Circle(),
+                                    interactive: true,
+                                    clear: true)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(label)
+    }
+
+    // MARK: 流水线步骤卡
 
     private var pipeline: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: -12) {
+            // 卡片正常间距：旧版 Wallet 负间距 -12
+            // 让 01-06 卡互相压住（真机 NG），
+            // 展开卡内容也被下一张卡/Dock 压。
+            VStack(spacing: 12) {
                 ForEach(UI2WorkshopStep.allCases) { step in
                     stepCard(step)
-                        .zIndex(step == expanded ? 10
-                                : Double(UI2WorkshopStep.allCases
-                                    .firstIndex(of: step) ?? 0))
                 }
                 statusLine
-                    .padding(.top, 26)
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 10)
-            .padding(.bottom, DesignTokens.dockClearance)
+            .padding(.top, topOverlayClearance)
+            .padding(.bottom, 16)
+        }
+        // Dock 避让走 safeAreaInset 收缩滚动视口：
+        // 只给内容末尾加 padding 时，滚动中途展开卡
+        // 仍会滑到悬浮 Dock 下被压（真机 NG）；
+        // 视口底边抬到 Dock 上方，内容任何滚动
+        // 位置都不进 Dock 区，末行完整可滚。
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear
+                .frame(height: DesignTokens.dockClearance)
+                .allowsHitTesting(false)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         // 滑内容交互式收键盘（导出标题/结构名/
@@ -685,7 +703,7 @@ struct UI2WorkshopView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 8)
+            .padding(.top, topOverlayClearance)
         }
     }
 
@@ -839,7 +857,7 @@ struct UI2WorkshopView: View {
                         .buttonStyle(PressScaleButtonStyle())
                         .accessibilityLabel("\(step.title)说明")
                     }
-                    .padding(.bottom, -6)
+                    .padding(.bottom, 0)
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
@@ -1947,6 +1965,10 @@ struct UI2WorkshopView: View {
             Text("存出成功才记记录。")
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
+            // 存档区置顶：识别/改名/播放指令/生成
+            // 不再埋在导出格式下方找不到（真机反馈）
+            WCMcFolderSection(outputFocus: $focusedField,
+                             session: session)
             saveEncryptionSelector
             if session.isExporting {
                 Text("导出中…")
@@ -2017,7 +2039,6 @@ struct UI2WorkshopView: View {
                 }
                 exportHint
             }
-            WCMcFolderSection(outputFocus: $focusedField)
         }
     }
 
@@ -2429,7 +2450,7 @@ struct UI2WorkshopView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, 10)
+            .padding(.top, topOverlayClearance)
             // 横屏底距走横屏物理口径（旧版恒竖屏
             // 84 推导，横屏末行多留一截空白）
             .padding(.bottom, isCompactHeight

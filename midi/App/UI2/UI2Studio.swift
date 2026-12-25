@@ -40,10 +40,11 @@ struct UI2StudioView: View {
 
     @State private var palette: CoverPalette = .neutralPlaceholder
     @State private var panel: Panel = .none
-    /// 面板两档（P0 根治）：只剩半屏/全屏，松手
-    /// 吸附最近档，持久化存枚举。旧
-    /// studioPanelRatioV2 一次性迁移（≥0.88→
-    /// 全屏，其余→半屏，见 migratePanelDetent）。
+    /// 面板三档：半屏/中档（约 75% 中间区）/
+    /// 全屏，拖动松手吸附最近档，双击循环切档，
+    /// 持久化存枚举。旧两档值 half/full 原样
+    /// 兼容，旧 studioPanelRatioV2 一次性迁移
+    /// （≥0.88→全屏、≥0.65→中档，其余→半屏）。
     @AppStorage("studioPanelDetentV1")
     private var panelDetentRaw = ""
     private var panelDetent: PanelDetent {
@@ -75,7 +76,7 @@ struct UI2StudioView: View {
     /// 是拖动抽搐主因。松手才持久化一次。
     @State private var trackMixerLiveRatio: Double?
     @State private var trackMixerLiveHorizontal = false
-    /// 拖动中的面板实时高（不落盘，松手吸附两档）
+    /// 拖动中的面板实时高（不落盘，松手吸附三档）
     @State private var panelLiveHeight: CGFloat?
     @State private var trackMixerDragStart:
         (ratio: Double, translation: CGFloat)?
@@ -103,8 +104,31 @@ struct UI2StudioView: View {
     @State private var editorParsed: CoreParsedMIDI?
     @State private var editorStatus: String?
 
-    private enum PanelDetent: String {
-        case half, full
+    private enum PanelDetent: String, CaseIterable {
+        case half, medium, full
+        var label: String {
+            switch self {
+            case .half: return "半屏"
+            case .medium: return "中档"
+            case .full: return "全屏"
+            }
+        }
+        var next: PanelDetent {
+            switch self {
+            case .half: return .medium
+            case .medium: return .full
+            case .full: return .half
+            }
+        }
+    }
+
+    private func setPanelDetent(_ detent: PanelDetent) {
+        panelDetentRaw = detent.rawValue
+    }
+
+    /// 双击/展开钮循环切档：半屏→中档→全屏→半屏。
+    private func cyclePanelDetent() {
+        setPanelDetent(panelDetent.next)
     }
     private enum Panel: Hashable {
         case none, lyrics, lcd, sound, tracksMixer, rollScore
@@ -163,7 +187,7 @@ struct UI2StudioView: View {
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        .snappy(duration: 0.34)),
-                   value: panelExpanded)
+                   value: panelDetentRaw)
         // 旋转横竖屏布局切换走同一动画闸门平滑过渡
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
@@ -239,8 +263,9 @@ struct UI2StudioView: View {
         .task(id: track?.id) { await refreshPalette() }
     }
 
-    /// 旧比例键一次性迁移到两档枚举：
-    /// ≥0.88（旧拖到顶档阈值）→全屏，其余→半屏；
+    /// 旧比例键一次性迁移到三档枚举：
+    /// ≥0.88→全屏、≥0.65→中档，其余→半屏；
+    /// 已存两档枚举 half/full 直接兼容不迁移；
     /// 迁移后删旧键，跨几何口径不再复活塌陷值。
     private func migratePanelDetent() {
         guard panelDetentRaw.isEmpty else { return }
@@ -251,7 +276,9 @@ struct UI2StudioView: View {
                 forKey: "studioPanelRatioV2")
             panelDetentRaw = old >= 0.88
                 ? PanelDetent.full.rawValue
-                : PanelDetent.half.rawValue
+                : (old >= 0.65
+                   ? PanelDetent.medium.rawValue
+                   : PanelDetent.half.rawValue)
             defaults.removeObject(
                 forKey: "studioPanelRatioV2")
         } else {
@@ -390,9 +417,27 @@ struct UI2StudioView: View {
     private struct PanelGeometry {
         var middleHeight: CGFloat
         var halfHeight: CGFloat
+        var mediumHeight: CGFloat
         var panelHeight: CGFloat
         var effectiveFull: Bool
         var forcedFull: Bool
+
+        func height(for detent: PanelDetent) -> CGFloat {
+            switch detent {
+            case .half: return halfHeight
+            case .medium: return mediumHeight
+            case .full: return middleHeight
+            }
+        }
+
+        /// 松手吸附最近档（三档高度取最近）。
+        func nearestDetent(to height: CGFloat)
+            -> PanelDetent {
+            PanelDetent.allCases.min {
+                abs(self.height(for: $0) - height)
+                    < abs(self.height(for: $1) - height)
+            } ?? .half
+        }
     }
 
     /// 面板半屏最小可用高（本页本地口径 300，
@@ -404,19 +449,31 @@ struct UI2StudioView: View {
         let half = min(middleHeight, max(
             middleHeight * DesignTokens.panelHalfRatio,
             panelMinUsableHeight))
-        let forced = half >= middleHeight
-        let detent = panelDetent == .full
-            ? middleHeight : half
-        let live = panelLiveHeight.map {
-            min(max($0, half), middleHeight)
+        // 中档约 75% 中间区，且至少比半屏高 40
+        // 保三档可分辨（矮中间区半屏被最小高
+        // 顶高时 75% 可能反低于半屏）；贴近全屏
+        // 时并入全屏，余量由 absorbBlank 吸收。
+        var medium = min(middleHeight, max(
+            middleHeight * 0.75, half + 40))
+        if medium > middleHeight - 40 {
+            medium = middleHeight
         }
-        return PanelGeometry(
+        let forced = half >= middleHeight
+        let geometry = PanelGeometry(
             middleHeight: middleHeight,
             halfHeight: half,
-            panelHeight: live ?? detent,
+            mediumHeight: medium,
+            panelHeight: half,
             effectiveFull: forced
                 || panelDetent == .full,
             forcedFull: forced && panelDetent != .full)
+        let detent = geometry.height(for: panelDetent)
+        let live = panelLiveHeight.map {
+            min(max($0, half), middleHeight)
+        }
+        var result = geometry
+        result.panelHeight = live ?? detent
+        return result
     }
 
     private var showHeader: Bool {
@@ -502,10 +559,6 @@ struct UI2StudioView: View {
                     && remaining > 0
                     && !geometry.effectiveFull
                     && !splitDragging
-                let absorbExcess = showMini
-                    && remaining > 80
-                    && !geometry.effectiveFull
-                    && !splitDragging
                 // 用闭包算出定值：ViewBuilder 里写
                 // var+if 赋值会被当成 () 视图报错。
                 let displayGeometry: PanelGeometry = {
@@ -514,17 +567,12 @@ struct UI2StudioView: View {
                         g.panelHeight = geo.size.height
                         g.effectiveFull = true
                         g.forcedFull = true
-                    } else if absorbExcess {
-                        g.panelHeight = geo.size.height
-                            - 80
-                    }
                     return g
                 }()
                 VStack(spacing: showMini ? 8 : 0) {
                     if showMini {
                         miniTitleRow
-                            .frame(height: min(
-                                remaining - 8, 72))
+                            .frame(height: remaining - 8)
                     } else if remaining > 0,
                               !absorbBlank {
                         Spacer(minLength: 0)
@@ -917,8 +965,6 @@ struct UI2StudioView: View {
                     .onEnded { _ in
                         let live = panelLiveHeight
                             ?? geometry.panelHeight
-                        let midpoint = (geometry.halfHeight
-                            + geometry.middleHeight) / 2
                         let wasDragging =
                             splitDragStartHeight != nil
                         var txn = Transaction()
@@ -934,24 +980,36 @@ struct UI2StudioView: View {
                         // 事务 panelLiveHeight 清空一并
                         // 动画），不再显式包一份打架。
                         if wasDragging {
-                            panelExpanded = live >= midpoint
+                            setPanelDetent(
+                                geometry.nearestDetent(
+                                    to: live))
                             panelLiveHeight = nil
                         }
                     })
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded {
-                    // 动画走根级 panelExpanded 单源
-                    panelExpanded.toggle()
+                    // 双击循环切档，动画走根级单源
+                    cyclePanelDetent()
                 })
             .accessibilityLabel("调整面板大小")
             .accessibilityValue(
-                geometry.effectiveFull ? "全屏" : "半屏")
+                geometry.effectiveFull
+                    ? PanelDetent.full.label
+                    : panelDetent.label)
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment:
-                    panelExpanded = true
+                    if panelDetent == .half {
+                        setPanelDetent(.medium)
+                    } else if panelDetent == .medium {
+                        setPanelDetent(.full)
+                    }
                 case .decrement:
-                    panelExpanded = false
+                    if panelDetent == .full {
+                        setPanelDetent(.medium)
+                    } else if panelDetent == .medium {
+                        setPanelDetent(.half)
+                    }
                 @unknown default:
                     break
                 }
@@ -1616,9 +1674,57 @@ extension UI2StudioView {
         .transition(.gradientBlurPop)
     }
 
+    /// 面板头：带分段控件时竖屏改两行（标题行 +
+    /// 分段行）。旧版标题/分段/展开/关闭四件挤
+    /// 一行：393 宽面板内标题只剩约 70pt 被截成
+    /// 「卷帘·五…」，分段右缘还压到展开圆钮下
+    /// （真机 NG）。两行后标题整行宽不截断，
+    /// 分段与圆钮各占一行互不挤压；横屏宽裕
+    /// 保持一行，标题定宽不参与压缩。
     @ViewBuilder
     private func panelHeader(effectiveFull: Bool,
                              forcedFull: Bool) -> some View {
+        if hasPanelSegmented && !isCompactHeight {
+            VStack(alignment: .leading, spacing: 8) {
+                panelHeaderTitleRow(
+                    effectiveFull: effectiveFull,
+                    forcedFull: forcedFull)
+                panelSegmented
+            }
+        } else {
+            HStack(spacing: 10) {
+                panelHeaderTitle
+                Spacer(minLength: 4)
+                panelSegmented
+                panelHeaderButtons(
+                    effectiveFull: effectiveFull,
+                    forcedFull: forcedFull)
+            }
+        }
+    }
+
+    private var hasPanelSegmented: Bool {
+        (panel == .tracksMixer && tracksMixerIsSingle
+            && !desktop.isHidden(.project)
+            && !desktop.isHidden(.mixer))
+            || (panel == .rollScore
+                && rollOptions.count > 1)
+    }
+
+    private func panelHeaderTitleRow(
+        effectiveFull: Bool,
+        forcedFull: Bool) -> some View {
+        HStack(spacing: 10) {
+            panelHeaderTitle
+            Spacer(minLength: 4)
+            panelHeaderButtons(
+                effectiveFull: effectiveFull,
+                forcedFull: forcedFull)
+        }
+    }
+
+    @ViewBuilder
+    private var panelHeaderTitle: some View {
         HStack(spacing: 10) {
             // 横屏半屏撤了通栏顶栏：收起工作室入口
             // 挪到面板头最左，不让横屏无路可退
@@ -1632,13 +1738,12 @@ extension UI2StudioView {
                     onClose()
                 }
             }
-            // 标题可截断压缩，分段/圆钮固定尺寸：
-            // 旧版分段标签被挤成竖排两字（音/轨）
             VStack(alignment: .leading, spacing: 1) {
                 Text(panelTitle)
                     .font(DesignTokens.headingFont(17))
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fixedSize(horizontal: true,
+                               vertical: false)
                 // 横屏面板顶栏已撤，曲名收进面板头；
                 // 竖屏顶栏恒在，曲目信息不重复
                 if isCompactHeight, let track {
@@ -1650,51 +1755,64 @@ extension UI2StudioView {
                         .truncationMode(.middle)
                 }
             }
-            .layoutPriority(-1)
-            Spacer(minLength: 4)
-            if panel == .tracksMixer, tracksMixerIsSingle,
-               !desktop.isHidden(.project),
-               !desktop.isHidden(.mixer) {
-                // 单段模式切换：音轨/混音二选一满幅
-                GlassSegmented(
-                    options: [(TracksMixerSegment.tracks,
-                               "音轨"),
-                              (TracksMixerSegment.mixer,
-                               "混音")],
-                    selection: $tracksMixerSegment)
-            }
-            if panel == .rollScore,
-               rollOptions.count > 1 {
-                GlassSegmented(
-                    options: rollOptions,
-                    selection: $rollSegment)
-            }
-            glassRoundButton(
-                effectiveFull
-                    ? "arrow.down.right.and.arrow.up.left"
-                    : "arrow.up.left.and.arrow.down.right",
-                label: forcedFull
-                    ? "已全屏，空间不足以半屏"
-                    : (effectiveFull
-                       ? "收回半屏" : "展开全屏"),
-                size: DesignTokens.scaled(
-                    DesignTokens.roundButtonSize,
-                    landscape: isCompactHeight)) {
-                // 强制全屏（放不下半屏）时点按不改
-                // 存储档，空间恢复自动回半屏
-                guard !forcedFull else { return }
-                // 动画走根级 panelExpanded 单源
-                panelExpanded.toggle()
-            }
-            .opacity(forcedFull ? 0.4 : 1)
-            glassRoundButton("xmark", label: "关闭面板",
-                             size: DesignTokens.scaled(
-                                 DesignTokens
-                                     .roundButtonSize,
-                                 landscape: isCompactHeight)) {
-                panel = .none
-                panelExpanded = false
-            }
+            .layoutPriority(1)
+        }
+    }
+
+    @ViewBuilder
+    private var panelSegmented: some View {
+        if panel == .tracksMixer, tracksMixerIsSingle,
+           !desktop.isHidden(.project),
+           !desktop.isHidden(.mixer) {
+            // 单段模式切换：音轨/混音二选一
+            GlassSegmented(
+                options: [(TracksMixerSegment.tracks,
+                           "音轨"),
+                          (TracksMixerSegment.mixer,
+                           "混音")],
+                selection: $tracksMixerSegment)
+                .fixedSize(horizontal: true,
+                           vertical: false)
+        }
+        if panel == .rollScore,
+           rollOptions.count > 1 {
+            GlassSegmented(
+                options: rollOptions,
+                selection: $rollSegment)
+                .fixedSize(horizontal: true,
+                           vertical: false)
+        }
+    }
+
+    @ViewBuilder
+    private func panelHeaderButtons(
+        effectiveFull: Bool,
+        forcedFull: Bool) -> some View {
+        glassRoundButton(
+            effectiveFull
+                ? "arrow.down.right.and.arrow.up.left"
+                : "arrow.up.left.and.arrow.down.right",
+            label: forcedFull
+                ? "已全屏，空间不足以半屏"
+                : "切换到\(panelDetent.next.label)",
+            size: DesignTokens.scaled(
+                DesignTokens.roundButtonSize,
+                landscape: isCompactHeight)) {
+            // 强制全屏（放不下半屏）时点按不改
+            // 存储档，空间恢复自动回半屏
+            guard !forcedFull else { return }
+            // 展开钮同双击：三档循环，动画根级单源
+            cyclePanelDetent()
+        }
+        .opacity(forcedFull ? 0.4 : 1)
+        glassRoundButton("xmark", label: "关闭面板",
+                         size: DesignTokens.scaled(
+                             DesignTokens
+                                 .roundButtonSize,
+                             landscape: isCompactHeight)) {
+            panel = .none
+            panelExpanded = false
+        }
         }
     }
 

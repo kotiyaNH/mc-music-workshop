@@ -25,6 +25,9 @@ final class WCMcFolderStore: ObservableObject {
     @Published private(set) var archiveName: String?
     /// 输出前改名：文件名与函数名随它走。
     @Published var outputName = ""
+    /// 函数导出后回读自检结果（UI 明示通过/差异）。
+    @Published private(set) var exportSelfCheck: String?
+    @Published private(set) var exportSelfCheckPassed = false
 
     /// 操作代际：单飞守卫（isBusy）防并发，代际防
     /// 作废任务的迟到回调写回/泄漏容器。
@@ -132,6 +135,7 @@ final class WCMcFolderStore: ObservableObject {
                     self.saves = imported.saves
                     self.selectedSaveID = nil
                     self.scanResult = nil
+                    self.exportSelfCheck = nil
                     let states = imported.saves.map {
                         "「\($0.name)」进来时\($0.encryptionState.label)"
                     }.joined(separator: "；")
@@ -153,17 +157,47 @@ final class WCMcFolderStore: ObservableObject {
     /// 导出当前存档压缩包：保持当前状态打包分享
     /// （进来加密出去加密、进来明文出去明文，
     /// 除非已明确点加密/解密统一）。
-    func exportArchive() {
-        guard let save = selectedSave else { return }
+    func exportArchive(target: WCSaveEncryption) {
+        guard let save = selectedSave,
+              let container = archiveRoot else { return }
         guard let gen = beginOperation() else { return }
         let ext = (archiveName?.lowercased()
             .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
         let base = WCMcFolder.sanitizeOutputName(
             outputName, fallback: save.name)
-        let state = WCMcFolder.detectEncryptionState(
-            saveURL: save.url)
         Task.detached(priority: .userInitiated) {
-            let result = Result { () -> URL in
+            let result = Result { () -> (URL, String) in
+                // 选择器驱动变换：已是目标状态跳过
+                // （明文选解密不重复解、加密选加密
+                // 不重复加密），不同才真变换
+                // （明文选加密真加密、加密选明文
+                // 真解密）；变换前后魔数对账。
+                let before = WCMcFolder
+                    .detectEncryptionState(saveURL: save.url)
+                var note = ""
+                let targetState: WCMcSaveEncryptionState =
+                    target == .encrypted ? .encrypted : .plain
+                if before == targetState {
+                    note = target == .encrypted
+                        ? "已加密，无需变换；"
+                        : "已是明文，无需变换；"
+                } else {
+                    let receipt = try WCMcFolder
+                        .transformSaveEncryption(
+                            save: save, root: container,
+                            to: target)
+                    note = receipt.message + "；"
+                }
+                let after = WCMcFolder
+                    .detectEncryptionState(saveURL: save.url)
+                guard after == targetState else {
+                    throw WCError(
+                        "自检差异：变换后状态为"
+                        + "\(after.label)，目标为"
+                        + "\(targetState.label)，已取消导出。")
+                }
+                note += "魔数自检通过（"
+                    + "\(before.label)→\(after.label)）；"
                 let dest = FileManager.default.temporaryDirectory
                     .appendingPathComponent(
                         "McArchiveExports", isDirectory: true)
@@ -172,7 +206,7 @@ final class WCMcFolderStore: ObservableObject {
                     .appendingPathComponent("\(base).\(ext)")
                 try WCArchiveImport.exportArchive(
                     save: save, to: dest)
-                return dest
+                return (dest, note)
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else {
@@ -256,6 +290,7 @@ final class WCMcFolderStore: ObservableObject {
         guard let gen = beginOperation() else { return }
         selectedSaveID = save.id
         scanResult = nil
+        exportSelfCheck = nil
         outputName = save.name
         setStatus("「\(save.name)」进来时是"
             + "\(save.encryptionState.label)。"
@@ -300,7 +335,7 @@ final class WCMcFolderStore: ObservableObject {
         guard let gen = beginOperation() else { return }
         let name = outputName
         Task.detached(priority: .userInitiated) {
-            let result = Result { () -> [URL] in
+            let result = Result { () -> ([URL], String, Bool) in
                 let files = try WCMcFolder.makeExportFiles(
                     result: scanResult, outputName: name)
                 let dir = FileManager.default.temporaryDirectory
@@ -308,13 +343,79 @@ final class WCMcFolderStore: ObservableObject {
                         "McFolderExports", isDirectory: true)
                     .appendingPathComponent(
                         UUID().uuidString, isDirectory: true)
-                return try files.map { file in
+                let urls = try files.map { file in
                     let dest = dir.appendingPathComponent(
                         file.fileName)
                     try WCMcFolder.atomicWriteWithBackup(
                         file.data, to: dest)
                     return dest
                 }
+                // 导出后回读自检：.mcfunction 命令数/
+                // playsound 行数与识别对账，播放指令
+                // 与文件名一致（重命名随改）。
+                let base = WCMcFolder.sanitizeOutputName(
+                    name, fallback: "playsound")
+                var problems: [String] = []
+                let functionURL = urls.first {
+                    $0.lastPathComponent == "\(base).mcfunction"
+                }
+                if let functionURL,
+                   let text = try? String(
+                       contentsOf: functionURL,
+                       encoding: .utf8) {
+                    let commands = text.split(
+                        separator: "\n").map(String.init)
+                        .filter {
+                            !$0.hasPrefix("#")
+                                && !$0.trimmingCharacters(
+                                    in: .whitespaces).isEmpty
+                        }
+                    let playsoundLines = commands.filter {
+                        $0.lowercased().contains("playsound")
+                    }.count
+                    if commands.count
+                        != scanResult.playsoundCount {
+                        problems.append(
+                            "命令数 \(commands.count)≠识别 "
+                            + "\(scanResult.playsoundCount)")
+                    }
+                    if playsoundLines
+                        != scanResult.playsoundCount {
+                        problems.append(
+                            "playsound 行 \(playsoundLines)≠识别 "
+                            + "\(scanResult.playsoundCount)")
+                    }
+                } else {
+                    problems.append("回读不到 \(base).mcfunction")
+                }
+                if let jsonURL = urls.first(where: {
+                    $0.pathExtension == "json"
+                }), let data = try? Data(contentsOf: jsonURL),
+                   let object = try? JSONSerialization
+                       .jsonObject(with: data)
+                       as? [String: Any] {
+                    if (object["playsoundCount"] as? Int)
+                        != scanResult.playsoundCount {
+                        problems.append("节拍表音符数不一致")
+                    }
+                    if (object["sequenceCount"] as? Int)
+                        != scanResult.sequenceCount {
+                        problems.append("节拍表序列数不一致")
+                    }
+                    if (object["name"] as? String) != base {
+                        problems.append("节拍表名与文件名不一致")
+                    }
+                } else {
+                    problems.append("回读不到节拍表 JSON")
+                }
+                let check = problems.isEmpty
+                    ? "自检通过：\(scanResult.playsoundCount) 音 · "
+                        + "\(scanResult.sequenceCount) 段 · "
+                        + "播放指令 /function \(base) "
+                        + "与文件名一致。"
+                    : "自检差异：" + problems.joined(
+                        separator: "；")
+                return (urls, check, problems.isEmpty)
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else {
@@ -327,10 +428,13 @@ final class WCMcFolderStore: ObservableObject {
                 }
                 self.isBusy = false
                 switch result {
-                case .success(let urls):
+                case .success(let triple):
+                    self.exportSelfCheck = triple.1
+                    self.exportSelfCheckPassed = triple.2
                     self.setStatus("已生成节拍表与函数文件，"
-                        + "分享出去即可。")
-                    self.presentShare(urls)
+                        + "分享出去即可。" + triple.1,
+                        error: !triple.2)
+                    self.presentShare(triple.0)
                 case .failure(let error):
                     self.setStatus(
                         "生成失败：\(error.localizedDescription)",
@@ -346,6 +450,17 @@ final class WCMcFolderStore: ObservableObject {
     func transformEncryption(to target: WCSaveEncryption) {
         guard let container = archiveRoot,
               let save = selectedSave else { return }
+        // 变换前探测：已是目标状态直接跳过明示，
+        // 不重复解密/重复加密（真机双向 bug）。
+        let current = WCMcFolder.detectEncryptionState(
+            saveURL: save.url)
+        if (target == .encrypted && current == .encrypted)
+            || (target == .decrypted && current == .plain) {
+            setStatus(target == .encrypted
+                ? "已加密，无需变换。"
+                : "已是明文，无需变换。")
+            return
+        }
         guard let gen = beginOperation() else { return }
         setStatus(target == .encrypted
             ? "加密回存档中：先整份备份，再逐文件原子替换…"
@@ -360,7 +475,18 @@ final class WCMcFolderStore: ObservableObject {
                 self.isBusy = false
                 switch result {
                 case .success(let receipt):
-                    self.setStatus(receipt.message)
+                    let after = WCMcFolder
+                        .detectEncryptionState(
+                            saveURL: save.url)
+                    let targetState: WCMcSaveEncryptionState =
+                        target == .encrypted
+                        ? .encrypted : .plain
+                    self.setStatus(receipt.message
+                        + (after == targetState
+                           ? "魔数自检通过（现在\(after.label)）。"
+                           : "自检差异：现在\(after.label)，"
+                             + "目标\(targetState.label)。"),
+                        error: after != targetState)
                     if var scanned = self.scanResult {
                         scanned.encryptionState =
                             target == .encrypted
@@ -413,6 +539,10 @@ struct WCMcFolderSection: View {
     /// 输出名称焦点由工坊页持有下传：本区随
     /// 旋转换布局树重建，焦点状态放本区会丢。
     var outputFocus: FocusState<UI2WorkshopField?>.Binding
+    /// 加密选择器同源：选择器默认跟随进来状态，
+    /// 导出存档按选择器变换（旧版两套系统脱节：
+    /// 明文选加密导出仍明文、选解密像重复解）。
+    @ObservedObject var session: WCWorkshopSession
     @ObservedObject private var store = WCMcFolderStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -523,6 +653,15 @@ struct WCMcFolderSection: View {
                     .multilineTextAlignment(.leading)
                     .transition(.opacity)
                     .id(status)
+            }
+        }
+        .onChange(of: store.scanResult?.encryptionState) {
+            _, state in
+            // 选择器默认跟随进来状态，手动改过不覆盖
+            if state == .encrypted {
+                session.applyProbedSaveEncryption(.encrypted)
+            } else if state == .plain {
+                session.applyProbedSaveEncryption(.decrypted)
             }
         }
         .animation(popAnimation,
@@ -715,9 +854,9 @@ struct WCMcFolderSection: View {
                             cornerRadius: 12,
                             style: .continuous))
             if result.playsoundCount == 0 {
-                Text("没识别到 playsound 音乐：生成与复制"
-                     + "指令已禁用。确认选的是带音乐的存档，"
-                     + "或换一个存档再识别。")
+                Text("没识别到 playsound 音乐：仍可改名、"
+                     + "复制指令与生成（函数为空），"
+                     + "确认选的是带音乐的存档。")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(
                         DesignTokens.themed(hex: 0xFF9D94))
@@ -786,7 +925,6 @@ struct WCMcFolderSection: View {
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .expandedTouchTarget(vertical: 5)
-                    .disabled(result.playsoundCount == 0)
                     .scaleEffect(copiedPlayCommand ? 1.05 : 1)
                     .animation(popAnimation,
                                value: copiedPlayCommand)
@@ -802,15 +940,24 @@ struct WCMcFolderSection: View {
                     copiedPlayCommand = false
                 }
             }
+            if let check = store.exportSelfCheck {
+                Text(check)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(store.exportSelfCheckPassed
+                        ? .white
+                        : DesignTokens.themed(hex: 0xFF9D94))
+                    .multilineTextAlignment(.leading)
+            }
             HStack(spacing: 8) {
                 actionButton("生成并分享",
-                             icon: "square.and.arrow.up",
-                             disabled: result.playsoundCount == 0) {
+                             icon: "square.and.arrow.up") {
                     store.generateAndShare()
                 }
-                actionButton("导出存档压缩包",
-                             icon: "archivebox") {
-                    store.exportArchive()
+                actionButton(
+                    "按\(session.saveEncryption.label)导出存档",
+                    icon: "archivebox") {
+                    store.exportArchive(
+                        target: session.saveEncryption)
                 }
             }
             .disabled(store.isBusy)
