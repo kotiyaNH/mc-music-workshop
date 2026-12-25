@@ -27,6 +27,8 @@ final class WCMcFolderStore: ObservableObject {
     /// 导入前就常显预填默认名，用户先改的名
     /// 不被识别覆盖（只覆盖自动填的名）。
     @Published var outputName = "playsound"
+    /// 活动栏显示的曲名（可重命名，空用存档名）
+    @Published var songDisplayName = ""
     private var autoOutputName: String?
     private var outputNameEdited = false
     /// 用户编辑输出名时调用（区分自动预填与手动改动）。
@@ -251,7 +253,9 @@ final class WCMcFolderStore: ObservableObject {
                 let base = WCMcFolder.sanitizeOutputName(
                     name, fallback: save.name)
                 let files = try WCMcFolder.makeExportFiles(
-                    result: scanResult, outputName: name)
+                    result: scanResult, outputName: name,
+                    displayName: songDisplayName.isEmpty
+                        ? nil : songDisplayName)
                 guard let pack = files.first(where: {
                     $0.fileName.hasSuffix(".mcpack") })
                 else { throw WCError("行为包生成失败") }
@@ -476,7 +480,9 @@ final class WCMcFolderStore: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> ([URL], String, Bool) in
                 let files = try WCMcFolder.makeExportFiles(
-                    result: scanResult, outputName: name)
+                    result: scanResult, outputName: name,
+                    displayName: songDisplayName.isEmpty
+                        ? nil : songDisplayName)
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent(
                         "McFolderExports", isDirectory: true)
@@ -1015,6 +1021,20 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
+                Text("曲名（活动栏显示，可重命名）")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                TextField("导入的音乐名字", text:
+                    $store.songDisplayName)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.14),
+                                in: RoundedRectangle(
+                                    cornerRadius: 12,
+                                    style: .continuous))
+                    .autocorrectionDisabled()
                 Text("这一步只是生成行为包文件，还没注入存档；"
                     + "要注入用导出格式里的「选存档注入函数」。"
                     + "播放按 tick 间隔调度，不是全部同时响；"

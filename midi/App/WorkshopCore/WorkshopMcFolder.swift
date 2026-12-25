@@ -1044,7 +1044,8 @@ enum WCMcFolder {
     }
 
     static func makeExportFiles(
-        result: WCMcScanResult, outputName: String
+        result: WCMcScanResult, outputName: String,
+        displayName: String? = nil
     ) throws -> [(fileName: String, data: Data)] {
         let base = sanitizeOutputName(
             outputName, fallback: "playsound")
@@ -1140,7 +1141,7 @@ enum WCMcFolder {
             base: base, objective: objective,
             events: bucketEvents,
             duration: bucketEvents.map(\.tick).max() ?? 0,
-            displayName: result.saveName)
+            displayName: displayName ?? result.saveName)
         let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
         let manifest: [String: Any] = [
             "format_version": 2,
