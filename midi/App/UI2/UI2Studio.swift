@@ -477,16 +477,21 @@ struct UI2StudioView: View {
             GeometryReader { geo in
                 let geometry = panelGeometry(
                     middleHeight: geo.size.height)
-                // mini 标题空白带吸收：面板上方余量
-                // 不再「56 定高标题 + Spacer 空白带」
-                // 两截——余量 ≥64 时 mini 行撑满余量
-                // （标题在带内居中，拖动改高时平滑
-                // 跟随）；余量 <64 塞不下 mini 且非
-                // 拖动中时面板吸收余量贴满中间区，
-                // 不留一条无内容空白带。拖动中不吸收
-                // （否则从全屏下拖先走 64 死区再跳变），
-                // 余量暂由 Spacer 承接、过 64 mini
-                // 出现接管，面板底边全程不动。
+                // mini 标题带定高、余量吸收进面板
+                // （27.6.4 真机：歌词和弦半屏上方大
+                // 空白+和弦进行 chips 被面板底边切
+                // 一半——半屏 300 装不下当前和弦卡+
+                // 进行整行，余量又全塞 mini 带居中
+                // 成空带）。现 mini 带封顶 72（52
+                // 封面+上下呼吸），超出余量全给面板
+                // 长高，内容按可用高排布、进行行
+                // 完整可见或可滚到底；顶部不留空带。
+                // 余量 <64 塞不下 mini 且非拖动中时
+                // 面板吸收余量贴满中间区（吸收态即
+                // 视觉全屏，面板头按强制全屏呈现）。
+                // 拖动中不吸收（否则下拖先走死区再
+                // 跳变），余量暂由 Spacer/mini 承接，
+                // 面板底边全程不动，松手吸附后吸收。
                 // 无 mini 时 spacing 归 0：旧版恒 8，
                 // 全屏时 VStack 总高 = H+8 溢出中间区。
                 let remaining = max(
@@ -497,9 +502,10 @@ struct UI2StudioView: View {
                     && remaining > 0
                     && !geometry.effectiveFull
                     && !splitDragging
-                // 吸收态即视觉全屏：面板头按强制
-                // 全屏呈现（图标 dim、点按不改档），
-                // 防展开/收回点按只翻图标不改高。
+                let absorbExcess = showMini
+                    && remaining > 80
+                    && !geometry.effectiveFull
+                    && !splitDragging
                 // 用闭包算出定值：ViewBuilder 里写
                 // var+if 赋值会被当成 () 视图报错。
                 let displayGeometry: PanelGeometry = {
@@ -508,13 +514,17 @@ struct UI2StudioView: View {
                         g.panelHeight = geo.size.height
                         g.effectiveFull = true
                         g.forcedFull = true
+                    } else if absorbExcess {
+                        g.panelHeight = geo.size.height
+                            - 80
                     }
                     return g
                 }()
                 VStack(spacing: showMini ? 8 : 0) {
                     if showMini {
                         miniTitleRow
-                            .frame(height: remaining - 8)
+                            .frame(height: min(
+                                remaining - 8, 72))
                     } else if remaining > 0,
                               !absorbBlank {
                         Spacer(minLength: 0)
@@ -2228,8 +2238,11 @@ private struct UI2LyricsLeaf: View {
                 onSeek: { engine.seek(to: $0) })
                 .padding(.horizontal,
                          DesignTokens.dawMargin)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                // 底部多留 16：滚到底时末行离开
+                // 面板底边与把手，不贴边半露
+                .padding(.bottom, 28)
         }
-        .scrollEdgeGradientBlur(top: 48, bottom: 64)
+        .scrollEdgeGradientBlur(top: 48, bottom: 40)
     }
 }
