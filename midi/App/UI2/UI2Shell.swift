@@ -612,16 +612,16 @@ struct UI2RootView: View {
         // Dock（升起时同步缩 0.92 压暗 34%），前景 =
         // 播放页卡（下拽/左边缘右滑关闭，见容器注释）；
         // 不再叠 gradientBlurAppear，升起本身即入场。
-        UI2DepthModalContainer(
-            isPresented: $showStudio,
-            background: {
-                ZStack {
-                    UI2Backdrop()
-                    content
-                        .ui2StaggerAppear(1, key: "shell-content")
-                    dockLayer
-                }
-            }) {
+        // 播放页走系统原生全屏呈现：自研景深模态
+        // 真机多次卡在压暗背景+卡片不升起（状态机/
+        // 首帧重活堵主线程），原生呈现根治这一类
+        ZStack {
+            UI2Backdrop()
+            content
+                .ui2StaggerAppear(1, key: "shell-content")
+            dockLayer
+        }
+        .fullScreenCover(isPresented: $showStudio) {
             studio()
         }
         .onChange(of: tab) { _, newTab in
