@@ -1672,6 +1672,17 @@ private fun Ui2SetModuleIcon(kind: Win2Kind, hidden: Boolean) {
                     Offset(w * 0.62f, h * 0.54f))
                 drawCircle(accent, 8f, Offset(w * 0.62f, h * 0.74f))
             }
+            Win2Kind.LYRICS -> {
+                // 歌词行 + 和弦点：三行长短不一的歌词线，
+                // 首行前一枚 accent 音符点
+                drawCircle(accent, 4.5f, Offset(w * 0.22f, h * 0.30f))
+                line(Offset(w * 0.34f, h * 0.30f),
+                    Offset(w * 0.82f, h * 0.30f))
+                line(Offset(w * 0.22f, h * 0.52f),
+                    Offset(w * 0.70f, h * 0.52f))
+                line(Offset(w * 0.22f, h * 0.74f),
+                    Offset(w * 0.78f, h * 0.74f), accent)
+            }
             Win2Kind.HELP -> {
                 drawArc(ink, -210f, 240f, false,
                     topLeft = Offset(w * 0.30f, h * 0.16f),

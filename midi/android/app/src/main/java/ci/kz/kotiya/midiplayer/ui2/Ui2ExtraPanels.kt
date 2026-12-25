@@ -1235,7 +1235,9 @@ internal fun Ui2SearchPanel(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth, maxHeight)
+    // 先捕获：进 Row 后 maxWidth 隐式接收者被遮蔽
+    val panelMaxWidth = maxWidth
+    val m = panelMetrics(panelMaxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
@@ -1247,7 +1249,7 @@ internal fun Ui2SearchPanel(
             if (segment == 0) {
                 // 窄窗（320dp 最小窗宽）先让位：计数隐藏，
                 // 按钮文字不被挤成省略号
-                if (maxWidth >= 430.dp) {
+                if (panelMaxWidth >= 430.dp) {
                     Text(
                         "${results.size} 首", color = Win.TextDim,
                         fontSize = m.subSp,

@@ -898,8 +898,7 @@ private fun StartSearchField(
             val interaction = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    Modifier
-                        .size(width = 40.dp, height = ShellTokens.TouchTarget)
+                    .size(width = 40.dp, height = ShellTokens.TouchTarget)
                     .pressScale(interaction)
                     .clip(CircleShape)
                     .semantics(mergeDescendants = true) {

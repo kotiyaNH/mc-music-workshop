@@ -1461,7 +1461,7 @@ class CoreLibrary(context: Context) {
             map.entries.associate {
                 File(dir, it.key).absolutePath to it.value
             }
-        memoryPrefs.edit()
+        return memoryPrefs.edit()
             .putStringSet(
                 KEY_FAVORITES,
                 _favorites.value.mapTo(mutableSetOf()) {

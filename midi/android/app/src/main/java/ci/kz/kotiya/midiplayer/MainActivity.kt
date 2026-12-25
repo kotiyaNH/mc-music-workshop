@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.fillMaxSize
@@ -379,6 +380,7 @@ private fun CoreTrack.toSong(): Song =
     Song(id = id, title = title, file = file, duration = duration,
         channelCount = channelCount, noteCount = noteCount)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun McApp(
     initialExternalUri: Uri?,

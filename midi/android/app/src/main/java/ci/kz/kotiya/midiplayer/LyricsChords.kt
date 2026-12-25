@@ -765,8 +765,13 @@ fun LyricsChordsPanel(
     val currentMerged = ready.mergedIndex(safePosition)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 720.dp
-        val lyricsHeight = (maxHeight.value * 0.42f)
+        // 先捕获约束值：进入 Row/Column 后隐式接收者被
+        // RowScope/ColumnScope 遮蔽，maxWidth/maxHeight
+        // 无法再以隐式接收者解析（编译错误根源）。
+        val panelMaxWidth = maxWidth
+        val panelMaxHeight = maxHeight
+        val wide = panelMaxWidth >= 720.dp
+        val lyricsHeight = (panelMaxHeight.value * 0.42f)
             .coerceIn(200f, 440f).dp
         if (wide) {
             Row(
@@ -797,7 +802,7 @@ fun LyricsChordsPanel(
                     // 下限降到 96，避免列表+卡头超出窗高被截
                     listModifier = Modifier.fillMaxWidth()
                         .height(
-                            (maxHeight.value - 150f)
+                            (panelMaxHeight.value - 150f)
                                 .coerceIn(96f, 440f).dp,
                         ),
                 )
@@ -811,7 +816,7 @@ fun LyricsChordsPanel(
             ) {
                 CurrentChordCard(
                     ready, currentSegment, currentMerged,
-                    parsed.keyFifths, narrow = maxWidth < 420.dp,
+                    parsed.keyFifths, narrow = panelMaxWidth < 420.dp,
                 )
                 ProgressionCard(ready, currentMerged, follow, onSeek)
                 LyricsCard(
@@ -1280,7 +1285,5 @@ private fun lyricAnnotated(
     }
 }
 
-private fun formatTime(seconds: Double): String {
-    val total = max(0, seconds.toInt())
-    return "%d:%02d".format(total / 60, total % 60)
-}
+// formatTime 用 LibraryNames.kt 的共享实现（同包同签名
+// 本地再定义一份会 conflicting overloads）。
