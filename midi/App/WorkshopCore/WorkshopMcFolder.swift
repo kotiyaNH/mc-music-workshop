@@ -793,9 +793,21 @@ enum WCMcFolder {
                 tick = min(tick + step, Int.max / 2)
                 guard block.isPlaysound else { continue }
                 let parsed = parsePlaysound(block.command)
+                var eventTick = tick
+                if let r = block.command.range(
+                    of: "scores={[^}]*=([0-9]+)",
+                    options: .regularExpression) {
+                    let part = String(
+                        block.command[r])
+                    if let eq = part.lastIndex(of: "="),
+                       let v = Int(part[
+                           part.index(after: eq)...]) {
+                        eventTick = v
+                    }
+                }
                 events.append(WCMcPlaysoundEvent(
                     sequence: seqIndex + 1,
-                    tick: tick,
+                    tick: eventTick,
                     command: normalizeCommand(block.command),
                     sound: parsed.sound,
                     volume: parsed.volume,
