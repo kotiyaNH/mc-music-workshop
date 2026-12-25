@@ -333,9 +333,12 @@ struct UI2Dock: View {
         // 不再横贯整屏压内容
         .frame(maxWidth: isLandscape ? 560 : .infinity)
         .padding(.horizontal, DesignTokens.margin)
+        // 原生呈现后根视图在安全区内，Dock 层忽略
+        // 底部安全区后贴物理底，须补回 Home 指示条
+        // 高度才与旧版位置一致（真机贴底被切实证）
         .padding(.bottom, DesignTokens.scaled(
             DesignTokens.dockBottomInset,
-            landscape: isLandscape))
+            landscape: isLandscape) + (isLandscape ? 0 : 22))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
