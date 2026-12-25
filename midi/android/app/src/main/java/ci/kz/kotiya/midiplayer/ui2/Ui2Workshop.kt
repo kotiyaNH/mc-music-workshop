@@ -3493,7 +3493,8 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
             val ink = Color(0xFF22303E)
             val lw = 3f
             when (kind) {
-                Ui2ExportKind.FLAT_ZIP -> {
+                Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK,
+                Ui2ExportKind.INJECT_FUNCTION -> {
                     // 压缩包拉链齿
                     for (i in 0 until 4) {
                         val y = h * (0.18f + i * 0.11f)
