@@ -648,6 +648,145 @@ enum WCInjector {
 
     /// 写后只读回校验：MANIFEST 引用新表、新表含模板键；
     /// 加密输出先验魔数头再解密读，明文输出不得带魔数头。
+
+    /// 选存档注入函数：把当前曲目的函数行为包直接
+    /// 写进存档副本的 behavior_packs/ 并注册到
+    /// world_behavior_packs.json（网易版同名文件
+    /// 存在时一并注册），原存档只读。进世界输入
+    /// /function <函数名> 播放，不用再单独导入包。
+    static func injectFunction(
+        saveURL: URL, outputURL: URL, song: WCSong,
+        opt: WCOptions, fileName: String,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> WCReceipt {
+        try WCAtomicFile.guardNotAlias(
+            input: saveURL, output: outputURL,
+            message: "注入输出不能覆盖原存档")
+        let size = try saveURL.resourceValues(
+            forKeys: [.fileSizeKey]).fileSize
+        guard let size, size <= maxSaveBytes else {
+            throw WCError("存档太大了（超过 1GB），无法注入")
+        }
+        onProgress(0.05, "生成函数行为包…")
+        let packData = try WCExporter.buildFunctionPack(
+            song: song, opt: opt, cancel: cancel)
+        let base = WCMcFolder.sanitizeOutputName(
+            opt.title.isEmpty ? song.title : opt.title,
+            fallback: "playsound")
+        let packUUID = WCMcFolder.stableUUID(
+            seed: "header:" + base)
+        let reader = try WCZipReader(url: saveURL)
+        defer { reader.close() }
+        let dbPrefix = try locateDbPrefix(reader)
+        let root = String(dbPrefix.dropLast("db/".count))
+        let packDir = root + "behavior_packs/mcw_" + base + "/"
+        let registerNames = [
+            root + "world_behavior_packs.json",
+            root + "netease_world_behavior_packs.json",
+        ]
+        // 逐条目落临时文件再流式打包，峰值内存只与
+        // 单条目相关；旧同名包条目与注册文件跳过，
+        // 注册文件改写后单独加入。
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent(
+                "wc-inject-fn-\(UUID().uuidString)",
+                isDirectory: true)
+        try fm.createDirectory(
+            at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        var fileEntries: [WCZip.FileEntry] = []
+        var counter = 0
+        func stage(_ name: String, _ data: Data) throws {
+            counter += 1
+            let url = tempDir.appendingPathComponent(
+                "\(counter).bin")
+            try data.write(to: url)
+            fileEntries.append(WCZip.FileEntry(
+                name: name, url: url, storeOnly: false))
+        }
+        onProgress(0.2, "拷贝存档并注入函数…")
+        for meta in reader.entries {
+            try cancel?.check()
+            if meta.name.hasPrefix(packDir)
+                || registerNames.contains(meta.name) {
+                continue
+            }
+            if meta.name.hasSuffix("/") { continue }
+            let data = try reader.entryData(
+                meta, maxBytes: max(meta.rawSize, 1))
+            try stage(meta.name, data)
+        }
+        // 行为包条目：从生成的 .mcpack 读出逐条写入
+        let packURL = tempDir.appendingPathComponent("pack.mcpack")
+        try packData.write(to: packURL)
+        let packReader = try WCZipReader(url: packURL)
+        for meta in packReader.entries {
+            let data = try packReader.entryData(
+                meta, maxBytes: max(meta.rawSize, 1))
+            try stage(packDir + meta.name, data)
+        }
+        packReader.close()
+        // 注册：已有列表保留并去重追加本包
+        for name in registerNames {
+            var list: [[String: Any]] = []
+            if let meta = reader.meta(named: name),
+               let data = try? reader.entryData(
+                   meta, maxBytes: 4 * 1024 * 1024),
+               let parsed = try? JSONSerialization
+                   .jsonObject(with: data),
+               let array = parsed as? [[String: Any]] {
+                list = array.filter {
+                    ($0["pack_id"] as? String) != packUUID
+                }
+            } else if name.hasSuffix(
+                "netease_world_behavior_packs.json") {
+                continue
+            }
+            list.append([
+                "pack_id": packUUID,
+                "version": [1, 0, 0],
+            ])
+            let data = try JSONSerialization.data(
+                withJSONObject: list,
+                options: [.prettyPrinted, .sortedKeys])
+            try stage(name, data)
+        }
+        onProgress(0.85, "打包注入副本…")
+        try WCZip.writeFiles(fileEntries, to: outputURL)
+        // 回校验：产物里行为包与注册齐全才发回执
+        let verify = try WCZipReader(url: outputURL)
+        defer { verify.close() }
+        guard verify.meta(
+                named: packDir + "manifest.json") != nil,
+              verify.meta(
+                named: packDir
+                    + "functions/\(base).mcfunction") != nil,
+              verify.meta(
+                named: root + "world_behavior_packs.json")
+                != nil else {
+            try? fm.removeItem(at: outputURL)
+            throw WCError("注入回校验失败：行为包未写全")
+        }
+        onProgress(1, "注入完成")
+        let attrs = try fm.attributesOfItem(
+            atPath: outputURL.path)
+        let byteCount = (attrs[.size] as? NSNumber)?
+            .intValue ?? 0
+        let events = WCEngine.dedupCommands(
+            WCEngine.effectiveNotes(song, opt),
+            syntax: opt.syntax).count
+        return WCReceipt(
+            kind: .injectFunctionSave, fileName: fileName,
+            url: outputURL, byteCount: byteCount,
+            syntax: opt.syntax, blocks: 0, events: events,
+            sizeX: 0, sizeY: 0, sizeZ: 0,
+            warning: "进世界输入 /function \(base) 播放"
+                + "（停止加 _stop）",
+            verified: true)
+    }
+
     private static func verifyInjected(
         tempURL: URL, dbPrefix: String, manifestName: String,
         newFileNum: Int64, templateKey: Data,

@@ -309,7 +309,8 @@ final class WCWorkshopSession: ObservableObject {
             setStatus("请先选择一首曲目", .warning)
             return
         }
-        guard kind != .injectSave else {
+        guard kind != .injectSave,
+              kind != .injectFunctionSave else {
             setStatus("注入存档请先选择存档文件", .warning)
             return
         }
@@ -345,13 +346,14 @@ final class WCWorkshopSession: ObservableObject {
     /// outputExtension 保持进来扩展名（.mcworld 进
     /// .mcworld 出，其余 .zip）。
     func inject(saveURL: URL, destination: URL,
-                outputExtension: String = "zip") {
+                outputExtension: String = "zip",
+                kind: WCExportKind = .injectSave) {
         guard let song else {
             setStatus("请先选择一首曲目", .warning)
             return
         }
         if isExporting { return }
-        if interceptSyntaxWarning(kind: .injectSave) { return }
+        if interceptSyntaxWarning(kind: kind) { return }
         // 与 export 同守卫：旧版注入不查估算，超 150k/体积
         // 也直冲注入器先建全量命令串才拦截，内存峰值正是
         // 上限要防的。估算未就绪同样先等，不假放行。
@@ -368,7 +370,7 @@ final class WCWorkshopSession: ObservableObject {
                 + "是否把声部全关了。", .warning)
             return
         }
-        let opt = options(for: .injectSave)
+        let opt = options(for: kind)
         // 手动选择等注入真正成功才消费（见 runExport
         // onSuccess）：取消/失败后重试同一存档时，
         // probe 不能把手动选择覆盖回进来状态。
@@ -383,12 +385,18 @@ final class WCWorkshopSession: ObservableObject {
         runExport(onSuccess: { [weak self] in
             self?.saveEncryptionUserEdited = false
         }) { token, progress in
-            let receipt = try WCInjector.inject(
-                saveURL: saveURL, outputURL: destination,
-                song: song, opt: opt, commandStyle: style,
-                fileName: "", onProgress: progress, cancel: token)
+            let receipt = kind == .injectFunctionSave
+                ? try WCInjector.injectFunction(
+                    saveURL: saveURL, outputURL: destination,
+                    song: song, opt: opt, fileName: "",
+                    onProgress: progress, cancel: token)
+                : try WCInjector.inject(
+                    saveURL: saveURL, outputURL: destination,
+                    song: song, opt: opt, commandStyle: style,
+                    fileName: "", onProgress: progress,
+                    cancel: token)
             var named = receipt
-            let zipName = WCExportKind.injectSave.fileName(
+            let zipName = kind.fileName(
                 base: base, syntax: receipt.syntax)
             named.fileName = ext == "zip" ? zipName
                 : String(zipName.dropLast(4)) + ".mcworld"

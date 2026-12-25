@@ -7,6 +7,7 @@ MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部
 - 背景：kotiya 问函数导入怎么用、生成按钮在哪（藏在识别后、界面看不懂），拍板重写逻辑并加当前曲目直接导出函数包；同批全盘熟悉仓库更新老旧文件。
 - 函数逻辑重写：导出格式新增「函数行为包 .mcpack」（WCExportKind.functionPack，批量导出同步可选），当前曲目经 effectiveNotes+dedupCommands 与塔导出同一链生成计分板调度包，导入启用后 /function 函数名播放，回执带播放指令。MC 存档区顺序重排为导入→识别→生成→播放四步，生成按钮常显（未识别置灰写明原因），删重复生成钮。
 - 仓库清理：README 版本/函数口径更新、AGENT_HANDOVER 快照重写（旧签名红线已推翻、推送/preflight 现行口径，踩坑保留）、NOTICE 路径修正、HANDOFF 顶部状态修正、安卓 versionName 与 iOS 对齐且 preflight 加断言、.gitignore 补 apk/keystore/p12/mcpack 等防误提交、删死代码约 700 行（Theme 旧组件、双端 LibrarySyncCard、UI2FeaturesEntryButton、安卓弃用 moveTrack、InterfaceStyleSync 假接线）。
+- 续（kotiya 叫停首轮构建，要求选择都摆出来）：导出格式全部直接展示不藏「其他格式」；新增「选存档注入函数」选择（函数行为包直接注入存档副本并注册 world_behavior_packs.json，进世界输指令播）；导出页加函数导入教程卡、README 加教程节。
 - 版本：iOS 27.7.0/97 → 27.8.0/98，安卓 27.8.0/vc64。安卓新签名 workflow 与 release.yml 仍未推送、未带入本批。
 
 ## 2026-12-25 · v27.7.0 悬浮顶栏统一 + 函数播放修复批（build97）

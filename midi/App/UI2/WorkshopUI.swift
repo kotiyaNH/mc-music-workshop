@@ -239,7 +239,6 @@ struct UI2WorkshopView: View {
     @State private var isParsing = false
     @State private var parseError: String?
     @State private var loadGeneration = 0
-    @State private var showAllExports = false
     /// 模拟器二选一：等距/3D 只挂一个（双 30Hz
     /// Canvas 同挂是工坊页发热大头）
     @AppStorage("ui2SimulatorMode") private var simulatorMode = 0
@@ -2070,26 +2069,7 @@ struct UI2WorkshopView: View {
                 ForEach(visibleExportKinds) { kind in
                     exportButton(kind)
                 }
-                Button {
-                    withAnimation(UI2Motion.resolve(
-                        reduceMotion: reduceMotion,
-                        .easeInOut(duration: 0.2))) {
-                        showAllExports.toggle()
-                    }
-                } label: {
-                    Label(showAllExports
-                          ? "收起其他格式" : "其他导出格式…",
-                          systemImage: showAllExports
-                              ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, DesignTokens.margin)
-                        .padding(.vertical, 9)
-                        .background(Color.white.opacity(0.14),
-                                    in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
+                functionTutorial
                 if let receipt = session.lastReceipt {
                     Button {
                         reshare(receipt)
@@ -2113,6 +2093,39 @@ struct UI2WorkshopView: View {
                 exportHint
             }
         }
+    }
+
+
+    /// 函数导入教程：三种选择一步步说清，
+    /// 不让人对着格式名猜。
+    private var functionTutorial: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("函数导入教程", systemImage: "book")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+            Text("方式一 · 函数行为包：点上面「函数行为包"
+                 + " .mcpack」导出，把包分享到游戏导入，"
+                 + "在世界设置的行为包里启用，进世界输入"
+                 + " /function 函数名 播放。")
+            Text("方式二 · 选存档注入函数：点「选存档注入"
+                 + "函数」，选你的存档文件，生成的副本"
+                 + "直接导入游戏，进世界输入 /function "
+                 + "函数名 播放，不用再导入行为包。")
+            Text("方式三 · 存档转函数：上面 MC 存档区导入"
+                 + "带音乐的存档，识别后点「生成并分享」，"
+                 + "拿到行为包后同方式一。")
+            Text("停止播放：/function 函数名_stop。"
+                 + "函数名在导出回执里，中文曲名会自动"
+                 + "换成安全名，照回执里写的输入。")
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.white.opacity(0.85))
+        .multilineTextAlignment(.leading)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.08),
+                    in: RoundedRectangle(
+                        cornerRadius: 16, style: .continuous))
     }
 
     /// 存档加密选择（持久化在 session）：世界 zip /
@@ -2163,13 +2176,13 @@ struct UI2WorkshopView: View {
         .opacity(session.isExporting ? 0.45 : 1)
     }
 
+    /// 全部导出格式直接摆出来给人选，不藏在
+    /// 「其他格式」后面（主推排第一）。
     private var visibleExportKinds: [WCExportKind] {
-        showAllExports
-            ? [primaryExportKind]
-                + WCExportKind.allCases.filter {
-                    $0 != primaryExportKind
-                }
-            : [primaryExportKind]
+        [primaryExportKind]
+            + WCExportKind.allCases.filter {
+                $0 != primaryExportKind
+            }
     }
 
     private var exportDisabled: Bool {
@@ -2278,8 +2291,9 @@ struct UI2WorkshopView: View {
         // session.export/inject 内同指纹复核后放行。
         if session.interceptSyntaxWarning(kind: kind) { return }
         if interceptMixerExport(kind: kind) { return }
-        if kind == .injectSave {
-            startInject()
+        if kind == .injectSave
+            || kind == .injectFunctionSave {
+            startInject(kind)
             return
         }
         let syntax = session.commandStyle
@@ -2312,7 +2326,9 @@ struct UI2WorkshopView: View {
         return true
     }
 
-    private func startInject() {
+    private func startInject(
+        _ kind: WCExportKind = .injectSave
+    ) {
         guard session.song != nil else {
             session.setStatus("导出失败：先选一首曲目并等解析完成，"
                               + "再注入存档", .error)
@@ -2387,8 +2403,8 @@ struct UI2WorkshopView: View {
                                 .info)
                             let syntax = session.commandStyle
                                 .resolve(
-                                    suggested: WCExportKind
-                                        .injectSave.suggestedSyntax)
+                                    suggested: kind
+                                        .suggestedSyntax)
                             let base = WCEngine
                                 .sanitizeFileBase(
                                     pickedURL
@@ -2398,7 +2414,7 @@ struct UI2WorkshopView: View {
                             let ext = pickedURL.pathExtension
                                 .lowercased() == "mcworld"
                                 ? "mcworld" : "zip"
-                            let zipName = WCExportKind.injectSave
+                            let zipName = kind
                                 .fileName(base: base,
                                           syntax: syntax)
                             let fileName = ext == "zip"
@@ -2409,7 +2425,8 @@ struct UI2WorkshopView: View {
                                 saveURL: pickedURL,
                                 destination: exportDestination(
                                     fileName: fileName),
-                                outputExtension: ext)
+                                outputExtension: ext,
+                                kind: kind)
                         }
                     }
                 }

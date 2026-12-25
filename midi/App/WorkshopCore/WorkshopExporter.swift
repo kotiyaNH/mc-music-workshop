@@ -215,8 +215,8 @@ enum WCExporter {
                     opt.title.isEmpty ? song.title : opt.title,
                     fallback: "playsound")
                 + " 播放（停止加 _stop）。"
-        case .injectSave:
-            throw WCError("注入存档请走 WCInjector.inject")
+        case .injectSave, .injectFunctionSave:
+            throw WCError("注入存档请走 WCInjector")
         }
         try cancel?.check()
         try WCAtomicFile.write(data, to: destination)

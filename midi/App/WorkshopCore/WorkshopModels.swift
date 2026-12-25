@@ -271,6 +271,7 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
     case injectSave
     case mcworld
     case functionPack
+    case injectFunctionSave
 
     var id: String { rawValue }
 
@@ -281,6 +282,7 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .injectSave: return "注入存档副本…"
         case .mcworld: return "国际版世界 .mcworld"
         case .functionPack: return "函数行为包 .mcpack"
+        case .injectFunctionSave: return "选存档注入函数…"
         }
     }
 
@@ -291,6 +293,7 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .injectSave: return "archivebox"
         case .mcworld: return "globe"
         case .functionPack: return "function"
+        case .injectFunctionSave: return "archivebox"
         }
     }
 
@@ -312,6 +315,10 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .functionPack:
             head = "当前曲目直接生成行为包，导入游戏启用后"
                 + "输入 /function 函数名按节拍播放；"
+        case .injectFunctionSave:
+            head = "选你的存档文件，把函数直接注入存档副本，"
+                + "进世界输入 /function 函数名播放，"
+                + "不用再单独导入行为包；"
         }
         head += "本次按\(actual.label)导出"
         head += style == .follow ? "（自动档按格式建议）。" : "（按你的语法选择）。"
@@ -333,6 +340,8 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
             // 包名=函数名（游戏只认小写安全名）
             return WCMcFolder.sanitizeOutputName(
                 base, fallback: "playsound") + ".mcpack"
+        case .injectFunctionSave:
+            return "\(base)-注入函数-\(syntax.label).zip"
         }
     }
 }
