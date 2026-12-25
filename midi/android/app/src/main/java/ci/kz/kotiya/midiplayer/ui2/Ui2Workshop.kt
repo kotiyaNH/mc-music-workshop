@@ -1205,7 +1205,8 @@ internal fun Ui2WorkshopPanel(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
-                        Ui2ExportKind.FLAT_ZIP -> {
+                        Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK,
+                Ui2ExportKind.INJECT_FUNCTION -> {
                             val bytes = MusicExporter.buildFlatWorldZip(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
