@@ -567,6 +567,7 @@ struct UI2StudioView: View {
                         g.panelHeight = geo.size.height
                         g.effectiveFull = true
                         g.forcedFull = true
+                    }
                     return g
                 }()
                 VStack(spacing: showMini ? 8 : 0) {
@@ -1812,7 +1813,6 @@ extension UI2StudioView {
                              landscape: isCompactHeight)) {
             panel = .none
             panelExpanded = false
-        }
         }
     }
 
