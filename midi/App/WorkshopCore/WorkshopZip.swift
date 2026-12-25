@@ -501,6 +501,16 @@ final class WCZipReader {
                 "存档条目 \(meta.name) 太大"
                     + "（\(ByteCountFormatter.string(fromByteCount: Int64(meta.rawSize), countStyle: .file))），无法注入")
         }
+        // 空条目（原始 0 字节，deflate 载荷 2 字节
+        // 03 00）直接返回空，inflate 对 0 长度必抛
+        // （真机 db/000002.log 实证）
+        if meta.rawSize == 0 {
+            guard meta.crc == 0 else {
+                throw WCError(
+                    "存档条目 \(meta.name) 校验失败")
+            }
+            return Data()
+        }
         let payload = try readExact(at: meta.dataOffset,
                                     count: meta.compSize)
         let data: Data

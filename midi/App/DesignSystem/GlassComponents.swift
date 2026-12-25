@@ -805,7 +805,7 @@ struct UI2DepthModalContainer<Background: View,
             deadline: .now() + 1.2) {
             MainActor.assumeIsolated {
                 guard gen == generation, isPresented,
-                      mounted, phase == .presenting
+                      mounted, cardOffset != .zero
                 else { return }
                 cardOffset = .zero
                 phase = .presented
