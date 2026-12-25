@@ -889,6 +889,12 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
+                Text("这一步只是生成行为包文件，还没注入存档；"
+                    + "要注入用导出格式里的「选存档注入函数」。"
+                    + "播放按 tick 间隔调度，不是全部同时响；"
+                    + "脉冲触发的节拍靠推断，可能与原曲有出入。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.65))
                 Text("将生成 \(base).mcpack 行为包"
                     + "（含函数与调度）与节拍表。"
                     + "函数名只用小写字母/数字/"
