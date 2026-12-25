@@ -983,7 +983,7 @@ enum WCMcFolder {
     static func bucketedTickEntries(
         base: String, objective: String,
         events: [(tick: Int, command: String)],
-        duration: Int
+        duration: Int, displayName: String? = nil
     ) -> [(name: String, text: String)] {
         let bucketSize = 20
         var buckets: [Int: [String]] = [:]
@@ -1006,6 +1006,15 @@ enum WCMcFolder {
                 "execute @a[scores={\(objective)p=1,"
                 + "\(objective)=\(lo)..\(hi)}] ~ ~ ~ "
                 + "function \(base)_b\(bucket)")
+            let pct = duration > 0
+                ? min(100, lo * 100 / duration) : 100
+            let title = (displayName ?? base)
+                .replacingOccurrences(of: "\"", with: "")
+            tickLines.append(
+                "execute @a[scores={\(objective)p=1,"
+                + "\(objective)=\(lo)}] ~ ~ ~ titleraw "
+                + "@a actionbar {\"rawtext\":[{\"text\":"
+                + "\"♪ \(title) \(pct)%\"}]}")
         }
         tickLines.append(
             "scoreboard players set "
@@ -1110,7 +1119,8 @@ enum WCMcFolder {
         let tickEntries = bucketedTickEntries(
             base: base, objective: objective,
             events: bucketEvents,
-            duration: mainSeq.map(\.tick).max() ?? 0)
+            duration: mainSeq.map(\.tick).max() ?? 0,
+            displayName: result.saveName)
         let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
         let manifest: [String: Any] = [
             "format_version": 2,
