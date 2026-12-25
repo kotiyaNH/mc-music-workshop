@@ -877,6 +877,11 @@ enum WCMcFolder {
             (97...122).contains($0.value)
         }
         if !hasLetter {
+            // 纯数字名保留原样加 m_ 前缀（如 1→m_1），
+            // 不变哈希；全空/纯中文才退 fallback+哈希
+            if !cleaned.isEmpty {
+                return "m_" + cleaned
+            }
             return fallback + "_" + shortHash(raw)
         }
         if let first = cleaned.unicodeScalars.first,

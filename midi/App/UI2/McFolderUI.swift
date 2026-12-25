@@ -917,11 +917,11 @@ struct WCMcFolderSection: View {
                         copyCommandButton(playCommand)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(playCommand)
+                        TextField(playCommand, text: $customCommand)
                             .font(.system(size: 13, weight: .semibold,
                                           design: .monospaced))
                             .foregroundStyle(.white)
-                            .textSelection(.enabled)
+                            .autocorrectionDisabled()
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
                         copyCommandButton(playCommand)
