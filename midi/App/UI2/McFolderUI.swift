@@ -27,6 +27,7 @@ final class WCMcFolderStore: ObservableObject {
     /// 导入前就常显预填默认名，用户先改的名
     /// 不被识别覆盖（只覆盖自动填的名）。
     @Published var outputName = "playsound"
+    @Published var customCommand = ""
     private var autoOutputName: String?
     private var outputNameEdited = false
     /// 用户编辑输出名时调用（区分自动预填与手动改动）。
@@ -345,7 +346,20 @@ final class WCMcFolderStore: ObservableObject {
     func generateAndShare() {
         guard let scanResult else { return }
         guard let gen = beginOperation() else { return }
-        let name = outputName
+        // 自定义指令决定函数名：/function xxx 用 xxx，
+        // /mid 1 这类用 mid_1；留空用输出名称
+        let cmd = customCommand.trimmingCharacters(
+            in: .whitespaces)
+        let name: String
+        if cmd.isEmpty {
+            name = outputName
+        } else if cmd.hasPrefix("/function ") {
+            name = String(cmd.dropFirst(10))
+        } else {
+            name = cmd.trimmingCharacters(
+                in: CharacterSet(charactersIn: "/"))
+                .replacingOccurrences(of: " ", with: "_")
+        }
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> ([URL], String, Bool) in
                 let files = try WCMcFolder.makeExportFiles(
@@ -600,8 +614,7 @@ struct WCMcFolderSection: View {
     }
     @State private var confirm: Confirm?
     @State private var copiedPlayCommand = false
-    @State private var customCommand = ""
-    @State private var copyToken = UUID()
+        @State private var copyToken = UUID()
     @State private var guideAppeared = false
 
     private var popAnimation: Animation? {
@@ -863,7 +876,7 @@ struct WCMcFolderSection: View {
     private var outputNameAndCommand: some View {
         let base = WCMcFolder.sanitizeOutputName(
             store.outputName, fallback: "playsound")
-        let playCommand = customCommand.isEmpty ? "/function \(base)" : customCommand
+        let playCommand = store.customCommand.isEmpty ? "/function \(base)" : store.customCommand
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("输出名称（可重命名，文件名与函数名随改）")
@@ -912,7 +925,7 @@ struct WCMcFolderSection: View {
                     .multilineTextAlignment(.leading)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        TextField(playCommand, text: $customCommand)
+                        TextField(playCommand, text: $store.customCommand)
                             .font(.system(size: 13, weight: .semibold,
                                           design: .monospaced))
                             .foregroundStyle(.white)
@@ -923,7 +936,7 @@ struct WCMcFolderSection: View {
                         copyCommandButton(playCommand)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField(playCommand, text: $customCommand)
+                        TextField(playCommand, text: $store.customCommand)
                             .font(.system(size: 13, weight: .semibold,
                                           design: .monospaced))
                             .foregroundStyle(.white)
