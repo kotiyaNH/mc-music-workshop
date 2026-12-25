@@ -989,13 +989,13 @@ enum WCMcFolder {
         var buckets: [Int: [String]] = [:]
         for event in events {
             buckets[event.tick / bucketSize, default: []]
-                .append("execute @a[scores={\(objective)="
+                .append("execute @a[c=1,scores={\(objective)="
                     + "\(event.tick)}] ~ ~ ~ "
                     + event.command)
         }
         var tickLines: [String] = [
             "# \(base) 每 tick 调度（tick.json 注册，勿手动运行）",
-            "execute @a[scores={\(objective)p=1}] ~ ~ ~ "
+            "execute @a[c=1,scores={\(objective)p=1}] ~ ~ ~ "
                 + "scoreboard players add @s "
                 + "\(objective) 1",
         ]
@@ -1003,12 +1003,12 @@ enum WCMcFolder {
             let lo = bucket * bucketSize
             let hi = lo + bucketSize - 1
             tickLines.append(
-                "execute @a[scores={\(objective)p=1,"
+                "execute @a[c=1,scores={\(objective)p=1,"
                 + "\(objective)=\(lo)..\(hi)}] ~ ~ ~ "
                 + "function \(base)_b\(bucket)")
         }
         tickLines.append(
-            "execute @a[scores={\(objective)="
+            "execute @a[c=1,scores={\(objective)="
             + "\(duration + 1)}] ~ ~ ~ scoreboard "
             + "players set @s \(objective)p 0")
         var entries: [(name: String, text: String)] = [(
@@ -1056,6 +1056,7 @@ enum WCMcFolder {
             "# playsound \(result.playsoundCount) 音 · "
                 + "时长 \(result.durationTicks) tick · "
                 + "停止：/function \(base)_stop",
+            "gamerule maxcommandchainlength 1000000",
             "scoreboard objectives add \(objective) dummy",
             "scoreboard objectives add \(objective)p dummy",
             "scoreboard players set @a \(objective) -1",
@@ -1078,8 +1079,8 @@ enum WCMcFolder {
             guard !command.isEmpty else { continue }
             let parsed = parsePlaysound(command)
             if !parsed.sound.isEmpty {
-                let vol = parsed.volume ?? 1
-                let pitch = parsed.pitch ?? 1
+                let vol = min(max(parsed.volume ?? 1, 0), 1)
+                let pitch = min(max(parsed.pitch ?? 1, 0), 2)
                 command = "execute @a ~ ~1.62 ~ playsound "
                     + "\(parsed.sound) @a ~~~ "
                     + "\(vol) \(pitch)"

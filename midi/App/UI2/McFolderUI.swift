@@ -312,9 +312,6 @@ final class WCMcFolderStore: ObservableObject {
                     } else if fm.fileExists(atPath: reg.path),
                               regName.hasPrefix("world") {
                         throw WCError("注册文件损坏，已取消注入")
-                    } else if !fm.fileExists(atPath: reg.path),
-                              regName.hasPrefix("netease") {
-                        continue
                     }
                     list.removeAll {
                         ($0["pack_id"] as? String)
