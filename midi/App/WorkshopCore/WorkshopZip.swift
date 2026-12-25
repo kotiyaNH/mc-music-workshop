@@ -508,9 +508,20 @@ final class WCZipReader {
         case 0:
             data = payload
         case 8:
-            data = try WCZip.inflateRaw(
-                payload, expectedSize: meta.rawSize,
-                maxBytes: maxBytes)
+            do {
+                data = try WCZip.inflateRaw(
+                    payload, expectedSize: meta.rawSize,
+                    maxBytes: maxBytes)
+            } catch {
+                // 有些打包工具写的 deflate 流与中央目录
+                // 长度对不上（流式写入/尾部填充），
+                // 按未知长度重解，最终由下面 CRC 判定
+                // 真伪，解错了 CRC 必不过。
+                data = try WCZip.inflateRaw(
+                    payload, expectedSize: nil,
+                    allowHighRatio: true,
+                    maxBytes: maxBytes)
+            }
         default:
             throw WCError("zip 压缩方法不支持（\(meta.method)）")
         }
