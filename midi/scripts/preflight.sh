@@ -51,6 +51,10 @@ if grep -rnE 'UI2EditorView|RollWindowView' midi/App --include='*.swift' | grep 
 else echo "UI2EditorView/RollWindowView 残留无"; fi
 
 
+
+# WCSaveCrypto.transform 的 key 非可选，detection.key 须 ?? defaultKey
+if grep -rn "key: detection.key)" midi/App --include='*.swift' | grep -q .; then bad "detection.key 可选未解包传给 transform"; fi
+
 say "1c. WCExportKind 穷举门 (27.8.0 漏 case 构建失败后加)"
 python3 - <<'PYEOF' || FAIL=1
 import pathlib, re, sys

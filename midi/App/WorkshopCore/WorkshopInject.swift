@@ -745,7 +745,8 @@ enum WCInjector {
                     data, entryName: meta.name,
                     dbPrefix: dbPrefix,
                     to: opt.saveEncryption,
-                    key: detection.key)
+                    key: detection.key
+                        ?? WCSaveCrypto.defaultKey)
             }
             try stage(meta.name, data)
         }
