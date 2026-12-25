@@ -237,6 +237,121 @@ final class WCMcFolderStore: ObservableObject {
         }
     }
 
+    /// 一步注入并导出：把识别出的函数写进存档副本
+    /// 行为包并注册，打包分享。原存档不动。
+    func injectAndExport() {
+        guard let save = selectedSave,
+              let scanResult else { return }
+        guard let gen = beginOperation() else { return }
+        let name = outputName
+        let ext = (archiveName?.lowercased()
+            .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
+        Task.detached(priority: .userInitiated) {
+            let result = Result { () -> (URL, String) in
+                let base = WCMcFolder.sanitizeOutputName(
+                    name, fallback: save.name)
+                let files = try WCMcFolder.makeExportFiles(
+                    result: scanResult, outputName: name)
+                guard let pack = files.first(where: {
+                    $0.fileName.hasSuffix(".mcpack") })
+                else { throw WCError("行为包生成失败") }
+                let fm = FileManager.default
+                let work = fm.temporaryDirectory
+                    .appendingPathComponent(
+                        "McInjectExports", isDirectory: true)
+                    .appendingPathComponent(
+                        UUID().uuidString, isDirectory: true)
+                let copy = work.appendingPathComponent(
+                    save.url.lastPathComponent,
+                    isDirectory: true)
+                try fm.createDirectory(at: work,
+                    withIntermediateDirectories: true)
+                try fm.copyItem(at: save.url, to: copy)
+                let packFile = work.appendingPathComponent(
+                    pack.fileName)
+                try pack.data.write(to: packFile)
+                let reader = try WCZipReader(url: packFile)
+                defer { reader.close() }
+                let packDir = copy.appendingPathComponent(
+                    "behavior_packs/mcw_\(base)",
+                    isDirectory: true)
+                try? fm.removeItem(at: packDir)
+                var manifestUUID = ""
+                for entry in reader.entries
+                where !entry.name.hasSuffix("/") {
+                    let data = try reader.entryData(
+                        entry, maxBytes: 64 * 1024 * 1024)
+                    let dest = packDir.appendingPathComponent(
+                        entry.name)
+                    try fm.createDirectory(
+                        at: dest.deletingLastPathComponent(),
+                        withIntermediateDirectories: true)
+                    try data.write(to: dest)
+                    if entry.name == "manifest.json",
+                       let obj = try? JSONSerialization
+                        .jsonObject(with: data)
+                        as? [String: Any],
+                       let header = obj["header"]
+                        as? [String: Any],
+                       let uuid = header["uuid"] as? String {
+                        manifestUUID = uuid
+                    }
+                }
+                guard !manifestUUID.isEmpty else {
+                    throw WCError("行为包清单缺 UUID")
+                }
+                for regName in ["world_behavior_packs.json",
+                    "netease_world_behavior_packs.json"] {
+                    let reg = copy.appendingPathComponent(regName)
+                    var list: [[String: Any]] = []
+                    if let data = try? Data(contentsOf: reg),
+                       let arr = try? JSONSerialization
+                        .jsonObject(with: data)
+                        as? [[String: Any]] {
+                        list = arr
+                    } else if fm.fileExists(atPath: reg.path),
+                              regName.hasPrefix("world") {
+                        throw WCError("注册文件损坏，已取消注入")
+                    } else if !fm.fileExists(atPath: reg.path),
+                              regName.hasPrefix("netease") {
+                        continue
+                    }
+                    list.removeAll {
+                        ($0["pack_id"] as? String)
+                            == manifestUUID }
+                    list.append(["pack_id": manifestUUID,
+                                 "version": [1, 0, 0]])
+                    let out = try JSONSerialization.data(
+                        withJSONObject: list,
+                        options: [.prettyPrinted])
+                    try out.write(to: reg)
+                }
+                var entry = save
+                entry.url = copy
+                let dest = work.appendingPathComponent(
+                    "\(base)-注入函数.\(ext)")
+                try WCArchiveImport.exportArchive(
+                    save: entry, to: dest)
+                return (dest, base)
+            }
+            await MainActor.run { [weak self] in
+                guard let self, gen == self.generation
+                else { return }
+                self.isBusy = false
+                switch result {
+                case .success(let pair):
+                    self.setStatus("已注入并导出存档，"
+                        + "进世界输入 /function \(pair.1) 播放。")
+                    self.presentShare([pair.0])
+                case .failure(let error):
+                    self.setStatus("注入导出失败："
+                        + error.localizedDescription,
+                        error: true)
+                }
+            }
+        }
+    }
+
     // MARK: 列存档 / 只读扫描
 
     func refreshSaves(keepStatus: Bool = false) {
@@ -978,6 +1093,24 @@ struct WCMcFolderSection: View {
             .buttonStyle(PressScaleButtonStyle())
             .disabled(store.isBusy || store.scanResult == nil)
             .opacity(store.scanResult == nil ? 0.45 : 1)
+            Button {
+                store.injectAndExport()
+            } label: {
+                Label("注入函数并导出存档",
+                      systemImage: "square.and.arrow.down")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(Color.white, in: Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .disabled(store.isBusy || store.scanResult == nil)
+            .opacity(store.scanResult == nil ? 0.45 : 1)
+            Text("一步完成：函数写进存档副本并打包导出，"
+                + "原存档不动。")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.65))
             if let check = store.exportSelfCheck {
                 Text(check)
                     .font(.system(size: 12, weight: .semibold))
