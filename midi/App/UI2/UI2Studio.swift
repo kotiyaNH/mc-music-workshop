@@ -4,6 +4,12 @@ import SwiftUI
 /// + 当前曲封面环境光（浅色降 alpha、单色灰阶），
 /// 大艺术封面 / 极细进度 / 大播控，底部悬浮玻璃工具栏
 /// 展开歌词·LCD·音色·音轨混音·卷帘五线谱面板。
+/// 播放页真布局（2026-12-25 重排）：顶栏一行（收起 +
+/// 曲目信息只出现一次）/ 封面弹性吃剩余空间先缩小 /
+/// 歌名一行 + 收藏 + 编辑入口 / 进度 / 播控 / A-B·倍速·
+/// 移调 / 胶囊组五入口，底部四组 layoutPriority 守住
+/// 完整可见，不再手算预留高度魔法数。编辑入口全屏
+/// 打开 MidiEditorView，不做面板。
 /// 播放/seek/AB/变速/移调全走 CorePlayer，内容面板
 /// 复用现成 DAW 视图只换挂载；一屏一层玻璃（面板为
 /// cardStrong 卡面，不与工具栏玻璃叠层）。
@@ -77,6 +83,11 @@ struct UI2StudioView: View {
         (height: CGFloat, translation: CGFloat)?
     @State private var splitDragging = false
     @State private var didAutoLoad = false
+    /// 编辑入口：全屏 cover 打开 MidiEditorView
+    /// （不做面板）；导出回执 editorStatus 显示在
+    /// 标题行下方，切歌清除（同删除批前口径）。
+    @State private var showEditor = false
+    @State private var editorStatus: String?
 
     private enum PanelDetent: String {
         case half, full
@@ -156,6 +167,16 @@ struct UI2StudioView: View {
                       !desktop.isHidden(.roll) {
                 rollSegment = .roll
             }
+        }
+        .animation(UI2Motion.resolve(
+                       reduceMotion: reduceMotion,
+                       .snappy(duration: 0.25)),
+                   value: editorStatus)
+        .onChange(of: track?.id) { _, _ in
+            editorStatus = nil
+        }
+        .fullScreenCover(isPresented: $showEditor) {
+            editorCover
         }
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(engine)
@@ -281,102 +302,73 @@ struct UI2StudioView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - 主内容（两档面板 + 底部四组固定）
+    // MARK: - 主内容（真布局：封面弹性、底部四组守恒）
 
-    /// 布局口径（2026-12-25 P0 根治）：
-    /// - 面板只剩半屏/全屏两档，松手吸附最近档，
-    ///   持久化枚举（旧比例键已迁移删除）。
-    /// - 半屏高 = max(中间区 × 0.54, 最小可用高
-    ///   360)，中间区放不下直接全屏（不改存储档，
-    ///   空间恢复自动回半屏）。
-    /// - 布局高 = 裁剪高：面板按实际档位高重排，
-    ///   不再按全高冻结再裁剪，半屏滚动能滚到底。
-    /// - 面板容器填满中间区、面板贴底、把手贴
-    ///   面板底边；半屏上方余量放封面标题行，
-    ///   不再留大面积空白、把手不再悬空。
-    /// - 底部四组（进度/播控/A-B 行/胶囊组）
-    ///   任何档位完整可见：layoutPriority +
-    ///   纵向 fixedSize，全屏保留胶囊组
-    ///   （kotiya 拍板）；矮高（竖屏 <720）复用
-    ///   横屏合并行降级给面板让高。
-    private struct StudioLayout {
+    /// 布局口径（2026-12-25 播放页重排）：
+    /// - 单列 VStack 真布局：顶栏 / 中间区（封面或
+    ///   面板）/ 底部组。中间区 layoutPriority 0 吃
+    ///   剩余空间，封面 aspectRatio fit 在中间区内
+    ///   自适应，矮屏/横屏先缩封面；底部四组（进度/
+    ///   播控/A-B 行/胶囊组）layoutPriority + 纵向
+    ///   fixedSize 守住完整，永不被挤出屏外。不再
+    ///   手算底部预留高度魔法数。
+    /// - 面板两档：中间区 GeometryReader 实测高 H，
+    ///   半屏 = min(H, max(H×0.54, 最小可用 360))，
+    ///   H≤360 放不下半屏直接全屏（不改存储档，
+    ///   空间恢复自动回半屏）；全屏 = H，胶囊组保留。
+    /// - 顶栏竖屏恒在（含全屏面板，收起入口不丢）；
+    ///   横屏仅无面板时在，面板时收起钮在面板头。
+    /// - 矮屏（安全区高 <720）开面板时底部合并两行
+    ///   给面板让高，组不消失。
+    private struct PanelGeometry {
         var middleHeight: CGFloat
         var halfHeight: CGFloat
         var panelHeight: CGFloat
         var effectiveFull: Bool
         var forcedFull: Bool
-        var mergedBottom: Bool
-        var showHeader: Bool
     }
 
-    private func studioLayout(size: CGSize) -> StudioLayout {
-        let compact = isCompactHeight
-        let shortHeight = !compact && size.height < 720
-        let merged = compact
-            || (panel != .none && shortHeight)
-        // 底部四组固定高（与 studioBottomBar 逐项
-        // 一致）：进度 52 / 播控 76（横 60）/
-        // A-B 行 44 / 胶囊组 56（横 ×0.85=48）。
-        let bottomHeight: CGFloat
-        if panel == .none {
-            bottomHeight = compact ? 0 : 340
-        } else if merged {
-            bottomHeight = compact ? 116 : 140
-        } else {
-            bottomHeight = 258
-        }
-        let topInset = DesignTokens.scaled(
-            DesignTokens.topBarInset, landscape: compact)
-        let bottomInset = DesignTokens
-            .physicalBottomPadding(landscape: compact)
-        let spacing: CGFloat = compact ? 8 : 10
-        // 先按半屏（有顶栏）算中间区定半屏高，
-        // 全屏撤顶栏后中间区再长一个顶栏高。
-        let headerHeight: CGFloat = compact ? 0 : 48
-        let halfMiddle = max(0, size.height - topInset
-            - bottomInset - headerHeight - bottomHeight
-            - spacing * 2)
-        let halfHeight = max(
-            halfMiddle * DesignTokens.panelHalfRatio,
-            DesignTokens.panelMinUsableHeight)
-        let forced = panel != .none
-            && (compact || halfHeight > halfMiddle)
-        let full = panel != .none
-            && (forced || panelDetent == .full)
-        let showHeader = !compact && !full
-        let middle = max(0, size.height - topInset
-            - bottomInset
-            - (showHeader ? headerHeight : 0)
-            - bottomHeight
-            - spacing * (showHeader ? 2 : 1))
-        let detentHeight = full ? middle
-            : min(halfHeight, middle)
+    private func panelGeometry(
+        middleHeight: CGFloat) -> PanelGeometry {
+        let half = min(middleHeight, max(
+            middleHeight * DesignTokens.panelHalfRatio,
+            DesignTokens.panelMinUsableHeight))
+        let forced = half >= middleHeight
+        let detent = panelDetent == .full
+            ? middleHeight : half
         let live = panelLiveHeight.map {
-            min(max($0, min(halfHeight, middle)), middle)
+            min(max($0, half), middleHeight)
         }
-        return StudioLayout(
-            middleHeight: middle,
-            halfHeight: min(halfHeight, middle),
-            panelHeight: live ?? detentHeight,
-            effectiveFull: full,
-            forcedFull: forced && panelDetent != .full,
-            mergedBottom: merged,
-            showHeader: showHeader)
+        return PanelGeometry(
+            middleHeight: middleHeight,
+            halfHeight: half,
+            panelHeight: live ?? detent,
+            effectiveFull: forced
+                || panelDetent == .full,
+            forcedFull: forced && panelDetent != .full)
+    }
+
+    private var showHeader: Bool {
+        !isCompactHeight || panel == .none
     }
 
     private var studioContent: some View {
         GeometryReader { geo in
-            let layout = studioLayout(size: geo.size)
+            let merged = isCompactHeight
+                || (panel != .none
+                    && geo.size.height < 720)
             VStack(spacing: isCompactHeight ? 8 : 10) {
-                if layout.showHeader {
+                if showHeader {
                     header
                 }
-                studioMiddle(layout: layout)
+                studioMiddle
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     .layoutPriority(0)
-                studioBottomBar(layout: layout)
+                studioBottomBar(merged: merged)
                     .layoutPriority(2)
+                    .fixedSize(horizontal: false,
+                               vertical: true)
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.scaled(
@@ -401,58 +393,71 @@ struct UI2StudioView: View {
     }
 
     @ViewBuilder
-    private func studioMiddle(
-        layout: StudioLayout) -> some View {
+    private var studioMiddle: some View {
         if panel != .none {
-            VStack(spacing: 8) {
-                if !layout.effectiveFull,
-                   layout.middleHeight
-                       - layout.panelHeight >= 64 {
-                    miniTitleRow
-                        .frame(height: 56)
-                }
-                Spacer(minLength: 0)
-                panelBlock(
-                    effectiveFull: layout.effectiveFull,
-                    forcedFull: layout.forcedFull)
-                    .frame(height: layout.panelHeight)
-                    .overlay(alignment: .bottom) {
-                        if !isCompactHeight {
-                            panelHandle(layout: layout)
-                        }
+            GeometryReader { geo in
+                let geometry = panelGeometry(
+                    middleHeight: geo.size.height)
+                VStack(spacing: 8) {
+                    if !geometry.effectiveFull,
+                       geo.size.height
+                           - geometry.panelHeight >= 64 {
+                        miniTitleRow
+                            .frame(height: 56)
                     }
-                    .clipped()
+                    Spacer(minLength: 0)
+                    panelBlock(
+                        effectiveFull:
+                            geometry.effectiveFull,
+                        forcedFull: geometry.forcedFull)
+                        .frame(height:
+                                   geometry.panelHeight)
+                        .overlay(alignment: .bottom) {
+                            if !isCompactHeight {
+                                panelHandle(
+                                    geometry: geometry)
+                            }
+                        }
+                        .clipped()
+                }
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity,
-                   maxHeight: .infinity)
         } else if isCompactHeight {
             GeometryReader { geo in
                 let side = min(
                     geo.size.height,
                     max(150, geo.size.width * 0.38))
                 HStack(alignment: .center, spacing: 20) {
-                    coverBlock(side: side)
+                    coverBlock(maxSide: side)
                     VStack(spacing: 8) {
-                        titleRow
+                        VStack(spacing: 0) {
+                            titleRow
+                            editorStatusRow
+                        }
                         seekGroup
                         controlsGroup
                         secondaryGroup
                         toolbarGroup
                     }
                     .frame(maxWidth: .infinity)
+                    .layoutPriority(1)
                 }
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
+                .transition(.opacity)
             }
         } else {
             coverBlock()
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
+                .transition(.opacity)
         }
     }
 
-    /// 半屏上方封面标题行：余量区不留空白，
-    /// 曲名/收藏半屏仍可达。
+    /// 半屏上方标题行：余量区不留空白，歌名/收藏/
+    /// 编辑半屏仍可达（曲目信息只在顶栏出现一次，
+    /// 此处不再重复通道/音符小字）。
     private var miniTitleRow: some View {
         HStack(spacing: 12) {
             if let track {
@@ -465,32 +470,15 @@ struct UI2StudioView: View {
                             .smallCardRadius,
                         style: .continuous))
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.map {
-                    library.displayTitle(for: $0)
-                } ?? "未在播放")
-                    .font(DesignTokens.titleFont(20))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                if !subtitleText.isEmpty {
-                    Text(subtitleText)
-                        .font(.system(size: 12,
-                                      weight: .medium))
-                        .foregroundStyle(
-                            DesignTokens.inkSecondary)
-                        .lineLimit(1)
-                }
-            }
+            Text(track.map {
+                library.displayTitle(for: $0)
+            } ?? "未在播放")
+                .font(DesignTokens.titleFont(20))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer(minLength: 8)
-            if let track {
-                glassRoundButton(
-                    library.isFavorite(track)
-                        ? "heart.fill" : "heart",
-                    label: library.isFavorite(track)
-                        ? "取消收藏" : "收藏") {
-                    library.toggleFavorite(track)
-                }
-            }
+            favoriteButton
+            editButton
         }
     }
 
@@ -528,54 +516,88 @@ struct UI2StudioView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// 编辑导出回执：标题行下方一行，可手动清除；
+    /// 无回执时零高不占位（恒渲染防 VStack 空子
+    /// 视图多吃一份 spacing，高度变化由封面弹性
+    /// 吸收、底部四组不动）。
+    private var editorStatusRow: some View {
+        HStack(spacing: 8) {
+            Text(editorStatus ?? "")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DesignTokens.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button {
+                editorStatus = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .disabled(editorStatus == nil)
+            .accessibilityLabel("清除编辑回执")
+        }
+        .frame(height: editorStatus == nil ? 0 : 28)
+        .opacity(editorStatus == nil ? 0 : 1)
+        .clipped()
+        .accessibilityHidden(editorStatus == nil)
+    }
+
     /// 底部固定区：四组恒在（含全屏胶囊组），
     /// 矮高/横屏合并成两行降级，组不消失。
     @ViewBuilder
     private func studioBottomBar(
-        layout: StudioLayout) -> some View {
-        if panel != .none, layout.mergedBottom {
-            VStack(spacing: 8) {
-                HStack(spacing: 16) {
-                    seekGroup
-                        .frame(maxWidth: .infinity)
-                    controls
-                        .frame(height: isCompactHeight
-                               ? 60 : 76)
-                        .layoutPriority(1)
-                        .fixedSize(horizontal: true,
-                                   vertical: true)
-                }
-                HStack(spacing: 12) {
-                    secondaryGroup
-                        .fixedSize(horizontal: true,
-                                   vertical: true)
-                    toolbarGroup
+        merged: Bool) -> some View {
+        if panel != .none, merged {
+            VStack(spacing: 0) {
+                editorStatusRow
+                VStack(spacing: 8) {
+                    HStack(spacing: 16) {
+                        seekGroup
+                            .frame(maxWidth: .infinity)
+                        controls
+                            .frame(height: isCompactHeight
+                                   ? 60 : 76)
+                            .layoutPriority(1)
+                            .fixedSize(horizontal: true,
+                                       vertical: true)
+                    }
+                    HStack(spacing: 12) {
+                        secondaryGroup
+                            .fixedSize(horizontal: true,
+                                       vertical: true)
+                        toolbarGroup
+                    }
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
         } else if panel != .none {
             VStack(spacing: 10) {
-                seekGroup
+                VStack(spacing: 0) {
+                    editorStatusRow
+                    seekGroup
+                }
                 controlsGroup
                 secondaryGroup
                 toolbarGroup
             }
-            .fixedSize(horizontal: false, vertical: true)
         } else if isCompactHeight {
             EmptyView()
         } else {
             VStack(spacing: 14) {
-                titleRow
-                    .frame(height: 56)
-                    .layoutPriority(1)
-                    .fixedSize(horizontal: false,
-                               vertical: true)
+                VStack(spacing: 0) {
+                    titleRow
+                    editorStatusRow
+                }
                 seekGroup
                 controlsGroup
                 secondaryGroup
                 toolbarGroup
             }
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -702,7 +724,7 @@ struct UI2StudioView: View {
     /// 面板内容底部已留 28 inset（panelBlock），
     /// 把手不压内容、滚动能滚到把手上方。
     private func panelHandle(
-        layout: StudioLayout) -> some View {
+        geometry: PanelGeometry) -> some View {
         Capsule()
             .fill(DesignTokens.inkSecondary
                 .opacity(splitDragging ? 0.9 : 0.55))
@@ -721,7 +743,7 @@ struct UI2StudioView: View {
                         withTransaction(txn) {
                             if splitDragStartHeight == nil {
                                 splitDragStartHeight = (
-                                    layout.panelHeight,
+                                    geometry.panelHeight,
                                     value.translation.height)
                                 splitDragging = true
                             }
@@ -732,15 +754,15 @@ struct UI2StudioView: View {
                                 - (value.translation.height
                                    - start.translation)
                             panelLiveHeight = min(
-                                max(raw, layout.halfHeight),
-                                layout.middleHeight)
+                                max(raw, geometry.halfHeight),
+                                geometry.middleHeight)
                         }
                     }
                     .onEnded { _ in
                         let live = panelLiveHeight
-                            ?? layout.panelHeight
-                        let midpoint = (layout.halfHeight
-                            + layout.middleHeight) / 2
+                            ?? geometry.panelHeight
+                        let midpoint = (geometry.halfHeight
+                            + geometry.middleHeight) / 2
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
@@ -764,7 +786,7 @@ struct UI2StudioView: View {
                 })
             .accessibilityLabel("调整面板大小")
             .accessibilityValue(
-                layout.effectiveFull ? "全屏" : "半屏")
+                geometry.effectiveFull ? "全屏" : "半屏")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment:
@@ -777,24 +799,33 @@ struct UI2StudioView: View {
             }
     }
 
+    /// 顶栏一行：收起钮 + 曲目信息（时长·通道·音符，
+    /// 全页只出现这一次，标题行不再重复小字）。
     private var header: some View {
-        HStack {
-            glassRoundButton("chevron.down", label: "收起工作室") {
+        let buttonSize = DesignTokens.scaled(
+            DesignTokens.roundButtonSize,
+            landscape: isCompactHeight)
+        return HStack {
+            glassRoundButton("chevron.down",
+                             label: "收起工作室",
+                             size: buttonSize) {
                 onClose()
             }
             Spacer()
             if let track {
-                Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                Text(track.subtitle(
+                    displayTitle: library
+                        .displayTitle(for: track)))
                     .truncationMode(.middle)
                     .font(.system(size: 12, weight: .medium,
                                   design: .monospaced))
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
                     .lineLimit(1)
             }
             Spacer()
-            Color.clear.frame(
-                width: DesignTokens.roundButtonSize,
-                height: DesignTokens.roundButtonSize)
+            Color.clear.frame(width: buttonSize,
+                              height: buttonSize)
         }
     }
 
@@ -822,10 +853,14 @@ struct UI2StudioView: View {
 
     // MARK: - 大封面（柔投影，无生硬描边）
 
-    /// side 非空=横屏定边长小封面；空=竖屏大封面
-    /// 原样（上限 420、占满剩余空间居中）。
+    /// 封面只建一次（旧版 overlay 再建一份模糊副本
+    /// 做底部融化，双份 Canvas/图片渲染；现只叠
+    /// GradientBlurMelt 渐变层）。弹性尺寸：
+    /// aspectRatio fit + maxHeight infinity 吃中间区
+    /// 剩余空间，矮屏先缩封面不挤下方四组；maxSide
+    /// 为边长上限（竖屏 420、横屏按宽比传入）。
     @ViewBuilder
-    private func coverBlock(side: CGFloat? = nil)
+    private func coverBlock(maxSide: CGFloat = 420)
         -> some View {
         if let track {
             CoverArtView(track: track,
@@ -837,38 +872,17 @@ struct UI2StudioView: View {
                          })
                 .equatable()
                 .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: side ?? 420,
-                       maxHeight: side ?? 420)
                 .overlay {
-                    // 封面底部渐变模糊融进环境色
-                    ZStack {
-                        CoverArtView(track: track,
-                                     menuEnabled: false)
-                            .equatable()
-                            .scaleEffect(1.10)
-                            .blur(radius: 10)
-                            .mask(LinearGradient(
-                                stops: [
-                                    .init(color: .clear,
-                                          location: 0.52),
-                                    .init(color: .black
-                                        .opacity(0.6),
-                                          location: 0.80),
-                                    .init(color: .black,
-                                          location: 1),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom))
-                        GradientBlurMelt(
-                            melt: palette
-                                .cardBottomMeltColor,
-                            glow: palette.ambientGlowColor,
-                            start: 0.55, strength: 0.9)
-                    }
-                    .allowsHitTesting(false)
+                    // 封面底部渐变融进环境色
+                    GradientBlurMelt(
+                        melt: palette.cardBottomMeltColor,
+                        glow: palette.ambientGlowColor,
+                        start: 0.55, strength: 0.9)
+                        .allowsHitTesting(false)
                 }
                 .clipShape(RoundedRectangle(
-                    cornerRadius: DesignTokens.largeCardRadius,
+                    cornerRadius: DesignTokens
+                        .largeCardRadius,
                     style: .continuous))
                 .shadow(color: DesignTokens
                             .themed(palette.ambientGlowColor)
@@ -877,58 +891,138 @@ struct UI2StudioView: View {
                         radius: 24, y: 12)
                 .shadow(color: DesignTokens.shadow,
                         radius: 14, y: 8)
-                .scaleEffect(engine.isPlaying && !reduceMotion
-                             ? 1 : 0.97)
+                .scaleEffect(engine.isPlaying
+                             && !reduceMotion ? 1 : 0.97)
                 .animation(UI2Motion.resolve(
                                reduceMotion: reduceMotion,
                                .easeInOut(duration: 0.35)),
                            value: engine.isPlaying)
-                .frame(maxWidth: side ?? .infinity,
-                       maxHeight: side ?? .infinity,
-                       alignment: .top)
+                // 弹性 frame 最后挂：方形封面在中间区
+                // 内居中，overlay/裁剪/投影只作用于
+                // 方形本体，不被贪婪高拉成长方形
+                .frame(maxWidth: maxSide,
+                       maxHeight: .infinity)
         }
     }
 
-    // MARK: - 标题 / 收藏
+    // MARK: - 标题 / 收藏 / 编辑
 
+    /// 歌名一行 + 收藏 + 编辑入口（曲目信息小字只在
+    /// 顶栏，不再重复）。
     private var titleRow: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(track.map { library.displayTitle(for: $0) }
-                     ?? "未在播放")
-                    .font(DesignTokens.titleFont(
-                        isCompactHeight ? 22 : 26))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                if !subtitleText.isEmpty {
-                    Text(subtitleText)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                        .lineLimit(1)
-                }
-            }
+            Text(track.map {
+                library.displayTitle(for: $0)
+            } ?? "未在播放")
+                .font(DesignTokens.titleFont(
+                    isCompactHeight ? 22 : 26))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer(minLength: 8)
-            if let track {
-                glassRoundButton(
-                    library.isFavorite(track)
-                        ? "heart.fill" : "heart",
-                    label: library.isFavorite(track)
-                        ? "取消收藏" : "收藏") {
-                    library.toggleFavorite(track)
-                }
+            favoriteButton
+            editButton
+        }
+    }
+
+    @ViewBuilder
+    private var favoriteButton: some View {
+        if let track {
+            glassRoundButton(
+                library.isFavorite(track)
+                    ? "heart.fill" : "heart",
+                label: library.isFavorite(track)
+                    ? "取消收藏" : "收藏",
+                size: DesignTokens.scaled(
+                    DesignTokens.roundButtonSize,
+                    landscape: isCompactHeight)) {
+                library.toggleFavorite(track)
             }
         }
     }
 
-    private var subtitleText: String {
-        guard let track else { return "" }
-        // 未命名曲目小字：原始文件名+大小+添加日期
-        if let detail = track.unnamedDetailSubtitle(
-            displayTitle: library.displayTitle(for: track)) {
-            return detail
+    /// 编辑入口圆钮：全屏打开编辑器（不做面板）。
+    /// 无曲目/解析未就绪时给回执提示，不崩不死钮。
+    private var editButton: some View {
+        glassRoundButton(
+            "pencil.and.list.clipboard",
+            label: "MIDI 编辑",
+            size: DesignTokens.scaled(
+                DesignTokens.roundButtonSize,
+                landscape: isCompactHeight)) {
+            if track == nil {
+                editorStatus = "先导入一首曲目再编辑"
+            } else if engine.parsed == nil
+                        || engine.isPreparing {
+                editorStatus = "曲目加载中，稍后再编辑"
+            } else {
+                showEditor = true
+            }
         }
-        return "\(track.channelCount) 通道 · "
-            + "\(track.noteCount) 音符"
+        .opacity(track == nil ? 0.4 : 1)
+    }
+
+    /// 编辑器全屏 cover：接口与删除批前一致，父级
+    /// .id(track.id) 保证切歌重建编辑状态；无解析
+    /// 结果时占位 + 关闭，不崩。
+    @ViewBuilder
+    private var editorCover: some View {
+        if let parsed = engine.parsed, let track {
+            MidiEditorView(
+                parsed: parsed,
+                title: library.displayTitle(for: track),
+                songID: track.id,
+                onExport: { data, name in
+                    exportEdited(data: data, name: name)
+                },
+                onClose: {
+                    showEditor = false
+                })
+                .id(track.id)
+        } else {
+            VStack(spacing: 18) {
+                Text("先播放一首曲目再编辑")
+                    .font(.system(size: 15,
+                                  weight: .medium))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+                WhiteCapsuleButton(title: "关闭") {
+                    showEditor = false
+                }
+                .frame(maxWidth: 240)
+            }
+            .padding(.horizontal, DesignTokens.margin)
+            .frame(maxWidth: .infinity,
+                   maxHeight: .infinity)
+            .background(DesignTokens.canvas)
+        }
+    }
+
+    /// 编辑导出落盘（613b856 恢复）：写临时文件走
+    /// 曲库导入，成功/失败回执 editorStatus 显示在
+    /// 播放页标题行下方。
+    private func exportEdited(data: Data,
+                              name: String) -> Bool {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                MidiExportFileName.sanitizedFileName(name))
+        do {
+            try data.write(to: tmp, options: .atomic)
+            defer {
+                try? FileManager.default
+                    .removeItem(at: tmp)
+            }
+            if let saved = library.importFile(at: tmp) {
+                editorStatus = "已保存到曲库："
+                    + library.displayTitle(for: saved)
+                return true
+            }
+            editorStatus = library.errorMessage
+                ?? "编辑导出失败，请重试"
+            return false
+        } catch {
+            editorStatus = "编辑导出失败"
+            return false
+        }
     }
 }
 
@@ -1379,9 +1473,9 @@ extension UI2StudioView {
                     .font(DesignTokens.headingFont(17))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                // 横屏半屏标题行已撤，曲名收进面板头
-                if effectiveFull || isCompactHeight,
-                   let track {
+                // 横屏面板顶栏已撤，曲名收进面板头；
+                // 竖屏顶栏恒在，曲目信息不重复
+                if isCompactHeight, let track {
                     Text(library.displayTitle(for: track))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(

@@ -254,3 +254,79 @@ enum ChannelTimbreStore {
         saveRoot(root)
     }
 }
+
+/// 编辑草稿文件引用迁移/清理（草稿本体在
+/// MidiEditorView 的 MidiEditorDraftStore，按 songID
+/// 落 ApplicationSupport/MidiEditorDrafts/<base64url>.json）。
+/// 重命名改 id 后草稿不迁 = 草稿丢失且旧草稿会被同名
+/// 新曲串认；真删/同名新曲占 id 同理须清。本枚举只动
+/// 文件与 JSON 内 songID 字段，不解码音符本体。
+/// 注意：编辑器打开期间的待写 save 走其串行队列，
+/// 本处文件迁移与之无锁协调——编辑器内改名场景仍需
+/// MidiEditorDraftStore 提供同队列 migrate（父线接）。
+enum EditorDraftFiles {
+    private static func fileURL(songID: String) -> URL? {
+        guard !songID.isEmpty,
+              let base = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask).first else { return nil }
+        let encoded = Data(songID.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return base.appendingPathComponent(
+            "MidiEditorDrafts", isDirectory: true)
+            .appendingPathComponent(encoded + ".json")
+    }
+
+    /// 改名随迁：两份都存在时保留修改时间较新的一份
+    /// 内容落到新 id，旧文件一律移除防串认。
+    static func migrate(from oldID: String, to newID: String) {
+        guard oldID != newID,
+              let oldURL = fileURL(songID: oldID),
+              let newURL = fileURL(songID: newID),
+              FileManager.default.fileExists(
+                atPath: oldURL.path)
+        else { return }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: newURL.path) {
+            let oldMtime = (try? oldURL.resourceValues(
+                forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+            let newMtime = (try? newURL.resourceValues(
+                forKeys: [.contentModificationDateKey])
+                .contentModificationDate) ?? .distantPast
+            if oldMtime <= newMtime {
+                try? fm.removeItem(at: oldURL)
+                return
+            }
+        }
+        // 改写 JSON 内 songID 后原子落新文件再删旧：
+        // 只搬文件不改 songID，草稿加载校验
+        // decoded.songID == songID 会判无效丢弃。
+        guard let data = try? Data(contentsOf: oldURL),
+              var object = try? JSONSerialization.jsonObject(
+                with: data) as? [String: Any] else {
+            // 草稿文件已损坏：不迁移坏数据，也不留旧 id
+            // 串认同名新曲。
+            try? fm.removeItem(at: oldURL)
+            return
+        }
+        object["songID"] = newID
+        guard let rewritten = try? JSONSerialization.data(
+            withJSONObject: object) else { return }
+        try? fm.createDirectory(
+            at: newURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        if (try? rewritten.write(
+            to: newURL, options: .atomic)) != nil {
+            try? fm.removeItem(at: oldURL)
+        }
+    }
+
+    /// 真删/同名新曲占 id：清该 id 的编辑草稿。
+    static func remove(songID: String) {
+        guard let url = fileURL(songID: songID) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+}

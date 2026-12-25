@@ -742,10 +742,11 @@ struct UI2SearchSoundView: View {
 // MARK: - 中控台
 
 /// UI2 中控台：大数字统计 + 近期封面横滑条 +
-/// 通栏主胶囊进 MC 工坊 + Bento。
-/// 三个 Bento 与工坊入口全走父级注入回调，禁死按钮。
+/// 通栏主胶囊进 MC 工坊 + 2x2 Bento。
+/// 四个 Bento 与工坊入口全走父级注入回调，禁死按钮。
 struct UI2ControlView: View {
     let onOpenWorkshop: () -> Void
+    let onOpenEditor: () -> Void
     let onOpenTrashSync: () -> Void
     let onOpenSettings: () -> Void
     let onOpenDiagnostics: () -> Void
@@ -934,6 +935,11 @@ struct UI2ControlView: View {
                 repeating: GridItem(.flexible(), spacing: 12),
                 count: isLandscape ? 4 : 2),
             spacing: 12) {
+            BentoGlassTile(icon: "pencil.and.list.clipboard",
+                           title: "MIDI 编辑") {
+                onOpenEditor()
+            }
+            .frame(height: isLandscape ? 94 : 116)
             BentoGlassTile(icon: "trash",
                            title: "回收站与同步") {
                 onOpenTrashSync()

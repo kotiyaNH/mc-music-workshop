@@ -1354,6 +1354,8 @@ struct UI2SettingsSheet: View {
                              + "导出/注入，层叠卡点开每一步。")
                     helpLine("语法", "明确选网易/国际永远优先，"
                              + "不匹配只警告、由你决定继续。")
+                    helpLine("编辑", "播放页编辑钮进 MIDI 编辑器，"
+                             + "改动自动存草稿，导出生成新文件。")
                 }
             }
             .scrollEdgeGradientBlur(top: 48, bottom: 64)
@@ -1418,6 +1420,8 @@ struct UI2OnboardingView: View {
              detail: "把曲目导出成命令方块音乐，注入存档副本。"),
         Tile(id: 3, icon: "waveform", title: "音色库",
              detail: "音符盒合成或 SoundFont，支持导入 .sf2。"),
+        Tile(id: 4, icon: "pencil.and.ruler", title: "编辑草稿",
+             detail: "改音符自动存草稿，导出生成全新 MIDI 文件。"),
     ]
 
     var body: some View {
@@ -1441,7 +1445,7 @@ struct UI2OnboardingView: View {
                 .padding(.top, isLandscape ? 2 : 18)
 
                 if isLandscape {
-                    // 横屏四磁贴单行：原两行堆叠总高
+                    // 横屏五磁贴单行：原两行堆叠总高
                     // 超 390 屏高会挤没按钮
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(tiles) { tile in
@@ -1459,7 +1463,10 @@ struct UI2OnboardingView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    tileView(tiles[3], tall: false)
+                    HStack(spacing: 12) {
+                        tileView(tiles[3], tall: false)
+                        tileView(tiles[4], tall: false)
+                    }
                 }
 
                 Text(tiles[selected].detail)
