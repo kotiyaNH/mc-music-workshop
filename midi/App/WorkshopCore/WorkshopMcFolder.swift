@@ -1010,11 +1010,15 @@ enum WCMcFolder {
                 ? min(100, lo * 100 / duration) : 100
             let title = (displayName ?? base)
                 .replacingOccurrences(of: "\"", with: "")
+            let filled = pct / 5
+            let bar = String(repeating: "█", count: filled)
+                + String(repeating: "░",
+                         count: 20 - filled)
             tickLines.append(
                 "execute @a[scores={\(objective)p=1,"
                 + "\(objective)=\(lo)}] ~ ~ ~ titleraw "
                 + "@a actionbar {\"rawtext\":[{\"text\":"
-                + "\"♪ \(title) \(pct)%\"}]}")
+                + "\"♪ \(title)\\n\(bar) \(pct)%\"}]}")
         }
         tickLines.append(
             "scoreboard players set "
