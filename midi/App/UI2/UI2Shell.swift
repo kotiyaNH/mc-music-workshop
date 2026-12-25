@@ -678,15 +678,20 @@ struct UI2RootView: View {
         // 区域先化开，不在玻璃缝隙里锐利透出乱字
         // （工坊截图底栏下「模拟器」透出实证）；
         // 色雾延到屏幕底边，无直角切线。
-        ZStack(alignment: .bottom) {
-            GradientBlurScrim(edge: .bottom,
-                              height: isLandscape ? 96 : 160)
-                .ignoresSafeArea(.container, edges: .bottom)
-            UI2Dock(tab: tabBinding,
-                    onImportMidi: onImportMidi,
-                    onImportSoundFont: onImportSoundFont,
-                    onImportSync: onImportSync,
-                    onOpenStudio: { showStudio = true })
+        // 只占底部一条，不铺满全屏挡上面按钮触摸
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            ZStack(alignment: .bottom) {
+                GradientBlurScrim(edge: .bottom,
+                                  height: isLandscape ? 96 : 160)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                UI2Dock(tab: tabBinding,
+                        onImportMidi: onImportMidi,
+                        onImportSoundFont: onImportSoundFont,
+                        onImportSync: onImportSync,
+                        onOpenStudio: { showStudio = true })
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .bottom)

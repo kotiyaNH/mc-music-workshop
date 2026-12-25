@@ -600,6 +600,7 @@ struct WCMcFolderSection: View {
     }
     @State private var confirm: Confirm?
     @State private var copiedPlayCommand = false
+    @State private var customCommand = ""
     @State private var copyToken = UUID()
     @State private var guideAppeared = false
 
@@ -862,7 +863,7 @@ struct WCMcFolderSection: View {
     private var outputNameAndCommand: some View {
         let base = WCMcFolder.sanitizeOutputName(
             store.outputName, fallback: "playsound")
-        let playCommand = "/function \(base)"
+        let playCommand = customCommand.isEmpty ? "/function \(base)" : customCommand
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("输出名称（可重命名，文件名与函数名随改）")
@@ -897,7 +898,7 @@ struct WCMcFolderSection: View {
                     .lineLimit(2)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("播放指令：先把 .mcpack 导入游戏"
+                Text("播放指令（可自定义，留空用默认）：先把 .mcpack 导入游戏"
                     + "并在世界行为包里启用，进世界后"
                     + "输入这条指令播放")
                     .font(.system(size: 11, weight: .bold))
@@ -905,11 +906,11 @@ struct WCMcFolderSection: View {
                     .multilineTextAlignment(.leading)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        Text(playCommand)
+                        TextField(playCommand, text: $customCommand)
                             .font(.system(size: 13, weight: .semibold,
                                           design: .monospaced))
                             .foregroundStyle(.white)
-                            .textSelection(.enabled)
+                            .autocorrectionDisabled()
                             .lineLimit(1)
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
