@@ -1010,6 +1010,11 @@ enum WCMcFolder {
                 ? min(100, lo * 100 / duration) : 100
             let title = (displayName ?? base)
                 .replacingOccurrences(of: "\"", with: "")
+            func mmss(_ ticks: Int) -> String {
+                let sec = max(0, ticks) / 20
+                return String(format: "%d:%02d",
+                              sec / 60, sec % 60)
+            }
             let filled = pct / 5
             let bar = String(repeating: "█", count: filled)
                 + String(repeating: "░",
