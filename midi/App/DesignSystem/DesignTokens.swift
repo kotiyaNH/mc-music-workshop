@@ -165,7 +165,7 @@ enum DesignTokens {
         scaled(physical, landscape: landscape)
             - windowBottomSafeInset
     }
-    /// 编辑面板两档（P0）：半屏高 =
+    /// 面板两档（P0）：半屏高 =
     /// max(中间区 × 0.54, 最小可用高 360)，
     /// 放不下直接全屏（见 UI2Studio）。
     static let panelHalfRatio: CGFloat = 0.54

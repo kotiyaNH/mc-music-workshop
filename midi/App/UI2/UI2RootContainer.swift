@@ -38,9 +38,6 @@ struct UI2RootContainer: View {
     @State private var showStudio = false
     @State private var showSettings = false
     @State private var settingsAnchor: UI2SettingsAnchor = .top
-    @State private var editorTrack: CoreTrack?
-    @State private var editorParsed: CoreParsedMIDI?
-    @State private var editorLoadFailed = false
     @State private var notice: String?
     @AppStorage("ui2OnboardingDone")
     private var onboardingDone = false
@@ -63,7 +60,6 @@ struct UI2RootContainer: View {
                 control: {
                     UI2ControlView(
                         onOpenWorkshop: { tab = .workshop },
-                        onOpenEditor: { openEditor() },
                         onOpenTrashSync: {
                             settingsAnchor = .trashSync
                             showSettings = true
@@ -114,89 +110,10 @@ struct UI2RootContainer: View {
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }
-        .sheet(item: $editorTrack) { track in
-            editorSheet(track)
-                .gradientBlurAppear()
-                .tint(themeStore.accentColor)
-        }
         .alert("提示", isPresented: errorPresented) {
             Button("好", role: .cancel) { clearErrors() }
         } message: {
             Text(currentError ?? "")
-        }
-    }
-
-    // MARK: 编辑器（中控台入口：当前曲或首曲，真解析真导出）
-
-    @ViewBuilder
-    private func editorSheet(_ track: CoreTrack) -> some View {
-        Group {
-            if let parsed = editorParsed {
-                // 编辑器合并（E1）：中控台与工作室
-                // 共用 MidiEditorView 一套（撤销/选中/
-                // 草稿/力度/试听全共享），.id 防串曲
-                MidiEditorView(
-                    parsed: parsed,
-                    title: library.displayTitle(for: track),
-                    songID: track.id,
-                    onExport: { data, name in
-                        exportEdited(data: data, name: name)
-                    },
-                    onClose: { editorTrack = nil })
-                    .id(track.id)
-            } else {
-                VStack(spacing: 16) {
-                    Text(editorLoadFailed
-                         ? "这首曲目解析失败，无法编辑"
-                         : "正在解析曲目…")
-                        .foregroundStyle(DesignTokens.ink)
-                    WhiteCapsuleButton(title: "关闭") {
-                        editorTrack = nil
-                    }
-                }
-                .frame(maxWidth: .infinity,
-                       maxHeight: .infinity)
-                .background(DesignTokens.canvas)
-            }
-        }
-        .task(id: track.id) {
-            editorParsed = nil
-            editorLoadFailed = false
-            // 后台解析（CoreLibrary.parse），不卡主线程
-            let parsed = await Task.detached(
-                priority: .userInitiated) {
-                try? CoreLibrary.parse(track: track)
-            }.value
-            guard !Task.isCancelled else { return }
-            editorParsed = parsed
-            editorLoadFailed = parsed == nil
-        }
-    }
-
-    private func openEditor() {
-        if let track = engine.currentTrack
-            ?? library.tracks.first {
-            editorTrack = track
-        } else {
-            notice = "曲库是空的，先导入一首 MIDI 再编辑。"
-        }
-    }
-
-    private func exportEdited(data: Data, name: String) -> Bool {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(
-                MidiExportFileName.sanitizedFileName(name))
-        do {
-            try data.write(to: tmp, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: tmp) }
-            if library.importFile(at: tmp) != nil {
-                return true
-            }
-            notice = library.errorMessage ?? "编辑导出失败，请重试"
-            return false
-        } catch {
-            notice = "编辑导出失败：\(error.localizedDescription)"
-            return false
         }
     }
 
@@ -321,12 +238,11 @@ struct UI2RootContainer: View {
     }
 
     private var errorPresented: Binding<Bool> {
-        // B3 根 alert 排队：设置/编辑 sheet 打开时
+        // B3 根 alert 排队：设置 sheet 打开时
         // 不呈现 alert（会被 sheet 压住吞掉），
         // 错误保留不清，sheet 关闭后自动弹出。
         Binding(get: {
                     currentError != nil && !showSettings
-                        && editorTrack == nil
                 },
                 set: { if !$0 { clearErrors() } })
     }

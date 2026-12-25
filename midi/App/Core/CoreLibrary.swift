@@ -976,11 +976,10 @@ final class CoreLibrary: ObservableObject {
                 memoryDirty = true
             }
             UI2PlaylistStore.shared.removeTrackIDEverywhere(id)
-            // 同名新曲占旧 id：每轨音色与编辑草稿同样
+            // 同名新曲占旧 id：每轨音色同样
             // 是旧曲引用，不清会串认到新曲（草稿按
             // songID 加载，旧草稿会套到新曲上）。
             ChannelTimbreStore.remove(trackID: id)
-            EditorDraftFiles.remove(songID: id)
         }
         if memoryDirty { saveMemory(immediate: true) }
         for seed in outcome.cacheSeeds {
@@ -1387,8 +1386,6 @@ final class CoreLibrary: ObservableObject {
                 from: original, to: dest.lastPathComponent)
             ChannelTimbreStore.migrate(
                 from: original, to: dest.lastPathComponent)
-            EditorDraftFiles.migrate(
-                from: original, to: dest.lastPathComponent)
         }
         reloadSync()
         return true
@@ -1413,7 +1410,7 @@ final class CoreLibrary: ObservableObject {
         if removed > 0 {
             // 真删串认清理（安卓 emptyTrash 口径）：
             // 曲库无同名现曲、回收站也无同名残留时，
-            // 别名/每轨音色/编辑草稿/歌单引用/断点
+            // 别名/每轨音色/歌单引用/断点
             // 一并清，防同名不同曲重导入串认旧引用。
             // 回收站还有同名另一份时引用留给那份
             // （旧版逐份清，第一份真删就把可恢复的
@@ -1432,7 +1429,6 @@ final class CoreLibrary: ObservableObject {
                 UI2PlaylistStore.shared
                     .removeTrackIDEverywhere(original)
                 ChannelTimbreStore.remove(trackID: original)
-                EditorDraftFiles.remove(songID: original)
                 if aliases.removeValue(forKey: original) != nil {
                     memoryDirty = true
                 }
@@ -1548,12 +1544,10 @@ final class CoreLibrary: ObservableObject {
         // 已迁的调用方再调 migrateTrackID 是空操作。
         UI2PlaylistStore.shared.migrateTrackID(
             from: track.id, to: dest.lastPathComponent)
-        // 每轨音色与编辑草稿同为 id 引用：不迁则
+        // 每轨音色为 id 引用：不迁则
         // 改名丢音色/丢草稿，旧草稿还会被同名新曲
         // 串认（安卓 migrateReferences 口径）。
         ChannelTimbreStore.migrate(
-            from: track.id, to: dest.lastPathComponent)
-        EditorDraftFiles.migrate(
             from: track.id, to: dest.lastPathComponent)
         cache.removeValue(forKey: track.id)
         reloadSync()

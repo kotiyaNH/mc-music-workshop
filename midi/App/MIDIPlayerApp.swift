@@ -127,15 +127,6 @@ struct MIDIPlayerApp: App {
             object: nil, queue: .main) { [weak engine] note in
             guard let oldID = note.userInfo?["oldID"] as? String
             else { return }
-            // 编辑草稿按 songID 存：重命名换 id
-            // 必须迁移，否则未导出改动成孤儿丢失
-            // （当前曲重命名同样要迁，故不设守卫）
-            if let renamed = note.userInfo?["newTrack"]
-                as? CoreTrack {
-                MidiEditorDraftStore.migrate(
-                    from: oldID, to: renamed.id,
-                    title: renamed.title)
-            }
             guard let engine,
                   engine.currentTrack?.id != oldID
             else { return }

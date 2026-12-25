@@ -73,7 +73,6 @@ struct UI2StudioView: View {
     @State private var trackMixerDragStart:
         (ratio: Double, translation: CGFloat)?
     @State private var trackMixerDragging = false
-    @State private var editorStatus: String?
     @State private var splitDragStartHeight:
         (height: CGFloat, translation: CGFloat)?
     @State private var splitDragging = false
@@ -84,7 +83,6 @@ struct UI2StudioView: View {
     }
     private enum Panel: Hashable {
         case none, lyrics, lcd, sound, tracksMixer, rollScore
-        case editor
     }
     private enum RollSegment: Hashable { case roll, score }
     /// 音轨/混音单段模式当前段（默认混音：横屏
@@ -162,9 +160,6 @@ struct UI2StudioView: View {
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(engine)
             migratePanelDetent()
-        }
-        .onChange(of: track?.id) { _, _ in
-            editorStatus = nil
         }
         .task(id: library.tracks.first?.id) { ensureLoaded() }
         .task(id: track?.id) { await refreshPalette() }
@@ -457,7 +452,7 @@ struct UI2StudioView: View {
     }
 
     /// 半屏上方封面标题行：余量区不留空白，
-    /// 曲名/收藏/编辑入口半屏仍可达。
+    /// 曲名/收藏半屏仍可达。
     private var miniTitleRow: some View {
         HStack(spacing: 12) {
             if let track {
@@ -494,11 +489,6 @@ struct UI2StudioView: View {
                     label: library.isFavorite(track)
                         ? "取消收藏" : "收藏") {
                     library.toggleFavorite(track)
-                }
-                glassRoundButton(
-                    "pencil.and.list.clipboard",
-                    label: "MIDI 编辑") {
-                    togglePanel(.editor)
                 }
             }
         }
@@ -899,7 +889,7 @@ struct UI2StudioView: View {
         }
     }
 
-    // MARK: - 标题 / 收藏 / 编辑
+    // MARK: - 标题 / 收藏
 
     private var titleRow: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -925,10 +915,6 @@ struct UI2StudioView: View {
                     label: library.isFavorite(track)
                         ? "取消收藏" : "收藏") {
                     library.toggleFavorite(track)
-                }
-                glassRoundButton("pencil.and.list.clipboard",
-                                 label: "MIDI 编辑") {
-                    togglePanel(.editor)
                 }
             }
         }
@@ -1222,7 +1208,7 @@ extension UI2StudioView {
     /// 入口，只藏一项时分段只剩另一项，见 panelHeader）。
     private func panelVisible(_ target: Panel) -> Bool {
         switch target {
-        case .none, .lcd, .editor: return true
+        case .none, .lcd: return true
         case .lyrics: return showLyrics
         case .sound: return !desktop.isHidden(.soundFont)
         case .tracksMixer:
@@ -1393,11 +1379,8 @@ extension UI2StudioView {
                     .font(DesignTokens.headingFont(17))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                // 横屏半屏标题行已撤，曲名收进面板头；
-                // 编辑面板内工具行已有歌名，此处恒
-                // 不再重复（真机录屏同名两遍）
-                if panel != .editor,
-                   effectiveFull || isCompactHeight,
+                // 横屏半屏标题行已撤，曲名收进面板头
+                if effectiveFull || isCompactHeight,
                    let track {
                     Text(library.displayTitle(for: track))
                         .font(.system(size: 12, weight: .medium))
@@ -1408,14 +1391,6 @@ extension UI2StudioView {
                 }
             }
             .layoutPriority(-1)
-            if let editorStatus, panel == .editor {
-                Text(editorStatus)
-                    .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(-1)
-            }
             Spacer(minLength: 4)
             if panel == .tracksMixer, tracksMixerIsSingle,
                !desktop.isHidden(.project),
@@ -1485,14 +1460,13 @@ extension UI2StudioView {
         case .sound: return "音色"
         case .tracksMixer: return "音轨 · 混音"
         case .rollScore: return "卷帘 · 五线谱"
-        case .editor: return "MIDI 编辑"
         }
     }
 
     @ViewBuilder
     private var panelContent: some View {
         // 解析中 engine.parsed 还是上一首：依赖解析结果
-        // 的面板先占位，防编辑器把旧曲音符存进新曲草稿
+        // 的面板先占位，防旧曲数据串到新曲
         if engine.isPreparing, panel != .sound,
            panel != .none {
             emptyPanelText("正在加载曲目…")
@@ -1519,8 +1493,6 @@ extension UI2StudioView {
             } else {
                 emptyPanelText("卷帘与五线谱已在设置中隐藏")
             }
-        case .editor:
-            editorPanel
         }
         }
     }
@@ -1791,46 +1763,6 @@ extension UI2StudioView {
                     break
                 }
             }
-    }
-
-    @ViewBuilder
-    private var editorPanel: some View {
-        if let parsed = engine.parsed, let track {
-            MidiEditorView(
-                parsed: parsed,
-                title: library.displayTitle(for: track),
-                songID: track.id,
-                onExport: { data, name in
-                    exportEdited(data: data, name: name)
-                },
-                onClose: {
-                    panel = .none
-                })
-                .id(track.id)
-        } else {
-            emptyPanelText("先播放一首曲目再编辑")
-        }
-    }
-
-    private func exportEdited(data: Data, name: String) -> Bool {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(
-                MidiExportFileName.sanitizedFileName(name))
-        do {
-            try data.write(to: tmp, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: tmp) }
-            if let saved = library.importFile(at: tmp) {
-                editorStatus = "已保存到曲库："
-                    + library.displayTitle(for: saved)
-                return true
-            }
-            editorStatus = library.errorMessage
-                ?? "编辑导出失败，请重试"
-            return false
-        } catch {
-            editorStatus = "编辑导出失败"
-            return false
-        }
     }
 
     private func emptyPanelText(_ text: String) -> some View {
