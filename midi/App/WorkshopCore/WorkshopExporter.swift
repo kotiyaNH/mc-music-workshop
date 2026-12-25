@@ -93,11 +93,13 @@ enum WCExporter {
         let stopText = [
             "# \(base) 停止",
             "scoreboard players set @a \(objective)p 0",
+            "stopsound @a",
         ].joined(separator: "\n") + "\n"
         let tickEntries = WCMcFolder.bucketedTickEntries(
             base: base, objective: objective,
             events: commands.map { ($0.tick, $0.command) },
-            duration: duration)
+            duration: duration,
+            displayName: song.title)
         let manifest: [String: Any] = [
             "format_version": 2,
             "header": [
