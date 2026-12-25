@@ -506,6 +506,7 @@ extension UI2ExploreView {
                     HStack {
                         menuCircle
                         Spacer(minLength: 0)
+                            .allowsHitTesting(false)
                         hideChromeButton
                     }
                 }
@@ -518,6 +519,7 @@ extension UI2ExploreView {
                     HStack {
                         menuCircle
                         Spacer(minLength: 0)
+                            .allowsHitTesting(false)
                         hideChromeButton
                     }
                 }
