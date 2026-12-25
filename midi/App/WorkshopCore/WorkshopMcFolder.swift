@@ -1134,7 +1134,7 @@ enum WCMcFolder {
                     + "\(parsed.sound) @s ~ ~ ~ "
                     + "\(vol) \(pitch) \(vol)"
             }
-            bucketEvents.append((event.tick * 4, command))
+            bucketEvents.append((event.tick, command))
         }
         // 同 tick 去重+限流：脉冲推断会把大量音挤在
         // 同一 tick，全放爆音震脑；同命令只留一条，
