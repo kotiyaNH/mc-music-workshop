@@ -989,29 +989,28 @@ enum WCMcFolder {
         var buckets: [Int: [String]] = [:]
         for event in events {
             buckets[event.tick / bucketSize, default: []]
-                .append("execute if score #t \(objective) "
-                    + "matches \(event.tick) run "
+                .append("execute @a[scores={\(objective)="
+                    + "\(event.tick)}] ~ ~ ~ "
                     + event.command)
         }
         var tickLines: [String] = [
             "# \(base) 每 tick 调度（tick.json 注册，勿手动运行）",
-            "execute if score #play \(objective) "
-                + "matches 1 run scoreboard players "
-                + "add #t \(objective) 1",
+            "execute @a[scores={\(objective)p=1}] ~ ~ ~ "
+                + "scoreboard players add @s "
+                + "\(objective) 1",
         ]
         for bucket in buckets.keys.sorted() {
             let lo = bucket * bucketSize
             let hi = lo + bucketSize - 1
             tickLines.append(
-                "execute if score #play \(objective) "
-                + "matches 1 if score #t \(objective) "
-                + "matches \(lo)..\(hi) run function "
-                + "\(base)_b\(bucket)")
+                "execute @a[scores={\(objective)p=1,"
+                + "\(objective)=\(lo)..\(hi)}] ~ ~ ~ "
+                + "function \(base)_b\(bucket)")
         }
         tickLines.append(
-            "execute if score #t \(objective) matches "
-            + "\(duration + 1) run scoreboard players "
-            + "set #play \(objective) 0")
+            "execute @a[scores={\(objective)="
+            + "\(duration + 1)}] ~ ~ ~ scoreboard "
+            + "players set @s \(objective)p 0")
         var entries: [(name: String, text: String)] = [(
             "functions/\(base)_tick.mcfunction",
             tickLines.joined(separator: "\n") + "\n")]
@@ -1058,12 +1057,16 @@ enum WCMcFolder {
                 + "时长 \(result.durationTicks) tick · "
                 + "停止：/function \(base)_stop",
             "scoreboard objectives add \(objective) dummy",
-            "scoreboard players set #t \(objective) -1",
-            "scoreboard players set #play \(objective) 1",
+            "scoreboard objectives add \(objective)p dummy",
+            "scoreboard players set @a \(objective) -1",
+            "scoreboard players set @a \(objective)p 1",
+            "tellraw @a {\"rawtext\":[{\"text\":"
+                + "\"开始播放，停止：/function "
+                + "\(base)_stop\"}]}",
         ].joined(separator: "\n") + "\n"
         let stopText = [
             "# \(commentSafe(base)) 停止",
-            "scoreboard players set #play \(objective) 0",
+            "scoreboard players set @a \(objective)p 0",
         ].joined(separator: "\n") + "\n"
         var bucketEvents: [(tick: Int, command: String)] = []
         for event in result.events {
@@ -1073,6 +1076,14 @@ enum WCMcFolder {
                 command = String(command.dropFirst())
             }
             guard !command.isEmpty else { continue }
+            let parsed = parsePlaysound(command)
+            if !parsed.sound.isEmpty {
+                let vol = parsed.volume ?? 1
+                let pitch = parsed.pitch ?? 1
+                command = "execute @a ~ ~1.62 ~ playsound "
+                    + "\(parsed.sound) @a ~~~ "
+                    + "\(vol) \(pitch)"
+            }
             bucketEvents.append((event.tick, command))
         }
         let tickEntries = bucketedTickEntries(

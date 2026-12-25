@@ -86,12 +86,13 @@ enum WCExporter {
                 + "时长 \(duration) tick · "
                 + "停止：/function \(base)_stop",
             "scoreboard objectives add \(objective) dummy",
-            "scoreboard players set #t \(objective) -1",
-            "scoreboard players set #play \(objective) 1",
+            "scoreboard objectives add \(objective)p dummy",
+            "scoreboard players set @a \(objective) -1",
+            "scoreboard players set @a \(objective)p 1",
         ].joined(separator: "\n") + "\n"
         let stopText = [
             "# \(base) 停止",
-            "scoreboard players set #play \(objective) 0",
+            "scoreboard players set @a \(objective)p 0",
         ].joined(separator: "\n") + "\n"
         let tickEntries = WCMcFolder.bucketedTickEntries(
             base: base, objective: objective,
