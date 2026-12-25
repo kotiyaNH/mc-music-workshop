@@ -2784,3 +2784,45 @@ object SupabaseLibrarySync {
         }
     }
 }
+/** 建议的导出文件名（调用方落盘/分享时用）。 */
+fun librarySyncFileName(nowMs: Long = System.currentTimeMillis()): String {
+    val stamp = java.text.SimpleDateFormat(
+        "yyyyMMdd-HHmmss", java.util.Locale.US,
+    ).format(java.util.Date(nowMs))
+    return "mc-library-sync-$stamp.json"
+}
+
+/**
+ * 从文件读同步包文本：流式限长读（不先全量读入再查大小，
+ * 特殊文件/竞态下也守得住上限），UTF-8 严格解码。
+ */
+fun readLibrarySyncFile(file: File): String {
+    val maxBytes = LibrarySyncProtocol.MAX_PACKAGE_BYTES
+    val out = ByteArrayOutputStream()
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(32 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw LibrarySyncException(
+                    "同步包超过 2 MB 上限，已拒绝导入。",
+                )
+            }
+            out.write(buffer, 0, read)
+        }
+    }
+    return try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(
+                java.nio.charset.CodingErrorAction.REPORT,
+            )
+            .decode(java.nio.ByteBuffer.wrap(out.toByteArray()))
+            .toString()
+    } catch (_: Exception) {
+        throw LibrarySyncException("同步包不是有效的 UTF-8 文本。")
+    }
+}
