@@ -50,6 +50,24 @@ if grep -rnE 'UI2EditorView|RollWindowView' midi/App --include='*.swift' | grep 
   grep -rnE 'UI2EditorView|RollWindowView' midi/App --include='*.swift' | head -20
 else echo "UI2EditorView/RollWindowView 残留无"; fi
 
+
+say "1c. WCExportKind 穷举门 (27.8.0 漏 case 构建失败后加)"
+python3 - <<'PYEOF' || FAIL=1
+import pathlib, re, sys
+models = pathlib.Path("midi/App/WorkshopCore/WorkshopModels.swift").read_text()
+exporter = pathlib.Path("midi/App/WorkshopCore/WorkshopExporter.swift").read_text()
+enum = re.search(r"enum WCExportKind.*?\n}", models, re.S).group(0)
+kinds = re.findall(r"^    case (\w+)", enum, re.M)
+bad = 0
+for k in kinds:
+    if models.count("." + k) < 4:
+        print(f"FAIL: {k} 在 Models 的 label/icon/detail/fileName 有漏"); bad = 1
+    if exporter.count("." + k) < 2:
+        print(f"FAIL: {k} 在 Exporter 的导出/校验 switch 有漏"); bad = 1
+print("WCExportKind 穷举门:", "FAIL" if bad else f"过 ({len(kinds)} 种格式)")
+sys.exit(bad)
+PYEOF
+
 say "2. 括号平衡 (Swift/Kotlin/C++)"
 python3 - <<'PY' || FAIL=1
 import glob,re,sys

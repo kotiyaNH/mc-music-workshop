@@ -175,18 +175,6 @@ enum WCExporter {
         let data: Data
         var warning: String?
         switch kind {
-        case .functionPack:
-            let reader = try WCZipReader(url: url)
-            defer { reader.close() }
-            let names = reader.entries.map(\.name)
-            guard names.contains("manifest.json"),
-                  names.contains("functions/tick.json"),
-                  names.contains(where: {
-                      $0.hasPrefix("functions/")
-                          && $0.hasSuffix("_tick.mcfunction")
-                  }) else {
-                throw WCError("导出回读校验失败：行为包结构不全")
-            }
         case .structure:
             data = try buildStructure(song: song, opt: opt,
                                       onProgress: onProgress,
@@ -255,6 +243,22 @@ enum WCExporter {
             throw WCError("导出回读校验失败：文件大小不一致")
         }
         switch kind {
+        case .functionPack:
+            let reader = try WCZipReader(url: url)
+            defer { reader.close() }
+            let names = reader.entries.map(\.name)
+            guard names.contains("manifest.json"),
+                  names.contains("functions/tick.json"),
+                  names.contains(where: {
+                      $0.hasPrefix("functions/")
+                          && $0.hasSuffix("_tick.mcfunction")
+                  }) else {
+                throw WCError("导出回读校验失败：行为包结构不全")
+            }
+        case .injectFunctionSave:
+            // 注入产物由 WCInjector 自带回校验，
+            // 不走 exportToFile。
+            throw WCError("注入存档请走 WCInjector")
         case .structure:
             let data = try Data(contentsOf: url)
             try verifyStructure(data, expectedBlocks: expectedBlocks,
