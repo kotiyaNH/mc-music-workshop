@@ -367,6 +367,7 @@ struct UI2StudioView: View {
                 startRadius: 20, endRadius: 460)
                 }
                 .blur(radius: desktop.config.blurPercent * 0.35)
+                .drawingGroup()
                 .opacity(0.25
                          + desktop.config.blurPercent / 100 * 0.75)
             }
@@ -526,12 +527,8 @@ struct UI2StudioView: View {
             .padding(.top, DesignTokens.scaled(
                 DesignTokens.topBarInset,
                 landscape: isCompactHeight))
-            // 胶囊组底边距物理底 12（与 Dock 同
-            // 口径）：模态容器还了底部安全区，
-            // 负 padding 压回，不再 34+8=42。
-            .padding(.bottom, DesignTokens
-                .physicalBottomPadding(
-                    landscape: isCompactHeight))
+            // 底部胶囊组保持在安全区内正边距，避免负 padding 压 Home 指示条
+            .padding(.bottom, isCompactHeight ? 6 : 8)
             .frame(maxWidth: isCompactHeight
                    ? .infinity : 720)
             .frame(maxWidth: .infinity,
@@ -575,6 +572,8 @@ struct UI2StudioView: View {
                     && remaining > 0
                     && !geometry.effectiveFull
                     && !splitDragging
+                let halfFitsWithMini =
+                    geo.size.height - geometry.halfHeight >= 64
                 // 用闭包算出定值：ViewBuilder 里写
                 // var+if 赋值会被当成 () 视图报错。
                 let displayGeometry: PanelGeometry = {
@@ -582,14 +581,16 @@ struct UI2StudioView: View {
                     if absorbBlank {
                         g.panelHeight = geo.size.height
                         g.effectiveFull = true
-                        g.forcedFull = true
+                        // 仅当半屏档也放不下 mini 时才禁用收起按钮
+                        g.forcedFull = !halfFitsWithMini
                     }
                     return g
                 }()
                 VStack(spacing: showMini ? 8 : 0) {
                     if showMini {
-                        miniTitleRow(availableHeight:
-                                         remaining - 8)
+                        miniTitleRow(
+                            availableHeight: remaining - 8,
+                            availableWidth: geo.size.width)
                             .frame(height: remaining - 8)
                     } else if remaining > 0,
                               !absorbBlank {
@@ -647,16 +648,14 @@ struct UI2StudioView: View {
         }
     }
 
-    /// 半屏上方标题行：余量区不留空白，歌名/收藏/
-    /// 编辑半屏仍可达（曲目信息只在顶栏出现一次，
-    /// 此处不再重复通道/音符小字）。
-    /// mini 带弹性吃满余量：封面随余量长大
-    /// （52 下限、180 封顶），不再定高小行
-    /// 居中、上下全是空白（27.6.6 真机）。
+    /// 半屏上方标题行：封面同时受剩余高度与水平宽度约束，
+    /// 确保歌名至少保留可读宽度，不再被封面挤到 80pt。
     private func miniTitleRow(
-        availableHeight: CGFloat) -> some View {
+        availableHeight: CGFloat,
+        availableWidth: CGFloat) -> some View {
+        let widthCap = max(52, min(116, availableWidth * 0.28))
         let coverSide = min(
-            180, max(52, availableHeight - 16))
+            widthCap, max(52, availableHeight - 16))
         return HStack(spacing: 12) {
             if let track {
                 CoverArtView(track: track,
@@ -1957,9 +1956,9 @@ extension UI2StudioView {
             let mixerW = max(0, avail - leftW)
             let count = engine.parsed?.channels.count ?? 0
             guard count > 0 else { return false }
-            let fit = (mixerW - 15 - CGFloat(count) * 6)
+            let fit = (mixerW - 39 - CGFloat(count) * 6)
                 / CGFloat(count + 1)
-            return fit < 38
+            return fit < 34
         }
         return size.height - 24 < 440
     }

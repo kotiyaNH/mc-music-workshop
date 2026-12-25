@@ -28,6 +28,11 @@ final class WCMcFolderStore: ObservableObject {
     /// 不被识别覆盖（只覆盖自动填的名）。
     @Published var outputName = "playsound"
     private var autoOutputName: String?
+    private var outputNameEdited = false
+    /// 用户编辑输出名时调用（区分自动预填与手动改动）。
+    func markOutputNameEdited() {
+        outputNameEdited = true
+    }
     /// 函数导出后回读自检结果（UI 明示通过/差异）。
     @Published private(set) var exportSelfCheck: String?
     @Published private(set) var exportSelfCheckPassed = false
@@ -102,11 +107,17 @@ final class WCMcFolderStore: ObservableObject {
     }
 
     /// 外部分享打开 / 选择器共用入口。
-    func importArchive(at url: URL) {
-        guard let gen = beginOperation() else { return }
+    func importArchive(at url: URL, securityScoped: Bool = false) {
+        guard let gen = beginOperation() else {
+            if securityScoped { url.stopAccessingSecurityScopedResource() }
+            return
+        }
         setStatus("正在解压「\(url.lastPathComponent)」"
             + "并识别存档状态…")
         Task.detached(priority: .userInitiated) {
+            defer {
+                if securityScoped { url.stopAccessingSecurityScopedResource() }
+            }
             let result = Result {
                 try WCArchiveImport.importArchive(at: url)
             }
@@ -170,27 +181,18 @@ final class WCMcFolderStore: ObservableObject {
             outputName, fallback: save.name)
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> (URL, String) in
-                // 选择器驱动变换：已是目标状态跳过
-                // （明文选解密不重复解、加密选加密
-                // 不重复加密），不同才真变换
-                // （明文选加密真加密、加密选明文
-                // 真解密）；变换前后魔数对账。
+                // 选择器驱动变换：不因活文件状态匹配而跳过，
+                // 让 transformSaveEncryption 核对全量文件（含孤儿旧档）；
+                // 变换前后魔数对账。
                 let before = WCMcFolder
                     .detectEncryptionState(saveURL: save.url)
-                var note = ""
                 let targetState: WCMcSaveEncryptionState =
                     target == .encrypted ? .encrypted : .plain
-                if before == targetState {
-                    note = target == .encrypted
-                        ? "已加密，无需变换；"
-                        : "已是明文，无需变换；"
-                } else {
-                    let receipt = try WCMcFolder
-                        .transformSaveEncryption(
-                            save: save, root: container,
-                            to: target)
-                    note = receipt.message + "；"
-                }
+                let receipt = try WCMcFolder
+                    .transformSaveEncryption(
+                        save: save, root: container,
+                        to: target)
+                var note = receipt.message + "；"
                 let after = WCMcFolder
                     .detectEncryptionState(saveURL: save.url)
                 guard after == targetState else {
@@ -224,10 +226,12 @@ final class WCMcFolderStore: ObservableObject {
                 case .success(let pair):
                     self.setStatus(pair.1
                         + "已打包存档，分享出去即可导入游戏。")
+                    self.refreshSaves(keepStatus: true)
                     self.presentShare([pair.0])
                 case .failure(let error):
                     self.setStatus("打包导出失败："
                         + error.localizedDescription, error: true)
+                    self.refreshSaves(keepStatus: true)
                 }
             }
         }
@@ -294,11 +298,11 @@ final class WCMcFolderStore: ObservableObject {
         selectedSaveID = save.id
         scanResult = nil
         exportSelfCheck = nil
-        if outputName.isEmpty
-            || outputName == "playsound"
+        if !outputNameEdited
             || outputName == autoOutputName {
             outputName = save.name
             autoOutputName = save.name
+            outputNameEdited = false
         }
         setStatus("「\(save.name)」进来时是"
             + "\(save.encryptionState.label)。"
@@ -462,17 +466,6 @@ final class WCMcFolderStore: ObservableObject {
     func transformEncryption(to target: WCSaveEncryption) {
         guard let container = archiveRoot,
               let save = selectedSave else { return }
-        // 变换前探测：已是目标状态直接跳过明示，
-        // 不重复解密/重复加密（真机双向 bug）。
-        let current = WCMcFolder.detectEncryptionState(
-            saveURL: save.url)
-        if (target == .encrypted && current == .encrypted)
-            || (target == .decrypted && current == .plain) {
-            setStatus(target == .encrypted
-                ? "已加密，无需变换。"
-                : "已是明文，无需变换。")
-            return
-        }
         guard let gen = beginOperation() else { return }
         setStatus(target == .encrypted
             ? "加密回存档中：先整份备份，再逐文件原子替换…"
@@ -538,10 +531,17 @@ final class WCMcFolderStore: ObservableObject {
             setStatus("分享面板没能打开，请重试。", error: true)
             return
         }
-        top.present(
-            UIActivityViewController(
-                activityItems: urls, applicationActivities: nil),
-            animated: true)
+        let activity = UIActivityViewController(
+            activityItems: urls, applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(
+                x: top.view.bounds.midX,
+                y: top.view.bounds.midY,
+                width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        top.present(activity, animated: true)
     }
 }
 
@@ -622,6 +622,8 @@ struct WCMcFolderSection: View {
                 Label("导入存档压缩包（.zip / .mcworld）",
                       systemImage: "archivebox")
                     .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(.black)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
@@ -843,7 +845,12 @@ struct WCMcFolderSection: View {
                 Text("输出名称（可重命名，文件名与函数名随改）")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
-                TextField("输出名称", text: $store.outputName)
+                TextField("输出名称", text: Binding(
+                    get: { store.outputName },
+                    set: {
+                        store.outputName = $0
+                        store.markOutputNameEdited()
+                    }))
                     .font(.system(size: 14))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -870,36 +877,28 @@ struct WCMcFolderSection: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
                     .multilineTextAlignment(.leading)
-                HStack(spacing: 8) {
-                    Text(playCommand)
-                        .font(.system(size: 13, weight: .semibold,
-                                      design: .monospaced))
-                        .foregroundStyle(.white)
-                        .textSelection(.enabled)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity,
-                               alignment: .leading)
-                    Button {
-                        copyPlayCommand(playCommand)
-                    } label: {
-                        Label(copiedPlayCommand
-                                ? "已复制" : "一键复制命令",
-                              systemImage: copiedPlayCommand
-                                ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 12, weight: .bold))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(playCommand)
+                            .font(.system(size: 13, weight: .semibold,
+                                          design: .monospaced))
+                            .foregroundStyle(.white)
+                            .textSelection(.enabled)
                             .lineLimit(1)
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Color.white, in: Capsule())
-                            .contentShape(Capsule())
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                        copyCommandButton(playCommand)
                     }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .expandedTouchTarget(vertical: 5)
-                    .scaleEffect(copiedPlayCommand ? 1.05 : 1)
-                    .animation(popAnimation,
-                               value: copiedPlayCommand)
-                    .accessibilityLabel("一键复制播放指令")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(playCommand)
+                            .font(.system(size: 13, weight: .semibold,
+                                          design: .monospaced))
+                            .foregroundStyle(.white)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                        copyCommandButton(playCommand)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -932,6 +931,29 @@ struct WCMcFolderSection: View {
                         cornerRadius: 16, style: .continuous))
     }
 
+    private func copyCommandButton(_ playCommand: String) -> some View {
+        Button {
+            copyPlayCommand(playCommand)
+        } label: {
+            Label(copiedPlayCommand
+                    ? "已复制" : "一键复制命令",
+                  systemImage: copiedPlayCommand
+                    ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 12, weight: .bold))
+                .lineLimit(1)
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Color.white, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .expandedTouchTarget(vertical: 5)
+        .scaleEffect(copiedPlayCommand ? 1.05 : 1)
+        .animation(popAnimation, value: copiedPlayCommand)
+        .accessibilityLabel("一键复制播放指令")
+    }
+
     private func scanSummary(
         _ result: WCMcScanResult
     ) -> some View {
@@ -943,21 +965,51 @@ struct WCMcFolderSection: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
             // 当前状态实况明示 + 加密回去/解密入口
-            HStack(spacing: 8) {
-                Image(systemName: result.encryptionState.icon)
-                    .foregroundStyle(.white)
-                Text("当前：\(result.encryptionState.label)")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                Spacer(minLength: 4)
-                if result.encryptionState != .encrypted {
-                    actionButton("加密回去", icon: "lock.fill") {
-                        confirm = .encrypt
+            let canEncrypt = result.encryptionState == .plain
+                || result.encryptionState == .mixed
+            let canDecrypt = result.encryptionState == .encrypted
+                || result.encryptionState == .mixed
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Image(systemName: result.encryptionState.icon)
+                        .foregroundStyle(.white)
+                    Text("当前：\(result.encryptionState.label)")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if canEncrypt {
+                        actionButton("加密回去", icon: "lock.fill") {
+                            confirm = .encrypt
+                        }
+                    }
+                    if canDecrypt {
+                        actionButton("解密存档", icon: "lock.open") {
+                            confirm = .decrypt
+                        }
                     }
                 }
-                if result.encryptionState != .plain {
-                    actionButton("解密存档", icon: "lock.open") {
-                        confirm = .decrypt
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: result.encryptionState.icon)
+                            .foregroundStyle(.white)
+                        Text("当前：\(result.encryptionState.label)")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    if canEncrypt || canDecrypt {
+                        HStack(spacing: 8) {
+                            if canEncrypt {
+                                actionButton("加密回去", icon: "lock.fill") {
+                                    confirm = .encrypt
+                                }
+                            }
+                            if canDecrypt {
+                                actionButton("解密存档", icon: "lock.open") {
+                                    confirm = .decrypt
+                                }
+                            }
+                        }
                     }
                 }
             }

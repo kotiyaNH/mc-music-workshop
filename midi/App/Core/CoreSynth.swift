@@ -607,6 +607,7 @@ final class CoreNoteBlockSynth {
             sourceNode = nil
             nodeSampleRate = 0
         }
+        teardownReverb()
         isRunning = false
         stopAll()
     }

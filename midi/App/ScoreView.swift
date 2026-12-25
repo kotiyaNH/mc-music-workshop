@@ -567,17 +567,16 @@ struct ScoreCanvas: View, Equatable {
         let lineGap = min(desiredGap, max(4.5, gapByHeight))
         let staffHeight = lineGap * 4
         let totalHeight = staffHeight * 2 + lineGap * 6
-        // 谱表顶钳进画布：居中位置与 [18, 高-总高-6]
-        // 取交集，矮画布低音谱底不超界被裁
+        // 左边距随线距与画布宽自适应（竖屏大谱面不再把谱号/拍号挤叠）
+        let baseLeft: CGFloat = size.width < 560 ? 56 : 74
+        let leftMargin = min(size.width * 0.28,
+                             max(baseLeft, lineGap * 3.8))
+        // 顶部留白须容纳调号/小节号（高画布防贴顶压第一线）
+        let minTop = max(24, min(42, lineGap * 1.45 + 10))
         let trebleTop = min(
-            max(18, (size.height - totalHeight) / 2),
+            max(minTop, (size.height - totalHeight) / 2),
             max(18, size.height - totalHeight - 6))
         let bassTop = trebleTop + staffHeight + lineGap * 6
-        // 左边距窄屏 56/宽屏 74：竖屏画布约 318
-        // 时旧 74 占近四分之一，小节被挤；56 仍
-        // 放得下谱号+拍号（绘制处按左边距缩放）。
-        // 与时钟叶子小节数公式同口径，改一处同步。
-        let leftMargin: CGFloat = size.width < 560 ? 56 : 74
         // 小节宽按可用宽均分，下限 8 只防负宽：
         // 旧下限 24 在极窄画布总宽超画布硬裁
         // 右侧小节；现总宽恒 ≤ 画布宽-14。
@@ -808,43 +807,42 @@ struct ScoreCanvas: View, Equatable {
         // 旧固定 30/58 在 56 左边距下拍号压进
         // 第一小节、与音符重叠）
         let clefScale = min(1, layout.leftMargin / 74)
-        let clefX = max(16, layout.leftMargin * 0.40)
-        let timeX = layout.leftMargin - 16
+        let glyphGap = min(lineGap, max(10, layout.leftMargin / 4.2))
+        let clefX = max(16, layout.leftMargin * 0.36)
+        let timeX = max(clefX + 18, layout.leftMargin - max(14, glyphGap * 1.1))
+        let trebleClefSize = min(64, glyphGap * 4.8 * clefScale)
+        let bassClefSize = min(44, glyphGap * 3.2 * clefScale)
+        let timeFontSize = min(26, glyphGap * 1.55 * clefScale)
+        let keyFontSize = min(14, max(10, lineGap * 0.85))
         context.draw(Text("𝄞").font(.system(
-                        size: lineGap * 5.2 * clefScale))
+                        size: trebleClefSize))
                         .foregroundColor(ink),
-                     at: CGPoint(x: clefX, y: layout.trebleTop + staffHeight * 0.62),
+                     at: CGPoint(x: clefX, y: layout.trebleTop + staffHeight * 0.56),
                      anchor: .center)
         context.draw(Text("𝄢").font(.system(
-                        size: lineGap * 3.4 * clefScale))
+                        size: bassClefSize))
                         .foregroundColor(ink),
                      at: CGPoint(x: clefX, y: layout.bassTop + staffHeight * 0.42),
                      anchor: .center)
         context.draw(Text("\(parsed.timeSignatureNumerator)")
-                        .font(.system(size: lineGap * 1.7, weight: .bold, design: .serif))
+                        .font(.system(size: timeFontSize, weight: .bold, design: .serif))
                         .foregroundColor(ink),
                      at: CGPoint(x: timeX, y: layout.trebleTop + lineGap),
                      anchor: .center)
         context.draw(Text("\(parsed.timeSignatureDenominator)")
-                        .font(.system(size: lineGap * 1.7, weight: .bold, design: .serif))
+                        .font(.system(size: timeFontSize, weight: .bold, design: .serif))
                         .foregroundColor(ink),
                      at: CGPoint(x: timeX, y: layout.trebleTop + lineGap * 3),
                      anchor: .center)
         if parsed.keySignatureSharps != 0 {
-            // 调号紧凑标「♯×3」左上锚定：旧版
-            // ♯♯♯… 整串右锚在左边距-6、与小节号
-            // 同高，7 个升号串宽约 70 向左盖住
-            // 谱号上方且与小节号相接重叠；紧凑标
-            // 宽约 30，止于左边距前，与小节号
-            // （左边距+4 起）永不相接。
             let symbol = parsed.keySignatureSharps > 0 ? "♯" : "♭"
             let count = min(7, abs(parsed.keySignatureSharps))
             context.draw(Text("\(symbol)×\(count)")
-                            .font(.system(size: lineGap * 1.2,
+                            .font(.system(size: keyFontSize,
                                           weight: .semibold))
                             .foregroundColor(ink),
                          at: CGPoint(x: 12,
-                                     y: max(8, layout.trebleTop - 12)),
+                                     y: max(10, layout.trebleTop - max(12, keyFontSize))),
                          anchor: .leading)
         }
         // 小节线 + 小节号
@@ -1001,11 +999,11 @@ struct ScoreCanvas: View, Equatable {
             context.stroke(arc, with: .color(ink), lineWidth: 1.6)
         }
         if layout.notes.isEmpty {
+            let midY = (layout.trebleTop + staffHeight + layout.bassTop) / 2
             context.draw(Text("本页该轨道无音符")
                             .font(.system(size: 13))
                             .foregroundColor(pal.secondary),
-                         at: CGPoint(x: size.width / 2,
-                                     y: max(10, layout.trebleTop - 24)),
+                         at: CGPoint(x: size.width / 2, y: midY),
                          anchor: .center)
         }
     }

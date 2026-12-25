@@ -752,6 +752,7 @@ struct UI2SearchSoundView: View {
                             .id(row.track.id)
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, DesignTokens.margin)
             }
             // 与竖屏 List 共用滚动锚点：旋转换

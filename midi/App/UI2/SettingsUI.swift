@@ -217,12 +217,8 @@ struct UI2SettingsSheet: View {
                 }
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, 8)
-                // 底距物理口径：距物理屏底 24
-                // （刘海机扣安全区、SE 不被压边，
-                // 旧固定 24 两机型物理距离不一）
-                .padding(.bottom, DesignTokens
-                    .physicalBottomPadding(
-                        24, landscape: isLandscape))
+                // Sheet 容器已避让安全区，使用正边距防止内容压 Home 指示条
+                .padding(.bottom, 24)
                 .frame(maxWidth: isLandscape ? 980 : 680,
                        alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -774,7 +770,7 @@ struct UI2SettingsSheet: View {
 
     private var playbackGroup: some View {
         group("播放", icon: "play.circle",
-              color: DesignTokens.themed(hex: 0x1F8A4C)) {
+              color: DesignTokens.success) {
             chipRow(options: CoreLoopMode.allCases.map {
                 ($0, $0.label)
             }, selection: $engine.loopMode)
@@ -897,8 +893,7 @@ struct UI2SettingsSheet: View {
                                 .foregroundStyle(
                                     isModuleHidden(kind)
                                         ? DesignTokens.ink
-                                        : DesignTokens.themed(
-                                            hex: 0xE5484D))
+                                        : DesignTokens.danger)
                                 // 文字按钮命中扩到 44 高
                                 .expandedTouchTarget(
                                     horizontal: 8, vertical: 13)

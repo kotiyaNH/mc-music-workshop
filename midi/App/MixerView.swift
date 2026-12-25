@@ -700,8 +700,8 @@ struct ChannelStrip: View, Equatable {
         .frame(width: metrics.stripWidth,
                height: metrics.stripHeight)
         .background(selected ? pal.greenSoft : pal.panel)
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
+        .clipShape(RoundedRectangle(cornerRadius: metrics.narrow ? 8 : 12))
+        .overlay(RoundedRectangle(cornerRadius: metrics.narrow ? 8 : 12)
             .stroke(selected ? pal.borderStrong : pal.border,
                     lineWidth: 1))
         .clipped()
@@ -880,24 +880,27 @@ struct VerticalFader: View {
                     .fill(pal.faderTrack)
                     .frame(width: 6)
                     .frame(maxWidth: .infinity)
-                // 0dB 刻度（value=1 顶）与 -∞ 底标
-                VStack {
-                    Text("0").font(.system(size: 9, design: .monospaced))
-                    Spacer()
-                    // 音量图标标签：竖滑杆不再悬空无说明（截图问题 4）
-                    Image(systemName: "speaker.wave.2")
-                        .font(.system(size: 9))
-                    Text("-∞").font(.system(size: 9, design: .monospaced))
+                if geo.size.width >= 32 {
+                    // 0dB 刻度（value=1 顶）与 -∞ 底标
+                    VStack {
+                        Text("0").font(.system(size: 9, design: .monospaced))
+                        Spacer()
+                        // 音量图标标签：竖滑杆不再悬空无说明（截图问题 4）
+                        Image(systemName: "speaker.wave.2")
+                            .font(.system(size: 9))
+                        Text("-∞").font(.system(size: 9, design: .monospaced))
+                    }
+                    .foregroundStyle(pal.faint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .foregroundStyle(pal.faint)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
+                RoundedRectangle(cornerRadius: 4)
                     .fill(pal.faderThumb)
                     .frame(width: thumbW, height: thumbH)
-                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius)
-                        .stroke(pal.borderStrong))
                     .overlay(Rectangle().fill(pal.accent)
                         .frame(width: thumbW, height: 2))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4)
+                        .stroke(pal.borderStrong))
                     .offset(y: thumbY)
             }
             .contentShape(Rectangle())

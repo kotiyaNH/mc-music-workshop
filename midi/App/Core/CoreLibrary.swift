@@ -1527,7 +1527,13 @@ final class CoreLibrary: ObservableObject {
                 .union(.controlCharacters))
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, cleaned != track.title else {
+        guard !cleaned.isEmpty else {
+            return track
+        }
+        if cleaned == track.title {
+            if aliases.removeValue(forKey: track.id) != nil {
+                saveMemory(immediate: true)
+            }
             return track
         }
         guard FileManager.default.fileExists(atPath: track.url.path)
@@ -1574,19 +1580,33 @@ final class CoreLibrary: ObservableObject {
             }
         }
         errorMessage = nil
-        migrateMemory(from: track.id, to: dest.lastPathComponent)
+        let newID = dest.lastPathComponent
+        if track.id != newID {
+            let defaults = UserDefaults.standard
+            let oldMixerKey = "mixerPerTrackV1.\(track.id)"
+            let newMixerKey = "mixerPerTrackV1.\(newID)"
+            if let mixerData = defaults.data(forKey: oldMixerKey) {
+                defaults.removeObject(forKey: oldMixerKey)
+                if defaults.object(forKey: newMixerKey) == nil {
+                    defaults.set(mixerData, forKey: newMixerKey)
+                }
+            }
+        }
+        // 文件真改名后清除旧别名，避免列表/播放页仍显示旧名
+        aliases.removeValue(forKey: track.id)
+        migrateMemory(from: track.id, to: newID)
         // P5 共用收尾：歌单引用迁移收进 renameFile，
         // 两处重命名 UI（一处迁一处漏）从此同口径；
         // 已迁的调用方再调 migrateTrackID 是空操作。
         UI2PlaylistStore.shared.migrateTrackID(
-            from: track.id, to: dest.lastPathComponent)
+            from: track.id, to: newID)
         // 每轨音色与编辑草稿同为 id 引用：不迁则
         // 改名丢音色/丢草稿，旧草稿还会被同名新曲
         // 串认（安卓 migrateReferences 口径）。
         ChannelTimbreStore.migrate(
-            from: track.id, to: dest.lastPathComponent)
+            from: track.id, to: newID)
         EditorDraftFiles.migrate(
-            from: track.id, to: dest.lastPathComponent)
+            from: track.id, to: newID)
         cache.removeValue(forKey: track.id)
         reloadSync()
         let renamed = self.track(id: dest.lastPathComponent)

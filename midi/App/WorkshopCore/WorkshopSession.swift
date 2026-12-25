@@ -62,6 +62,8 @@ final class WCWorkshopSession: ObservableObject {
     /// 注入时默认跟随进来状态（probe 回填），用户
     /// 手动改过则按手动选择（见 userSetSaveEncryption）。
     /// 结构文件不适用。
+    private var suppressWarningReset = false
+
     @Published var saveEncryption: WCSaveEncryption = {
         let raw = UserDefaults.standard
             .string(forKey: "saveEncryption")
@@ -72,7 +74,9 @@ final class WCWorkshopSession: ObservableObject {
             guard oldValue != saveEncryption else { return }
             UserDefaults.standard.set(saveEncryption.rawValue,
                                       forKey: "saveEncryption")
-            confirmedWarningKey = nil
+            if !suppressWarningReset {
+                confirmedWarningKey = nil
+            }
         }
     }
     /// 用户是否手动改过加密选择（本次会话内）：改过
@@ -88,12 +92,15 @@ final class WCWorkshopSession: ObservableObject {
 
     /// 注入 probe 回填默认选择：进来加密默认加密、
     /// 明文默认明文；用户手动改过则不覆盖。
+    /// 不清空已确认的语法警告，避免用户选完文件后被重复拦截。
     /// 返回实际生效的选择。
     @discardableResult
     func applyProbedSaveEncryption(
         _ incoming: WCSaveEncryption
     ) -> WCSaveEncryption {
         if !saveEncryptionUserEdited {
+            suppressWarningReset = true
+            defer { suppressWarningReset = false }
             saveEncryption = incoming
         }
         return saveEncryption
@@ -283,8 +290,7 @@ final class WCWorkshopSession: ObservableObject {
             suggested: kind.suggestedSyntax,
             targetLabel: kind.label) else { return false }
         let parts = [kind.rawValue, commandStyle.rawValue,
-                     song?.id ?? "-",
-                     options(for: kind).fingerprint]
+                     song?.id ?? "-"]
         let key = parts.joined(separator: "|")
         guard confirmedWarningKey != key else { return false }
         confirmedWarningKey = key

@@ -143,7 +143,7 @@ private struct UI2TrackActionsModifier: ViewModifier {
             return
         }
         let wasCurrent = engine.currentTrack?.id == target.id
-        let wasPlaying = engine.isPlaying
+        let wasPlaying = engine.wantsPlayback
         let position = engine.position
         guard let renamed = library.renameFile(
             track: target, newTitle: trimmed) else {
@@ -161,11 +161,14 @@ private struct UI2TrackActionsModifier: ViewModifier {
             // 否则歌单里这首变缺失（旧重命名漏了这步）。
             playlistStore.migrateTrackID(
                 from: target.id, to: renamed.id)
-            engine.removeFromQueue(trackID: target.id)
             if wasCurrent {
+                // 让 CorePlayer.loadInternal 原地替换队列槽位，
+                // 避免 removeFromQueue 清掉 queueIndex 与睡眠定时。
                 engine.load(track: renamed,
                             autoplay: wasPlaying,
                             startAt: position)
+            } else {
+                engine.removeFromQueue(trackID: target.id)
             }
             controller.onRenamed?(target, renamed)
         }

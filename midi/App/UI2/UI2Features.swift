@@ -1144,7 +1144,7 @@ func featureChip(_ title: String, _ selected: Bool,
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(1)
             .foregroundStyle(
-                danger ? DesignTokens.themed(.red)
+                danger ? DesignTokens.danger
                     : selected ? DesignTokens.primaryInk
                     : DesignTokens.ink)
             .padding(.horizontal, 14)

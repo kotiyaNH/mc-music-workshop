@@ -66,7 +66,9 @@ struct McSimulator3DModule: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .moduleEntrance(entranceIndex)
-        .fullScreenCover(isPresented: $showFull) {
+        .fullScreenCover(isPresented: $showFull, onDismiss: {
+            fullPreview = nil
+        }) {
             // B1：优先打开时快照；都 nil 时占位+退出。
             if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 8) {
@@ -81,6 +83,7 @@ struct McSimulator3DModule: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .background(pal.barGlass, in: Capsule())
+                            .expandedTouchTarget(vertical: 6)
                     }
                     McSimulator3DContent(sim: sim, resetKey: resetKey,
                                          pal: pal, full: true)
@@ -88,8 +91,8 @@ struct McSimulator3DModule: View {
                 .padding(14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .topLeading)
-                .background(pal.isDark ? Color(white: 0.05)
-                            : Color(white: 0.96))
+                .background((pal.isDark ? Color(white: 0.05)
+                             : Color(white: 0.96)).ignoresSafeArea())
             } else {
                 VStack(spacing: 14) {
                     Text("模拟塔已失效（换曲或清曲）")
@@ -101,14 +104,12 @@ struct McSimulator3DModule: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(pal.barGlass, in: Capsule())
+                        .expandedTouchTarget(vertical: 6)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(pal.isDark ? Color(white: 0.05)
-                            : Color(white: 0.96))
+                .background((pal.isDark ? Color(white: 0.05)
+                             : Color(white: 0.96)).ignoresSafeArea())
             }
-        }
-        .onChange(of: showFull) { _, shown in
-            if !shown { fullPreview = nil }
         }
     }
 }
@@ -838,7 +839,7 @@ private struct McSimulator3DContent: View {
                 .lineLimit(1)
             Text(block?.command
                  ?? (selected == -1
-                     ? "按此按钮触发整条命令链（回 09 模拟器"
+                     ? "按此按钮触发整条命令链（回 05 模拟器"
                          + "按「按按钮」试听）。"
                      : "点选画面中任意命令方块，这里显示它的命令。"))
                 .font(.system(size: 12, design: .monospaced))

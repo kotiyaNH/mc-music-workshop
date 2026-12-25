@@ -247,7 +247,9 @@ struct McSimulatorModule: View {
             clock = nil
             lastAdvance = nil
         }
-        .fullScreenCover(isPresented: $showFull) {
+        .fullScreenCover(isPresented: $showFull, onDismiss: {
+            fullPreview = nil
+        }) {
             // B1：优先打开时快照；快照与当前 preview
             // 都 nil 时渲染占位 + 退出按钮，绝不空白被困。
             if let sim = fullPreview ?? preview {
@@ -289,8 +291,8 @@ struct McSimulatorModule: View {
                 .padding(14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .topLeading)
-                .background(pal.isDark ? Color(white: 0.05)
-                            : Color(white: 0.96))
+                .background((pal.isDark ? Color(white: 0.05)
+                             : Color(white: 0.96)).ignoresSafeArea())
             } else {
                 VStack(spacing: 14) {
                     Text("模拟塔已失效（换曲或清曲）")
@@ -299,12 +301,9 @@ struct McSimulatorModule: View {
                     pill("退出全屏") { showFull = false }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(pal.isDark ? Color(white: 0.05)
-                            : Color(white: 0.96))
+                .background((pal.isDark ? Color(white: 0.05)
+                             : Color(white: 0.96)).ignoresSafeArea())
             }
-        }
-        .onChange(of: showFull) { _, shown in
-            if !shown { fullPreview = nil }
         }
     }
 

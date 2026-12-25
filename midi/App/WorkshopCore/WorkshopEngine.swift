@@ -161,8 +161,10 @@ enum WCEngine {
         var s = (0.5...2.0).contains(pitch)
             ? String(format: "%.3f", locale: posixLocale, pitch)
             : String(format: "%.6g", locale: posixLocale, pitch)
-        while s.hasSuffix("0") { s.removeLast() }
-        if s.hasSuffix(".") { s.removeLast() }
+        if s.contains(".") && !s.contains("e") && !s.contains("E") {
+            while s.hasSuffix("0") { s.removeLast() }
+            if s.hasSuffix(".") { s.removeLast() }
+        }
         formatLock.lock()
         if pitchCache.count < 8192 { pitchCache[key] = s }
         formatLock.unlock()

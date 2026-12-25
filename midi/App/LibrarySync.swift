@@ -1680,13 +1680,15 @@ enum LibrarySyncStore {
             [String: [String: String]].self, from: data)
     }
 
+    @discardableResult
     private static func saveTimbreRoot(
-        _ root: [String: [String: String]]) {
+        _ root: [String: [String: String]]) -> Bool {
         // SEC4：损坏原文备份失败被封锁时不覆盖。
-        if let data = try? JSONEncoder().encode(root) {
-            CorruptDataBackup.setUnlessBlocked(
-                data, forKey: timbreKey)
+        guard let data = try? JSONEncoder().encode(root) else {
+            return false
         }
+        return CorruptDataBackup.setUnlessBlocked(
+            data, forKey: timbreKey)
     }
 
     /// 单曲指定（通道号 -> 本机存储 id）；非法通道/空 id 滤除。
@@ -2261,6 +2263,7 @@ enum LibrarySyncStore {
         // 未能应用的不记已应用标记，免导出误判取消写墓碑。
         var favoriteIDs = loadFavoriteIDs()
         var favoritesDirty = false
+        var pendingFavApplied: [String] = []
         for entry in pkg.favorites {
             guard let localIDs = resolveOrReport(
                 entry.songKey, deleted: entry.deleted) else { continue }
@@ -2283,16 +2286,21 @@ enum LibrarySyncStore {
             }
             if changed { report.favoritesApplied += 1 }
             if fullyApplied {
-                applied.insert(appliedMarker(
+                pendingFavApplied.append(appliedMarker(
                     "fav", entry.songKey, entry.updatedAtMs))
             }
         }
+        var favoritesSaved = true
         if favoritesDirty,
            !CorruptDataBackup.setUnlessBlocked(
                favoriteIDs.sorted(), forKey: "favSongs") {
+            favoritesSaved = false
             report.warnings.append(
                 "收藏存储损坏且备份失败，未覆盖原文，"
                     + "本次收藏变更未落盘。")
+        }
+        if favoritesSaved {
+            applied.formUnion(pendingFavApplied)
         }
 
         // 每轨音色（透传）：直写 channelTimbresV1；墓碑 =
@@ -2303,6 +2311,7 @@ enum LibrarySyncStore {
         var timbreRoot: [String: [String: String]] = [:]
         var timbreRootLoaded = false
         var timbreDirty = false
+        var pendingTimApplied: [String] = []
         func ensureTimbreRoot() {
             guard !timbreRootLoaded else { return }
             timbreRootLoaded = true
@@ -2336,7 +2345,7 @@ enum LibrarySyncStore {
                     changed = true
                 }
                 if changed { report.timbresApplied += 1 }
-                applied.insert(appliedMarker(
+                pendingTimApplied.append(appliedMarker(
                     "tim", entry.songKey, entry.updatedAtMs))
                 continue
             }
@@ -2368,11 +2377,17 @@ enum LibrarySyncStore {
             // 部分通道音色缺失时不记已应用：导出对账保留完整
             // 条目（见 exportPackage 子集保护），不丢缺失通道。
             if missing == 0 {
-                applied.insert(appliedMarker(
+                pendingTimApplied.append(appliedMarker(
                     "tim", entry.songKey, entry.updatedAtMs))
             }
         }
-        if timbreDirty { saveTimbreRoot(timbreRoot) }
+        var timbreSaved = true
+        if timbreDirty {
+            timbreSaved = saveTimbreRoot(timbreRoot)
+        }
+        if timbreSaved {
+            applied.formUnion(pendingTimApplied)
+        }
 
         // 播放记忆：直写 lastPlayedSongs / resumeSongs（秒）；
         // 断点 <3s 清除（同 CoreLibrary.saveResume 规则），
@@ -2442,6 +2457,7 @@ enum LibrarySyncStore {
         // 此处防绕过 decode 的构造包）。
         var aliasesByID = loadAliasesByID()
         var aliasesDirty = false
+        var pendingAliasApplied: [String] = []
         for entry in pkg.aliases {
             guard let localIDs = resolveOrReport(
                 entry.songKey, deleted: entry.deleted) else { continue }
@@ -2463,15 +2479,20 @@ enum LibrarySyncStore {
                 }
             }
             if changed { report.aliasesApplied += 1 }
-            applied.insert(appliedMarker(
+            pendingAliasApplied.append(appliedMarker(
                 "alias", entry.songKey, entry.updatedAtMs))
         }
+        var aliasesSaved = true
         if aliasesDirty,
            !CorruptDataBackup.setUnlessBlocked(
                aliasesByID, forKey: "librarySongAliases") {
+            aliasesSaved = false
             report.warnings.append(
                 "别名存储损坏且备份失败，未覆盖原文，"
                     + "本次别名变更未落盘。")
+        }
+        if aliasesSaved {
+            applied.formUnion(pendingAliasApplied)
         }
 
         // 歌单回写 UI 存储 playlists.v1（P1）：指纹键

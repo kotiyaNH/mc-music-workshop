@@ -131,11 +131,15 @@ struct MidiEditorDocument: Equatable {
             }
             lastMPQ = max(1, tempo.microsPerQuarter)
         }
+        guard seconds.isFinite else { return 0 }
         let spt = Double(lastMPQ) / 1_000_000.0
             / Double(max(1, division))
         guard spt > 0 else { return lastTick }
-        return lastTick
-            + Int(((seconds - elapsed) / spt).rounded())
+        let delta = ((seconds - elapsed) / spt).rounded()
+        guard delta.isFinite else { return lastTick }
+        let clamped = min(Double(Int.max - max(0, lastTick)),
+                          max(Double(-lastTick), delta))
+        return lastTick + Int(clamped)
     }
 }
 

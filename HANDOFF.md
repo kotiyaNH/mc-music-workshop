@@ -2,6 +2,16 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-25 · v27.6.9 全面审查修复批（build96）
+
+- 背景：全面审查 iOS 端（v27.6.8/build95）界面显示与功能稳定性，修复确认的严重/高危/中危问题（安卓未动，正式 Release 待用户批准未发）。
+- 关键修复：
+  - **崩溃/导入导出**：`McFolderUI.presentShare` 补 iPad `popoverPresentationController` 锚点防必崩；`MIDIPlayerApp.handle` 安全作用域延迟到 `importArchive` 读取结束释放；`WorkshopMcFolder.sanitizeOutputName` 替换内部空格与命令敏感符号，保证 `/function` 指令合法可执行；`atomicWriteWithBackup` 无备份写入失败时清理半成品；`exportArchive`/`transformEncryption` 交由核心层全量对账孤儿文件并在导出后刷新列表徽标；加密/解密按钮仅在 `.plain`/`.encrypted`/`.mixed` 显示；`outputNameEdited` 标记防扫描覆盖手动清空或输入 `"playsound"`。
+  - **重命名/同步/音色**：`UI2TrackActions` 改用 `wantsPlayback`，当前曲重命名交由 `loadInternal` 原地替换队列槽位、保住 `queueIndex` 与睡眠定时；`CoreLibrary.renameFile` 清除旧别名并迁移 `mixerPerTrackV1`；`WorkshopUI` 监听 `.coreLibraryTrackRenamed` 更新 `selectedTrackID` 不再误报删除；`LibrarySyncStore` 收藏/音色/别名在 `setUnlessBlocked` 成功后才写入 `applied` 标记防误生成删除墓碑；`CoreSoundFontCatalog.finishDownload` 错误/取消/HTTP 失败补调 `invokeBackgroundCompletionIfIdle()`；`SoundFontView` 失败同时写入 `catalog.errorMessage`。
+  - **播放/核心**：`CorePlayer.transpose` 按注释约定落盘恢复（`playbackTransposeV1`）；`CoreSynth.resetAfterMediaServicesReset` 补调 `teardownReverb()`；`MidiEditorDocument.tick(atSeconds:)` 防 `NaN`/溢出；`WCEngine.formatPitch` 仅对小数非科学计数法去尾零；`WorkshopSession` 语法警告确认指纹剔除 `saveEncryption` 防注入 probe 回填重复拦截；`WCOptions.fingerprint` 对预置方块排序；`MIDIPlayerApp` 通知回调切回 `@MainActor` 消除并发隔离告警。
+  - **显示/布局**：`ScoreView` 高面板左边距/顶部留白自适应并封顶谱号/拍号/调号字号、空轨提示居中，彻底消除重叠；`UI2Studio` `miniTitleRow` 封面增加宽度上限避免挤扁歌名、`absorbBlank` 在半屏放得下 mini 时不再误锁收起钮、底栏改为安全区内正边距不压 Home Indicator、`backdrop` 补 `.drawingGroup()`、混音单段阈值与 `MixerView` 对齐；`SettingsUI` 移除负底部 padding 并修复低对比度硬编码色（`UI2Features` 同步）；`WorkshopUI` 预置方块网格改自适应列+高 66+选中图标下移避免「格XX」压图标、`countStepper` 无选中禁用 `+`、`compactPipeline`/`recordsList` 改 `.safeAreaInset` 避让 Dock、`helpSheet` 可滚动、`recordRow` 日期防压缩、SE 顶雾降至 148；`McFolderUI` 指令栏与加密行改 `ViewThatFits` 适配 SE；`MixerView` 窄条圆角改 8、滑块改圆角 4 并隐藏窄宽重叠刻度；`McSimulatorView`/`McSimulator3DView` `fullPreview` 移入 `onDismiss`、背景 `.ignoresSafeArea()`、修正「回 05 模拟器」文案；`UI2SearchControl` 横屏网格补 `.scrollTargetLayout()`。
+- 版本：iOS `27.6.8/95` → `27.6.9/96`。待云端 Xcode 26 构建验证并上传至 Google 云盘 `文档交付`。
+
 ## 2026-12-25 · v27.6.8 修复批（build95，未推送、未构建）
 
 - 背景：真机导出步预置方块选择漂移、不能多选，选下一个上一个消失；播放页无改音乐名入口。

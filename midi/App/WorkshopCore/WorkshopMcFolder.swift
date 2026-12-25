@@ -842,15 +842,20 @@ enum WCMcFolder {
     static func sanitizeOutputName(
         _ raw: String, fallback: String
     ) -> String {
-        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let invalid = CharacterSet(
+            charactersIn: "\\/:*?\"<>|@[],;'{}()`$&!")
             .union(.controlCharacters)
+            .union(.whitespacesAndNewlines)
         var cleaned = raw.unicodeScalars.map {
             invalid.contains($0) ? "_" : String($0)
         }.joined()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        while cleaned.contains("__") {
+            cleaned = cleaned.replacingOccurrences(of: "__", with: "_")
+        }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "._"))
         if cleaned.count > 60 {
             cleaned = String(cleaned.prefix(60))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "._"))
         }
         return cleaned.isEmpty ? fallback : cleaned
     }
@@ -1270,6 +1275,7 @@ enum WCMcFolder {
                 throw WCError("写入失败，已自动恢复备份，"
                     + "原导出文件完好。")
             }
+            try? fm.removeItem(at: dest)
             throw WCError("写入失败：\(error.localizedDescription)")
         }
         return backupURL

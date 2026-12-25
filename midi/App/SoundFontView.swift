@@ -674,6 +674,7 @@ final class CoreSoundFontCatalog: ObservableObject {
                 downloadStates[item.id] = CoreSoundFontDownloadState(
                     progress: progress, isDownloading: false,
                     errorMessage: nil)
+                invokeBackgroundCompletionIfIdle()
                 return
             }
             if let newResumeData {
@@ -690,6 +691,7 @@ final class CoreSoundFontCatalog: ObservableObject {
                 errorMessage: Self.downloadFailureMessage(
                     for: urlError,
                     hasResume: storedResumeData(for: item) != nil))
+            invokeBackgroundCompletionIfIdle()
             return
         }
         if let httpStatus, !(200..<300).contains(httpStatus) {
@@ -701,6 +703,7 @@ final class CoreSoundFontCatalog: ObservableObject {
                 progress: progress, isDownloading: false,
                 errorMessage: "下载失败（服务器返回 HTTP \(httpStatus)），"
                     + "请稍后点「重试」。")
+            invokeBackgroundCompletionIfIdle()
             return
         }
         guard let stagedURL else {
@@ -710,6 +713,7 @@ final class CoreSoundFontCatalog: ObservableObject {
                 errorMessage: "下载失败："
                     + (moveError?.localizedDescription ?? "文件保存失败")
                     + "，请点「重试」。")
+            invokeBackgroundCompletionIfIdle()
             return
         }
         downloadStates[item.id] = CoreSoundFontDownloadState(
@@ -1259,10 +1263,11 @@ struct SoundFontView: View {
                    !CoreSoundFontCatalog.shared.canLoad(item) {
                     engine.setSoundFont(
                         id: CoreSoundFontLocator.builtinID)
-                    notice.wrappedValue =
-                        "音色库「\(item.shortName)」下载后"
+                    let msg = "音色库「\(item.shortName)」下载后"
                         + "无法加载，已回退 TimGM6mb，"
                         + "可删除后重新下载。"
+                    CoreSoundFontCatalog.shared.errorMessage = msg
+                    notice.wrappedValue = msg
                     return
                 }
                 engine.setSoundFont(id: coreID)

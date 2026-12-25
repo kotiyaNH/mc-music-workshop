@@ -540,6 +540,9 @@ struct WCOptions: Equatable, Sendable {
             .joined(separator: ",")
         let preset = inventoryPreset.enabled
             ? inventoryPreset.items
+                .sorted {
+                    ($0.slot, $0.blockId) < ($1.slot, $1.blockId)
+                }
                 .map { "\($0.blockId)|\($0.slot)|\($0.count)" }
                 .joined(separator: ";")
                 + "|\(inventoryPreset.structureName)"

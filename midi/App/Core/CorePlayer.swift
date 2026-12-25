@@ -385,7 +385,9 @@ final class CorePlayer: ObservableObject {
     @Published private(set) var soundFontID: String =
         UserDefaults.standard.string(forKey: "selectedSoundFont")
         ?? CoreSoundFontLocator.builtinID
-    @Published private(set) var transpose: Int = 0
+    @Published private(set) var transpose: Int = min(
+        12, max(-12, UserDefaults.standard.integer(
+            forKey: "playbackTransposeV1")))
     @Published private(set) var masterVolume: Float = 1
     @Published private(set) var mutedChannels: Set<Int> = [] {
         didSet {
@@ -1091,6 +1093,7 @@ final class CorePlayer: ObservableObject {
         let clamped = min(12, max(-12, value))
         guard clamped != transpose else { return }
         transpose = clamped
+        UserDefaults.standard.set(clamped, forKey: "playbackTransposeV1")
         rebuildAtCurrentPosition()
     }
 

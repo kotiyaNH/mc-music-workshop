@@ -156,19 +156,23 @@ struct MIDIPlayerApp: App {
                     from: oldID, to: renamed.id,
                     title: renamed.title)
             }
-            guard let engine,
-                  engine.currentTrack?.id != oldID
-            else { return }
-            engine.removeFromQueue(trackID: oldID)
+            Task { @MainActor [weak engine] in
+                guard let engine,
+                      engine.currentTrack?.id != oldID
+                else { return }
+                engine.removeFromQueue(trackID: oldID)
+            }
         }
         NotificationCenter.default.addObserver(
             forName: .coreLibraryTrackDeleted,
             object: nil, queue: .main) { [weak engine] note in
-            guard let engine,
-                  let trackID = note.userInfo?["trackID"]
+            guard let trackID = note.userInfo?["trackID"]
                       as? String
             else { return }
-            engine.removeFromQueue(trackID: trackID)
+            Task { @MainActor [weak engine] in
+                guard let engine else { return }
+                engine.removeFromQueue(trackID: trackID)
+            }
         }
         Self.bootstrapped = (library: library, engine: engine)
         _library = StateObject(wrappedValue: library)
@@ -349,15 +353,18 @@ enum SharedArchiveImporter {
             priority: .userInitiated) {
             probe(url: url)
         }.value
-        if scoped { url.stopAccessingSecurityScopedResource() }
         switch outcome {
         case .message(let text):
+            if scoped { url.stopAccessingSecurityScopedResource() }
             notice(text)
         case .saveArchive:
-            WCMcFolderStore.shared.importArchive(at: url)
+            // 安全作用域交由 importArchive 的后台任务在读取结束后释放
+            WCMcFolderStore.shared.importArchive(
+                at: url, securityScoped: scoped)
             notice("已识别为世界存档压缩包，导入中，"
                 + "去工坊导出步「MC 存档」区看识别结果")
         case .extracted(let extracted):
+            if scoped { url.stopAccessingSecurityScopedResource() }
             defer {
                 try? FileManager.default
                     .removeItem(at: extracted.directory)

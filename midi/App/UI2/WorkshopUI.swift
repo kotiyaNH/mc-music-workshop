@@ -349,8 +349,8 @@ struct UI2WorkshopView: View {
         .overlay(alignment: .top) {
             GradientBlurScrim(
                 edge: .top,
-                height: isCompactHeight ? 110 : 190,
-                strength: 0.95)
+                height: isCompactHeight ? 100 : 148,
+                strength: 0.92)
                 .ignoresSafeArea(.container, edges: .top)
         }
         .overlay(alignment: .top) { topBar }
@@ -408,6 +408,15 @@ struct UI2WorkshopView: View {
         }
         .onChange(of: effectiveTrack?.id) { _, _ in
             loadEffective()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .coreLibraryTrackRenamed)) { note in
+            guard let oldID = note.userInfo?["oldID"] as? String,
+                  let renamed = note.userInfo?["newTrack"]
+                      as? CoreTrack,
+                  selectedTrackID == oldID
+            else { return }
+            selectedTrackID = renamed.id
         }
         .onChange(of: library.tracks.map(\.id)) { _, ids in
             if !selectedTrackID.isEmpty,
@@ -699,10 +708,14 @@ struct UI2WorkshopView: View {
                             stepRailRow(step)
                         }
                     }
-                    .padding(.bottom,
-                             UI2Landscape.dockClearance)
+                    .padding(.bottom, 16)
                 }
                 .frame(width: railW)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear
+                        .frame(height: UI2Landscape.dockClearance)
+                        .allowsHitTesting(false)
+                }
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
@@ -711,10 +724,14 @@ struct UI2WorkshopView: View {
                         stepCard(expanded)
                         statusLine
                     }
-                    .padding(.bottom,
-                             UI2Landscape.dockClearance)
+                    .padding(.bottom, 16)
                 }
                 .frame(maxWidth: .infinity)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear
+                        .frame(height: UI2Landscape.dockClearance)
+                        .allowsHitTesting(false)
+                }
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
@@ -1553,7 +1570,7 @@ struct UI2WorkshopView: View {
     }
 
     /// 结构名校验：空=默认；非空须 命名空间:名称，
-    /// 命名空间小写字母/数字/._-，名称可含中文与 /。
+    /// 命名空间小写字母/数字/._-，名称可含中文（不含空格与 /）。
     private var structureNameValid: Bool {
         let name = session.structureName
             .trimmingCharacters(in: .whitespaces)
@@ -1566,13 +1583,15 @@ struct UI2WorkshopView: View {
             $0.isLowercase || $0.isNumber
                 || "._-".contains($0)
         }
-        let nameOK = !parts[1].contains(where: { $0.isWhitespace })
+        let nameOK = !parts[1].contains(where: {
+            $0.isWhitespace || $0 == "/"
+        })
         return nsOK && nameOK
     }
     private var structureNameHint: String {
         structureNameValid
             ? "结构文件里的标识，如 mystructure:音乐"
-            : "格式不对：须为 小写命名空间:名称，如 mystructure:音乐"
+            : "格式不对：须为 小写命名空间:名称（不含空格或 /），如 mystructure:音乐"
     }
 
     /// 带标签的圆角输入框（深卡面、白字、内边距齐）。
@@ -1624,9 +1643,9 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.6))
             }
-            LazyVGrid(columns: Array(
-                repeating: GridItem(.flexible(), spacing: 8),
-                count: 5), spacing: 8) {
+            LazyVGrid(columns: [
+                GridItem(.adaptive(minimum: 66, maximum: 96), spacing: 8)
+            ], spacing: 8) {
                 ForEach(WCInventoryPreset.hiddenBlocks) { block in
                     let selected =
                         session.inventoryPreset.isSelected(block.id)
@@ -1637,9 +1656,9 @@ struct UI2WorkshopView: View {
                         preset.toggle(blockId: block.id)
                         session.inventoryPreset = preset.validated()
                     } label: {
-                        VStack(spacing: 5) {
+                        VStack(spacing: 4) {
                             Image(systemName: blockIcon(block.id))
-                                .font(.system(size: 19,
+                                .font(.system(size: 18,
                                               weight: .semibold))
                                 .foregroundStyle(selected
                                                  ? .black : .white)
@@ -1652,8 +1671,9 @@ struct UI2WorkshopView: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         }
+                        .padding(.top, item == nil ? 0 : 10)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 58)
+                        .frame(height: 66)
                         .overlay(alignment: .topTrailing) {
                             if let item {
                                 Text("格\(item.slot)")
@@ -1662,7 +1682,7 @@ struct UI2WorkshopView: View {
                                                   design: .monospaced))
                                     .foregroundStyle(.black)
                                     .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
+                                    .padding(.vertical, 1)
                                     .background(DesignTokens.accentOnDark,
                                                 in: Capsule())
                                     .padding(4)
@@ -1671,16 +1691,16 @@ struct UI2WorkshopView: View {
                         .background(selected ? Color.white
                                     : Color.black.opacity(0.28),
                                     in: RoundedRectangle(
-                                        cornerRadius: DesignTokens.smallCardRadius,
+                                        cornerRadius: 12,
                                         style: .continuous))
                         .overlay(RoundedRectangle(
-                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
+                            cornerRadius: 12, style: .continuous)
                             .stroke(selected
                                     ? DesignTokens.accentOnDark
                                     : Color.white.opacity(0.14),
                                     lineWidth: selected ? 1.5 : 0.5))
                         .contentShape(RoundedRectangle(
-                            cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
+                            cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityAddTraits(selected
@@ -1785,9 +1805,10 @@ struct UI2WorkshopView: View {
 
     /// 数量步进：到界禁用变淡，不假装可点。
     private var countStepper: some View {
-        HStack(spacing: 0) {
+        let activeCount = session.inventoryPreset.activeItem?.count
+        return HStack(spacing: 0) {
             stepperButton("minus", label: "背包数量减少",
-                          disabled: (session.inventoryPreset.activeItem?.count ?? 1) <= 1) {
+                          disabled: activeCount.map { $0 <= 1 } ?? true) {
                 var preset = session.inventoryPreset
                 preset.setActiveCount(
                     (preset.activeItem?.count ?? 1) - 1)
@@ -1796,7 +1817,7 @@ struct UI2WorkshopView: View {
             Divider().frame(height: 20)
                 .overlay(Color.white.opacity(0.2))
             stepperButton("plus", label: "背包数量增加",
-                          disabled: (session.inventoryPreset.activeItem?.count ?? 1) >= 64) {
+                          disabled: activeCount.map { $0 >= 64 } ?? true) {
                 var preset = session.inventoryPreset
                 preset.setActiveCount(
                     (preset.activeItem?.count ?? 1) + 1)
@@ -2502,11 +2523,14 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
-            // 横屏底距走横屏物理口径（旧版恒竖屏
-            // 84 推导，横屏末行多留一截空白）
-            .padding(.bottom, isCompactHeight
-                     ? UI2Landscape.dockClearance
-                     : DesignTokens.dockClearance)
+            .padding(.bottom, 16)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear
+                .frame(height: isCompactHeight
+                       ? UI2Landscape.dockClearance
+                       : DesignTokens.dockClearance)
+                .allowsHitTesting(false)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollDismissesKeyboard(.interactively)
@@ -2547,6 +2571,8 @@ struct UI2WorkshopView: View {
                               design: .monospaced))
                 .foregroundStyle(
                     DesignTokens.inkSecondary)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2599,11 +2625,13 @@ struct UI2WorkshopView: View {
                 }
                 .accessibilityLabel("关闭说明")
             }
-            Text(step.help)
-                .font(.system(size: 15))
-                .foregroundStyle(DesignTokens.inkSecondary)
-                .lineSpacing(4)
-            Spacer()
+            ScrollView(.vertical, showsIndicators: false) {
+                Text(step.help)
+                    .font(.system(size: 15))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, 10)
