@@ -1066,8 +1066,8 @@ struct LyricsChordsView: View {
                  : "无可识别和弦（纯打击乐或音符过少）")
                 .font(.system(size: 12))
                 .foregroundStyle(pal.faint)
+                .frame(height: stripHeight)
                 .frame(maxWidth: .infinity,
-                       height: stripHeight,
                        alignment: .leading)
         } else {
             let currentId = analysis.mergedSegments.indices.contains(currentMerged)

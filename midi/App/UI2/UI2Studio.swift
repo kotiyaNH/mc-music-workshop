@@ -497,16 +497,20 @@ struct UI2StudioView: View {
                     && remaining > 0
                     && !geometry.effectiveFull
                     && !splitDragging
-                var displayGeometry = geometry
-                if absorbBlank {
-                    displayGeometry.panelHeight =
-                        geo.size.height
-                    // 吸收态即视觉全屏：面板头按强制
-                    // 全屏呈现（图标 dim、点按不改档），
-                    // 防展开/收回点按只翻图标不改高。
-                    displayGeometry.effectiveFull = true
-                    displayGeometry.forcedFull = true
-                }
+                // 吸收态即视觉全屏：面板头按强制
+                // 全屏呈现（图标 dim、点按不改档），
+                // 防展开/收回点按只翻图标不改高。
+                // 用闭包算出定值：ViewBuilder 里写
+                // var+if 赋值会被当成 () 视图报错。
+                let displayGeometry: PanelGeometry = {
+                    var g = geometry
+                    if absorbBlank {
+                        g.panelHeight = geo.size.height
+                        g.effectiveFull = true
+                        g.forcedFull = true
+                    }
+                    return g
+                }()
                 VStack(spacing: showMini ? 8 : 0) {
                     if showMini {
                         miniTitleRow

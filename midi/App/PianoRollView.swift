@@ -193,6 +193,7 @@ struct PianoRollView: View {
         return (low, max(high, min(127, low + 23)))
     }
 
+    @ViewBuilder
     private func toolbar(pal: Palette, parsed: CoreParsedMIDI,
                          showVelocity: Bool) -> some View {
         // 开关写显式覆盖：自动档下拨动即记选择，

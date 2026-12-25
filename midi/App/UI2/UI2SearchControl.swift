@@ -496,6 +496,7 @@ struct UI2SearchSoundView: View {
 
     // MARK: 排序 / 筛选 / 多选栏
 
+    @ViewBuilder
     private var sortFilterBar: some View {
         // SE 窄宽筛选+排序+多选总宽溢出：竖屏
         // 横滑不压缩截断（旧 Spacer 挤压各胶囊）；
