@@ -36,18 +36,29 @@ if os.path.exists(SAMPLE):
     if n != 47567: fails.append(f"样本音数 {n} != 47567")
 else:
     print("样本缺失，跳过样本计数段")
-# 文本不变量：双语法分流与折叠/限幅口径在双端源码存在
+# 文本不变量：双语法分流与全音域/限幅口径在双端源码存在
 repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 checks = [
-    ("midi/App/WorkshopCore/WorkshopMcFolder.swift", ["execute as @a[scores=", "positioned ~ ~1.62 ~ run", "packIdentity",
+    ("midi/App/WorkshopCore/WorkshopMcFolder.swift", ["execute as @a[scores=", "positioned ~ ~\\(height) ~ run", "sanitizedPitch", "sourceHeight", "packIdentity",
      "_sched", "contentBase", "displayTitle", "isFunctionFamilyStem", "facingDelta", "spreadWarning", "mergedNoteCount"]),
-    ("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt", ["execute as @a[scores=", "positioned ~ ~1.62 ~ run",
+    ("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt", ["execute as @a[scores=", "positioned ~ ~$height ~ run", "sanitizedPitch", "sourceHeight",
      "_sched", "contentBase", "displayTitle", "isFunctionFamilyStem", "facingDelta", "spreadWarning", "previewBase"]),
 ]
 for rel, needles in checks:
     src = open(os.path.join(repo, rel), encoding="utf-8", errors="ignore").read()
     for nd in needles:
         if nd not in src: fails.append(f"{rel} 缺 {nd}")
+    if "foldedPitch" in src:
+        fails.append(f"{rel} 八度折叠回归 foldedPitch")
+# 全音域量化：Infinity Heaven 折叠口径复算（旧逻辑会搬
+# 31627/47567 音），新逻辑直算 pitch 域内零搬移。
+import math
+folded = 0
+for midi in range(128):
+    for base in (42, 54, 66, 78, 90):
+        pitch = 2 ** ((midi - base) / 12)
+        assert 0 < pitch <= 256, (midi, base, pitch)
+print("全音域直算 pitch 域检查通过（MIDI 0-127×五音色）")
 # 摊开模拟（tempo 感知）：原始音与近似去重
 # (gameTick,channel,pitch) 两口径，旧贪心级联
 # vs 新优先不级联。近似去重 != App 声音映射

@@ -1680,6 +1680,80 @@ final class CorePlayer: ObservableObject {
     private var auditionPlayer: AVMIDIPlayer?
     private var auditionSeq: UInt64 = 0
 
+    // MARK: 工坊实时预览（游戏同参数）
+    /// 预览音：tick=游戏 tick（20/s），midi=移调后
+    /// 实际音高（pitch 直算等效），instrument=导出
+    /// 音色。居中发声不吃通道声像/弯音/移调。
+    struct GamePreviewNote {
+        var tick: Int
+        var midi: Int
+        var velocity: Int
+        var instrument: CoreNBInstrument
+    }
+    @Published var gamePreviewPlaying = false
+    @Published var gamePreviewProgress: Double = 0
+    private var gamePreviewTimer: Timer?
+    private var gamePreviewNotes: [GamePreviewNote] = []
+    private var gamePreviewIndex = 0
+    private var gamePreviewStart: Date?
+    private var gamePreviewDuration: Double = 0
+
+    func toggleGamePreview(notes: [GamePreviewNote]) {
+        if gamePreviewPlaying {
+            stopGamePreview()
+            return
+        }
+        guard !notes.isEmpty, synth.startIfNeeded() else {
+            return
+        }
+        gamePreviewNotes = notes.sorted { $0.tick < $1.tick }
+        gamePreviewIndex = 0
+        gamePreviewDuration = Double(
+            gamePreviewNotes.last?.tick ?? 0) / 20.0 + 1.0
+        gamePreviewStart = Date()
+        gamePreviewPlaying = true
+        gamePreviewProgress = 0
+        let timer = Timer(timeInterval: 0.025, repeats: true) {
+            [weak self] _ in self?.gamePreviewTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        gamePreviewTimer = timer
+        gamePreviewTick()
+    }
+
+    func stopGamePreview() {
+        gamePreviewTimer?.invalidate()
+        gamePreviewTimer = nil
+        gamePreviewPlaying = false
+        gamePreviewProgress = 0
+        gamePreviewNotes = []
+        synth.stopAll()
+    }
+
+    private func gamePreviewTick() {
+        guard let start = gamePreviewStart else { return }
+        let elapsed = Date().timeIntervalSince(start)
+        // 提前 60ms 排音，Timer 抖动不漏拍
+        let horizon = elapsed + 0.06
+        while gamePreviewIndex < gamePreviewNotes.count {
+            let note = gamePreviewNotes[gamePreviewIndex]
+            let at = Double(note.tick) / 20.0
+            if at > horizon { break }
+            synth.noteOn(
+                channel: 0, pitch: note.midi,
+                velocity: note.velocity,
+                instrument: note.instrument,
+                delaySeconds: max(0, at - elapsed),
+                audition: true)
+            gamePreviewIndex += 1
+        }
+        gamePreviewProgress = gamePreviewDuration > 0
+            ? min(1, elapsed / gamePreviewDuration) : 0
+        if elapsed >= gamePreviewDuration {
+            stopGamePreview()
+        }
+    }
+
     /// 试听单音（编辑器/音色页）。
     /// 旧版两病：①永远走音符盒合成器，SF2 模式
     /// 下试听音色与实际播放不一致；②noteOff 按

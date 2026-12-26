@@ -51,7 +51,7 @@ private enum WCWorkshopSongFactory {
                     hi = mid
                 }
             }
-            return lo > 0 ? line[lo - 1].program : line[0].program
+            return lo > 0 ? line[lo - 1].program : 0
         }
         let notes = parsed.notes.map { note in
             WCNote(
@@ -898,6 +898,7 @@ struct UI2WorkshopView: View {
                 Spacer(minLength: 0)
             }
             exportSourceSelector
+            realtimePreviewModule
             saveEncryptionSelector
             if exportSource == .selectedSong {
                 selectedSongPanelBody
@@ -933,6 +934,162 @@ struct UI2WorkshopView: View {
                 .shadow(color: .black.opacity(
                             colorScheme == .dark ? 0.32 : 0.20),
                         radius: 26, y: 14)
+        }
+    }
+
+
+    /// 实时预览：听到的就是将注入游戏的同一批
+    /// 音（移调/静音/音色/叠加/来源全跟随，
+    /// pitch 直算不折叠、居中声像）。改参数后
+    /// 停下再点即按新参数播；播放中改参数自动
+    /// 停（防听到旧参数冒充新效果）。
+    private var realtimePreviewModule: some View {
+        let notes = previewNoteSummary
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("实时预览")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("游戏同参数")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.9),
+                                in: Capsule())
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 12) {
+                Button {
+                    toggleRealtimePreview()
+                } label: {
+                    Image(systemName: player.gamePreviewPlaying
+                          ? "stop.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 48, height: 48)
+                        .background(Color.white, in: Circle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(notes.count == 0)
+                .opacity(notes.count == 0 ? 0.4 : 1)
+                .accessibilityLabel(
+                    player.gamePreviewPlaying
+                        ? "停止实时预览" : "播放实时预览")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(notes.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    ProgressView(
+                        value: player.gamePreviewProgress)
+                        .tint(.white)
+                    Text(notes.rangeText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.10),
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.smallCardRadius,
+                        style: .continuous))
+        .onChange(of: resetKey) { _, _ in
+            if player.gamePreviewPlaying {
+                player.stopGamePreview()
+            }
+        }
+        .onChange(of: exportSourceRaw) { _, _ in
+            if player.gamePreviewPlaying {
+                player.stopGamePreview()
+            }
+        }
+        .onDisappear { player.stopGamePreview() }
+    }
+
+    private var previewNoteSummary:
+        (count: Int, title: String, rangeText: String) {
+        if exportSource == .saveMusic {
+            guard let scan = mcStore.scanResult else {
+                return (0, "选存档识别后可预览存档里的歌",
+                        "来源：存档已有音乐")
+            }
+            return (scan.playsoundCount,
+                    scan.detectedTitle ?? scan.saveName,
+                    "来源：存档已有音乐 · "
+                        + "\(scan.playsoundCount.formatted()) 音")
+        }
+        guard session.song != nil else {
+            return (0, "先选一首歌", "来源：工坊所选歌")
+        }
+        // 摘要不全曲重算（渲染热路径）：音数用
+        // 估算口径，音域用原曲±移调钳制。
+        let song = session.song!
+        let midis = song.notes.filter { $0.sound != .drums }
+            .map(\.midi)
+        let lo = min(127, max(0, (midis.min() ?? 0)
+            + session.transpose))
+        let hi = min(127, max(0, (midis.max() ?? 0)
+            + session.transpose))
+        return (session.estimate?.functionEvents
+                    ?? song.notes.count,
+                effectiveExportTitle,
+                "音域 MIDI \(lo)–\(hi) · pitch 直算不折叠"
+                    + " · 移调 \(session.transpose)")
+    }
+
+    private func toggleRealtimePreview() {
+        if player.gamePreviewPlaying {
+            player.stopGamePreview()
+            return
+        }
+        if exportSource == .saveMusic {
+            guard let scan = mcStore.scanResult else { return }
+            let notes = scan.events.compactMap {
+                event -> CorePlayer.GamePreviewNote? in
+                guard let pitch = event.pitch,
+                      pitch > 0 else { return nil }
+                let sound = WCSound(
+                    rawValue: event.sound
+                        .replacingOccurrences(
+                            of: "note.", with: "")) ?? .harp
+                let midi = sound == .drums ? 60
+                    : Int((Double(sound.basePitch)
+                        + 12 * log2(pitch)).rounded())
+                return CorePlayer.GamePreviewNote(
+                    tick: max(0, event.tick),
+                    midi: min(127, max(0, midi)),
+                    velocity: 100,
+                    instrument: previewInstrument(sound,
+                                                  midi: midi))
+            }
+            player.toggleGamePreview(notes: notes)
+            return
+        }
+        let notes = session.gamePreviewNotes().map { note in
+            CorePlayer.GamePreviewNote(
+                tick: note.gameTick, midi: note.midi,
+                velocity: max(1, min(127, Int(
+                    ((note.volume - 0.35) / 0.65 * 127)
+                        .rounded()))),
+                instrument: previewInstrument(note.sound,
+                                              midi: note.midi))
+        }
+        player.toggleGamePreview(notes: notes)
+    }
+
+    private func previewInstrument(
+        _ sound: WCSound, midi: Int
+    ) -> CoreNBInstrument {
+        switch sound {
+        case .harp: return .harp
+        case .bass: return .bass
+        case .guitar: return .guitar
+        case .flute: return .flute
+        case .bell: return .bell
+        case .drums: return .drum(pitch: midi)
         }
     }
 
@@ -1880,7 +2037,7 @@ struct UI2WorkshopView: View {
 
     private func syntaxSnippet(_ style: WCCommandStyle) -> String {
         switch style {
-        case .netease: return "execute @a ~ ~1.62 ~ playsound …"
+        case .netease: return "execute @a ~ ~4.62 ~ playsound …"
         case .international:
             return "execute as @a at @s … run playsound …"
         case .follow: return "按导出格式自动建议语法"
@@ -2093,12 +2250,15 @@ struct UI2WorkshopView: View {
         !player.mutedChannels.isEmpty
             || !player.soloChannels.isEmpty
             || mixerZeroVolumeCount > 0
+            || player.transpose != 0
     }
 
     private var mixerWarnText: String {
-        "⚠ 带入会让导出缺声部：静音 \(player.mutedChannels.count) 轨"
+        "⚠ 带入会影响导出：静音 \(player.mutedChannels.count) 轨"
             + " · 独奏 \(player.soloChannels.count) 轨"
-            + " · 音量归零 \(mixerZeroVolumeCount) 轨。不要就关掉上方开关。"
+            + " · 音量归零 \(mixerZeroVolumeCount) 轨"
+            + " · 移调 \(player.transpose) 半音（整首变调）。"
+            + "不要就关掉上方开关。"
     }
 
     private var mixerDetailText: String {
@@ -3010,8 +3170,9 @@ struct UI2WorkshopView: View {
         session.setStatus(
             "警告：混音台带入中（静音 \(player.mutedChannels.count) 轨、"
                 + "独奏 \(player.soloChannels.count) 轨、"
-                + "音量归零 \(mixerZeroVolumeCount) 轨），"
-                + "导出的音乐会缺声部甚至无声。"
+                + "音量归零 \(mixerZeroVolumeCount) 轨、"
+                + "移调 \(player.transpose) 半音），"
+                + "导出的音乐会缺声部甚至整首变调。"
                 + "再点一次该导出按钮确认，或到 03 关掉带入。",
             .warning)
         return true

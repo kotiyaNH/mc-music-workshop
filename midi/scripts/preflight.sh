@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.9}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-107}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-73}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.10}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-108}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-74}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -522,6 +522,21 @@ grep -q "所选歌" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/U
 grep -q "工坊所选歌" midi/App/UI2/WorkshopUI.swift \
   || bad "iOS 导出来源所选歌主路丢失"
 echo "残留全拆门通过"
+
+say "6h. 全音域/声像/实时预览/三点热区门 (27.8.10)"
+if grep -rn "foldedPitch" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q .; then
+  bad "八度折叠回归 foldedPitch（kotiya 定规 pitch 直算不钳 0.5-2.0）"
+fi
+grep -q "sanitizedPitch" midi/App/WorkshopCore/WorkshopEngine.swift || bad "iOS sanitizedPitch 丢失"
+grep -q "sanitizedPitch" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓 sanitizedPitch 丢失"
+grep -q "sourceHeight" midi/App/WorkshopCore/WorkshopEngine.swift || bad "iOS 声源抬高丢失"
+grep -q "sourceHeight" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓声源抬高丢失"
+grep -q "实时预览" midi/App/UI2/WorkshopUI.swift || bad "iOS 实时预览丢失"
+grep -q "实时预览" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓实时预览丢失"
+grep -q "toggleGamePreview" midi/App/Core/CorePlayer.swift || bad "iOS 预览引擎丢失"
+grep -q "toggleGamePreview" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlayer.kt || bad "安卓预览引擎丢失"
+grep -q "热区扩到 56" midi/App/UI2/UI2Shell.swift || bad "左下三点热区 56 丢失"
+echo "全音域/声像/预览/热区门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

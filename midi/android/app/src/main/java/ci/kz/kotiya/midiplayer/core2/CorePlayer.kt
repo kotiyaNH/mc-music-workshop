@@ -2823,6 +2823,172 @@ object CorePlayer {
     fun previewNote(channel: Int, program: Int, pitch: Int) =
         audition(channel, program, pitch)
 
+    /** 工坊实时预览音：tick=游戏 tick，midi=导出
+     *  实际音高（pitch 直算等效），program 按导出
+     *  音色反选。居中、不叠移调/弯音。 */
+    data class GamePreviewNote(
+        val tick: Int,
+        val channel: Int,
+        val program: Int,
+        val midi: Int,
+        val velocity: Int,
+    )
+
+    private val _gamePreviewPlaying =
+        kotlinx.coroutines.flow.MutableStateFlow(false)
+    val gamePreviewPlaying:
+        kotlinx.coroutines.flow.StateFlow<Boolean> =
+        _gamePreviewPlaying
+    private val _gamePreviewProgress =
+        kotlinx.coroutines.flow.MutableStateFlow(0f)
+    val gamePreviewProgress:
+        kotlinx.coroutines.flow.StateFlow<Float> =
+        _gamePreviewProgress
+
+    fun stopGamePreview() {
+        previewGeneration.incrementAndGet()
+        _gamePreviewPlaying.value = false
+        _gamePreviewProgress.value = 0f
+    }
+
+    /** 主播放中不抢合成器（返回 false 由 UI 提示
+     *  先暂停）；未播放时独立渲染整曲预览。 */
+    fun toggleGamePreview(
+        notes: List<GamePreviewNote>,
+    ): Boolean {
+        if (_gamePreviewPlaying.value) {
+            stopGamePreview()
+            return true
+        }
+        if (notes.isEmpty() || _state.value.isPlaying) {
+            return false
+        }
+        val sorted = notes.sortedBy { it.tick }
+        controlExecutor.execute {
+            try {
+                applyPendingSampleRateLocked()
+                ensureNoteBlockLocked()
+                if (soundMode == SoundMode.REAL &&
+                    (fontHandle == 0L ||
+                        loadedFontId != selectedFont?.id)
+                ) {
+                    if (!cancelPreviewAndWait()) {
+                        return@execute
+                    }
+                    ensureFontLocked()
+                }
+                if (!requestAudioFocus()) {
+                    reportError("音频焦点被占用，预览已取消")
+                    return@execute
+                }
+                val gen = previewGeneration.incrementAndGet()
+                _gamePreviewPlaying.value = true
+                _gamePreviewProgress.value = 0f
+                previewFuture = previewExecutor.submit(Runnable {
+                    runGamePreview(gen, sorted)
+                })
+            } catch (e: Exception) {
+                _gamePreviewPlaying.value = false
+                reportError("实时预览失败：${e.message ?: "未知错误"}")
+            }
+        }
+        return true
+    }
+
+    private fun runGamePreview(
+        gen: Int,
+        notes: List<GamePreviewNote>,
+    ) {
+        var track: AudioTrack? = null
+        val active = ArrayDeque<Pair<Double, AuditionHandle>>()
+        try {
+            val minBuffer = AudioTrack.getMinBufferSize(
+                sampleRate, AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuffer <= 0) {
+                throw IllegalStateException("音频输出不可用")
+            }
+            track = buildAudioTrack(maxOf(minBuffer * 2, 24_576))
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                throw IllegalStateException("音频输出初始化失败")
+            }
+            val buffer = ByteBuffer
+                .allocateDirect(CHUNK_FRAMES * 4)
+                .order(ByteOrder.nativeOrder())
+            val duration = (notes.last().tick / 20.0) + 1.0
+            val chunkSeconds =
+                CHUNK_FRAMES.toDouble() / sampleRate
+            var index = 0
+            var elapsed = 0.0
+            track.play()
+            while (elapsed < duration &&
+                gen == previewGeneration.get()
+            ) {
+                while (index < notes.size &&
+                    notes[index].tick / 20.0 <=
+                        elapsed + chunkSeconds
+                ) {
+                    val note = notes[index++]
+                    val spare = (15 downTo 0).firstOrNull {
+                        it != 9 && it !in usedChannels
+                    } ?: if (9 !in usedChannels) 9 else -1
+                    auditionNoteOn(
+                        spare, note.channel, note.program,
+                        note.midi, note.velocity, raw = true,
+                    )?.let {
+                        active.addLast(elapsed + 0.6 to it)
+                    }
+                }
+                while (active.isNotEmpty() &&
+                    active.first().first <= elapsed
+                ) {
+                    auditionNoteOff(active.removeFirst().second)
+                }
+                drainSynthOps()
+                renderChunk(buffer, 0, CHUNK_FRAMES)
+                buffer.clear()
+                var written = 0
+                var zeroWrites = 0
+                while (written < CHUNK_FRAMES * 4) {
+                    if (gen != previewGeneration.get()) break
+                    val result = track.write(
+                        buffer,
+                        CHUNK_FRAMES * 4 - written,
+                        AudioTrack.WRITE_BLOCKING,
+                    )
+                    if (result < 0) break
+                    if (result == 0 && ++zeroWrites > 50) break
+                    written += result
+                }
+                elapsed += chunkSeconds
+                _gamePreviewProgress.value =
+                    (elapsed / duration).toFloat()
+                        .coerceIn(0f, 1f)
+            }
+        } catch (e: Exception) {
+            if (gen == previewGeneration.get()) {
+                reportError(
+                    "实时预览失败：${e.message ?: "未知错误"}",
+                )
+            }
+        } finally {
+            while (active.isNotEmpty()) {
+                auditionNoteOff(active.removeFirst().second)
+            }
+            try {
+                track?.pause()
+                track?.flush()
+                track?.release()
+            } catch (_: Exception) {
+            }
+            if (gen == previewGeneration.get()) {
+                _gamePreviewPlaying.value = false
+                _gamePreviewProgress.value = 0f
+            }
+        }
+    }
+
     // 试听句柄：seq 区分连点试听，只有最新一次的释放负责
     // 恢复借用通道 preset/CC；旧释放只关自己的音高，不把
     // 后一次试听改过的状态当原状态恢复（旧版单槽 saved
@@ -2849,12 +3015,15 @@ object CorePlayer {
      * 音色、还被移调，鼓试听全错）。
      */
     private fun auditionNoteOn(
-        spare: Int, channel: Int, program: Int, pitch: Int, velocity: Int,
+        spare: Int, channel: Int, program: Int, pitch: Int,
+        velocity: Int, raw: Boolean = false,
     ): AuditionHandle? {
         val isDrums = channel == 9
         val borrowed = spare >= 0
         val target = if (borrowed) spare else channel
-        val onPitch = if (isDrums) {
+        // raw=工坊实时预览：音高已是导出实际值，
+        // 不再叠播放器移调，声像居中、弯音清零。
+        val onPitch = if (isDrums || raw) {
             pitch
         } else {
             shiftedPitch(target, pitch)
@@ -2876,7 +3045,8 @@ object CorePlayer {
                 )
                 NativeSynth.control(fontHandle, target, 11, 127)
                 NativeSynth.control(
-                    fontHandle, target, 10, panCcValue(channel),
+                    fontHandle, target, 10,
+                    if (raw) 64 else panCcValue(channel),
                 )
                 // 借用通道踏板/弯音残留会扣住试听音/偏音高，
                 // 先清零，释放时按跟踪值恢复。
@@ -2909,8 +3079,8 @@ object CorePlayer {
                 },
                 applyTranspose = false,
                 gainOverride = effectiveNoteBlockGain(channel),
-                panOverride = effectivePan(channel),
-                bendOverride = if (isDrums) {
+                panOverride = if (raw) 0f else effectivePan(channel),
+                bendOverride = if (isDrums || raw) {
                     0f
                 } else {
                     channelBends[channel]

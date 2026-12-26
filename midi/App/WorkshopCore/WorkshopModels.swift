@@ -599,7 +599,7 @@ struct WCEstimate: Equatable, Sendable {
     var baseEvents: Int
     var side: Int
     var limitError: String?
-    /// 函数包口径实际生成音数（音高折叠合并、
+    /// 函数包口径实际生成音数（同音合并、
     /// vol=0 丢弃后；与塔口径 events 可不同）。
     var functionEvents: Int = 0
     /// 函数包口径实际时长 tick（24/tick 密度

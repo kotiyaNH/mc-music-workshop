@@ -361,6 +361,11 @@ struct UI2Dock: View {
                                     interactive: true,
                                     clear: true)
                 .contentShape(Circle())
+                // 热区扩到 56（横屏视觉 41 也保底
+                // 56，真机反馈左下三点有点不动）
+                .expandedTouchTarget(
+                    horizontal: max(0, (56 - roundSize) / 2),
+                    vertical: max(0, (56 - roundSize) / 2))
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel("导入：MIDI、音色、同步包")

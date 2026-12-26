@@ -964,14 +964,29 @@ object McPlaysoundScan {
         return ClockChoice(overallBest, rejected)
     }
 
-    /** 音高按八度折叠进 0.5..2.0（函数包有效域）。 */
-    internal fun foldedPitch(pitch: Double): Double {
+    /**
+     * 音高全音域直算不折叠不钳 0.5..2.0（kotiya
+     * 2026-12-24 定规）；仅超基岩域 256 钳顶，
+     * 非有限/非正回落 1。与 iOS sanitizedPitch 同式。
+     */
+    internal fun sanitizedPitch(pitch: Double): Double {
         if (!pitch.isFinite() || pitch <= 0.0) return 1.0
-        var value = pitch
-        while (value > 2.0) value /= 2.0
-        while (value < 0.5) value *= 2.0
-        return value
+        return minOf(pitch, 256.0)
     }
+
+    /** 声源高度：眼高上抬 3*vol 防移动声像左右摆，
+     *  距离/可听半径恒定保动态（与 iOS 同式）。 */
+    internal fun sourceHeight(volume: Double): Double {
+        val vol = if (volume.isFinite()) {
+            volume.coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+        return 1.62 + 3.0 * vol
+    }
+
+    internal fun sourceHeightText(volume: Double): String =
+        fmtNum(sourceHeight(volume))
 
     private fun buildSequences(
         blocks: List<RawBlock>,
@@ -1357,9 +1372,7 @@ object McPlaysoundScan {
                     continue
                 }
                 val rawPitch = parsed.third ?: 1.0
-                if (rawPitch.isFinite() && rawPitch > 0.0 &&
-                    (rawPitch > 2.0 || rawPitch < 0.5)
-                ) {
+                if (rawPitch.isFinite() && rawPitch > 256.0) {
                     pitchFoldedCount++
                 }
                 val assigned = if (seq.usedClock) {
@@ -1379,7 +1392,7 @@ object McPlaysoundScan {
                         ),
                         sound = parsed.first,
                         volume = vol,
-                        pitch = foldedPitch(
+                        pitch = sanitizedPitch(
                             parsed.third ?: 1.0,
                         ),
                         x = block.x, y = block.y, z = block.z,
@@ -1417,8 +1430,8 @@ object McPlaysoundScan {
         }
         if (pitchFoldedCount > 0) {
             warnings.add(
-                "$pitchFoldedCount 音音高超出 0.5..2.0，" +
-                    "已按八度折叠（音名不变只换八度）。",
+                "$pitchFoldedCount 音音高超出基岩域 256，" +
+                    "已钳到 256。",
             )
         }
         var discardedSequences = 0
@@ -1430,11 +1443,11 @@ object McPlaysoundScan {
         fun exactKey(e: Event, baseTick: Int): String =
             "${e.tick - baseTick}|${e.sound}|" +
                 "${fmtNum(e.volume ?: 1.0)}|" +
-                fmtNum(foldedPitch(e.pitch ?: 1.0))
+                fmtPitchNum(sanitizedPitch(e.pitch ?: 1.0))
         fun jaccardKey(e: Event, baseTick: Int): String =
             "${e.tick - baseTick}|${e.sound}|" +
-                fmtNum(foldedPitch(e.pitch ?: 1.0))
-        // 精确去重：相对节拍+声音+音量+折叠音调全同
+                fmtPitchNum(sanitizedPitch(e.pitch ?: 1.0))
+        // 精确去重：相对节拍+声音+音量+音调全同
         val exactSeen = HashSet<List<String>>()
         val deduped = mutableListOf<SeqData>()
         for (seq in seqData) {
@@ -1448,7 +1461,7 @@ object McPlaysoundScan {
                 discardedNotes += seq.events.size
             }
         }
-        // 近重复：(tick,声音,折叠音调) Jaccard>=0.9
+        // 近重复：(tick,声音,音调) Jaccard>=0.9
         // 只留音多的一条（同音数留先到），与 iOS 同口径
         val bySize = deduped.sortedWith(
             compareByDescending<SeqData> { it.events.size }
@@ -1679,6 +1692,19 @@ object McPlaysoundScan {
         return command
     }
 
+    /** pitch 格式化：%.6g 保低音相邻半音可分辨
+     *  （%.6f 会把极小 pitch 写成 0），与 iOS 同式。 */
+    internal fun fmtPitchNum(v: Double): String {
+        val safe = if (v.isFinite()) v else 0.0
+        var text = String.format(Locale.US, "%.6g", safe)
+        if (text.contains('.') && !text.contains('e') &&
+            !text.contains('E')
+        ) {
+            text = text.trimEnd('0').trimEnd('.')
+        }
+        return text.ifBlank { "0" }
+    }
+
     /** 数字格式化：去尾零，防科学计数法进命令。 */
     internal fun fmtNum(v: Double): String {
         val safe = if (v.isFinite()) v else 0.0
@@ -1693,9 +1719,9 @@ object McPlaysoundScan {
         pitch: Double,
     ): String {
         val vol = volume.coerceIn(0.0, 1.0)
-        val pit = foldedPitch(pitch)
+        val pit = sanitizedPitch(pitch)
         return "playsound $sound @s ~ ~ ~ " +
-            "${fmtNum(vol)} ${fmtNum(pit)} ${fmtNum(vol)}"
+            "${fmtNum(vol)} ${fmtPitchNum(pit)} ${fmtNum(vol)}"
     }
 
     /** 分词：尊重 [] 选择器参数与引号内的空格（多目标/区间）。 */
@@ -1808,7 +1834,8 @@ object McPlaysoundScan {
         val vol = rest.getOrNull(0)?.toDoubleOrNull()
             ?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
         val pitch = rest.getOrNull(1)?.toDoubleOrNull()
-            ?.takeIf { it.isFinite() }?.coerceIn(0.01, 256.0)
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.coerceAtMost(256.0)
         return Triple(sound, vol, pitch)
     }
 
@@ -2038,9 +2065,9 @@ object McPlaysoundScan {
     )
 
     /**
-     * 音符调度：同 tick 同声同折叠音高能量合并（单份
-     * 不叠音）；音量归零丢弃并计数；音高八度折叠
-     * 0.5..2.0 并计数；扫描与选曲两路都按 24 音/tick
+     * 音符调度：同 tick 同声同音高能量合并（单份
+     * 不叠音）；音量归零丢弃并计数；音高全音域直写、超域钳顶
+     * 并计数；扫描与选曲两路都按 24 音/tick
      * 密度限幅顺延摊开、不删音（与 iOS 同口径）。
      */
     private fun scheduleNotes(
@@ -2063,9 +2090,9 @@ object McPlaysoundScan {
                 droppedZeroVolume++
                 continue
             }
-            val pitch = foldedPitch(parsed.third ?: 1.0)
+            val pitch = sanitizedPitch(parsed.third ?: 1.0)
             val tick = event.tick.coerceAtLeast(0)
-            val key = Triple(tick, parsed.first, fmtNum(pitch))
+            val key = Triple(tick, parsed.first, fmtPitchNum(pitch))
             val old = groups[key]
             groups[key] = if (old == null) {
                 ScheduledNote(
@@ -2094,7 +2121,7 @@ object McPlaysoundScan {
             compareBy({ it.tick }, { it.sound }, { it.pitch }),
         )
         val pitchFolded = merged.count {
-            it.rawPitch !in 0.5..2.0
+            it.rawPitch > 256.0
         }
         // 24/tick 摊开不级联：每 tick 按优先级
         // （音量大/音高高=主音）钉头 24 音，
@@ -2194,18 +2221,29 @@ object McPlaysoundScan {
         selector: String,
         atEyeHeight: Boolean,
         command: String,
-    ): String = when (syntax) {
-        CommandSyntax.NETEASE ->
-            "execute $selector " +
-                (if (atEyeHeight) "~ ~1.62 ~ " else "~ ~ ~ ") +
-                command
-        CommandSyntax.INTERNATIONAL ->
-            if (atEyeHeight) {
-                "execute as $selector at @s " +
-                    "positioned ~ ~1.62 ~ run $command"
-            } else {
-                "execute as $selector run $command"
-            }
+        sourceHeight: Double? = null,
+    ): String {
+        // 发声行声源抬到头顶上方（眼高+3*vol）
+        // 防移动声像左右摆；未给高度按 vol=1。
+        val height = sourceHeightText(
+            sourceHeight?.let { (it - 1.62) / 3.0 } ?: 1.0,
+        )
+        return when (syntax) {
+            CommandSyntax.NETEASE ->
+                "execute $selector " +
+                    (if (atEyeHeight) {
+                        "~ ~$height ~ "
+                    } else {
+                        "~ ~ ~ "
+                    }) + command
+            CommandSyntax.INTERNATIONAL ->
+                if (atEyeHeight) {
+                    "execute as $selector at @s " +
+                        "positioned ~ ~$height ~ run $command"
+                } else {
+                    "execute as $selector run $command"
+                }
+        }
     }
 
     internal const val OWNER_OBJECTIVE = "mcw_owner"
@@ -2344,7 +2382,7 @@ object McPlaysoundScan {
                 append(note.tick).append("|")
                     .append(note.sound).append("|")
                     .append(fmtNum(note.volume)).append("|")
-                    .append(fmtNum(note.pitch)).append(";")
+                    .append(fmtPitchNum(note.pitch)).append(";")
             }
         }
         return contentBase(sanitized, signature)
@@ -2410,7 +2448,7 @@ object McPlaysoundScan {
                 append(note.tick).append("|")
                     .append(note.sound).append("|")
                     .append(fmtNum(note.volume)).append("|")
-                    .append(fmtNum(note.pitch)).append(";")
+                    .append(fmtPitchNum(note.pitch)).append(";")
             }
         }
         val base = contentBase(sanitized, signature)
@@ -2463,8 +2501,8 @@ object McPlaysoundScan {
         }
         if (schedule.pitchFolded > 0) {
             generationWarnings.add(
-                "${schedule.pitchFolded} 音音高超出 " +
-                    "0.5-2.0，已按八度折叠回有效域。",
+                "${schedule.pitchFolded} 音音高超出基岩域 " +
+                    "256，已钳到 256。",
             )
         }
         val receiptWarnings =
@@ -2621,10 +2659,11 @@ object McPlaysoundScan {
                             note.tick,
                         ),
                         atEyeHeight = true,
+                        sourceHeight = sourceHeight(note.volume),
                         command = "playsound ${note.sound} " +
                             "@s ~ ~ ~ " +
                             "${fmtNum(note.volume)} " +
-                            "${fmtNum(note.pitch)} " +
+                            "${fmtPitchNum(note.pitch)} " +
                             fmtNum(note.volume),
                     ),
                 )
@@ -2895,8 +2934,8 @@ object McPlaysoundScan {
                         line.startsWith(
                             "execute as @a[scores={",
                         ) && line.contains(
-                            "at @s positioned ~ ~1.62 ~ run",
-                        ),
+                            "at @s positioned ~ ~",
+                        ) && line.contains(" ~ run playsound"),
                     ) {
                         "行为包自检失败：国际语法行不对"
                     }
@@ -3979,7 +4018,7 @@ object McPlaysoundScanSelfCheck {
                 intlPack.contains(
                     "execute as @a[scores={mcw_",
                 ) && intlPack.contains(
-                    "at @s positioned ~ ~1.62 ~ run playsound",
+                    "at @s positioned ~ ~4.62 ~ run playsound",
                 ),
             ) { "国际语法未贯通桶内行" }
             expect(!intlPack.contains(",p=1]")) {
@@ -3992,21 +4031,22 @@ object McPlaysoundScanSelfCheck {
                 intlReceipt.droppedZeroVolume == 1 &&
                     intlReceipt.noteCount == 2,
             ) { "vol=0 应丢弃并计数" }
-            expect(intlReceipt.pitchFolded == 2) {
-                "音高 4/0.25 应折叠计数，实际 " +
+            expect(intlReceipt.pitchFolded == 0) {
+                "音高 4/0.25 应全音域直写不折叠，实际计数 " +
                     intlReceipt.pitchFolded
             }
             expect(
                 intlPack.contains("playsound note.harp " +
-                    "@s ~ ~ ~ 1 1 1") ||
-                    intlPack.contains("note.harp"),
-            ) { "折叠后命令缺失" }
+                    "@s ~ ~ ~ 1 4 1") &&
+                    intlPack.contains("playsound note.harp " +
+                        "@s ~ ~ ~ 1 0.25 1"),
+            ) { "全音域直写命令缺失（4/0.25 应原样）" }
             expect(
                 intlPack.contains("mcw_owner") &&
                     intlPack.contains("stopsound @a") &&
                     intlPack.contains("set @s mcw_"),
             ) { "start 清理/stop 只停执行者不对" }
-            passed.add("国际语法/曲名优先级/vol0/折叠")
+            passed.add("国际语法/曲名优先级/vol0/全音域")
 
             // 内容哈希 UUID/版本随内容变
             val (_, receiptA) = McPlaysoundScan

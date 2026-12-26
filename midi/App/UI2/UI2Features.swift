@@ -1788,7 +1788,7 @@ struct UI2BatchExportView: View {
                 if line[mid].tick <= tick { lo = mid + 1 }
                 else { hi = mid }
             }
-            return lo > 0 ? line[lo - 1].program : line[0].program
+            return lo > 0 ? line[lo - 1].program : 0
         }
         let notes = parsed.notes.map { note in
             WCNote(

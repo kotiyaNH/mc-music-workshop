@@ -225,6 +225,15 @@ final class WCWorkshopSession: ObservableObject {
             saveEncryption: saveEncryption)
     }
 
+    /// 实时预览音符：与注入/导出同一批
+    /// effectiveNotes（移调/静音/音色/叠加/音量
+    /// 全跟随当前参数），改参数再点预览即新效果。
+    func gamePreviewNotes() -> [WCNote] {
+        guard let song else { return [] }
+        return WCEngine.effectiveNotes(
+            song, options(for: .functionPack))
+    }
+
     /// 预览/估算口径选项（结构建议语法，与导出同源）。
     private var previewOptions: WCOptions { options(for: .structure) }
 

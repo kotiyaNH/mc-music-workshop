@@ -452,18 +452,22 @@ object MusicExporter {
     private val pitchFormatCache = java.util.concurrent.ConcurrentHashMap<Double, String>()
 
     private fun commandOf(ev: NoteEvent, volume: Double, syntax: CommandSyntax): String {
-        // 声源抬到眼睛高度（脚底 +1.62）：与双耳同高同点，转向时声像不漂移、
-        // 音量不忽大忽小（旧版在脚底，头部转动时相对方位变化明显）。
+        // 声源抬到头顶上方（眼高+3*vol）：贴耳发声
+        // 移动时声像左右摆，抬高稀释方位角变化，
+        // 高度随 vol 缩放保动态（与 iOS 同式）。
+        val height = McPlaysoundScan.sourceHeightText(volume)
         return if (syntax == CommandSyntax.INTERNATIONAL) {
             // 国际版基岩当前语法（1.19.50+ execute 重写后）
-            "execute as @a at @s positioned ~ ~1.62 ~ run playsound " +
+            "execute as @a at @s positioned ~ ~$height ~ " +
+                "run playsound " +
                 "note.${soundIdOf(ev)} @s ~ ~ ~ ${fmtVol(volume)} " +
                 "${fmtPitch(ev)} ${fmtVol(volume)}"
         } else {
             // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）；
             // 单份发声：每玩家在自己眼高只对 @s 播，禁 playsound @a
             // 嵌套（旧版 N 人在线每人听 N 份叠音）；minvol=vol 不衰减
-            "execute @a ~ ~1.62 ~ playsound note.${soundIdOf(ev)} @s ~~~ " +
+            "execute @a ~ ~$height ~ playsound " +
+                "note.${soundIdOf(ev)} @s ~ ~ ~ " +
                 "${fmtVol(volume)} ${fmtPitch(ev)} ${fmtVol(volume)}"
         }
     }

@@ -1348,11 +1348,10 @@ extension UI2ExploreView {
                         .background(.black.opacity(0.30), in: Circle())
                         .liquidGlassSurface(in: Circle())
                         .contentShape(Circle())
-                        // 视觉 38/横 34，命中扩到 44
-                        // （外层 padding 14/10 内）
+                        // 视觉 38/横 34，命中扩到 48
                         .expandedTouchTarget(
-                            horizontal: isLandscape ? 5 : 3,
-                            vertical: isLandscape ? 5 : 3)
+                            horizontal: isLandscape ? 7 : 5,
+                            vertical: isLandscape ? 7 : 5)
                 }
                 .accessibilityLabel("曲目菜单")
         .padding(DesignTokens.gap)
@@ -1604,7 +1603,7 @@ extension UI2ExploreView {
                     .frame(width: 36, height: 36)
                     .contentShape(Circle())
                     .expandedTouchTarget(
-                        horizontal: 4, vertical: 4)
+                        horizontal: 6, vertical: 6)
             }
             .accessibilityLabel("曲目菜单")
         }
@@ -2949,9 +2948,9 @@ extension UI2ExploreView {
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
-                    // 视觉 40，命中扩到 44（行高 ≥56）
-                    .expandedTouchTarget(horizontal: 2,
-                                         vertical: 2)
+                    // 视觉 40，命中扩到 48（行高 ≥56）
+                    .expandedTouchTarget(horizontal: 4,
+                                         vertical: 4)
             }
             .accessibilityLabel("曲目菜单")
         }

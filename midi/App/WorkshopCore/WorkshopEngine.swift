@@ -156,15 +156,35 @@ enum WCEngine {
         return s
     }
 
-    /// 音高按八度折叠进 0.5...2.0（函数包口径：
-    /// playsound note.* 有效域；域外音高整八度搬回，
-    /// 音名不变只换八度）。非有限/非正回落 1。
-    static func foldedPitch(_ pitch: Double) -> Double {
+    /// 音高全音域直算不折叠不钳 0.5...2.0（kotiya
+    /// 2026-12-24 定规：低音低得下去、高音高得
+    /// 上来；0.5...2.0 只是音符盒方块两八度，
+    /// playsound 基岩域 0...256）。仅外来命令
+    /// pitch 超域时钳到 256，非有限/非正回落 1。
+    static func sanitizedPitch(_ pitch: Double) -> Double {
         guard pitch.isFinite, pitch > 0 else { return 1 }
-        var value = pitch
-        while value > 2.0 { value /= 2.0 }
-        while value < 0.5 { value *= 2.0 }
-        return value
+        return min(pitch, 256.0)
+    }
+
+    /// 声源高度（脚底起算）：眼高 1.62 之上再抬
+    /// 3*vol。贴耳发声是声像奇点，移动时声源
+    /// 落到身后左右摆；抬高稀释方位角变化。
+    /// 高度随 vol 缩放使距离/可听半径恒定，
+    /// 衰减比例各音一致、动态不压缩。
+    static func sourceHeight(volume: Double) -> Double {
+        let vol = volume.isFinite
+            ? min(1.0, max(0.0, volume)) : 0
+        return 1.62 + 3.0 * vol
+    }
+
+    static func sourceHeightText(volume: Double) -> String {
+        var s = String(
+            format: "%.2f",
+            locale: Locale(identifier: "en_US_POSIX"),
+            sourceHeight(volume: volume))
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
     }
 
     static func formatPitch(_ note: WCNote) -> String {
@@ -202,8 +222,9 @@ enum WCEngine {
         return s
     }
 
-    /// 命令方块塔路径：声源抬到每位玩家眼睛高度
-    /// （脚底 +1.62），只播给自己（@s）一份、居中，
+    /// 命令方块塔路径：声源抬到每位玩家头顶上方
+    /// （眼高+3*vol，防移动声像左右摆），只播给
+    /// 自己（@s）一份、居中，
     /// minvol=vol 离开也能听全。旧网易写法
     /// execute @a … playsound … @a 是嵌套叠份
     /// （每位执行者给全员各播一份，N 人听 N 份），
@@ -212,31 +233,32 @@ enum WCEngine {
     static func command(for note: WCNote, volume: Double,
                         syntax: WCCommandSyntax) -> String {
         let vol = formatVolume(volume)
+        let height = sourceHeightText(volume: volume)
         if syntax == .international {
-            return "execute as @a at @s positioned ~ ~1.62 ~ run playsound "
+            return "execute as @a at @s positioned ~ ~\(height) ~ "
+                + "run playsound "
                 + "note.\(soundId(of: note)) @s ~ ~ ~ "
                 + "\(vol) \(formatPitch(note)) \(vol)"
         }
         // 网易旧语法（真机实测，新 execute as/at/run 静默失败）。
-        return "execute @a ~ ~1.62 ~ playsound note.\(soundId(of: note)) "
+        return "execute @a ~ ~\(height) ~ playsound "
+            + "note.\(soundId(of: note)) "
             + "@s ~ ~ ~ \(vol) \(formatPitch(note)) \(vol)"
     }
 
     /// 函数包路径命令正文：只给 playsound 本体
     /// （@s 单份 + minvol），execute 包装由桶文件
-    /// 按所选语法加（网易 execute @s[scores=…]
-    /// ~ ~1.62 ~ / 国际 execute as @a[scores=…]
-    /// at @s positioned ~ ~1.62 ~ run），绝不在
+    /// 按所选语法加（声源抬到头顶上方防摆），
+    /// 绝不在
     /// 正文里嵌套 execute @a / playsound @a。
-    /// 音高按八度折叠进 0.5...2.0（函数包口径，
-    /// 塔路径全音域直写不变）。
+    /// 音高全音域直写不折叠（与塔路径同口径）。
     static func functionCommand(for note: WCNote,
                                 volume: Double,
                                 syntax: WCCommandSyntax) -> String {
         _ = syntax // 正文两语法同形，差异在桶包装层
         let vol = formatVolume(volume)
         var folded = note
-        folded.pitch = foldedPitch(
+        folded.pitch = sanitizedPitch(
             note.pitch.isFinite && note.pitch > 0
                 ? note.pitch
                 : note.sound.pitch(forMidi: note.midi))
@@ -264,8 +286,8 @@ enum WCEngine {
     }
 
     /// 同 dedupCommands，另报合并后音量取整归零被
-    /// 丢弃的组数与音高被八度折叠的组数（函数包
-    /// 报告计数用；塔路径折叠恒 0）。
+    /// 丢弃的组数与音高超基岩域被钳的组数
+    /// （函数包报告计数用；选曲路恒 0）。
     static func dedupCommandsWithStats(
         _ notes: [WCNote], syntax: WCCommandSyntax,
         forFunction: Bool = false
@@ -281,12 +303,12 @@ enum WCEngine {
         var groups: [Key: (WCNote, Double)] = [:]
         groups.reserveCapacity(min(notes.count, maxExportBlocks))
         for ev in notes {
-            // 函数包去重键用折叠后音高：pitch 4 与 2
-            // 折叠后同音，必须先合并再发声，不能两条
-            // 同音叠播。塔路径键不变。
+            // 去重键用原音高：pitch 4 与 2 是相差
+            // 八度的两个音，绝不合并（旧折叠键把
+            // 八度和声吞成一份且旋律跨界降八度）。
             var keyNote = ev
             if forFunction {
-                keyNote.pitch = foldedPitch(
+                keyNote.pitch = sanitizedPitch(
                     ev.pitch.isFinite && ev.pitch > 0
                         ? ev.pitch
                         : ev.sound.pitch(forMidi: ev.midi))
@@ -317,10 +339,10 @@ enum WCEngine {
                 let rawPitch = ev.pitch.isFinite && ev.pitch > 0
                     ? ev.pitch
                     : ev.sound.pitch(forMidi: ev.midi)
-                if !(0.5...2.0).contains(rawPitch) {
+                if rawPitch > 256.0 {
                     pitchFolded += 1
                 }
-                note.pitch = foldedPitch(rawPitch)
+                note.pitch = sanitizedPitch(rawPitch)
             }
             return DedupedCommand(
                 tick: ev.gameTick,
@@ -354,7 +376,7 @@ enum WCEngine {
     }
 
     /// 同 countDeduped，另算函数包口径：去重键
-    /// 用折叠后音高（pitch 4 与 2 合并），实际
+    /// 用原音高（pitch 4 与 2 不合并），实际
     /// 生成音数 + 24/tick 摊开后时长，与函数包
     /// 生成报告一致，界面预览不再拿塔口径冒充。
     /// 塔组数超上限后塔计数封顶停更，函数口径
@@ -397,7 +419,7 @@ enum WCEngine {
                 }
             }
             var folded = ev
-            folded.pitch = foldedPitch(
+            folded.pitch = sanitizedPitch(
                 ev.pitch.isFinite && ev.pitch > 0
                     ? ev.pitch
                     : ev.sound.pitch(forMidi: ev.midi))

@@ -188,9 +188,9 @@ struct WCMcGenerationReport: Equatable, Sendable {
     var nearDuplicateSequenceCount: Int = 0
     /// 音量归零被丢弃的音数（不生成 playsound）。
     var droppedZeroVolumeCount: Int = 0
-    /// 音高超出 0.5...2.0 按八度折叠的音数。
+    /// 音高超出基岩域 256 被钳的音数。
     var pitchFoldedCount: Int = 0
-    /// 同 tick 同声同折叠音高合并掉的音数
+    /// 同 tick 同声同音高合并掉的音数
     /// （能量合并只播一份，不叠音不占摊开名额）。
     var mergedNoteCount: Int = 0
     /// 包内容哈希（函数文件字节 FNV-1a 64，
@@ -2254,9 +2254,9 @@ enum WCMcFolder {
         sound: String, volume: Double, pitch: Double
     ) -> String {
         let vol = min(max(volume.isFinite ? volume : 1, 0), 1)
-        // 音高按八度折叠进 0.5...2.0（函数包口径，
-        // 与选曲路径 WCEngine.foldedPitch 同式）。
-        let pit = WCEngine.foldedPitch(
+        // 音高全音域直写不折叠，仅超基岩域
+        // 256 钳顶（与选曲路 sanitizedPitch 同式）。
+        let pit = WCEngine.sanitizedPitch(
             pitch.isFinite ? pitch : 1)
         return "playsound \(sound) @s ~ ~ ~ "
             + "\(formatCommandNumber(vol)) "
@@ -2436,9 +2436,9 @@ enum WCMcFolder {
                     droppedZeroVolumeCount += 1
                     continue
                 }
-                // 先保留原音高（去重键用折叠值，
+                // 先保留原音高（去重键用原值，
                 // 计数只数最终生成音，见 included 处）；
-                // 命令正文已折叠。
+                // 命令正文直写原音高。
                 let rawPitch = event.pitch ?? parsed.pitch ?? 1
                 let pitch = rawPitch.isFinite && rawPitch > 0
                     ? rawPitch : 1
@@ -2478,7 +2478,7 @@ enum WCMcFolder {
             let key = group.events.map {
                 NoteKey(
                     tick: $0.tick, sound: $0.sound,
-                    pitchBits: WCEngine.foldedPitch($0.pitch ?? 1).bitPattern,
+                    pitchBits: WCEngine.sanitizedPitch($0.pitch ?? 1).bitPattern,
                     volumeBits: ($0.volume ?? 0).bitPattern)
             }.sorted {
                 ($0.tick, $0.sound, $0.pitchBits, $0.volumeBits)
@@ -2501,7 +2501,7 @@ enum WCMcFolder {
             Set(group.events.map {
                 TripleKey(
                     tick: $0.tick, sound: $0.sound,
-                    pitchBits: WCEngine.foldedPitch($0.pitch ?? 1).bitPattern)
+                    pitchBits: WCEngine.sanitizedPitch($0.pitch ?? 1).bitPattern)
             })
         }
         var tokenFrequency: [TripleKey: Int] = [:]
@@ -2684,7 +2684,7 @@ enum WCMcFolder {
             if a.sound != b.sound { return a.sound < b.sound }
             return (a.pitch ?? 1) < (b.pitch ?? 1)
         }
-        // 同 tick 同声同折叠音高合并（并行轨同音
+        // 同 tick 同声同音高合并（并行轨同音
         // 只播一份，能量 sqrt(Σv²) 合并音量）：
         // 不合并会叠音爆音、还白占 24/tick 名额
         // 把真音挤去顺延。选曲路径 dedupCommands
@@ -2700,7 +2700,7 @@ enum WCMcFolder {
         for event in included {
             let key = MergeKey(
                 tick: event.tick, sound: event.sound,
-                pitchBits: WCEngine.foldedPitch(
+                pitchBits: WCEngine.sanitizedPitch(
                     event.pitch ?? 1).bitPattern)
             let vol = event.volume ?? 0
             if let at = mergeIndex[key] {
@@ -2728,7 +2728,7 @@ enum WCMcFolder {
             included.map(\.tick),
             priorities: included.map {
                 ($0.volume ?? 0) * 10
-                    + min(WCEngine.foldedPitch(
+                    + min(WCEngine.sanitizedPitch(
                         $0.pitch ?? 1), 2.0)
             })
         for index in included.indices {
@@ -2753,16 +2753,16 @@ enum WCMcFolder {
                 + "已拒绝生成。")
         }
         let duration = max(spreadEnd, originalDuration)
-        // 折叠计数只数实际生成音；节拍表音高
-        // 同步折叠，与包内命令一致。
+        // 超域钳顶计数只数实际生成音；节拍表
+        // 音高与包内命令一致（全音域原值）。
         var pitchFoldedCount = 0
         for index in included.indices {
             let rawPitch = included[index].pitch ?? 1
-            if !(0.5...2.0).contains(rawPitch) {
+            if rawPitch > 256.0 {
                 pitchFoldedCount += 1
             }
             included[index].pitch =
-                WCEngine.foldedPitch(rawPitch)
+                WCEngine.sanitizedPitch(rawPitch)
         }
         let nonSoundDroppedCount = result.nonSoundCount
             + invalidSoundCount
@@ -2780,7 +2780,7 @@ enum WCMcFolder {
         }
         if pitchFoldedCount > 0 {
             warnings.append("\(pitchFoldedCount) 音音高超出 "
-                + "0.5-2.0，已按八度折叠回有效域。")
+                + "256，已钳到 256。")
         }
         if excludedSequenceCount > 0 {
             warnings.append("排除主簇外 \(excludedSequenceCount) "
@@ -2945,17 +2945,25 @@ enum WCMcFolder {
     ///   无定位需求时 execute as <选择器> run。
     static func executeWrap(
         syntax: WCCommandSyntax, selector: String,
-        atEyeHeight: Bool, command: String
+        atEyeHeight: Bool, command: String,
+        sourceHeight: Double? = nil
     ) -> String {
+        // atEyeHeight=发声行：声源抬到头顶上方
+        // （眼高+3*vol）防移动声像左右摆；
+        // 未给高度时按 vol=1 的 4.62。
+        let height = WCEngine.sourceHeightText(
+            volume: sourceHeight.map {
+                ($0 - 1.62) / 3.0
+            } ?? 1.0)
         switch syntax {
         case .netease:
             return "execute \(selector) "
-                + (atEyeHeight ? "~ ~1.62 ~ " : "~ ~ ~ ")
+                + (atEyeHeight ? "~ ~\(height) ~ " : "~ ~ ~ ")
                 + command
         case .international:
             return atEyeHeight
                 ? "execute as \(selector) at @s "
-                    + "positioned ~ ~1.62 ~ run " + command
+                    + "positioned ~ ~\(height) ~ run " + command
                 : "execute as \(selector) run " + command
         }
     }
@@ -2997,7 +3005,8 @@ enum WCMcFolder {
         let cleanTitle = displayTitle(displayName ?? "")
         let title = cleanTitle.isEmpty ? base : cleanTitle
         var normalized: [(tick: Int, order: Int,
-                          command: String)] = []
+                          command: String,
+                          volume: Double)] = []
         normalized.reserveCapacity(events.count)
         for (order, event) in events.enumerated() {
             let parsed = parsePlaysound(event.command)
@@ -3017,7 +3026,8 @@ enum WCMcFolder {
                 command: normalizedPlaysoundCommand(
                     sound: parsed.sound,
                     volume: volume,
-                    pitch: parsed.pitch ?? 1)))
+                    pitch: parsed.pitch ?? 1),
+                volume: volume))
         }
         normalized.sort {
             ($0.tick, $0.order) < ($1.tick, $1.order)
@@ -3074,7 +3084,9 @@ enum WCMcFolder {
                     syntax: syntax,
                     selector: bucketSelector(tick: event.tick),
                     atEyeHeight: true,
-                    command: event.command))
+                    command: event.command,
+                    sourceHeight: WCEngine.sourceHeight(
+                        volume: event.volume)))
         }
         let gate = "@a[scores={\(playing)=1,"
             + "\(ownerObjective)=\(owner)},c=1]"
@@ -3582,9 +3594,13 @@ enum WCMcFolder {
             + "\(ownerObjective)=\(owner)},c=1]"
         let joiners = "@a[scores={\(playing)=0,\(seen)=0}]"
         func wrap(_ selector: String, _ command: String,
-                  eye: Bool = false) -> String {
-            executeWrap(syntax: syntax, selector: selector,
-                        atEyeHeight: eye, command: command)
+                  eye: Bool = false,
+                  volume: Double = 1.0) -> String {
+            executeWrap(
+                syntax: syntax, selector: selector,
+                atEyeHeight: eye, command: command,
+                sourceHeight: WCEngine.sourceHeight(
+                    volume: volume))
         }
         let tickExpected = [
             "scoreboard players add @a \(playing) 0",
@@ -3784,9 +3800,9 @@ enum WCMcFolder {
                     add("桶 \(bucket) 音量不是数字")
                 }
                 if let pitch {
-                    if !(0.5...2.0).contains(pitch) {
+                    if !(pitch > 0 && pitch <= 256) {
                         add("桶 \(bucket) 音高 \(pitch) "
-                            + "不在 [0.5,2.0]（未折叠）")
+                            + "不在 (0,256] 基岩域")
                     }
                 } else {
                     add("桶 \(bucket) 音高不是数字")
@@ -3808,7 +3824,8 @@ enum WCMcFolder {
                 }
                 let expectedPrefix = wrap(
                     bucketSelector(tick: tick),
-                    "playsound ", eye: true)
+                    "playsound ", eye: true,
+                    volume: vol ?? 1.0)
                 if !line.hasPrefix(expectedPrefix) {
                     add("桶 \(bucket) playsound 包装不是"
                         + "\(syntax.label)形态："

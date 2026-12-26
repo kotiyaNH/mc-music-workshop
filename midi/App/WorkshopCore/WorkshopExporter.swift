@@ -61,7 +61,7 @@ enum WCExporter {
     /// 网易）生成计分板调度函数包，与存档识别
     /// 生成同口径：单份时钟+镜像差值同步、活动栏
     /// 每桶、24/tick 密度限幅摊开不删音、音量
-    /// 归零丢弃计数、音高八度折叠 0.5-2.0、start
+    /// 归零丢弃计数、音高全音域直写、start
     /// 先清理其它歌、stop 只停执行者、包 UUID/
     /// 版本随内容哈希、min_engine [1,16,0]。
     /// 导入游戏启用后 /function <函数名> 播放，
@@ -103,7 +103,7 @@ enum WCExporter {
                 sorted.map(\.tick),
                 priorities: sorted.map {
                     $0.note.volume * 10
-                        + min(WCEngine.foldedPitch(
+                        + min(WCEngine.sanitizedPitch(
                             $0.note.pitch), 2.0)
                 })
         let spread = spreadResult.assigned
@@ -153,7 +153,7 @@ enum WCExporter {
         }
         if deduped.pitchFolded > 0 {
             warnings.append("\(deduped.pitchFolded) 音音高"
-                + "超出 0.5-2.0，已按八度折叠回有效域。")
+                + "超出基岩域 256，已钳到 256。")
         }
         var report = WCMcGenerationReport(
             generatedNoteCount: sorted.count,
