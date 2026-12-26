@@ -73,7 +73,7 @@ print("WCExportKind 穷举门:", "FAIL" if bad else f"过 ({len(kinds)} 种格�
 sys.exit(bad)
 PYEOF
 
-say "1d. v27.8.4 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册/标题胶囊/曲库顶栏朴素结构/顶栏玻璃容器）"
+say "1d. v27.8.4 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册/标题胶囊/曲库顶栏原生组件/顶栏玻璃容器）"
 # 静态断言局限明写：只抓已知的字面回归形状，抓不到运行时语义（如函数路径把塔命令
 # 原样喂给逐人 execute 包装、Spacer 换成 Color.clear 占位等新形状），真机验收仍要做。
 python3 - <<'PYEOF' || FAIL=1
@@ -285,31 +285,29 @@ if "struct FloatingTopTitle:" not in glass:
 if not gate_bad:
     ok(gate, "无标题胶囊残留，纯标题走 FloatingTopTitle")
 
-# 门8 曲库顶栏结构（第五轮核弹后）：不许 safeAreaBar+
-# 入场 offset 组合；分段/左右钮须朴素结构
-# （onTapGesture+contentShape(Rectangle)+震动），
-# 不许回玻璃分段 FloatingTopSegmented（四轮排除
-# Spacer/Dock/safeAreaBar/玻璃容器后真机仍点不动）。
+# 门8 曲库顶栏结构（27.8.6 原生组件重构，kotiya 否决
+# 去玻璃朴素条）：分段须 UISegmentedControl、左右钮须
+# 原生玻璃 UIButton/UIMenu，玻璃全系统原生，不许自研
+# 玻璃模拟层（liquidGlassSurface/GlassEffectContainer）
+# 回顶栏，也不许 safeAreaBar+入场 offset 组合。
 gate = "曲库顶栏结构"
 gate_bad = 0
 explore = read("midi/App/UI2/UI2Explore.swift")
 explore_code = "\n".join(l for _, l in code_lines(explore))
 if ".safeAreaBar(edge: .top" in explore_code:
     fail(gate, "UI2Explore 顶栏又走 safeAreaBar，须 overlay 贴顶"); gate_bad = 1
-if "FloatingTopSegmented(" in explore_code:
-    fail(gate, "UI2Explore 分段又回玻璃 FloatingTopSegmented，须朴素三段"); gate_bad = 1
-for needle in ("collectionBinding.wrappedValue = mode",
-               "topBarHaptic()", "plainTopCircle(",
-               "showTopMenu = true"):
+for needle in ("UISegmentedControl", "UIButton.Configuration.glass()",
+               "UIMenu", "collectionBinding.wrappedValue",
+               "topBarHaptic()"):
     if needle not in explore_code:
-        fail(gate, f"UI2Explore 朴素顶栏缺 {needle}"); gate_bad = 1
-# 顶栏区（topBar..timbreLabel）不许玻璃/Menu/ButtonStyle
+        fail(gate, f"UI2Explore 原生顶栏缺 {needle}"); gate_bad = 1
 top_region = explore_code.split("private var topBar", 1)[-1] \
     .split("private var timbreLabel", 1)[0]
-for banned in ("liquidGlassSurface", "Menu {",
-               "PressScaleButtonStyle", "matchedGeometryEffect"):
+for banned in ("liquidGlassSurface", "PressScaleButtonStyle",
+               "matchedGeometryEffect", "plainTopCircle",
+               "Color.black.opacity(0.72)"):
     if banned in top_region:
-        fail(gate, f"UI2Explore 顶栏区残留 {banned}，须朴素结构"); gate_bad = 1
+        fail(gate, f"UI2Explore 顶栏区残留 {banned}，须原生组件"); gate_bad = 1
 if "explore-topbar" in explore_code:
     fail(gate, "UI2Explore 顶栏又挂入场 stagger offset"); gate_bad = 1
 # 关于页须显构建号：同营销版多包靠构建号分辨装的哪包
@@ -317,7 +315,7 @@ theme_code = read("midi/App/Theme.swift")
 if "CFBundleVersion" not in theme_code:
     fail(gate, "AppInfo.version 未读 CFBundleVersion，关于页分不清同版多包"); gate_bad = 1
 if not gate_bad:
-    ok(gate, "曲库顶栏 overlay+朴素三段/圆钮，无 safeAreaBar/stagger/玻璃，关于页显构建号")
+    ok(gate, "曲库顶栏 overlay+原生分段/玻璃钮/菜单，无自研玻璃层，关于页显构建号")
 
 # 门9 顶栏玻璃容器：曲库顶栏不许 GlassEffectContainer
 # 包整条 HStack（27.8.4 真机仍点不动，三路审计唯一

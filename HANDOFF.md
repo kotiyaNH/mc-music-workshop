@@ -3,6 +3,13 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-26 · v27.8.6 顶栏改原生组件重构（iOS build104 / 安卓 vc70，本地提交，未推送、未构建、真机未验）
+
+- 背景：kotiya 否决去玻璃朴素条（「不行，那你给我把玻璃取消了」），随后指示「原生应用你去用原生组件重构一下不就行」。
+- 顶栏：分段改 UISegmentedControl（UIViewRepresentable 桥接，系统液态玻璃、全段原生命中、段宽 64×3 高 48 同原尺寸）；左右钮改原生玻璃 UIButton（UIButton.Configuration.glass()），左钮挂 UIMenu（排序三档勾选/歌单工具/音色/视图一项不少，updateUIView 重建保勾选态最新）；不自研玻璃模拟层，删朴素深色条/confirmationDialog。保留点中震动、状态桥 collectionBinding、内容瞬时切换、空态明示、关于页构建号、播放双链残留修复全部。
+- preflight 门8改断言原生组件（UISegmentedControl/glass configuration/UIMenu/震动），顶栏区禁自研玻璃层与朴素条残留。
+- 未验：真机全部；iOS 类型检查靠 Groundbox 首跑（UIButton.Configuration.glass() 为 iOS 26 API）；原生分段/玻璃钮观感与浅色模式待真机终审。
+
 ## 2026-12-26 · v27.8.6 顶栏核弹朴素化+播放双链残留整批（iOS build104 / 安卓 vc70，本地提交，未推送、未构建、真机未验）
 
 - 背景：27.8.5 双包（安卓 #81/iOS #171）真机曲库分段仍点不动、播放仍有问题，kotiya 不提供症状。
