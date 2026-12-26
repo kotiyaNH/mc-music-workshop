@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.4}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-102}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-68}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.5}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-103}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-69}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -73,7 +73,7 @@ print("WCExportKind 穷举门:", "FAIL" if bad else f"过 ({len(kinds)} 种格�
 sys.exit(bad)
 PYEOF
 
-say "1d. v27.8.4 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册/标题胶囊/曲库顶栏结构）"
+say "1d. v27.8.4 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册/标题胶囊/曲库顶栏结构/顶栏玻璃容器）"
 # 静态断言局限明写：只抓已知的字面回归形状，抓不到运行时语义（如函数路径把塔命令
 # 原样喂给逐人 execute 包装、Spacer 换成 Color.clear 占位等新形状），真机验收仍要做。
 python3 - <<'PYEOF' || FAIL=1
@@ -301,7 +301,16 @@ if "explore-topbar" in explore_code:
 if not gate_bad:
     ok(gate, "曲库顶栏 overlay+共享分段，无 safeAreaBar/stagger 组合")
 
-print("v27.8.4 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "八道全过")
+# 门9 顶栏玻璃容器：曲库顶栏不许 GlassEffectContainer
+# 包整条 HStack（27.8.4 真机仍点不动，三路审计唯一
+# 剩余差异，工坊/搜索裸 HStack 能点）。
+gate = "顶栏玻璃容器"
+if "GlassEffectContainer" in explore_code:
+    fail(gate, "UI2Explore 顶栏又包 GlassEffectContainer，须裸 HStack 同工坊")
+else:
+    ok(gate, "曲库顶栏裸 HStack，无玻璃容器包裹")
+
+print("v27.8.5 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "九道全过")
 sys.exit(1 if bad else 0)
 PYEOF
 

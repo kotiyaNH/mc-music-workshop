@@ -527,16 +527,18 @@ extension UI2ExploreView {
         // （27.8.2 截图实证：选中歌单切不走）。
         // 两侧圆钮等宽（48/横 41），单层排布
         // 分段天然真居中，且上方再无任何覆盖层。
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 0) {
-                menuCircle
-                Spacer(minLength: 0)
-                    .allowsHitTesting(false)
-                collectionSegment
-                Spacer(minLength: 0)
-                    .allowsHitTesting(false)
-                hideChromeButton
-            }
+        // 27.8.5：拆 GlassEffectContainer——三路审计
+        // 唯一剩余差异：工坊/搜索顶栏裸 HStack 能点，
+        // 曲库整条包容器（含 Spacer 间隔三块玻璃+Menu）
+        // 真机仍点不动。裸 HStack 与工坊逐字同构。
+        HStack(spacing: 0) {
+            menuCircle
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            collectionSegment
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            hideChromeButton
         }
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
