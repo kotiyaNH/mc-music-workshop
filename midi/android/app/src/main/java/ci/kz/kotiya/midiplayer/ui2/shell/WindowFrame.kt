@@ -47,7 +47,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -673,7 +672,7 @@ private fun Modifier.windowDragGesture(
                     if (change == null) {
                         if (activated) endNow(false)
                         done = true
-                    } else if (change.changedToUpOrCanceled()) {
+                    } else if (!change.pressed) {
                         if (activated) {
                             change.consume()
                             endNow(
