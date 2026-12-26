@@ -1995,7 +1995,7 @@ object McPlaysoundScanSelfCheck {
             }
             val fnText = String(files[2].bytes, Charsets.UTF_8)
             expect(fnText.contains("gamerule commandblockoutput") &&
-                fnText.contains("scoreboard players set @a $playing 1") &&
+                fnText.contains("scoreboard players set @a mcw_") &&
                 String(files[0].bytes, Charsets.UTF_8)
                     .contains("functions/tick.json")) {
                 "函数文件内容不对"
