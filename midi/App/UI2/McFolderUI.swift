@@ -1761,6 +1761,25 @@ struct WCMcFolderSection: View {
         .accessibilityLabel("一键复制播放指令")
     }
 
+    /// 扫描明细行预先拼成单个字符串：长 Text
+    /// 拼接表达式会让编译器类型检查超时
+    /// （27.8.5 iOS 构建 #170 真机翻车）。
+    private func scanDetailLine(
+        _ preview: WCMcGenerationReport,
+        _ result: WCMcScanResult
+    ) -> String {
+        let parts: [String] = [
+            "扫描 \(preview.scannedNoteCount.formatted()) 音",
+            "\(result.sequenceCount) 段（并入 \(preview.includedSequenceCount) 段）",
+            "去重 \(preview.deduplicatedSequenceCount) 段（近重复 \(preview.nearDuplicateSequenceCount)）",
+            "排除主簇外 \(preview.excludedSequenceCount) 段/\(preview.excludedNoteCount) 音",
+            "非声音丢弃 \(preview.nonSoundDroppedCount)",
+            "音量归零丢弃 \(preview.droppedZeroVolumeCount)",
+            "命令方块 \(result.commandBlockCount.formatted()) 个",
+        ]
+        return parts.joined(separator: " · ")
+    }
+
     private func scanSummary(
         _ result: WCMcScanResult
     ) -> some View {
@@ -1775,16 +1794,7 @@ struct WCMcFolderSection: View {
                     + "\(preview.syntax.label)")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
-                Text("扫描 \(preview.scannedNoteCount.formatted()) 音 · "
-                    + "\(result.sequenceCount) 段（并入 "
-                    + "\(preview.includedSequenceCount) 段）· "
-                    + "去重 \(preview.deduplicatedSequenceCount) 段"
-                    + "（近重复 \(preview.nearDuplicateSequenceCount)）· "
-                    + "排除主簇外 \(preview.excludedSequenceCount) 段/"
-                    + "\(preview.excludedNoteCount) 音 · "
-                    + "非声音丢弃 \(preview.nonSoundDroppedCount) · "
-                    + "音量归零丢弃 \(preview.droppedZeroVolumeCount) · "
-                    + "命令方块 \(result.commandBlockCount.formatted()) 个")
+                Text(scanDetailLine(preview, result))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.7))
                 ForEach(preview.warnings, id: \.self) { warning in
