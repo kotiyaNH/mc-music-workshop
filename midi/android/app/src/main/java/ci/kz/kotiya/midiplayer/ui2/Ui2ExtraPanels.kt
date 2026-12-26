@@ -653,11 +653,12 @@ internal fun Ui2LibraryPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (panelWidth < 560.dp) headerActions()
-                Ui2Chip("全部 ${tracks.size}", filter == "all") { filter = "all" }
-                Ui2Chip("收藏 ${favorites.size}", filter == "fav") { filter = "fav" }
-                Ui2Chip("最近", filter == "recent") { filter = "recent" }
+                // 27.8.7 与 iOS 曲库分段同量级：视觉高 48dp
+                Ui2Chip("全部 ${tracks.size}", filter == "all", large = true) { filter = "all" }
+                Ui2Chip("收藏 ${favorites.size}", filter == "fav", large = true) { filter = "fav" }
+                Ui2Chip("最近", filter == "recent", large = true) { filter = "recent" }
                 if (trash.isNotEmpty()) {
-                    Ui2Chip("回收站 ${trash.size}", selected = false) {
+                    Ui2Chip("回收站 ${trash.size}", selected = false, large = true) {
                         onOpenWindow(Win2Kind.SETTINGS)
                     }
                 }

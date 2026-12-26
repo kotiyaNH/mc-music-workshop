@@ -75,6 +75,8 @@ import ci.kz.kotiya.midiplayer.core2.CoreParsed
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlayerState
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
+import ci.kz.kotiya.midiplayer.ui2.shell.LocalWin2Manager
+import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -777,6 +779,26 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                // 27.8.7 混音全屏入口明示（与 iOS 同步）：
+                // 面板内「全屏/还原」钮走窗口最大化同一
+                // 路径，内容区 weight 拉满高度；壳外无
+                // manager 时不渲染死按钮。
+                if (kind == Ui2DawKind.MIXER) {
+                    val winManager = LocalWin2Manager.current
+                    if (winManager != null) {
+                        val maximized = winManager
+                            .state(Win2Kind.MIXER).maximized
+                        Ui2ToolButton(
+                            if (maximized) "还原" else "全屏",
+                            selected = maximized,
+                        ) {
+                            winManager.toggleMaximize(
+                                Win2Kind.MIXER,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
                 Ui2ToolButton(
                     if (state.isPlaying) "暂停" else "播放", accent = true,
                 ) { CorePlayer.togglePlay() }

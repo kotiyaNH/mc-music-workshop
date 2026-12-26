@@ -939,6 +939,10 @@ struct CoreParsedMIDI {
         var channelVolumes: [Int: Float] = [:]  // 0...1 用户音量乘子（乘原 CC7）
         var channelPans: [Int: Float] = [:]     // -1...1 覆盖 CC10
         var masterVolume: Float = 1
+        /// SF2 播放专用：bank 选择归一 GM bank0
+        /// （见 renderSMF 头部注释）。编辑器导出
+        /// 不开，原曲 bank 原样落盘。
+        var normalizeBankSelect = false
         var startSeconds: Double = 0      // 从此切并 chase
         /// 调用方已算好的 chase（播放器 prepareSound 同一份），
         /// 传入免 render 内重复扫一遍。
@@ -1049,11 +1053,27 @@ struct CoreParsedMIDI {
             let byte = UInt8(ch)
             let cc = chase.controllers[ch] ?? [:]
             emit(0, [0xB0 | byte, 121, 0])
-            if let msb = cc[0] {
-                emit(0, [0xB0 | byte, 0, UInt8(clamping: msb)])
-            }
-            if let lsb = cc[32] {
-                emit(0, [0xB0 | byte, 32, UInt8(clamping: lsb)])
+            // bank 选择归一到 0（GM）：原曲 CC0/CC32
+            // 是 GS/XG variation bank，SF2 里未必有
+            // 该 bank 的预设，AUSampler 选不到预设
+            // 整通道无声（进度照走）；安卓 TSF
+            // setPreset 恒 bank0/鼓128 从不静音，
+            // 试听也不发 bank 故试听响、播放不响。
+            // 代价是 variation 音色落回 GM 同 program，
+            // 保出声优先。事件流 CC0/CC32 同步归一
+            // （见下方事件合并处）。
+            if options.normalizeBankSelect {
+                emit(0, [0xB0 | byte, 0, 0])
+                emit(0, [0xB0 | byte, 32, 0])
+            } else {
+                if let msb = cc[0] {
+                    emit(0, [0xB0 | byte, 0,
+                             UInt8(clamping: msb)])
+                }
+                if let lsb = cc[32] {
+                    emit(0, [0xB0 | byte, 32,
+                             UInt8(clamping: lsb)])
+                }
             }
             emit(0, [0xC0 | byte,
                      UInt8(clamping: chase.programs[ch]
@@ -1068,9 +1088,15 @@ struct CoreParsedMIDI {
             let userVolume = Double(
                 min(1, max(0, options.channelVolumes[ch] ?? 1)))
             let volume = cc[7] ?? 100
-            let scaledVolume = Int(Double(volume)
-                * userVolume
-                * Double(min(1, max(0, options.masterVolume))))
+            // 四舍五入同安卓 scaledVolumeValue
+            // roundToInt（旧版 Int 截断）；原 CC7>0
+            // 时下限 1：主音量下限×动态增益叠乘
+            // 可把小 CC7 截成 0 整通道无声。
+            let scaledRaw = Double(volume) * userVolume
+                * Double(min(1, max(0, options.masterVolume)))
+            let scaledVolume = volume > 0
+                ? max(1, Int(scaledRaw.rounded()))
+                : 0
             emit(0, [0xB0 | byte, 7,
                      UInt8(clamping: scaledVolume)])
             emit(0, [0xB0 | byte, 11,
@@ -1193,13 +1219,21 @@ struct CoreParsedMIDI {
             // CC7 按用户乘子×主音量缩放后仍跟随
             // 原曲线（同音符盒/安卓），不吞自动化
             if event.kind == 0xB0 {
+                // bank 选择归一 0（理由见头部 chase 处）
+                if options.normalizeBankSelect,
+                   d1 == 0 || d1 == 32 {
+                    emit3(nextEventTick, event.status, d1, 0)
+                    continue
+                }
                 if d1 == 7, options.channelVolumes[event.channel] != nil
                     || options.masterVolume != 1 {
                     let userVolume = Double(min(1, max(0,
                         options.channelVolumes[event.channel] ?? 1)))
-                    let scaled = Int(Double(event.data2)
+                    let scaledRaw = Double(event.data2)
                         * userVolume
-                        * Double(min(1, max(0, options.masterVolume))))
+                        * Double(min(1, max(0, options.masterVolume)))
+                    let scaled = event.data2 > 0
+                        ? max(1, Int(scaledRaw.rounded())) : 0
                     emit3(nextEventTick, event.status, d1,
                           UInt8(clamping: scaled))
                     continue

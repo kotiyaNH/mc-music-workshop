@@ -1,6 +1,7 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import android.content.Context
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,13 @@ data class Win2Rect(val x: Float, val y: Float, val w: Float, val h: Float) {
         )
     }
 }
+
+/**
+ * 窗口管理器下发（27.8.7）：面板内明示入口（如混音台
+ * 「全屏/还原」钮）经此调 toggleMaximize，与标题栏
+ * 绿钮/双击同一路径；壳外组合为 null，入口自动隐藏。
+ */
+val LocalWin2Manager = compositionLocalOf<Win2Manager?> { null }
 
 data class Win2State(
     val rect: Win2Rect,

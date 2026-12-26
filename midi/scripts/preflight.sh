@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.6}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-104}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-70}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.7}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-105}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-71}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -454,6 +454,22 @@ say "6c. AVMIDIPlayer API 门 (无 volume/pause 成员, 两次翻车)"
 if grep -nE '(midiPlayer|auditionPlayer|player)\.(volume|pause\()' midi/App/Core/CorePlayer.swift | grep -v '^.*://'; then
   bad "AVMIDIPlayer 无 volume/pause 成员，试听增益走 velocity"
 else echo "AVMIDIPlayer API 门通过"; fi
+
+say "6d. 无声陷阱门 (音量下限/bank归一/solo剪枝, 进度走无声回归)"
+# 主/通道音量下限 0.05 同安卓 MIN_VOLUME，持久化 0 不整曲无声
+grep -q "static let minVolume: Float = 0.05" midi/App/Core/CorePlayer.swift \
+  || bad "CorePlayer.minVolume 下限丢失（安卓 MIN_VOLUME=0.05）"
+grep -q "max(Self.minVolume, value)" midi/App/Core/CorePlayer.swift \
+  || bad "setMasterVolume/setChannelVolume 未钳音量下限"
+# SF2 播放 bank 归一 GM（AUSampler 选不到 variation bank 预设整通道无声）
+grep -q "normalizeBankSelect: true" midi/App/Core/CorePlayer.swift \
+  || bad "SF2 准备未开启 bank 归一"
+grep -q "options.normalizeBankSelect" midi/App/Core/CoreMIDI.swift \
+  || bad "renderSMF bank 归一丢失"
+# solo 指向不存在通道剪枝（否则 effectiveMuted 全静音）
+grep -q "formIntersection(validChannels)" midi/App/Core/CorePlayer.swift \
+  || bad "solo 不存在通道剪枝丢失"
+echo "无声陷阱门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

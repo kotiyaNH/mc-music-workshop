@@ -640,22 +640,35 @@ extension UI2ExploreView {
 
     /// 原生三段：UISegmentedControl 桥接，
     /// iOS 26 系统液态玻璃质感、全段原生命中，
-    /// 不自研玻璃/滑块。段宽 64×3（横 54×3），
-    /// 高 48（横 40），与原布局同尺寸真居中。
+    /// 不自研玻璃/滑块。27.8.7 放大与两侧圆钮
+    /// 同高同量级：高 = 圆钮高（竖 48/横 41），
+    /// 段宽 72×3=216（横 61×3=183），字号
+    /// 17（横 15）。393 宽真实视觉间距：
+    /// 页边距 24×2 + 圆钮 48×2 + 分段 216
+    /// = 360，余 33 两组间隙各 16.5 ≈ 不同组
+    /// 档 16，不溢出；窄屏段宽自适应压缩
+    /// （maxWidth + sizeThatFits 钳提案），
+    /// 圆钮与页边距不让位。旧版框高 48 但
+    /// 控件只按固有高 32 绘制（真机量：圆钮
+    /// 144px=48pt、分段 96px=32pt，约 2/3），
+    /// 靠 NativeTopSegmented.sizeThatFits
+    /// 把提案高真交给控件才撑满。
     private var collectionSegment: some View {
         NativeTopSegmented(
             titles: segmentModes.map(\.label),
             selectedIndex: segmentModes.firstIndex(
                 of: collectionMode) ?? 0,
-            landscape: isLandscape) { index in
+            landscape: isLandscape,
+            segmentWidth: DesignTokens.scaled(
+                72, landscape: isLandscape) * 3,
+            segmentHeight: chromeButtonSize) { index in
             topBarHaptic()
             collectionBinding.wrappedValue =
                 segmentModes[index]
         }
-        .frame(
-            width: DesignTokens.scaled(
-                64, landscape: isLandscape) * 3,
-            height: isLandscape ? 40 : 48)
+        .frame(maxWidth: DesignTokens.scaled(
+            72, landscape: isLandscape) * 3)
+        .frame(height: chromeButtonSize)
     }
 
     private var timbreLabel: String {
@@ -685,7 +698,27 @@ private struct NativeTopSegmented: UIViewRepresentable {
     let titles: [String]
     let selectedIndex: Int
     let landscape: Bool
+    /// 目标段宽/高（与两侧圆钮同高）：sizeThatFits
+    /// 以此钳提案，窄屏只压宽不压高。
+    let segmentWidth: CGFloat
+    let segmentHeight: CGFloat
     let onSelect: (Int) -> Void
+
+    /// 关键：不实现时 SwiftUI 按控件固有高
+    /// （约 32）居中绘制，外层 frame 高 48
+    /// 只是透明框，真机分段只有圆钮 2/3 高。
+    /// 返回提案尺寸（宽钳目标宽、高取提案），
+    /// 控件 bounds 真撑到圆钮高，玻璃底与
+    /// 选中滑块随之拉满。
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: UISegmentedControl,
+        context: Context) -> CGSize? {
+        CGSize(
+            width: min(proposal.width ?? segmentWidth,
+                       segmentWidth),
+            height: proposal.height ?? segmentHeight)
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onSelect: onSelect)
@@ -713,7 +746,7 @@ private struct NativeTopSegmented: UIViewRepresentable {
     }
 
     private func applyFont(_ control: UISegmentedControl) {
-        let size: CGFloat = landscape ? 14 : 16
+        let size: CGFloat = landscape ? 15 : 17
         control.setTitleTextAttributes(
             [.font: UIFont.systemFont(
                 ofSize: size, weight: .semibold)],

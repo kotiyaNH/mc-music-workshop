@@ -592,6 +592,17 @@ struct UI2StudioView: View {
                 // var+if 赋值会被当成 () 视图报错。
                 let displayGeometry: PanelGeometry = {
                     var g = geometry
+                    // 27.8.7 全屏保证吃满中间区：全屏档
+                    // 非拖动中面板高恒 = 中间区高（顶栏
+                    // 信息胶囊下方到进度条上方），不留
+                    // 面板下方空白带；混音推子/电平条
+                    // 随面板内容高拉满（MixerView 按
+                    // 可用高算条高）。进度/播控/A-B/
+                    // 胶囊组四组原样保留不遮挡，退出
+                    // 全屏回半屏原状。
+                    if g.effectiveFull, !splitDragging {
+                        g.panelHeight = geo.size.height
+                    }
                     if absorbBlank {
                         g.panelHeight = geo.size.height
                         g.effectiveFull = true
@@ -1857,23 +1868,45 @@ extension UI2StudioView {
     private func panelHeaderButtons(
         effectiveFull: Bool,
         forcedFull: Bool) -> some View {
-        glassRoundButton(
-            effectiveFull
-                ? "arrow.down.right.and.arrow.up.left"
-                : "arrow.up.left.and.arrow.down.right",
-            label: forcedFull
-                ? "已全屏，空间不足以半屏"
-                : panelDetent == .full
-                    ? "收起到半屏" : "全屏",
-            size: DesignTokens.scaled(
-                DesignTokens.roundButtonSize,
-                landscape: isCompactHeight)) {
+        // 27.8.7 入口明示：展开钮由纯图标圆钮
+        // 改玻璃胶囊「图标+全屏/半屏」文字，
+        // 高与关闭圆钮同档（竖 48/横 41），
+        // 行为不变：半屏/中档点按直达全屏吃满
+        // 中间区，全屏点按回半屏；档位动画走
+        // 根级 panelDetentRaw snappy，不硬切。
+        Button {
             // 强制全屏（放不下半屏）时点按不改
             // 存储档，空间恢复自动回半屏
             guard !forcedFull else { return }
-            // 展开钮直达真全屏/收回半屏
             togglePanelFull()
+        } label: {
+            HStack(spacing: DesignTokens.iconGap) {
+                Image(systemName: effectiveFull
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 15,
+                                  weight: .semibold))
+                Text(effectiveFull ? "半屏" : "全屏")
+                    .font(.system(size: 15,
+                                  weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true,
+                               vertical: false)
+            }
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, DesignTokens.gap)
+            .frame(height: DesignTokens.scaled(
+                DesignTokens.roundButtonSize,
+                landscape: isCompactHeight))
+            .liquidGlassSurface(in: Capsule(),
+                                interactive: true)
+            .contentShape(Capsule())
         }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(forcedFull
+            ? "已全屏，空间不足以半屏"
+            : panelDetent == .full
+                ? "收起到半屏" : "全屏")
         .opacity(forcedFull ? 0.4 : 1)
         glassRoundButton("xmark", label: "关闭面板",
                          size: DesignTokens.scaled(

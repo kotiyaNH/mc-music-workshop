@@ -168,6 +168,7 @@ fun ShellRoot(
             else -> 1f
         }
         CompositionLocalProvider(
+            LocalWin2Manager provides manager,
             LocalDensity provides Density(
                 density = baseDensity.density,
                 fontScale = baseDensity.fontScale * tabletFontScale,

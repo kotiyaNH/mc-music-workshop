@@ -826,6 +826,19 @@ final class CorePlayer: ObservableObject {
                     }
                     self.parsed = parsed
                     self.duration = parsed.duration
+                    // 按曲恢复的 solo 若指向本曲不存在
+                    // 的通道，effectiveMuted 会把全部
+                    // 通道静音（进度照走整曲无声），且
+                    // 混音台只显本曲通道、无从取消该
+                    // solo。解析后剪掉不存在的 solo；
+                    // mute 指向不存在通道无害不剪。
+                    let validChannels = Set(
+                        parsed.channels.map(\.channel))
+                    if !self.soloChannels
+                        .isSubset(of: validChannels) {
+                        self.soloChannels
+                            .formIntersection(validChannels)
+                    }
                     self.resetChannelState(from: parsed)
                     self.anchorPosition = min(
                         max(0, self.pendingStartPosition),
@@ -1370,8 +1383,16 @@ final class CorePlayer: ObservableObject {
         rebuildAtCurrentPosition()
     }
 
+    /// 音量下限 0.05 与安卓 MIN_VOLUME 同口径：
+    /// 主音量/通道音量持久化被写成 0 时进度照走
+    /// 整曲无声（安卓 init 自愈+setter 钳下限，
+    /// iOS 此前钳 0 无自愈）。静音走 mute 钮，
+    /// 音量推子不承担静音。
+    static let minVolume: Float = 0.05
+
     func setMasterVolume(_ value: Float) {
-        let clamped = min(1, max(0, value))
+        guard value.isFinite else { return }
+        let clamped = min(1, max(Self.minVolume, value))
         guard clamped != masterVolume else { return }
         masterVolume = clamped
         synth.setMasterGain(Double(masterVolume))
@@ -1387,8 +1408,9 @@ final class CorePlayer: ObservableObject {
     }
 
     func setChannelVolume(_ channel: Int, _ value: Float) {
-        guard (0...15).contains(channel) else { return }
-        let clamped = min(1, max(0, value))
+        guard (0...15).contains(channel), value.isFinite
+        else { return }
+        let clamped = min(1, max(Self.minVolume, value))
         guard channelVolumes[channel] != clamped else { return }
         channelVolumes[channel] = clamped
         applyChannelGain(channel)
@@ -1453,7 +1475,9 @@ final class CorePlayer: ObservableObject {
         let mutedBefore = effectiveMuted
         channelVolumes = volumes.filter {
             (0...15).contains($0.key)
-        }.mapValues { min(1, max(0, $0)) }
+        }.mapValues {
+            $0.isFinite ? min(1, max(Self.minVolume, $0)) : 1
+        }
         channelPans = pans.filter {
             (0...15).contains($0.key)
         }.mapValues { min(1, max(-1, $0)) }
@@ -1521,7 +1545,9 @@ final class CorePlayer: ObservableObject {
                 Int(key).map { ($0, value) }
             }, uniquingKeysWith: { _, last in last })
             .filter { (0...15).contains($0.key) }
-            .mapValues { $0.isFinite ? min(1, max(0, $0)) : 1 }
+            .mapValues {
+                $0.isFinite ? min(1, max(Self.minVolume, $0)) : 1
+            }
         channelPans = Dictionary(
             settings.pans.compactMap { key, value in
                 Int(key).map { ($0, value) }
@@ -2042,6 +2068,7 @@ final class CorePlayer: ObservableObject {
                 // 旧版静态 0.8。音符盒侧 tanh 真限幅
                 // 同为 -1dB 天花板。
                 masterVolume: masterVolume,
+                normalizeBankSelect: true,
                 startSeconds: startPosition,
                 // 与上面同一份 chase，render 内不重扫
                 precomputedChase: chase)

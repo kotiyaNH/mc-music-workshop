@@ -277,7 +277,10 @@ internal fun Ui2GhostButton(
 }
 
 /** 选中胶囊（分段/筛选）：选中白底黑字，未选实色。
- *  外层触控区 48dp、内层视觉胶囊不变高，不撑大筛选行。 */
+ *  外层触控区 48dp、内层视觉胶囊不变高，不撑大筛选行。
+ *  large（27.8.7 曲库筛选分段）：视觉胶囊拉满 48dp 高、
+ *  最小宽 72dp、字号 15，与 iOS 分段同量级；默认关，
+ *  其余调用点视觉零变化。 */
 @Composable
 internal fun Ui2Chip(
     text: String,
@@ -286,6 +289,7 @@ internal fun Ui2Chip(
     enabled: Boolean = true,
     // 窄窗收纳：内边距 14->10，触控高仍 48 不缩
     compact: Boolean = false,
+    large: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -314,6 +318,14 @@ internal fun Ui2Chip(
     ) {
         Box(
             Modifier
+                .then(
+                    if (large) {
+                        Modifier.heightIn(min = 48.dp)
+                            .widthIn(min = 72.dp)
+                    } else {
+                        Modifier
+                    },
+                )
                 .clip(Ui2.Capsule)
                 .background(
                     when {
@@ -340,7 +352,7 @@ internal fun Ui2Chip(
                     selected -> Win.OnAccent
                     else -> Win.TextMain
                 },
-                fontSize = 13.sp,
+                fontSize = if (large) 15.sp else 13.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
