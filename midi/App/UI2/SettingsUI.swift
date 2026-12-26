@@ -261,11 +261,11 @@ struct UI2SettingsSheet: View {
                 .ignoresSafeArea(.container, edges: .top)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            // 悬浮顶栏（首页口径）：标题收进中间
-            // 玻璃胶囊、右玻璃圆钮，无整宽实底、
+            // 悬浮顶栏（首页口径）：中间纯标题文字
+            // （无胶囊底）、右玻璃圆钮，无整宽实底、
             // 无分割线，内容从栏下色雾透出。
             ZStack {
-                FloatingTopTitleCapsule(
+                FloatingTopTitle(
                     title: anchor.title,
                     landscape: isLandscape)
                 HStack {

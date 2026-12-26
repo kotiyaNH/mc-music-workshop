@@ -255,7 +255,7 @@ struct McSimulatorModule: View {
             if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 10) {
                     ZStack {
-                        FloatingTopTitleCapsule(
+                        FloatingTopTitle(
                             title: "MC 模拟器 · 全屏")
                         HStack {
                             Color.clear.frame(

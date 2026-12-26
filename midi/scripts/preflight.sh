@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.3}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-101}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-67}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.4}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-102}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-68}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -73,7 +73,7 @@ print("WCExportKind 穷举门:", "FAIL" if bad else f"过 ({len(kinds)} 种格�
 sys.exit(bad)
 PYEOF
 
-say "1d. v27.8.3 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册）"
+say "1d. v27.8.4 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册/标题胶囊/曲库顶栏结构）"
 # 静态断言局限明写：只抓已知的字面回归形状，抓不到运行时语义（如函数路径把塔命令
 # 原样喂给逐人 execute 包装、Spacer 换成 Color.clear 占位等新形状），真机验收仍要做。
 python3 - <<'PYEOF' || FAIL=1
@@ -270,7 +270,38 @@ if "netease_world_behavior_packs.json" not in read("midi/App/UI2/McFolderUI.swif
 if not gate_bad:
     ok(gate, "三条注入路径均双写注册且无条件创建网易文件")
 
-print("v27.8.3 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "六道全过")
+
+# 门7 标题胶囊：纯标题不许套胶囊底（27.8.4 真机：设置两字
+# 套 56 高胶囊成高椭圆假按钮）。FloatingTopTitleCapsule
+# 全仓禁用，标题走 FloatingTopTitle 纯文字。
+gate = "标题胶囊"
+gate_bad = 0
+for f in SWIFT:
+    for i, l in code_lines(read(f)):
+        if "FloatingTopTitleCapsule" in l:
+            fail(gate, f"{f}:{i} 纯标题套胶囊残留: {l.strip()[:80]}"); gate_bad = 1
+if "struct FloatingTopTitle:" not in glass:
+    fail(gate, "GlassComponents 缺 FloatingTopTitle 纯标题组件"); gate_bad = 1
+if not gate_bad:
+    ok(gate, "无标题胶囊残留，纯标题走 FloatingTopTitle")
+
+# 门8 曲库顶栏结构：不许 safeAreaBar+入场 offset 组合、
+# 分段必须用共享 FloatingTopSegmented（27.8.4 结构性
+# 修复，防手抄分段/safeAreaBar 嫌疑类回归）。
+gate = "曲库顶栏结构"
+gate_bad = 0
+explore = read("midi/App/UI2/UI2Explore.swift")
+explore_code = "\n".join(l for _, l in code_lines(explore))
+if ".safeAreaBar(edge: .top" in explore_code:
+    fail(gate, "UI2Explore 顶栏又走 safeAreaBar，须 overlay 贴顶"); gate_bad = 1
+if "FloatingTopSegmented(" not in explore_code:
+    fail(gate, "UI2Explore 分段未用共享 FloatingTopSegmented"); gate_bad = 1
+if "explore-topbar" in explore_code:
+    fail(gate, "UI2Explore 顶栏又挂入场 stagger offset"); gate_bad = 1
+if not gate_bad:
+    ok(gate, "曲库顶栏 overlay+共享分段，无 safeAreaBar/stagger 组合")
+
+print("v27.8.4 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "八道全过")
 sys.exit(1 if bad else 0)
 PYEOF
 

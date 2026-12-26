@@ -97,10 +97,18 @@ struct UI2ExploreView: View {
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
-    /// 顶栏走 safeAreaBar（距安全区顶 10，
-    /// 系统自动扣栏高），内容顶部只留呼吸距，
-    /// 废旧手算 82/62（切页顶距跳变根因）。
-    private var chromeTopInset: CGFloat { 8 }
+    /// 顶栏走 overlay 浮层（同工坊页已验证结构，
+    /// 27.8.4：safeAreaBar+入场 offset+滚动边缘
+    /// 效应组合是曲库独有嫌疑类，整类撤掉）；
+    /// 内容顶部避让同源推导：顶距+栏高+呼吸 8。
+    private var topBarClearance: CGFloat {
+        DesignTokens.scaled(DesignTokens.topBarInset,
+                            landscape: isLandscape)
+            + DesignTokens.scaled(
+                DesignTokens.capsulePrimaryHeight,
+                landscape: isLandscape) + 8
+    }
+    private var chromeTopInset: CGFloat { topBarClearance }
     /// 转盘底距（安全区坐标）：由末行避让
     /// 推导（避让含 Dock 顶上方 16 间隙，
     /// 转盘底再低 4，仍在 Dock 顶上方 12）。
@@ -119,7 +127,7 @@ struct UI2ExploreView: View {
         return dialBottomInset
             + (isLandscape ? 64 : 130) + 12
     }
-    private var gridTopInset: CGFloat { 8 }
+    private var gridTopInset: CGFloat { topBarClearance }
     private var gridBottomInset: CGFloat {
         DesignTokens.bottomClearancePadding(
             landscape: isLandscape)
@@ -201,7 +209,6 @@ struct UI2ExploreView: View {
     @State private var exportedNames: [String] = []
     /// filtered 缓存：播放时钟高频发布会重算
     /// body，排序/筛选只在输入变化时重算，不跟帧跑。
-    @Namespace private var segmentNS
     /// 歌单共享元素转场命名空间：歌单卡封面/标题
     /// 与详情 hero 同 id 同 namespace 一进到底，
     /// 返回缩回原卡（见 playlistShared）。
@@ -418,14 +425,16 @@ struct UI2ExploreView: View {
         // 点不动（歌单卡点不进详情真机实证路径）。
         // overlay 只占 chrome 本体高度，中间区域
         // 触摸直达内容。
-        .safeAreaBar(edge: .top, spacing: 0) {
+        // 顶栏 overlay 贴顶（同工坊页），不走
+        // safeAreaBar、不挂入场 offset：栏首帧即在
+        // 终位，层序 zIndex 写死压内容与色雾之上。
+        .overlay(alignment: .top) {
             topBar
-                .ui2StaggerAppear(0, key: "explore-topbar")
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, DesignTokens.scaled(
                     DesignTokens.topBarInset,
                     landscape: isLandscape))
-                .padding(.bottom, 8)
+                .zIndex(1)
         }
         .overlay(alignment: .bottom) {
             if !chromeHidden, collectionMode == .tracks {
@@ -518,14 +527,16 @@ extension UI2ExploreView {
         // （27.8.2 截图实证：选中歌单切不走）。
         // 两侧圆钮等宽（48/横 41），单层排布
         // 分段天然真居中，且上方再无任何覆盖层。
-        HStack(spacing: 0) {
-            menuCircle
-            Spacer(minLength: 0)
-                .allowsHitTesting(false)
-            collectionSegment
-            Spacer(minLength: 0)
-                .allowsHitTesting(false)
-            hideChromeButton
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 0) {
+                menuCircle
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+                collectionSegment
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+                hideChromeButton
+            }
         }
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
@@ -612,64 +623,32 @@ extension UI2ExploreView {
         UI2CollectionMode.allCases
     }
 
-    private var collectionSegment: some View {
-        HStack(spacing: 2) {
-            ForEach(segmentModes, id: \.rawValue) { mode in
-                Button {
-                    let modes = UI2CollectionMode.allCases
-                    collectionForward =
-                        (modes.firstIndex(of: mode) ?? 0)
-                        >= (modes.firstIndex(
-                            of: collectionMode) ?? 0)
-                    withAnimation(UI2Motion.resolve(
-                                  reduceMotion: reduceMotion,
-                                  UI2Motion.pageCurve)) {
-                        collectionRaw = mode.rawValue
-                        if mode != .playlists {
-                            selectedPlaylistID = nil
-                        }
-                    }
-                } label: {
-                    Text(mode.label)
-                        .font(.system(size: isLandscape ? 14 : 16,
-                                      weight: collectionMode == mode
-                                          ? .bold : .semibold))
-                        .foregroundStyle(collectionMode == mode
-                                         ? Color.white
-                                         : DesignTokens.ink)
-                        .frame(width: isLandscape ? 54 : 64,
-                               height: isLandscape ? 40 : 48)
-                        .scaleEffect(collectionMode == mode
-                                     ? 1.04 : 1)
-                        .background {
-                            if collectionMode == mode {
-                                Capsule()
-                                    .fill(Color.black
-                                        .opacity(0.72))
-                                    .matchedGeometryEffect(
-                                        id: "collectionSegment",
-                                        in: segmentNS)
-                            }
-                        }
-                        .contentShape(Capsule())
-                        // 横屏视觉 40 高，命中扩到 44
-                        // （胶囊总高 48 内，不溢出顶栏）
-                        .expandedTouchTarget(
-                            vertical: isLandscape ? 2 : 0)
+    /// 分段选择桥接：共享 FloatingTopSegmented
+    /// （工坊/搜索同款已验证能点），set 时定方向、
+    /// 清歌单选中，再写唯一状态源 collectionRaw。
+    private var collectionBinding: Binding<UI2CollectionMode> {
+        Binding(
+            get: { collectionMode },
+            set: { mode in
+                let modes = UI2CollectionMode.allCases
+                collectionForward =
+                    (modes.firstIndex(of: mode) ?? 0)
+                    >= (modes.firstIndex(
+                        of: collectionMode) ?? 0)
+                if mode != .playlists {
+                    selectedPlaylistID = nil
                 }
-                .buttonStyle(PressScaleButtonStyle())
-                .accessibilityLabel(mode.label)
-                .accessibilityAddTraits(
-                    collectionMode == mode ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .liquidGlassSurface(in: Capsule(),
-                            interactive: true, clear: true)
-        .animation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            UI2Motion.popCurve), value: collectionRaw)
-        .sensoryFeedback(.selection, trigger: collectionRaw)
+                collectionRaw = mode.rawValue
+            })
+    }
+
+    private var collectionSegment: some View {
+        FloatingTopSegmented(
+            options: segmentModes.map {
+                (value: $0, title: $0.label)
+            },
+            selection: collectionBinding,
+            landscape: isLandscape)
     }
 
     private var timbreLabel: String {
@@ -694,7 +673,8 @@ extension UI2ExploreView {
 extension UI2ExploreView {
     @ViewBuilder
     private var middle: some View {
-        if library.tracks.isEmpty {
+        if library.tracks.isEmpty,
+            collectionMode == .tracks {
             // 首扫未完不误报空库（isLoading 由 CoreLibrary 发布）
             emptyCard(icon: "music.note.list",
                       title: library.isLoading ? "正在加载曲库" : "曲库为空",

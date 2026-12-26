@@ -1307,24 +1307,22 @@ struct FloatingTopCircleLabel: View {
     }
 }
 
-/// 顶栏中间标题胶囊：无分段页（设置/工具）
-/// 标题收进与分段同高的玻璃胶囊真居中，
-/// 不再左大标题 + 整宽实底条。
-struct FloatingTopTitleCapsule: View {
+/// 顶栏中间纯标题文字：无分段页（设置/全屏）
+/// 标题只是标题，无胶囊底、无玻璃面、不吃触摸，
+/// 真居中；胶囊只留给真分段/真按钮
+/// （27.8.4 真机：设置两字套 56 高胶囊成高椭圆假按钮）。
+struct FloatingTopTitle: View {
     let title: String
     var landscape: Bool = false
 
     var body: some View {
         Text(title)
-            .font(.system(size: landscape ? 14 : 16,
-                          weight: .bold))
+            .font(.system(size: landscape ? 15 : 17,
+                          weight: .semibold))
             .foregroundStyle(DesignTokens.ink)
             .lineLimit(1)
-            .padding(.horizontal, 20)
-            .frame(height: landscape ? 48 : 56)
-            .liquidGlassSurface(in: Capsule(),
-                                interactive: true,
-                                clear: true)
+            .accessibilityAddTraits(.isHeader)
+            .allowsHitTesting(false)
     }
 }
 

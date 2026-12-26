@@ -73,7 +73,7 @@ struct McSimulator3DModule: View {
             if let sim = fullPreview ?? preview {
                 VStack(alignment: .leading, spacing: 8) {
                     ZStack {
-                        FloatingTopTitleCapsule(
+                        FloatingTopTitle(
                             title: "工坊 3D 漫游 · 全屏")
                         HStack {
                             Color.clear.frame(
