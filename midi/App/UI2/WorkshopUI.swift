@@ -2205,7 +2205,9 @@ struct UI2WorkshopView: View {
             || session.estimate == nil
             || (!kind.isFunctionKind
                 && session.estimate?.isOverLimit == true)
-            || (session.estimate?.events ?? 0) == 0
+            || (kind.isFunctionKind
+                ? (session.estimate?.functionEvents ?? 0)
+                : (session.estimate?.events ?? 0)) == 0
     }
 
     @ViewBuilder
@@ -2230,6 +2232,19 @@ struct UI2WorkshopView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.7))
         }
+    }
+
+    /// 函数类生成预览后缀：音数/时长为函数口径
+    /// 实际生成值（折叠合并/摊开后），与回执
+    /// 生成报告一致，不拿塔估算冒充。
+    private func functionPreviewSuffix(
+        _ kind: WCExportKind
+    ) -> String {
+        guard kind.isFunctionKind,
+              let estimate = session.estimate
+        else { return "" }
+        return "将生成 \(estimate.functionEvents.formatted()) 音 · "
+            + "时长 \(estimate.functionDurationTicks.formatted()) tick。"
     }
 
     private func exportButton(_ kind: WCExportKind) -> some View {
@@ -2259,7 +2274,8 @@ struct UI2WorkshopView: View {
                     }
                         .foregroundStyle(primary ? .black : .white)
                         .multilineTextAlignment(.leading)
-                    Text(kind.detail(style: session.commandStyle))
+                    Text(kind.detail(style: session.commandStyle)
+                        + functionPreviewSuffix(kind))
                         .font(.system(size: 11))
                         .foregroundStyle(primary
                                          ? Color.black.opacity(0.65)

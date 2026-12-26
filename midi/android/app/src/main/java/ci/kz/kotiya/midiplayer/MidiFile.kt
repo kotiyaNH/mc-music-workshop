@@ -73,6 +73,9 @@ class ParsedMidi private constructor(
     private val division: Int,
     private val tracks: List<List<RawEvent>>,
 ) {
+    /** division 是否 SMPTE 时间码（tempo 不参与计时）。 */
+    val isSmpte: Boolean
+        get() = division and 0x8000 != 0
     private data class RawEvent(val tick: Int, val bytes: ByteArray, val channel: Int?)
 
     // notes 已按 start 升序。二分找第一个 start > time 的下标。
@@ -744,9 +747,16 @@ class ParsedMidi private constructor(
             tempos: List<Pair<Int, Int>>,
         ): (Int) -> Double {
             if (division and 0x8000 != 0) {
-                val fps = (-(division shr 8).toByte().toInt()).toDouble()
+                val fpsCode = -(division shr 8).toByte().toInt()
                 val tpf = (division and 0xFF).toDouble()
-                val rate = maxOf(1.0, fps * tpf)
+                // 29 = drop-frame 29.97，与 CoreMidi 同口径；
+                // 非法帧率/每帧 tick 为 0 不静默按 1 tick/s
+                require(fpsCode in 1..60 && tpf >= 1.0) {
+                    "MIDI SMPTE division 异常，文件损坏"
+                }
+                val fps = if (fpsCode == 29) 29.97
+                    else fpsCode.toDouble()
+                val rate = fps * tpf
                 return { tick -> tick.toDouble() / rate }
             }
             val ppq = maxOf(1, division).toDouble()

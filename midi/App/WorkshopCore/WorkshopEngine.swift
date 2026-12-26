@@ -19,6 +19,16 @@ enum WCEngine {
     /// 鼓不移调、不叠加；同音色不重复叠加；音量归零不生成命令。
     static func effectiveNotes(_ song: WCSong,
                                _ opt: WCOptions) -> [WCNote] {
+        effectiveNotesWithStats(song, opt).notes
+    }
+
+    /// 同 effectiveNotes，另报因音量归零被丢弃的音数
+    /// （原音量<=0、通道音量乘后归零/取整归零、叠加
+    /// 分摊后归零）：函数包报告计数用，静音声部不算。
+    static func effectiveNotesWithStats(
+        _ song: WCSong, _ opt: WCOptions
+    ) -> (notes: [WCNote], droppedZeroVolume: Int) {
+        var droppedZeroVolume = 0
         let opt = opt.validated()
         let speed = opt.speed
         let transpose = opt.transpose
@@ -40,8 +50,12 @@ enum WCEngine {
         for ev in song.notes {
             let inRange = (0...15).contains(ev.channel)
             guard !(inRange ? muted[ev.channel]
-                      : opt.mutedChannels.contains(ev.channel)),
-                  ev.volume.isFinite, ev.volume > 0 else { continue }
+                      : opt.mutedChannels.contains(ev.channel))
+            else { continue }
+            guard ev.volume.isFinite, ev.volume > 0 else {
+                droppedZeroVolume += 1
+                continue
+            }
             let sound = (inRange ? overrides[ev.channel]
                          : opt.soundOverrides[ev.channel]) ?? ev.sound
             let isDrums = sound == .drums
@@ -55,7 +69,10 @@ enum WCEngine {
                 : (opt.channelVolumes[ev.channel] ?? 1.0)
             let volume = volMul == 1.0 ? ev.volume
                 : (ev.volume * volMul * 100.0).rounded() / 100.0
-            guard volume > 0 else { continue }
+            guard volume > 0 else {
+                droppedZeroVolume += 1
+                continue
+            }
             if sound == ev.sound, shifted == ev.midi,
                tick == ev.gameTick, volume == ev.volume,
                ev.pitch.isFinite {
@@ -69,7 +86,7 @@ enum WCEngine {
                 pitch: sound.pitch(forMidi: shifted)))
         }
         guard opt.layerEnabled, opt.layerSound != .drums else {
-            return sortedByTick(base)
+            return (sortedByTick(base), droppedZeroVolume)
         }
         var result: [WCNote] = []
         result.reserveCapacity(base.count * 2)
@@ -79,7 +96,10 @@ enum WCEngine {
                 continue
             }
             let shared = (ev.volume / sqrt(2.0) * 100.0).rounded() / 100.0
-            guard shared > 0 else { continue }
+            guard shared > 0 else {
+                droppedZeroVolume += 1
+                continue
+            }
             var main = ev
             main.volume = shared
             result.append(main)
@@ -89,7 +109,7 @@ enum WCEngine {
             layer.pitch = opt.layerSound.pitch(forMidi: ev.midi)
             result.append(layer)
         }
-        return sortedByTick(result)
+        return (sortedByTick(result), droppedZeroVolume)
     }
 
     /// 已按 tick 有序（解析产物常态、变换单调）时免排序：
@@ -134,6 +154,17 @@ enum WCEngine {
         if volumeCache.count < 4096 { volumeCache[key] = s }
         formatLock.unlock()
         return s
+    }
+
+    /// 音高按八度折叠进 0.5...2.0（函数包口径：
+    /// playsound note.* 有效域；域外音高整八度搬回，
+    /// 音名不变只换八度）。非有限/非正回落 1。
+    static func foldedPitch(_ pitch: Double) -> Double {
+        guard pitch.isFinite, pitch > 0 else { return 1 }
+        var value = pitch
+        while value > 2.0 { value /= 2.0 }
+        while value < 0.5 { value *= 2.0 }
+        return value
     }
 
     static func formatPitch(_ note: WCNote) -> String {
@@ -191,15 +222,26 @@ enum WCEngine {
             + "@s ~ ~ ~ \(vol) \(formatPitch(note)) \(vol)"
     }
 
-    /// 函数包路径命令正文：桶文件以
-    /// execute @s[scores={clock=t}] ~ ~1.62 ~ 执行，
-    /// 这里只给 playsound 本体（@s 单份 + minvol），
-    /// 绝不带 execute @a / playsound @a 嵌套。
+    /// 函数包路径命令正文：只给 playsound 本体
+    /// （@s 单份 + minvol），execute 包装由桶文件
+    /// 按所选语法加（网易 execute @s[scores=…]
+    /// ~ ~1.62 ~ / 国际 execute as @a[scores=…]
+    /// at @s positioned ~ ~1.62 ~ run），绝不在
+    /// 正文里嵌套 execute @a / playsound @a。
+    /// 音高按八度折叠进 0.5...2.0（函数包口径，
+    /// 塔路径全音域直写不变）。
     static func functionCommand(for note: WCNote,
-                                volume: Double) -> String {
+                                volume: Double,
+                                syntax: WCCommandSyntax) -> String {
+        _ = syntax // 正文两语法同形，差异在桶包装层
         let vol = formatVolume(volume)
+        var folded = note
+        folded.pitch = foldedPitch(
+            note.pitch.isFinite && note.pitch > 0
+                ? note.pitch
+                : note.sound.pitch(forMidi: note.midi))
         return "playsound note.\(soundId(of: note)) @s ~ ~ ~ "
-            + "\(vol) \(formatPitch(note)) \(vol)"
+            + "\(vol) \(formatPitch(folded)) \(vol)"
     }
 
     /// 去重后的一条命令及其代表音符。
@@ -216,6 +258,19 @@ enum WCEngine {
                               syntax: WCCommandSyntax,
                               forFunction: Bool = false)
         -> [DedupedCommand] {
+        dedupCommandsWithStats(
+            notes, syntax: syntax,
+            forFunction: forFunction).commands
+    }
+
+    /// 同 dedupCommands，另报合并后音量取整归零被
+    /// 丢弃的组数与音高被八度折叠的组数（函数包
+    /// 报告计数用；塔路径折叠恒 0）。
+    static func dedupCommandsWithStats(
+        _ notes: [WCNote], syntax: WCCommandSyntax,
+        forFunction: Bool = false
+    ) -> (commands: [DedupedCommand],
+          droppedZeroVolume: Int, pitchFolded: Int) {
         struct Key: Hashable {
             var tick: Int
             var sound: String
@@ -226,8 +281,18 @@ enum WCEngine {
         var groups: [Key: (WCNote, Double)] = [:]
         groups.reserveCapacity(min(notes.count, maxExportBlocks))
         for ev in notes {
+            // 函数包去重键用折叠后音高：pitch 4 与 2
+            // 折叠后同音，必须先合并再发声，不能两条
+            // 同音叠播。塔路径键不变。
+            var keyNote = ev
+            if forFunction {
+                keyNote.pitch = foldedPitch(
+                    ev.pitch.isFinite && ev.pitch > 0
+                        ? ev.pitch
+                        : ev.sound.pitch(forMidi: ev.midi))
+            }
             let key = Key(tick: ev.gameTick, sound: soundId(of: ev),
-                          pitch: formatPitch(ev))
+                          pitch: formatPitch(keyNote))
             if let existing = groups[key] {
                 groups[key] = (existing.0,
                                existing.1 + ev.volume * ev.volume)
@@ -236,27 +301,47 @@ enum WCEngine {
                 order.append(key)
             }
         }
-        return order.compactMap { key in
+        var droppedZeroVolume = 0
+        var pitchFolded = 0
+        let commands = order.compactMap {
+            key -> DedupedCommand? in
             guard let (ev, energy) = groups[key] else { return nil }
             let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
-            guard vol > 0 else { return nil }
+            guard vol > 0 else {
+                droppedZeroVolume += 1
+                return nil
+            }
             var note = ev
             note.volume = vol
+            if forFunction {
+                let rawPitch = ev.pitch.isFinite && ev.pitch > 0
+                    ? ev.pitch
+                    : ev.sound.pitch(forMidi: ev.midi)
+                if !(0.5...2.0).contains(rawPitch) {
+                    pitchFolded += 1
+                }
+                note.pitch = foldedPitch(rawPitch)
+            }
             return DedupedCommand(
                 tick: ev.gameTick,
                 command: forFunction
-                    ? functionCommand(for: ev, volume: vol)
+                    ? functionCommand(for: ev, volume: vol,
+                                      syntax: syntax)
                     : command(for: ev, volume: vol,
                               syntax: syntax),
                 note: note)
         }
+        return (commands, droppedZeroVolume, pitchFolded)
     }
 
     /// 函数包去重命令（单份 @s 正文，与塔路径区分）。
+    /// 语法必须由调用方按所选三档解析后传入，
+    /// 绝不写死网易：正文同形，但桶包装/自检/
+    /// 回执全链以此语法为准。
     static func dedupFunctionCommands(
-        _ notes: [WCNote]
+        _ notes: [WCNote], syntax: WCCommandSyntax
     ) -> [DedupedCommand] {
-        dedupCommands(notes, syntax: .netease, forFunction: true)
+        dedupCommands(notes, syntax: syntax, forFunction: true)
     }
 
     /// 计数型去重（估算专用）：与 dedupCommands 同键同
@@ -265,6 +350,19 @@ enum WCEngine {
     /// 超限曲估算不再全曲扫描。返回值 >上限 时为封顶值
     /// （maxExportBlocks+1），只用于超限拦截口径。
     static func countDeduped(_ notes: [WCNote]) -> Int {
+        countDedupedWithFunctionStats(notes).events
+    }
+
+    /// 同 countDeduped，另算函数包口径：去重键
+    /// 用折叠后音高（pitch 4 与 2 合并），实际
+    /// 生成音数 + 24/tick 摊开后时长，与函数包
+    /// 生成报告一致，界面预览不再拿塔口径冒充。
+    /// 塔组数超上限后塔计数封顶停更，函数口径
+    /// 继续扫完（函数包不受塔上限约束）。
+    static func countDedupedWithFunctionStats(
+        _ notes: [WCNote]
+    ) -> (events: Int, functionEvents: Int,
+          functionDurationTicks: Int) {
         struct Key: Hashable {
             var tick: Int
             var sound: String
@@ -272,7 +370,11 @@ enum WCEngine {
         }
         var energy: [Key: Double] = [:]
         energy.reserveCapacity(min(notes.count, maxExportBlocks))
+        var functionEnergy: [Key: Double] = [:]
+        functionEnergy.reserveCapacity(
+            min(notes.count, maxExportBlocks))
         var live = 0
+        var towerCapped = false
         // 有效判定与 dedupCommands 逐字同式（sqrt 后取整），
         // 不用 Σv²>=0.005² 近似——浮点边缘会差 1 组，
         // 估算块数与真导出对不上（自测实测抓到）
@@ -280,17 +382,49 @@ enum WCEngine {
             min(1.0, (sqrt(e) * 100.0).rounded() / 100.0) > 0
         }
         for ev in notes {
-            let key = Key(tick: ev.gameTick, sound: soundId(of: ev),
-                          pitch: formatPitch(ev))
-            let before = energy[key] ?? 0
-            let after = before + ev.volume * ev.volume
-            energy[key] = after
-            if !isLive(before), isLive(after) {
-                live += 1
-                if live > maxExportBlocks { return live }
+            let sound = soundId(of: ev)
+            if !towerCapped {
+                let key = Key(tick: ev.gameTick, sound: sound,
+                              pitch: formatPitch(ev))
+                let before = energy[key] ?? 0
+                let after = before + ev.volume * ev.volume
+                energy[key] = after
+                if !isLive(before), isLive(after) {
+                    live += 1
+                    if live > maxExportBlocks {
+                        towerCapped = true
+                    }
+                }
             }
+            var folded = ev
+            folded.pitch = foldedPitch(
+                ev.pitch.isFinite && ev.pitch > 0
+                    ? ev.pitch
+                    : ev.sound.pitch(forMidi: ev.midi))
+            let functionKey = Key(
+                tick: ev.gameTick, sound: sound,
+                pitch: formatPitch(folded))
+            functionEnergy[functionKey, default: 0]
+                += ev.volume * ev.volume
         }
-        return live
+        let functionTicks = functionEnergy
+            .filter { isLive($0.value) }
+            .map(\.key.tick).sorted()
+        // 24/tick 摊开时长模拟（与 spreadTicks
+        // 同式，不抛错：超上限时长原样报，生成
+        // 时再明示拒绝）。
+        var perTick: [Int: Int] = [:]
+        var duration = 0
+        for tick in functionTicks {
+            var t = max(0, tick)
+            while perTick[t, default: 0]
+                    >= WCMcFolder.maxNotesPerTick {
+                t += 1
+            }
+            perTick[t, default: 0] += 1
+            duration = max(duration, t)
+        }
+        return (live, functionTicks.count, duration)
     }
 
     /// 导出前命令样例：与实际导出同一条链，首条为 gamerule。
@@ -712,8 +846,10 @@ enum WCEngine {
 
     static func estimate(_ song: WCSong, notes: [WCNote],
                          _ opt: WCOptions) -> WCEstimate {
-        // 计数型去重：不拼十万条命令串，超 150k 早停
-        let events = countDeduped(notes)
+        // 计数型去重：不拼十万条命令串，塔口径
+        // 超 150k 封顶，函数口径同遍算清。
+        let counted = countDedupedWithFunctionStats(notes)
+        let events = counted.events
         let baseEvents: Int
         if opt.layerEnabled, opt.layerSound != .drums {
             var baseOpt = opt
@@ -722,8 +858,12 @@ enum WCEngine {
         } else {
             baseEvents = events
         }
-        return estimateFromCounts(events: events,
-                                  baseEvents: baseEvents, opt)
+        var estimate = estimateFromCounts(
+            events: events, baseEvents: baseEvents, opt)
+        estimate.functionEvents = counted.functionEvents
+        estimate.functionDurationTicks =
+            counted.functionDurationTicks
+        return estimate
     }
 
     /// 已有去重计数时只算尺寸/超限（换布局/边长不重数全曲，

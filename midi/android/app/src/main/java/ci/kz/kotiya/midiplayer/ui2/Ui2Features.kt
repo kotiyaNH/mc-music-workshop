@@ -216,9 +216,14 @@ internal fun Ui2FeaturesPanel(
 
     fun playQueue(queue: List<CoreTrack>, start: CoreTrack) {
         if (queue.isEmpty()) return
-        CorePlayer.setQueue(queue)
-        CorePlayer.load(start, autoplay = true)
-        library.recordPlayed(start.id)
+        if (CorePlayer.state.value.currentTrack?.id !=
+            start.id
+        ) {
+            library.recordPlayed(start.id)
+        }
+        // 统一入口：当前曲 toggle、别的曲单 load
+        // 带断点 resume（旧版歌单入口丢断点重播）。
+        CorePlayer.playFromLibrary(start, queue)
     }
 
     // 多栏密度：<640 单列，640-1023 双列，>=1024 三列；

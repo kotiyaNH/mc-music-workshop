@@ -344,9 +344,11 @@ struct UI2RootContainer: View {
                 await Task.yield()
                 let imported = await library.importFilesAsync(at: plain)
                 if let first = imported.first {
+                    // 单 load 带断点（旧入口双解析）
                     engine.playFromLibrary(
                         first, queue: library.tracks,
-                        library: library)
+                        resumePosition:
+                            library.resumePosition(for: first))
                     openTab(.explore)
                 } else if library.errorMessage == nil {
                     library.errorMessage =

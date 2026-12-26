@@ -1085,7 +1085,12 @@ extension UI2ExploreView {
                                 .combined(with: .opacity))
                     }
                     if isCurrent {
-                        Text(engine.isPlaying ? "· 播放中" : "· 已打开")
+                        Text(engine.isPreparingPlayback
+                             ? "· 准备中"
+                             : engine.loadFailed
+                                 ? "· 播放失败，点按重试"
+                                 : engine.isPlaying
+                                     ? "· 播放中" : "· 已打开")
                     }
                 }
                 .font(.system(size: 12, weight: .semibold))
@@ -1116,12 +1121,30 @@ extension UI2ExploreView {
                               ? 44 : 56)
             // 2ONE 白色大圆播放键：恒白底黑图标（不随深浅反转）
             Button { playOrToggle(track) } label: {
-                Image(systemName: isCurrent && engine.isPlaying
-                      ? "pause.fill" : "play.fill")
-                    .contentTransition(.symbolEffect(.replace))
-                    .font(.system(size: isLandscape ? 19
-                                      : (isNarrowCard ? 20 : 24),
-                                  weight: .bold))
+                Group {
+                    if isCurrent
+                        && engine.isPreparingPlayback {
+                        PreparingPlaybackIndicator(
+                            color: .black)
+                    } else if isCurrent
+                                && engine.loadFailed {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(
+                                size: isLandscape ? 19
+                                    : (isNarrowCard ? 20 : 24),
+                                weight: .bold))
+                    } else {
+                        Image(systemName:
+                              isCurrent && engine.isPlaying
+                              ? "pause.fill" : "play.fill")
+                            .contentTransition(
+                                .symbolEffect(.replace))
+                            .font(.system(
+                                size: isLandscape ? 19
+                                    : (isNarrowCard ? 20 : 24),
+                                weight: .bold))
+                    }
+                }
                     .foregroundStyle(.black)
                     .frame(width: isLandscape ? 48
                                : (isNarrowCard ? 52 : 64),
@@ -1138,9 +1161,13 @@ extension UI2ExploreView {
             .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
             .zIndex(3)
             .accessibilityLabel(
-                isCurrent && engine.isPlaying
-                    ? "暂停 \(displayTitle(track))"
-                    : "播放 \(displayTitle(track))")
+                isCurrent && engine.isPreparingPlayback
+                    ? "准备中 \(displayTitle(track))"
+                    : isCurrent && engine.loadFailed
+                        ? "重试播放 \(displayTitle(track))"
+                        : isCurrent && engine.isPlaying
+                            ? "暂停 \(displayTitle(track))"
+                            : "播放 \(displayTitle(track))")
         }
         .padding(.horizontal,
                  isLandscape || isNarrowCard ? 16 : 20)
@@ -1193,11 +1220,22 @@ extension UI2ExploreView {
             // 更换封面入口不藏：长按与 ··· 菜单
             // 同一份（大卡/列表/专辑/歌单曲目行）
             Button {
-                coverTarget = coverAsAlbum
-                    ? .album(id: track.id,
-                             title: displayTitle(track))
-                    : .track(id: ui2CoverFingerprint(track),
-                             title: displayTitle(track))
+                if coverAsAlbum {
+                    coverTarget = .album(
+                        id: track.id,
+                        title: displayTitle(track))
+                } else {
+                    // 指纹含整文件 SHA256：后台算完
+                    // 再开选择器，不卡菜单点按主线程
+                    let title = displayTitle(track)
+                    Task {
+                        let fingerprint =
+                            await MidiCoverArtEngine
+                                .coverFingerprint(for: track)
+                        coverTarget = .track(
+                            id: fingerprint, title: title)
+                    }
+                }
             } label: {
                 Label("更换封面",
                       systemImage: "photo.on.rectangle")
@@ -1205,13 +1243,35 @@ extension UI2ExploreView {
         }
     }
 
+    /// 全入口统一：当前曲 toggle（准备中再点不取消
+    /// 意图，见 CorePlayer.togglePlay），非当前曲
+    /// 单 load 带断点点播。
     private func playOrToggle(_ track: CoreTrack) {
+        playOrToggle(track, queue: filtered)
+    }
+
+    private func playOrToggle(_ track: CoreTrack,
+                              queue: [CoreTrack]) {
         if engine.currentTrack?.id == track.id {
             engine.togglePlay()
         } else {
-            engine.playFromLibrary(track, queue: filtered,
-                                   library: library)
+            engine.playFromLibrary(
+                track, queue: queue,
+                resumePosition:
+                    library.resumePosition(for: track))
         }
+    }
+
+    /// 集合（歌单/智能列表）播放键文案：首曲即当前
+    /// 曲时与 toggle 行为对齐，不再写「播放」却暂停。
+    private func collectionPlayLabel(
+        first: CoreTrack, fallback: String) -> String {
+        guard engine.currentTrack?.id == first.id else {
+            return fallback
+        }
+        if engine.isPreparingPlayback { return "准备中" }
+        if engine.loadFailed { return "重试播放" }
+        return engine.isPlaying ? "暂停" : fallback
     }
 
 }
@@ -1304,15 +1364,32 @@ extension UI2ExploreView {
                         .accessibilityHidden(true)
                 }
                 if isCurrent {
-                    Image(systemName: engine.isPlaying
-                          ? "waveform" : "play.fill")
-                        .symbolEffect(.variableColor.iterative,
-                                      isActive: engine.isPlaying)
-                        .contentTransition(
-                            .symbolEffect(.replace))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.accent)
-                        .accessibilityHidden(true)
+                    if engine.isPreparingPlayback {
+                        PreparingPlaybackIndicator(
+                            color: DesignTokens.accent)
+                            .frame(width: 18, height: 18)
+                    } else if engine.loadFailed {
+                        Image(systemName:
+                              "exclamationmark.triangle.fill")
+                            .font(.system(size: 13,
+                                          weight: .semibold))
+                            .foregroundStyle(
+                                DesignTokens.accent)
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: engine.isPlaying
+                              ? "waveform" : "play.fill")
+                            .symbolEffect(
+                                .variableColor.iterative,
+                                isActive: engine.isPlaying)
+                            .contentTransition(
+                                .symbolEffect(.replace))
+                            .font(.system(size: 13,
+                                          weight: .semibold))
+                            .foregroundStyle(
+                                DesignTokens.accent)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             .contentShape(Rectangle())
@@ -1322,7 +1399,12 @@ extension UI2ExploreView {
         .accessibilityValue(
             [library.isFavorite(track) ? "已收藏" : nil,
              isCurrent
-                ? (engine.isPlaying ? "正在播放" : "当前曲目")
+                ? (engine.isPreparingPlayback
+                   ? "准备中"
+                   : engine.loadFailed
+                       ? "播放失败，点按重试"
+                       : engine.isPlaying
+                           ? "正在播放" : "当前曲目")
                 : nil]
                 .compactMap { $0 }
                 .joined(separator: "，"))
@@ -1788,14 +1870,28 @@ extension UI2ExploreView {
                             start: 0.46)
             VStack(spacing: 5) {
                 if isCurrent {
-                    Image(systemName: engine.isPlaying
-                          ? "waveform" : "play.fill")
-                        .symbolEffect(.variableColor.iterative,
-                                      isActive: engine.isPlaying)
-                        .contentTransition(
-                            .symbolEffect(.replace))
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
+                    if engine.isPreparingPlayback {
+                        PreparingPlaybackIndicator(
+                            color: .white)
+                            .frame(width: 20, height: 20)
+                    } else if engine.loadFailed {
+                        Image(systemName:
+                              "exclamationmark.triangle.fill")
+                            .font(.system(size: 15,
+                                          weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Image(systemName: engine.isPlaying
+                              ? "waveform" : "play.fill")
+                            .symbolEffect(
+                                .variableColor.iterative,
+                                isActive: engine.isPlaying)
+                            .contentTransition(
+                                .symbolEffect(.replace))
+                            .font(.system(size: 15,
+                                          weight: .bold))
+                            .foregroundStyle(.white)
+                    }
                 }
                 Text(displayTitle(track))
                     .font(DesignTokens.headingFont(20))
@@ -2085,11 +2181,15 @@ extension UI2ExploreView {
         .contextMenu {
             Button {
                 if let first = tracks.first {
-                    engine.playFromLibrary(
-                        first, queue: tracks, library: library)
+                    playOrToggle(first, queue: tracks)
                 }
             } label: {
-                Label("播放智能列表", systemImage: "play")
+                Label(tracks.first.map {
+                          collectionPlayLabel(
+                              first: $0,
+                              fallback: "播放智能列表")
+                      } ?? "播放智能列表",
+                      systemImage: "play")
             }
             .disabled(tracks.isEmpty)
             if !tracks.isEmpty {
@@ -2388,14 +2488,32 @@ extension UI2ExploreView {
                         shuffleButton(queue: tracks,
                                           size: isLandscape ? 44 : 56)
                         Button {
-                            engine.playFromLibrary(
-                                first, queue: tracks,
-                                library: library)
+                            playOrToggle(first, queue: tracks)
                         } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(
-                                    size: isLandscape ? 19 : 24,
-                                    weight: .bold))
+                            Group {
+                                if engine.currentTrack?.id
+                                    == first.id,
+                                   engine.isPreparingPlayback {
+                                    PreparingPlaybackIndicator(
+                                        color: .black)
+                                } else {
+                                    Image(systemName:
+                                          engine.currentTrack?.id
+                                              == first.id
+                                              && engine.isPlaying
+                                          ? "pause.fill"
+                                          : engine.currentTrack?.id
+                                                  == first.id
+                                                  && engine
+                                                      .loadFailed
+                                              ? "arrow.clockwise"
+                                              : "play.fill")
+                                        .font(.system(
+                                            size: isLandscape
+                                                ? 19 : 24,
+                                            weight: .bold))
+                                }
+                            }
                                 .foregroundStyle(.black)
                                 .frame(
                                     width: isLandscape ? 48 : 64,
@@ -2406,7 +2524,10 @@ extension UI2ExploreView {
                         .buttonStyle(PressScaleButtonStyle())
                         .shadow(color: .black.opacity(0.35),
                                 radius: 12, y: 5)
-                        .accessibilityLabel("播放歌单")
+                        .accessibilityLabel(
+                            collectionPlayLabel(
+                                first: first,
+                                fallback: "播放歌单"))
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 14)
@@ -2455,12 +2576,15 @@ extension UI2ExploreView {
             } else {
                 Button {
                     if let first = tracks.first {
-                        engine.playFromLibrary(
-                            first, queue: tracks,
-                            library: library)
+                        playOrToggle(first, queue: tracks)
                     }
                 } label: {
-                    Label("播放智能列表", systemImage: "play")
+                    Label(tracks.first.map {
+                              collectionPlayLabel(
+                                  first: $0,
+                                  fallback: "播放智能列表")
+                          } ?? "播放智能列表",
+                          systemImage: "play")
                 }
                 .disabled(tracks.isEmpty)
                 if !tracks.isEmpty {
@@ -2540,12 +2664,7 @@ extension UI2ExploreView {
                 .foregroundStyle(.white.opacity(0.62))
                 .frame(width: 28, alignment: .center)
             Button {
-                if isCurrent {
-                    engine.togglePlay()
-                } else {
-                    engine.playFromLibrary(track, queue: queue,
-                                           library: library)
-                }
+                playOrToggle(track, queue: queue)
             } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(displayTitle(track))
@@ -2569,6 +2688,25 @@ extension UI2ExploreView {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
+            if isCurrent {
+                if engine.isPreparingPlayback {
+                    PreparingPlaybackIndicator(color: .white)
+                        .frame(width: 18, height: 18)
+                } else if engine.loadFailed {
+                    Image(systemName:
+                          "exclamationmark.triangle.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .accessibilityLabel("播放失败")
+                } else if engine.isPlaying {
+                    Image(systemName: "waveform")
+                        .symbolEffect(.variableColor.iterative,
+                                      isActive: true)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .accessibilityLabel("正在播放")
+                }
+            }
             if isExportedTrack(track) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .bold))
@@ -2619,8 +2757,10 @@ extension UI2ExploreView {
                     current in queue.contains { $0.id == current.id }
                 } ?? false
                 if !currentInQueue, let pick = queue.randomElement() {
-                    engine.playFromLibrary(pick, queue: queue,
-                                           library: library)
+                    engine.playFromLibrary(
+                        pick, queue: queue,
+                        resumePosition:
+                            library.resumePosition(for: pick))
                 }
             }
         } label: {

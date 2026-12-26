@@ -325,7 +325,9 @@ final class WCWorkshopSession: ObservableObject {
             setStatus(limitError, .error)
             return
         }
-        guard estimate.events > 0 else {
+        guard (kind.isFunctionKind
+                ? estimate.functionEvents
+                : estimate.events) > 0 else {
             setStatus("当前没有可导出的命令：检查声部静音"
                 + "是否把声部全关了。", .warning)
             return
@@ -367,7 +369,9 @@ final class WCWorkshopSession: ObservableObject {
             setStatus(limitError, .error)
             return
         }
-        guard estimate.events > 0 else {
+        guard (kind.isFunctionKind
+                ? estimate.functionEvents
+                : estimate.events) > 0 else {
             setStatus("当前没有可导出的命令：检查声部静音"
                 + "是否把声部全关了。", .warning)
             return
@@ -390,7 +394,8 @@ final class WCWorkshopSession: ObservableObject {
             let receipt = kind == .injectFunctionSave
                 ? try WCInjector.injectFunction(
                     saveURL: saveURL, outputURL: destination,
-                    song: song, opt: opt, fileName: "",
+                    song: song, opt: opt, commandStyle: style,
+                    fileName: "",
                     onProgress: progress, cancel: token)
                 : try WCInjector.inject(
                     saveURL: saveURL, outputURL: destination,
@@ -446,11 +451,16 @@ final class WCWorkshopSession: ObservableObject {
                             // （如状态/WAL 提醒），不显示
                             // 警告态冒充失败。
                             session.setStatus(
-                                "\(receipt.fileName) 已生成（\(warning)）",
+                                "\(receipt.fileName) 已生成"
+                                + "（实际语法："
+                                + "\(receipt.syntax.label)；"
+                                + "\(warning)）",
                                 .success)
                         } else {
                             session.setStatus(
-                                "\(receipt.fileName) 已生成，"
+                                "\(receipt.fileName) 已生成"
+                                    + "（实际语法："
+                                    + "\(receipt.syntax.label)），"
                                     + "在分享面板里存到「文件」或发给游戏。",
                                 .success)
                         }

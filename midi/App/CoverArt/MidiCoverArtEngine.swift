@@ -89,6 +89,21 @@ enum MidiCoverArtEngine {
         }
     }
 
+    /// 单曲封面指纹（后台算）：更换封面入口用。
+    /// fingerprintKey 会整文件流式 SHA256，旧入口
+    /// 在菜单点按的主线程同步算，大 MIDI 点「更换
+    /// 封面」直接卡住界面/播放调度；此处 detached
+    /// 后台算（命中内容哈希缓存时近乎即时），
+    /// 调用方 await 后再开选择器。
+    static func coverFingerprint(for track: CoreTrack)
+        async -> String {
+        await Task.detached(priority: .userInitiated) {
+            let key = CoreSyncKeys.fingerprintKey(of: track)
+            return CoreSyncKeys.parseKey(key)?.fingerprint
+                ?? key
+        }.value
+    }
+
     /// 同步窥内存签名缓存（不触发提取）：切歌时命中
     /// 直接换新封面，不先清成占位闪一帧。键口径与
     /// extractSignature 一致（track.id + 文件戳）。

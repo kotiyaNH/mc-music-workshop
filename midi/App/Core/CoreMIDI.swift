@@ -447,7 +447,14 @@ struct CoreParsedMIDI {
             // 29.97 drop-frame 按 30000/1001
             let realFPS = fps == 29 ? 30000.0 / 1001.0 : Double(fps)
             smpteSecondsPerTick = 1.0 / (realFPS * Double(ticksPerFrame))
-            division = 480  // 小节换算等效 PPQ
+            // 等效 PPQ 按 120BPM（一拍 0.5 秒）换算：
+            // division 个 SMPTE tick ≈ 0.5 秒，小节/拍
+            // 换算与 renderSMF 的 tempo 口径一致。
+            // 旧版写死 480：1000 tick/秒的 SMPTE 曲
+            // 一拍被算成 0.48 秒、SF2 渲染更按
+            // 480PPQ/500000mpq 把速度整体放错倍率。
+            division = min(32_767, max(1, Int(
+                (0.5 / smpteSecondsPerTick).rounded())))
         } else {
             guard division > 0 else {
                 throw CoreMIDIParseError.unsupportedDivision
@@ -957,7 +964,23 @@ struct CoreParsedMIDI {
         let startTick = tick(atSeconds: max(0, options.startSeconds))
         let chase = options.precomputedChase
             ?? chaseState(atSeconds: max(0, options.startSeconds))
-        let ppq = isSMPTE ? 480 : max(1, division)
+        // SMPTE：division 已是等效 PPQ（见解析处），
+        // tempo 必须按真实秒/tick 反算 mpq=
+        // secondsPerTick×ppq×1e6，事件 tick 原样
+        // 输出才与原曲同速；旧版 480PPQ+默认
+        // 500000mpq，tick 率不是 960/秒的 SMPTE
+        // 曲 SF2 播放整体变速（时长/进度全错位）。
+        let ppq = max(1, division)
+        func effectiveMPQ(
+            _ segment: TempoSegment) -> Int {
+            guard isSMPTE else {
+                return segment.microsPerQuarter
+            }
+            let mpq = segment.secondsPerTick
+                * Double(ppq) * 1_000_000
+            guard mpq.isFinite else { return 500_000 }
+            return min(0xFF_FFFF, max(1, Int(mpq.rounded())))
+        }
 
         // 事件流起点二分（旧版 where 全扫跳过切点前事件）
         var eventIndex = 0
@@ -1013,7 +1036,7 @@ struct CoreParsedMIDI {
             emit(0, meta)
         }
         let currentSeg = segment(forTick: startTick)
-        emit(0, Self.metaTempo(currentSeg.microsPerQuarter))
+        emit(0, Self.metaTempo(effectiveMPQ(currentSeg)))
         let denPow = UInt8(max(0, Int(log2(Double(
             max(1, timeSignatureDenominator))))))
         emit(0, [0xFF, 0x58, 0x04,
@@ -1142,8 +1165,8 @@ struct CoreParsedMIDI {
             if tempoTick == .max, offTick == .max,
                nextEventTick == .max { break }
             if tempoTick <= offTick, tempoTick <= nextEventTick {
-                emit(tempoTick, Self.metaTempo(
-                    tempoSegments[tempoIndex].microsPerQuarter))
+                emit(tempoTick, Self.metaTempo(effectiveMPQ(
+                    tempoSegments[tempoIndex])))
                 tempoIndex += 1
                 continue
             }

@@ -440,17 +440,15 @@ fun StartMenu(
     val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {
-        if (CorePlayer.state.value.currentTrack?.id == track.id) {
-            CorePlayer.togglePlay()
-        } else {
-            CorePlayer.setQueue(tracks)
+        if (CorePlayer.state.value.currentTrack?.id != track.id) {
             library.recordPlayed(track.id)
-            CorePlayer.load(
-                track,
-                autoplay = true,
-                startAt = library.resumePosition(track.id, track.duration),
-            )
         }
+        CorePlayer.playFromLibrary(
+            track, tracks,
+            resumePosition = library.resumePosition(
+                track.id, track.duration,
+            ),
+        )
         onDismiss()
     }
 

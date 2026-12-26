@@ -339,6 +339,24 @@ internal fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed 
     )
 }
 
+/** 回执警告拼装：只挑生成相关警告，空则不带前缀。 */
+private fun receiptWarningText(
+    warnings: List<String>,
+): String {
+    val keys = listOf(
+        "主簇", "Jaccard", "摊开", "音量归零", "折叠",
+        "时钟", "压扁", "警告",
+    )
+    val picked = warnings.filter { warning ->
+        keys.any { warning.contains(it) }
+    }
+    return if (picked.isEmpty()) {
+        ""
+    } else {
+        " 回执警告：" + picked.joinToString("；")
+    }
+}
+
 @Composable
 internal fun Ui2WorkshopPanel(
     currentSong: Song?,
@@ -712,9 +730,6 @@ internal fun Ui2WorkshopPanel(
         if (archiveBusy) return
         archiveBusy = true
         val key = entry.dir.path
-        if (key !in archiveOutputNames) {
-            archiveOutputNames = archiveOutputNames + (key to entry.name)
-        }
         status = "「${entry.name}」进来时是${entry.encryptionLabel}。" +
             if (entry.encryptionLabel == "解密明文") {
                 "只读识别 playsound 序列中…"
@@ -728,8 +743,19 @@ internal fun Ui2WorkshopPanel(
                     McPlaysoundScan.scan(entry.dir, entry.name)
                 }
                 archiveScans = archiveScans + (key to scanned)
+                if (key !in archiveOutputNames) {
+                    // 默认输出名：存档识别原曲名优先，
+                    // 其次存档名；手改过不覆盖。
+                    archiveOutputNames = archiveOutputNames +
+                        (key to (scanned.detectedTitle
+                            ?: entry.name))
+                }
                 if (scanned.playsoundCount > 0) {
-                    status = "识别完成：${scanned.playsoundCount} 音 · " +
+                    status = "识别完成：" +
+                        (scanned.detectedTitle?.let {
+                            "原曲名「$it」· "
+                        } ?: "") +
+                        "${scanned.playsoundCount} 音 · " +
                         "${scanned.sequenceCount} 条序列 · " +
                         "${scanned.durationTicks} tick" +
                         if (scanned.discardedSequences > 0) {
@@ -767,10 +793,17 @@ internal fun Ui2WorkshopPanel(
             ?: entry.name
         scope.launch {
             try {
+                val syntax = effectiveSyntax(
+                    Ui2ExportKind.FUNCTION_PACK,
+                )
+                var receiptWarnings: List<String> = emptyList()
                 val out = withContext(Dispatchers.IO) {
-                    val files = McPlaysoundScan.makeExportFiles(
-                        scanned, outputName,
-                    )
+                    val (files, receipt) = McPlaysoundScan
+                        .makeExportFilesWithReceipt(
+                            scanned, outputName, syntax,
+                            displayName = outputName,
+                        )
+                    receiptWarnings = receipt.warnings
                     val dir = File(
                         context.cacheDir, "exports",
                     ).apply { mkdirs() }
@@ -798,14 +831,14 @@ internal fun Ui2WorkshopPanel(
                         }
                     }
                 }
-                status = if (withBeatTableZip) {
+                status = (if (withBeatTableZip) {
                     "已生成行为包与节拍表（zip），" +
                         "解压后把 .mcpack 导入游戏并在" +
                         "世界行为包里启用。"
                 } else {
                     "已生成行为包，把 .mcpack 导入游戏" +
                         "并启用后进世界输入播放指令。"
-                }
+                }) + receiptWarningText(receiptWarnings)
                 statusError = false
                 onExport(out, out.name)
             } catch (e: CancellationException) {
@@ -843,6 +876,13 @@ internal fun Ui2WorkshopPanel(
                     val injected = McPlaysoundScan
                         .injectFunctionIntoSaveZip(
                             tmp, out, scanned, outputName,
+                            syntax = effectiveSyntax(
+                                Ui2ExportKind.INJECT_FUNCTION,
+                            ),
+                            syntaxAutoDetect =
+                                commandStyle ==
+                                CommandStyle.FOLLOW,
+                            displayName = outputName,
                         )
                     val grownKB = ((out.length() -
                         tmp.length()).coerceAtLeast(0) / 1024)
@@ -856,9 +896,17 @@ internal fun Ui2WorkshopPanel(
                     "（自检回读通过：${pair.third.noteCount} 音 · " +
                     "${pair.third.bucketCount} 桶），文件增长约 " +
                     "${pair.second} KB；${pair.third.encryptionNote}；" +
-                    "副本已打开命令开关（原存档不动）。进世界输入 " +
+                    "副本已打开命令开关（原存档不动）；语法 " +
+                    if (pair.third.syntax ==
+                        CommandSyntax.INTERNATIONAL
+                    ) {
+                        "国际新语法"
+                    } else {
+                        "网易旧语法"
+                    } + "。进世界输入 " +
                     "${pair.third.playCommand} 开始播放，输入 " +
-                    "${pair.third.playCommand}_stop 停止。"
+                    "${pair.third.playCommand}_stop 停止。" +
+                    receiptWarningText(pair.third.warnings)
                 statusError = false
                 onExport(pair.first, pair.first.name)
             } catch (e: CancellationException) {
@@ -1150,7 +1198,8 @@ internal fun Ui2WorkshopPanel(
         val options = optionsFor(side).copy(
             syntax = eff,
             syntaxAutoDetect = commandStyle == CommandStyle.FOLLOW &&
-                kind == Ui2ExportKind.INJECT,
+                (kind == Ui2ExportKind.INJECT ||
+                    kind == Ui2ExportKind.INJECT_FUNCTION),
         )
         val expectedEstimate = estimate
         // 导出归属曲在启动时定死：导出途中切歌，完成回执
@@ -1250,21 +1299,38 @@ internal fun Ui2WorkshopPanel(
                             )
                         }
                         Ui2ExportKind.FUNCTION_PACK -> {
-                            val result = McPlaysoundScan.songResult(
-                                rawTitle,
-                                MusicExporter.functionEvents(
-                                    current, options,
-                                ),
-                            )
-                            val bytes = McPlaysoundScan
-                                .makeExportFiles(result, rawTitle)[0].bytes
+                            val (fnEvents, fnDropped) =
+                                MusicExporter
+                                    .functionEventsWithStats(
+                                        current, options,
+                                    )
+                            val result = McPlaysoundScan
+                                .songResult(rawTitle, fnEvents)
+                                .copy(
+                                    droppedZeroVolume =
+                                        fnDropped,
+                                )
+                            val (packFiles, packReceipt) =
+                                McPlaysoundScan
+                                    .makeExportFilesWithReceipt(
+                                        result, rawTitle, eff,
+                                        displayName = rawTitle,
+                                    )
+                            val bytes = packFiles[0].bytes
                             receipt = MusicExporter.writeAtomically(
                                 cacheFile, bytes, checkCancelled,
                             )
-                            injectNote = "已生成函数行为包（自检回读通过），" +
-                                "进游戏导入并在世界行为包里启用，输入 " +
-                                McPlaysoundScan.playCommand(rawTitle) +
-                                " 播放，停止加 _stop"
+                            injectNote = "已生成函数行为包" +
+                                "（自检回读通过，$tag，" +
+                                "${packReceipt.noteCount} 音），" +
+                                "进游戏导入并在世界行为包里" +
+                                "启用，输入 " +
+                                McPlaysoundScan.playCommand(
+                                    rawTitle,
+                                ) + " 播放，停止加 _stop" +
+                                receiptWarningText(
+                                    packReceipt.warnings,
+                                )
                         }
                         Ui2ExportKind.INJECT_FUNCTION -> {
                             val save = saveFile
@@ -1272,15 +1338,26 @@ internal fun Ui2WorkshopPanel(
                             require(save.isFile && save.canRead()) {
                                 "存档不存在或不可读"
                             }
-                            val result = McPlaysoundScan.songResult(
-                                rawTitle,
-                                MusicExporter.functionEvents(
-                                    current, options,
-                                ),
-                            )
+                            val (fnEvents, fnDropped) =
+                                MusicExporter
+                                    .functionEventsWithStats(
+                                        current, options,
+                                    )
+                            val result = McPlaysoundScan
+                                .songResult(rawTitle, fnEvents)
+                                .copy(
+                                    droppedZeroVolume =
+                                        fnDropped,
+                                )
                             val injected = McPlaysoundScan
                                 .injectFunctionIntoSaveZip(
-                                    save, cacheFile, result, rawTitle,
+                                    save, cacheFile, result,
+                                    rawTitle,
+                                    syntax = eff,
+                                    syntaxAutoDetect =
+                                        commandStyle ==
+                                        CommandStyle.FOLLOW,
+                                    displayName = rawTitle,
                                 )
                             val grownKB = ((cacheFile.length() -
                                 save.length()).coerceAtLeast(0) /
@@ -1290,10 +1367,22 @@ internal fun Ui2WorkshopPanel(
                                 "${injected.bucketCount} 桶），" +
                                 "文件增长约 $grownKB KB；" +
                                 injected.encryptionNote +
-                                "；副本已打开命令开关（原存档不动）。" +
-                                "进世界输入 ${injected.playCommand} " +
+                                "；副本已打开命令开关" +
+                                "（原存档不动）；语法 " +
+                                if (injected.syntax ==
+                                    CommandSyntax.INTERNATIONAL
+                                ) {
+                                    "国际新语法"
+                                } else {
+                                    "网易旧语法"
+                                } + "。进世界输入 " +
+                                "${injected.playCommand} " +
                                 "开始播放，输入 " +
-                                "${injected.playCommand}_stop 停止。"
+                                "${injected.playCommand}_stop " +
+                                "停止。" +
+                                receiptWarningText(
+                                    injected.warnings,
+                                )
                             receipt = MusicExporter.receiptOf(cacheFile)
                         }
                         Ui2ExportKind.INJECT -> {
@@ -2377,7 +2466,14 @@ internal fun Ui2WorkshopPanel(
                                         outputName,
                                     )
                                 Text(
-                                    "导入曲名：${entry.name}",
+                                    "导入曲名：${entry.name}" +
+                                        (scanned.detectedTitle
+                                            ?.let {
+                                                " · 存档识别原曲名" +
+                                                    "「$it」" +
+                                                    "（活动栏优先" +
+                                                    "显示它）"
+                                            } ?: ""),
                                     color = Color.White.copy(
                                         alpha = 0.8f,
                                     ),
@@ -2420,8 +2516,9 @@ internal fun Ui2WorkshopPanel(
                                     )
                                 }
                                 Text(
-                                    "所选曲名/输出名称（默认导入曲名，可改；" +
-                                        "活动栏与函数名跟它）",
+                                    "所选曲名/输出名称（默认识别" +
+                                        "原曲名，可改；函数名跟它，" +
+                                        "活动栏识别名优先）",
                                     color = Color.White.copy(
                                         alpha = 0.8f,
                                     ),

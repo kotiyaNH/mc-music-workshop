@@ -56,38 +56,68 @@ enum WCExporter {
 
 
     /// 函数行为包：当前曲目音符经 effectiveNotes +
-    /// dedupFunctionCommands（@s 单份正文，与塔路径
-    /// 区分）生成计分板调度函数包，与存档识别生成
-    /// 同口径：每玩家一份时钟、活动栏每桶、24/tick
-    /// 摊开不删音、start 含 gamerule 与开始/停止
-    /// 提示、min_engine [1,16,0]。导入游戏、在世界
-    /// 行为包启用后 /function <函数名> 按节拍播放，
-    /// /function <函数名>_stop 停止。生成后自检回读。
+    /// dedupFunctionCommands（@s 单份正文，语法按
+    /// opt.syntax 贯通桶包装/自检/回执，绝不写死
+    /// 网易）生成计分板调度函数包，与存档识别
+    /// 生成同口径：单份时钟+镜像差值同步、活动栏
+    /// 每桶、24/tick 密度限幅摊开不删音、音量
+    /// 归零丢弃计数、音高八度折叠 0.5-2.0、start
+    /// 先清理其它歌、stop 只停执行者、包 UUID/
+    /// 版本随内容哈希、min_engine [1,16,0]。
+    /// 导入游戏启用后 /function <函数名> 播放，
+    /// /function <函数名>_stop 停止。生成后自检。
     static func buildFunctionPackWithReport(
         song: WCSong, opt: WCOptions,
         onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
     ) throws -> (data: Data, report: WCMcGenerationReport) {
         onProgress(0.05, "生成函数调度…")
-        let notes = WCEngine.effectiveNotes(song, opt)
-        let commands = WCEngine.dedupFunctionCommands(notes)
+        let effective = WCEngine.effectiveNotesWithStats(
+            song, opt)
+        let deduped = WCEngine.dedupCommandsWithStats(
+            effective.notes, syntax: opt.syntax,
+            forFunction: true)
+        let commands = deduped.commands
+        let droppedZeroVolume = effective.droppedZeroVolume
+            + deduped.droppedZeroVolume
         try cancel?.check()
         guard !commands.isEmpty else {
             throw WCError("当前没有可导出的命令：检查声部静音"
-                + "是否把声部全关了。")
+                + "是否把声部全关了"
+                + (droppedZeroVolume > 0
+                    ? "（另有 \(droppedZeroVolume) 音"
+                        + "音量归零被丢弃）" : "")
+                + "。")
         }
         // 曲名口径：用户改名（opt.title）优先，未改名
         // 用原曲名；函数名与活动栏同源，不再对不上。
         let title = opt.title.isEmpty ? song.title : opt.title
         let base = WCMcFolder.functionName(outputName: title)
-        // 24/tick 摊开不删音，duration 随摊开更新。
+        // 24/tick 密度限幅摊开不删音，duration
+        // 随摊开更新，报告与实际生成一致。
         let sorted = commands.sorted { $0.tick < $1.tick }
         let spread = try WCMcFolder.spreadTicks(
             sorted.map(\.tick))
         let duration = spread.max() ?? 0
-        let report = WCMcGenerationReport(
+        var warnings: [String] = []
+        if duration > (sorted.map(\.tick).max() ?? 0) {
+            warnings.append(
+                "同 tick 超过 \(WCMcFolder.maxNotesPerTick) 音"
+                + "已顺延摊开不删音，时长拉长到 "
+                + "\(duration) tick。")
+        }
+        if droppedZeroVolume > 0 {
+            warnings.append("丢弃音量归零 "
+                + "\(droppedZeroVolume) 音（不发声）。")
+        }
+        if deduped.pitchFolded > 0 {
+            warnings.append("\(deduped.pitchFolded) 音音高"
+                + "超出 0.5-2.0，已按八度折叠回有效域。")
+        }
+        var report = WCMcGenerationReport(
             generatedNoteCount: sorted.count,
-            scannedNoteCount: sorted.count,
+            scannedNoteCount: sorted.count
+                + droppedZeroVolume,
             deduplicatedSequenceCount: 0,
             deduplicatedNoteCount: 0,
             excludedSequenceCount: 0,
@@ -96,11 +126,10 @@ enum WCExporter {
             durationTicks: duration,
             functionName: base,
             includedSequenceCount: 1,
-            warnings: duration > (sorted.map(\.tick).max() ?? 0)
-                ? ["同 tick 超过 \(WCMcFolder.maxNotesPerTick) 音"
-                    + "已顺延摊开不删音，时长拉长到 "
-                    + "\(duration) tick。"]
-                : [])
+            warnings: warnings,
+            syntax: opt.syntax,
+            droppedZeroVolumeCount: droppedZeroVolume,
+            pitchFoldedCount: deduped.pitchFolded)
         let startText = WCMcFolder.functionStartText(
             base: base, displayName: title, report: report,
             extraComments: ["MC音乐工坊导出"])
@@ -113,54 +142,40 @@ enum WCExporter {
                 (tick: $0.0, command: $0.1.command)
             },
             duration: duration,
-            displayName: title)
-        let manifest: [String: Any] = [
-            "format_version": 2,
-            "header": [
-                "name": "MC音乐工坊 · \(base)",
-                "description": "函数播放：/function \(base)"
-                    + "（生成 \(report.generatedNoteCount) 音，"
-                    + "扫描 \(report.scannedNoteCount) 音，"
-                    + "去重 0 序列，排除 0 序列/0 音，"
-                    + "非声音丢弃 0）",
-                "uuid": WCMcFolder.stableUUID(
-                    seed: "header:" + base),
-                "version": [1, 0, 0],
-                "min_engine_version": [1, 16, 0],
-            ],
-            "modules": [[
-                "type": "data",
-                "uuid": WCMcFolder.stableUUID(
-                    seed: "module:" + base),
-                "version": [1, 0, 0],
-            ]],
+            displayName: title,
+            syntax: opt.syntax)
+        let functionEntries: [(name: String, data: Data)] = [
+            ("functions/\(base).mcfunction",
+             Data(startText.utf8)),
+        ] + tickEntries.map {
+            (name: $0.name, data: Data($0.text.utf8))
+        } + [
+            ("functions/\(base)_stop.mcfunction",
+             Data(stopText.utf8)),
+            ("functions/tick.json",
+             Data("{\"values\":[\"\(base)_tick\"]}\n".utf8)),
         ]
-        let manifestData = try JSONSerialization.data(
-            withJSONObject: manifest,
-            options: [.prettyPrinted, .sortedKeys])
+        let identity = WCMcFolder.packIdentity(
+            base: base, entries: functionEntries)
+        report.contentHash = identity.contentHash
+        report.packUUID = identity.headerUUID
+        report.packVersion = identity.version
+        let manifestData = try WCMcFolder.manifestData(
+            base: base, report: report, identity: identity)
         onProgress(0.8, "打包行为包…")
         let pack = try WCZip.write(entries: [
             WCZip.Entry(name: "manifest.json",
                         data: manifestData),
-            WCZip.Entry(
-                name: "functions/\(base).mcfunction",
-                data: Data(startText.utf8)),
-        ] + tickEntries.map {
-            WCZip.Entry(name: $0.name,
-                        data: Data($0.text.utf8))
-        } + [
-            WCZip.Entry(
-                name: "functions/\(base)_stop.mcfunction",
-                data: Data(stopText.utf8)),
-            WCZip.Entry(
-                name: "functions/tick.json",
-                data: Data(
-                    "{\"values\":[\"\(base)_tick\"]}\n".utf8)),
-        ])
+        ] + functionEntries.map {
+            WCZip.Entry(name: $0.name, data: $0.data)
+        })
         try cancel?.check()
         try WCMcFolder.validateFunctionPack(
             data: pack, expectedFunction: base,
-            expectedNotes: report.generatedNoteCount)
+            expectedNotes: report.generatedNoteCount,
+            expectedSyntax: opt.syntax,
+            expectedUUID: report.packUUID,
+            expectedVersion: report.packVersion)
         return (pack, report)
     }
 
@@ -192,7 +207,9 @@ enum WCExporter {
            let limitError = estimate.limitError {
             throw WCError(limitError)
         }
-        guard estimate.events > 0 else {
+        guard (kind.isFunctionKind
+                ? estimate.functionEvents
+                : estimate.events) > 0 else {
             throw WCError("当前没有可导出的命令：检查声部静音"
                 + "是否把声部全关了。")
         }
@@ -224,7 +241,11 @@ enum WCExporter {
                 onProgress: onProgress, cancel: cancel)
             data = built.data
             functionReport = built.report
-            warning = "把 .mcpack 导入游戏、在世界行为包里"
+            warning = "实际语法：\(built.report.syntax.label)；"
+                + "生成 \(built.report.generatedNoteCount) 音"
+                + "（音量归零丢弃 "
+                + "\(built.report.droppedZeroVolumeCount)）；"
+                + "把 .mcpack 导入游戏、在世界行为包里"
                 + "启用后，输入 /function "
                 + built.report.functionName
                 + " 播放（停止加 _stop）。"
@@ -286,7 +307,11 @@ enum WCExporter {
             try WCMcFolder.validateFunctionPack(
                 data: try Data(contentsOf: url),
                 expectedFunction: functionReport.functionName,
-                expectedNotes: functionReport.generatedNoteCount)
+                expectedNotes: functionReport.generatedNoteCount,
+                expectedSyntax: functionReport.syntax,
+                expectedUUID: functionReport.packUUID.isEmpty
+                    ? nil : functionReport.packUUID,
+                expectedVersion: functionReport.packVersion)
         case .injectFunctionSave:
             // 注入产物由 WCInjector 自带回校验，
             // 不走 exportToFile。

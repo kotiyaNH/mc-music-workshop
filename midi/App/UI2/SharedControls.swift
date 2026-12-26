@@ -219,6 +219,19 @@ func coreGlobalTimbreLabel(_ engine: CorePlayer) -> String {
 }
 
 
+/// 播放准备态转圈（解析/SF2 加载中）：曲库大卡、
+/// 列表、专辑、歌单详情共用同一指示，不各页自绘
+/// 一套。尺寸由调用方 frame 约束，颜色随表面传。
+struct PreparingPlaybackIndicator: View {
+    var color: Color
+    var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .tint(color)
+            .accessibilityLabel("准备中")
+    }
+}
+
 func dbText(_ volume: Float) -> String {
     guard volume.isFinite, volume > 0.001 else {
         return "-∞ dB"

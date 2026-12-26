@@ -40,12 +40,125 @@ enum WCInjector {
                 .compactMap { $0 }.joined(separator: "；"))
     }
 
-    private struct LevelProbe {
+    struct LevelProbe {
         var syntax: WCCommandSyntax?
         var commandsEnabled: Bool?
         var entryName: String?
         var patchedData: Data?
         var warning: String?
+        /// level.dat 存在但解析失败（一步注入据此
+        /// 明示拒绝，不假装已开命令开关）。
+        var parseFailed = false
+    }
+
+    /// 命令开关字段名（根字段与嵌套 gamerule
+    /// compound 内同名，大小写变体一并认）。
+    /// 每组是同一开关的大小写变体：组内任一为 1
+    /// 且无显式 0 即算开，缺失只补组内第一个名，
+    /// 不因变体缺席误判原本未开。
+    static let commandFlagGroups = [
+        ["cheatsEnabled"],
+        ["commandsEnabled"],
+        ["commandblocksenabled", "commandBlocksEnabled"],
+    ]
+
+    /// 给 level.dat 字段开命令开关：根字段缺失
+    /// 也写、为 0 改 1；嵌套 gamerule/gamerules
+    /// compound 存在时里面同名字段一并开（嵌套
+    /// 值可能覆盖根字段，只改根会被盖回去）。
+    /// 返回 (新字段, 原本是否已全开, 是否改动)。
+    static func patchCommandFlags(
+        _ fields: [(String, WCNbtValue)]
+    ) -> (fields: [(String, WCNbtValue)],
+          originallyEnabled: Bool, changed: Bool) {
+        var result = fields
+        var originallyEnabled = true
+        var changed = false
+        func patch(
+            _ list: [(String, WCNbtValue)],
+            createMissing: Bool
+        ) -> [(String, WCNbtValue)] {
+            var list = list
+            for group in commandFlagGroups {
+                var present = false
+                for idx in list.indices
+                where group.contains(list[idx].0) {
+                    present = true
+                    if list[idx].1.intValue != 1 {
+                        originallyEnabled = false
+                        changed = true
+                        list[idx] = (list[idx].0, .byteVal(1))
+                    }
+                }
+                if !present, createMissing {
+                    originallyEnabled = false
+                    changed = true
+                    list.append((group[0], .byteVal(1)))
+                }
+            }
+            return list
+        }
+        result = patch(result, createMissing: true)
+        for idx in result.indices {
+            let lower = result[idx].0.lowercased()
+            guard lower == "gamerule" || lower == "gamerules",
+                  case .compoundVal(let nested)
+                    = result[idx].1 else { continue }
+            // 嵌套里只改已有字段：嵌套缺字段不
+            // 覆盖根字段，不误判原本未开。
+            result[idx] = (result[idx].0, .compoundVal(
+                patch(nested, createMissing: false)))
+        }
+        return (result, originallyEnabled, changed)
+    }
+
+    /// level.dat 字节开命令开关（一步注入目录版
+    /// 与 zip 版共用）：existing 为 nil（缺失）时
+    /// 用内置模板补写一份并开开关，明示补写；
+    /// 解析失败抛错，不拿模板覆盖损坏的原文件。
+    static func patchedLevelDatData(
+        existing: Data?
+    ) throws -> (data: Data, originallyEnabled: Bool,
+                 created: Bool) {
+        let raw: Data
+        let created: Bool
+        if let existing {
+            raw = existing
+            created = false
+        } else {
+            raw = try WCLevelDatTemplate.data()
+            created = true
+        }
+        guard raw.count > 8 else {
+            throw WCError("level.dat 太小，无法开命令开关")
+        }
+        let fields = try WCNbtReader(data: raw.subdata(
+            in: (raw.startIndex + 8)..<raw.endIndex))
+            .readTypedRootFields()
+        let patched = patchCommandFlags(fields)
+        let nbt = try WCNbtTypedWriter.writeCompound(
+            name: "", fields: patched.fields)
+        var out = Data()
+        out.append(raw.prefix(4))
+        for i in 0..<4 {
+            out.append(UInt8((nbt.count >> (8 * i)) & 0xFF))
+        }
+        out.append(nbt)
+        return (out, patched.originallyEnabled && !created,
+                created)
+    }
+
+    /// 校验 level.dat 命令开关已全开（根+嵌套）。
+    static func levelDatCommandsEnabled(
+        _ data: Data
+    ) -> Bool {
+        guard data.count > 8,
+              let fields = try? WCNbtReader(
+                data: data.subdata(
+                    in: (data.startIndex + 8)..<data.endIndex))
+                .readTypedRootFields()
+        else { return false }
+        return patchCommandFlags(fields).originallyEnabled
     }
 
     private static func locateDbPrefix(
@@ -113,9 +226,13 @@ enum WCInjector {
                 manifestPlain)
     }
 
-    /// 读 level.dat 判网易/国际 + 命令开关；开关为 0 时
-    /// 生成副本 patch（原存档不动），否则注入成功也无声。
-    private static func probeLevelDat(
+    /// 读 level.dat 判网易/国际 + 命令开关；开关
+    /// 缺失或为 0 都生成副本 patch 写 1（根字段
+    /// + 嵌套 gamerule，原存档不动），否则注入
+    /// 成功也无声。level.dat 整个缺失时 entryName
+    /// 为 nil，一步注入据此补写模板（见
+    /// patchedLevelDatData(existing: nil)）。
+    static func probeLevelDat(
         _ reader: WCZipReader
     ) -> LevelProbe {
         let entry = reader.meta(named: "level.dat")
@@ -127,7 +244,8 @@ enum WCInjector {
                 syntax: nil, commandsEnabled: nil, entryName: nil,
                 patchedData: nil,
                 warning: "存档里找不到 level.dat，未能探测平台语法，"
-                    + "已按所选语法注入；若无声请换语法重试")
+                    + "已按所选语法注入（函数注入会补写一份"
+                    + "并打开命令开关）；若无声请换语法重试")
         }
         do {
             let raw = try reader.entryData(
@@ -141,51 +259,25 @@ enum WCInjector {
             let syntax: WCCommandSyntax = fields.contains {
                 $0.0.hasPrefix("netease") || $0.0 == "prid"
             } ? .netease : .international
-            let flagNames = ["cheatsEnabled", "commandsEnabled",
-                             "commandblocksenabled"]
-            func flag(_ name: String) -> Int? {
-                fields.first { $0.0 == name }?.1.intValue
-            }
-            var patched: Data?
-            var warning: String?
-            var commandsEnabled: Bool?
-            if flagNames.contains(where: { flag($0) == 0 }) {
-                commandsEnabled = false
-                var patchedFields = fields
-                for name in flagNames {
-                    if let idx = patchedFields.firstIndex(
-                        where: { $0.0 == name }) {
-                        patchedFields[idx] = (name, .byteVal(1))
-                    } else {
-                        patchedFields.append((name, .byteVal(1)))
-                    }
-                }
-                let nbt = try WCNbtTypedWriter.writeCompound(
-                    name: "", fields: patchedFields)
-                var out = Data()
-                out.append(raw.prefix(4))
-                for i in 0..<4 {
-                    out.append(UInt8((nbt.count >> (8 * i)) & 0xFF))
-                }
-                out.append(nbt)
-                patched = out
-            } else if flagNames.allSatisfy({ flag($0) == nil }) {
-                warning = "存档 level.dat 未声明命令开关，"
-                    + "若进游戏无声请在世界设置里开启作弊/命令方块"
-            } else {
-                commandsEnabled = true
-            }
+            let patched = try patchedLevelDatData(existing: raw)
             return LevelProbe(
-                syntax: syntax, commandsEnabled: commandsEnabled,
-                entryName: entry.name, patchedData: patched,
-                warning: warning)
+                syntax: syntax,
+                commandsEnabled: patched.originallyEnabled,
+                entryName: entry.name,
+                patchedData: patched.originallyEnabled
+                    ? nil : patched.data,
+                warning: patched.originallyEnabled
+                    ? nil
+                    : "存档命令开关原为关/未声明，"
+                        + "已在副本打开（含嵌套 gamerule）")
         } catch {
             return LevelProbe(
                 syntax: nil, commandsEnabled: nil,
                 entryName: entry.name, patchedData: nil,
                 warning: "未能探测存档平台"
                     + "（\(error.localizedDescription)），"
-                    + "已按所选语法注入；若无声请换语法重试")
+                    + "已按所选语法注入；若无声请换语法重试",
+                parseFailed: true)
         }
     }
 
@@ -659,7 +751,8 @@ enum WCInjector {
     /// 核心 API 可复用：存档区一步注入与选曲注入同口径。
     static func injectFunction(
         saveURL: URL, outputURL: URL, song: WCSong,
-        opt: WCOptions, fileName: String,
+        opt: WCOptions, commandStyle: WCCommandStyle,
+        fileName: String,
         onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
     ) throws -> WCReceipt {
@@ -671,34 +764,61 @@ enum WCInjector {
         guard let size, size <= maxSaveBytes else {
             throw WCError("存档太大了（超过 1GB），无法注入")
         }
-        onProgress(0.05, "生成函数行为包…")
-        let built = try WCExporter.buildFunctionPackWithReport(
-            song: song, opt: opt, cancel: cancel)
-        let packData = built.data
-        let report = built.report
-        let base = report.functionName
-        let packUUID = WCMcFolder.stableUUID(
-            seed: "header:" + base)
+        // 先探测再生成：语法三档贯通——自动档按
+        // 存档探测，明确选择优先只警告；level.dat
+        // 命令开关缺失/为 0 在副本打开，整个缺失
+        // 补写模板，解析失败明示拒绝不假成功。
         let reader = try WCZipReader(url: saveURL)
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
         let root = String(dbPrefix.dropLast("db/".count))
-        // 加密/命令开关与塔注入同口径：副本按所选
-        // 加密状态变换 db、level.dat 命令开关关时
-        // patch 打开，不然回执成功进游戏播不了。
         let detection = try WCSaveCrypto.detect(
             reader: reader, dbPrefix: dbPrefix)
         let level = probeLevelDat(reader)
-        var notes: [String] = report.warnings
-        if let w = level.warning { notes.append(w) }
-        if level.commandsEnabled == false {
-            notes.append("存档命令开关原为关，已在副本打开")
+        if level.parseFailed {
+            throw WCError("存档 level.dat 解析失败，"
+                + "无法确认/打开命令开关，已拒绝注入"
+                + "（不拿模板覆盖原文件）。请在游戏里"
+                + "正常保存退出后重新导出存档再试。")
         }
-        if let detected = level.syntax,
-           detected != opt.syntax {
-            notes.append("存档探测为\(detected.label)，"
-                + "函数按所选\(opt.syntax.label)生成，"
-                + "无声请换语法重试")
+        let effectiveSyntax: WCCommandSyntax
+        var notes: [String] = []
+        if commandStyle == .follow {
+            effectiveSyntax = level.syntax ?? .netease
+        } else {
+            effectiveSyntax = commandStyle.resolve(
+                suggested: level.syntax ?? .netease)
+            if let detected = level.syntax,
+               detected != effectiveSyntax {
+                notes.append("存档探测为\(detected.label)，"
+                    + "函数按你选的\(effectiveSyntax.label)"
+                    + "生成（未强制改写），无声请换语法重试")
+            }
+        }
+        var effectiveOpt = opt
+        effectiveOpt.syntax = effectiveSyntax
+        onProgress(0.05, "生成函数行为包…")
+        let built = try WCExporter.buildFunctionPackWithReport(
+            song: song, opt: effectiveOpt, cancel: cancel)
+        let packData = built.data
+        let report = built.report
+        let base = report.functionName
+        // 包身份以报告为准（内容哈希派生），
+        // manifest 与双注册三处同 UUID/版本。
+        let packUUID = report.packUUID
+        let packVersion = report.packVersion
+        notes.insert(contentsOf: report.warnings, at: 0)
+        // level 说明下面按实况单写一条，不与
+        // probe warning 重复两遍。
+        if level.entryName != nil,
+           level.commandsEnabled != false,
+           let w = level.warning { notes.append(w) }
+        if level.entryName == nil {
+            notes.append("存档缺 level.dat，已在副本补写"
+                + "一份并打开命令开关")
+        } else if level.commandsEnabled == false {
+            notes.append("存档命令开关原为关/未声明，"
+                + "已在副本打开（含嵌套 gamerule）")
         }
         let packDir = root + "behavior_packs/mcw_" + base + "/"
         let registerNames = [
@@ -763,10 +883,32 @@ enum WCInjector {
             try stage(packDir + meta.name, data)
         }
         packReader.close()
+        // 旧同名包 UUID（内容哈希变了 UUID 也变）：
+        // 注册里一并清掉，免得新旧两份都注册、
+        // 旧包 tick 还在跑叠播。
+        var staleUUIDs: Set<String> = [packUUID]
+        if let oldMeta = reader.meta(
+                named: packDir + "manifest.json"),
+           let oldData = try? reader.entryData(
+                oldMeta, maxBytes: 4 * 1024 * 1024),
+           let oldObject = try? JSONSerialization
+                .jsonObject(with: oldData) as? [String: Any],
+           let oldHeader = oldObject["header"]
+                as? [String: Any],
+           let oldUUID = oldHeader["uuid"] as? String {
+            staleUUIDs.insert(oldUUID)
+        }
+        // level.dat 缺失：补写模板并开命令开关。
+        if level.entryName == nil {
+            let created = try patchedLevelDatData(
+                existing: nil)
+            try stage(root + "level.dat", created.data)
+        }
         // 注册：无条件双写两份注册文件（不存在则
         // 创建），已有列表保留并去重追加本包；任一
         // 已有文件损坏/解析失败抛错拒绝注入，绝不
-        // 静默清空原有行为包。
+        // 静默清空原有行为包。UUID/版本与 manifest
+        // 同一份报告值，三处同步。
         for name in registerNames {
             var list: [[String: Any]] = []
             if let meta = reader.meta(named: name) {
@@ -781,12 +923,13 @@ enum WCInjector {
                         + "（怕注销存档原有行为包）")
                 }
                 list = array.filter {
-                    ($0["pack_id"] as? String) != packUUID
+                    !staleUUIDs.contains(
+                        $0["pack_id"] as? String ?? "")
                 }
             }
             list.append([
                 "pack_id": packUUID,
-                "version": [1, 0, 0],
+                "version": packVersion,
             ])
             let data = try JSONSerialization.data(
                 withJSONObject: list,
@@ -811,12 +954,33 @@ enum WCInjector {
                         .jsonObject(with: data),
                       let array = parsed
                         as? [[String: Any]],
-                      array.contains(where: {
+                      array.filter({
                           ($0["pack_id"] as? String) == packUUID
-                      }) else {
+                      }).count == 1,
+                      array.first(where: {
+                          ($0["pack_id"] as? String) == packUUID
+                      }).map({ entry in
+                          (entry["version"] as? [Any])?
+                              .compactMap {
+                                  ($0 as? NSNumber)?.intValue
+                              } == packVersion
+                      }) == true else {
                     throw WCError("注入回校验失败：注册文件 "
-                        + "\(name) 未含本包")
+                        + "\(name) 本包 UUID/版本与 manifest "
+                        + "不一致")
                 }
+            }
+            // level.dat 必须在且命令开关全开
+            let levelName = level.entryName
+                ?? (root + "level.dat")
+            guard let levelMeta = verify.meta(
+                    named: levelName),
+                  let levelData = try? verify.entryData(
+                      levelMeta, maxBytes: 4 * 1024 * 1024),
+                  levelDatCommandsEnabled(levelData)
+            else {
+                throw WCError("注入回校验失败：level.dat "
+                    + "缺失或命令开关未打开")
             }
             var packEntries: [(name: String, data: Data)] = []
             for meta in verify.entries
@@ -830,7 +994,10 @@ enum WCInjector {
             }
             try WCMcFolder.validateFunctionPack(
                 entries: packEntries, expectedFunction: base,
-                expectedNotes: report.generatedNoteCount)
+                expectedNotes: report.generatedNoteCount,
+                expectedSyntax: effectiveSyntax,
+                expectedUUID: packUUID,
+                expectedVersion: packVersion)
             guard let manifestMeta = verify.meta(
                     named: packDir + "manifest.json"),
                   let manifestData = try? verify.entryData(
@@ -840,9 +1007,12 @@ enum WCInjector {
                       as? [String: Any],
                   let header = manifestObject["header"]
                       as? [String: Any],
-                  (header["uuid"] as? String) == packUUID else {
-                throw WCError("注入回校验失败：manifest UUID "
-                    + "与注册不一致")
+                  (header["uuid"] as? String) == packUUID,
+                  (header["version"] as? [Any])?.compactMap({
+                      ($0 as? NSNumber)?.intValue
+                  }) == packVersion else {
+                throw WCError("注入回校验失败：manifest "
+                    + "UUID/版本与注册不一致")
             }
         } catch {
             try? fm.removeItem(at: outputURL)
@@ -856,10 +1026,12 @@ enum WCInjector {
         return WCReceipt(
             kind: .injectFunctionSave, fileName: fileName,
             url: outputURL, byteCount: byteCount,
-            syntax: opt.syntax, blocks: 0,
+            syntax: effectiveSyntax, blocks: 0,
             events: report.generatedNoteCount,
             sizeX: 0, sizeY: 0, sizeZ: 0,
-            warning: (["进世界输入 /function \(base) 播放"
+            warning: (["实际语法：\(effectiveSyntax.label)；"
+                + "生成 \(report.generatedNoteCount) 音；"
+                + "进世界输入 /function \(base) 播放"
                 + "（停止加 _stop）"] + notes)
                 .joined(separator: "；"),
             verified: true)

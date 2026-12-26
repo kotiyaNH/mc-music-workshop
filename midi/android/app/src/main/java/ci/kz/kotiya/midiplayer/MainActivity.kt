@@ -435,15 +435,14 @@ private fun McApp(
     fun playTrack(track: CoreTrack) {
         ensureNotificationPermission()
         if (state.currentTrack?.id != track.id) {
-            CorePlayer.setQueue(tracks)
             library.recordPlayed(track.id)
-            CorePlayer.load(
-                track, autoplay = true,
-                startAt = library.resumePosition(track.id, track.duration),
-            )
-        } else {
-            CorePlayer.togglePlay()
         }
+        CorePlayer.playFromLibrary(
+            track, tracks,
+            resumePosition = library.resumePosition(
+                track.id, track.duration,
+            ),
+        )
     }
 
     fun importMidiUri(uri: Uri) {

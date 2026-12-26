@@ -106,6 +106,8 @@ data class CorePlayerState(
     val queue: List<CoreTrack> = emptyList(),
     val queueIndex: Int = -1,
     val errorMessage: String? = null,
+    /** 最近打开失败的曲 id（点按重试，不做死钮）。 */
+    val failedTrackId: String? = null,
 )
 
 object CorePlayer {
@@ -671,7 +673,7 @@ object CorePlayer {
             pendingSampleRate = null
             return
         }
-        if (_state.value.isPlaying || renderThread?.isAlive == true ||
+        if (wantsPlayback || renderThread?.isAlive == true ||
             previewActive()
         ) {
             pendingSampleRate = probed
@@ -849,6 +851,31 @@ object CorePlayer {
      */
     fun onTrackDeleted(id: String) {
         val normalized = CoreLibrary.normalizeId(id)
+        val queueBefore = queueSnapshot()
+        val deletedIndex = queueBefore.indexOfFirst {
+            it.id == normalized
+        }
+        val wasCurrentOrPending =
+            pendingTrackId == normalized ||
+                _state.value.currentTrack?.id == normalized
+        val wants = wantsPlayback
+        // 顺延目标：队列里删后下一首（末尾回绕，随机
+        // 模式随机挑一首其余的）；队列外当前曲无顺延。
+        val nextTrack = if (
+            wasCurrentOrPending && deletedIndex >= 0 &&
+            queueBefore.size > 1
+        ) {
+            if (repeatMode == RepeatMode.SHUFFLE) {
+                queueBefore.filter { it.id != normalized }
+                    .randomOrNull()
+            } else {
+                queueBefore[
+                    (deletedIndex + 1) % queueBefore.size
+                ]
+            }
+        } else {
+            null
+        }
         val queueChanged = synchronized(queueLock) {
             if (removedCurrentNext?.first == normalized ||
                 removedCurrentNext?.second == normalized
@@ -863,9 +890,15 @@ object CorePlayer {
             }
         }
         if (queueChanged) publishQueue()
-        val wasPending = pendingTrackId == normalized
-        if (wasPending) invalidatePendingLoad()
-        if (wasPending || _state.value.currentTrack?.id == normalized) {
+        if (!wasCurrentOrPending) return
+        if (pendingTrackId == normalized) {
+            invalidatePendingLoad()
+        }
+        if (nextTrack != null) {
+            // 删当前曲顺延下一首，保持播/暂停意图，
+            // 不停播清屏让用户重新点。
+            load(nextTrack, autoplay = wants)
+        } else {
             stopAndClearIfCurrent(normalized)
         }
     }
@@ -1064,6 +1097,36 @@ object CorePlayer {
     }
 
     /**
+     * 用户意图在播：正在播、准备中、或加载完自动播。
+     * 路由/中断回调判它，不只看 isPlaying（准备中切
+     * 路由重建合成器会与开播竞态）。
+     */
+    val wantsPlayback: Boolean
+        get() = _state.value.isPlaying ||
+            _state.value.isPreparing || pendingAutoplay
+
+    /**
+     * 曲库点播统一入口：点当前/待加载曲 = togglePlay，
+     * 点别的曲 = 设队列 + 单次 load（断点 resume 由
+     * load 内读，显式 resumePosition>0 以传入为准）。
+     * 打开失败过的曲点按重试 load，不 toggle 成死钮。
+     */
+    fun playFromLibrary(
+        track: CoreTrack,
+        queue: List<CoreTrack>,
+        resumePosition: Double = 0.0,
+    ) {
+        if (effectiveCurrentId() == track.id &&
+            _state.value.failedTrackId != track.id
+        ) {
+            togglePlay()
+            return
+        }
+        setQueue(queue.ifEmpty { listOf(track) })
+        load(track, autoplay = true, startAt = resumePosition)
+    }
+
+    /**
      * 加载曲目：经 CoreMidi.parseCached 解析（缓存命中免读盘）。
      * [startAt]>0 以传入位置为准；<=0 自动读该曲断点恢复
      * （无断点从头）。切歌前先保存上一曲断点。
@@ -1252,6 +1315,7 @@ object CorePlayer {
                             t.id == track.id
                         },
                         errorMessage = null,
+                        failedTrackId = null,
                     )
                 }
                 if (autoplayNow) startLocked(fromPosition = from)
@@ -1266,7 +1330,11 @@ object CorePlayer {
                 // 否则界面还显示播放中、进度假走；保留旧曲目信息。
                 setAnchor(settledPosition, playing = false)
                 _state.update {
-                    it.copy(isPlaying = false, isPreparing = false)
+                    it.copy(
+                        isPlaying = false,
+                        isPreparing = false,
+                        failedTrackId = track.id,
+                    )
                 }
                 reportError("打开失败：${e.message ?: "未知错误"}")
             }
@@ -1276,6 +1344,8 @@ object CorePlayer {
     // MARK: - 播放控制
 
     fun play() {
+        // 手动播放接管意图，中断自动恢复标记作废。
+        resumeOnFocusGain.set(false)
         // 加载中同步改 autoplay 意图：加载完直接播，
         // 不排队等 parse 完再补一脚（也避免与先排队的
         // pause 兜底任务顺序反转，靠意图序号判过期）。
@@ -1295,6 +1365,11 @@ object CorePlayer {
     private fun playLocked() {
         val current = _state.value
         if (current.currentTrack == null || current.isPlaying) return
+        if (current.parsed == null) {
+            // 失败曲/无解析当前曲：重试 load，不做死钮。
+            load(current.currentTrack, autoplay = true)
+            return
+        }
         val from = if (current.duration > 0 &&
             lastPosition >= current.duration - 0.1
         ) {
@@ -1305,7 +1380,11 @@ object CorePlayer {
         startLocked(fromPosition = from)
     }
 
-    fun pause() {
+    fun pause(manual: Boolean = true) {
+        // 手动暂停清中断恢复标记：中断期间手动停了，
+        // 焦点回来不许自动续播违背用户。中断自身暂停
+        // 传 manual=false 保留恢复意图。
+        if (manual) resumeOnFocusGain.set(false)
         // 加载中取消 autoplay：新曲加载完停在暂停态，不出声。
         var postTask: Pair<Int, Int>? = null
         synchronized(loadLock) {
@@ -1334,6 +1413,8 @@ object CorePlayer {
     }
 
     fun togglePlay() {
+        // 手动切换接管意图，中断恢复标记作废。
+        resumeOnFocusGain.set(false)
         // 加载中翻转 autoplay 意图（原 autoplay 则取消，
         // 原暂停加载则改为加载完就播）。
         val duringLoad = synchronized(loadLock) {
@@ -1359,6 +1440,7 @@ object CorePlayer {
 
     /** 停止：暂停并回到开头（保留当前曲目，清断点）。 */
     fun stop() {
+        resumeOnFocusGain.set(false)
         // 加载中：取消 autoplay 且加载完回开头清断点，
         // 不把 stop 的位置串到新曲、也不让新曲出声。
         var postTask: Pair<Int, Int>? = null
@@ -1398,6 +1480,7 @@ object CorePlayer {
 
     /** 停止并清空当前曲目，关前台服务、放音频焦点。 */
     fun stopAndClear() {
+        resumeOnFocusGain.set(false)
         // 同步作废待加载曲：parse 中的 load 完成后不许复活。
         invalidatePendingLoad()
         controlExecutor.execute { stopAndClearLocked() }
@@ -3069,7 +3152,14 @@ object CorePlayer {
     }
 
     private fun pauseLocked() {
-        if (!_state.value.isPlaying) return
+        // 已暂停但引擎还在转（准备中/尾巴/僵尸渲染）时
+        // 也要停引擎，不只翻状态标记。
+        if (!_state.value.isPlaying &&
+            !_state.value.isPreparing &&
+            renderThread?.isAlive != true
+        ) {
+            return
+        }
         val settled = positionNow()
         val current = _state.value
         // join 最长数秒：先冻结，UI 不冲过头再 snap 回
@@ -3077,7 +3167,9 @@ object CorePlayer {
         stopRenderOrReport()
         setAnchor(settled, playing = false)
         persistResume(current.currentTrack, settled, current.duration)
-        _state.update { it.copy(isPlaying = false) }
+        _state.update {
+            it.copy(isPlaying = false, isPreparing = false)
+        }
         CorePlaybackService.refresh(appContext)
     }
 
@@ -4436,12 +4528,13 @@ object CorePlayer {
                         resumeOnFocusGain.set(false)
                         duckFactor = 1f
                         previewGeneration.incrementAndGet()
-                        pause()
+                        pause(manual = false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                        resumeOnFocusGain.set(_state.value.isPlaying)
+                        // 准备中/待自动播也算想播，中断后恢复。
+                        resumeOnFocusGain.set(wantsPlayback)
                         previewGeneration.incrementAndGet()
-                        pause()
+                        pause(manual = false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                         duckFactor = 0.2f
@@ -4492,6 +4585,8 @@ object CorePlayer {
 
     /** 耳机拔出等 becoming-noisy 时暂停，由服务广播接收器调用。 */
     fun onBecomingNoisy() {
-        pause()
+        // 拔耳机暂停不自动恢复。
+        resumeOnFocusGain.set(false)
+        pause(manual = false)
     }
 }

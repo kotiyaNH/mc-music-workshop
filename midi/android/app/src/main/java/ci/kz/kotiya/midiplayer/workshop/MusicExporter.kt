@@ -73,7 +73,15 @@ object MusicExporter {
      * sqrt(2) 并保留 2 位小数（与现有 volume 口径一致，能量守恒）；
      * 鼓轨不叠加，原音色 == layerSound 不重复。去重/估算自动跟随。
      */
-    fun effectiveNotes(song: MidiSong, opt: ExportOptions): List<NoteEvent> {
+    fun effectiveNotes(song: MidiSong, opt: ExportOptions): List<NoteEvent> =
+        effectiveNotesWithStats(song, opt).first
+
+    /** 同 effectiveNotes，另报音量归零丢弃数（函数回执）。 */
+    fun effectiveNotesWithStats(
+        song: MidiSong,
+        opt: ExportOptions,
+    ): Pair<List<NoteEvent>, Int> {
+        var droppedZeroVolume = 0
         val speedFactor = if (opt.speed > 0.0) opt.speed else 1.0
         // 通道设置预展开定长数组，单遍变换：旧版 filter+map+filter+
         // sortedBy 四遍分配、恒 O(n log n)；解析产物本就按 tick 有序，
@@ -100,9 +108,12 @@ object MusicExporter {
             // 音量归零不生成命令：volume<=0 的 playsound 本就无声，
             // 只白占命令方块。通道/音高/刻越界同样不导出。
             if (ev.channel !in 0..15 || muted[ev.channel] ||
-                ev.midi !in 0..127 || ev.gameTick < 0 ||
-                !ev.volume.isFinite() || ev.volume <= 0.0
+                ev.midi !in 0..127 || ev.gameTick < 0
             ) {
+                continue
+            }
+            if (!ev.volume.isFinite() || ev.volume <= 0.0) {
+                droppedZeroVolume++
                 continue
             }
             val sound = overrides[ev.channel] ?: ev.sound
@@ -127,8 +138,11 @@ object MusicExporter {
             } else {
                 round(ev.volume * volMul * 100.0) / 100.0
             }
-            // 通道音量乘完取整归零同样滤掉
-            if (volume <= 0.0) continue
+            // 通道音量乘完取整归零同样滤掉并计数
+            if (volume <= 0.0) {
+                droppedZeroVolume++
+                continue
+            }
             val pitch = if (isDrums) {
                 MidiEngine.drumPitch(ev.midi)
             } else {
@@ -156,7 +170,10 @@ object MusicExporter {
             }
             // 叠加：两条各除 sqrt(2)（能量守恒）；取整归零整对不导出
             val splitVolume = round(volume / sqrt(2.0) * 100.0) / 100.0
-            if (splitVolume <= 0.0) continue
+            if (splitVolume <= 0.0) {
+                droppedZeroVolume++
+                continue
+            }
             result.add(note.copy(volume = splitVolume))
             result.add(
                 note.copy(
@@ -166,7 +183,7 @@ object MusicExporter {
                 ),
             )
         }
-        return sortedByTick(result)
+        return sortedByTick(result) to droppedZeroVolume
     }
 
     /** 已按 tick 有序时免排序（O(n) 检查换 O(n log n)），乱序才真排。 */
@@ -466,6 +483,7 @@ object MusicExporter {
     private fun dedupCommands(
         notes: List<NoteEvent>,
         syntax: CommandSyntax,
+        droppedZeroVolume: IntArray? = null,
     ): List<DedupedCommand> {
         val groups = LinkedHashMap<
             Triple<Int, String, String>, Pair<NoteEvent, Double>>(
@@ -482,8 +500,11 @@ object MusicExporter {
         }
         return groups.values.mapNotNull { (ev, energy) ->
             val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
-            // 合并取整后音量归零的命令不导出（无声白占块）
+            // 合并取整后音量归零的命令不导出并计数
             if (vol <= 0.0) {
+                if (droppedZeroVolume != null) {
+                    droppedZeroVolume[0]++
+                }
                 null
             } else {
                 DedupedCommand(
@@ -500,8 +521,21 @@ object MusicExporter {
         song: MidiSong,
         opt: ExportOptions,
     ): List<Pair<Int, String>> =
-        dedupCommands(effectiveNotes(song, opt), opt.syntax)
-            .map { it.tick to it.command }
+        functionEventsWithStats(song, opt).first
+
+    /** 同 functionEvents，另报 vol=0 丢弃总数。 */
+    fun functionEventsWithStats(
+        song: MidiSong,
+        opt: ExportOptions,
+    ): Pair<List<Pair<Int, String>>, Int> {
+        val (notes, dropped) =
+            effectiveNotesWithStats(song, opt)
+        val dedupDropped = IntArray(1)
+        val events = dedupCommands(
+            notes, opt.syntax, dedupDropped,
+        ).map { it.tick to it.command }
+        return events to (dropped + dedupDropped[0])
+    }
 
     private fun buildBlocks(song: MidiSong, opt: ExportOptions): List<CmdBlock> {
         val notes = effectiveNotes(song, opt)

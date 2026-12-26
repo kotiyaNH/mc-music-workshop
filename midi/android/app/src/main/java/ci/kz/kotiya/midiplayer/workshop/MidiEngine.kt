@@ -126,12 +126,15 @@ object MidiEngine {
         require(division != 0) { "MIDI division 为 0，文件损坏" }
         // SMPTE division：高位 1，高字节为负帧率、低字节每帧 tick
         val smpteTicksPerSec: Double? = if (division and 0x8000 != 0) {
-            val fps = 256 - (division ushr 8)
+            val fpsCode = 256 - (division ushr 8)
             val tpf = division and 0xFF
-            require(fps in 1..60 && tpf in 1..255) {
+            require(fpsCode in 1..60 && tpf in 1..255) {
                 "MIDI SMPTE division 异常，文件损坏"
             }
-            (fps * tpf).toDouble()
+            // 29 = drop-frame 29.97，与 CoreMidi 同口径
+            val fps = if (fpsCode == 29) 29.97
+                else fpsCode.toDouble()
+            fps * tpf
         } else {
             null
         }

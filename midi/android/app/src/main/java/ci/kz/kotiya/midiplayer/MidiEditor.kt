@@ -709,7 +709,14 @@ class MidiEditorState(initial: MidiEditorDocument) {
          * 导出拍号都按真分母）。
          */
         fun fromParsed(parsed: ParsedMidi, title: String? = null): MidiEditorState {
-            val rawSegments = parsed.tempoSegments
+            // SMPTE 曲秒数已按帧率换算，tempo 段不参与
+            // 计时：退化 PPQ 480 只留起始速度，否则编辑
+            // 导出按 tempo 段二次换算把时长拉歪。
+            val rawSegments = (if (parsed.isSmpte) {
+                parsed.tempoSegments.take(1)
+            } else {
+                parsed.tempoSegments
+            })
                 .filter { it.time.isFinite() && it.bpm.isFinite() && it.bpm > 0.0 }
                 .map {
                     TempoSegment(

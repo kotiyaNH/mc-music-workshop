@@ -287,32 +287,21 @@ private fun TrackCover(
     CoreCoverArt(signature, modifier.clip(Ui2.InnerRadius))
 }
 
-/** 点播：设队列（上下首以它为准）+ 记最近 + 断点续播。 */
-private fun playTrack(
-    library: CoreLibrary,
-    track: CoreTrack,
-    queue: List<CoreTrack>,
-) {
-    CorePlayer.setQueue(queue.ifEmpty { listOf(track) })
-    library.recordPlayed(track.id)
-    CorePlayer.load(
-        track,
-        autoplay = true,
-        startAt = library.resumePosition(track.id, track.duration),
-    )
-}
-
-/** 点当前曲 = 暂停/继续，点别的曲 = 切歌点播。 */
+/** 点播统一入口：当前曲 toggle、别的曲单 load 带 resume。 */
 private fun playOrToggle(
     library: CoreLibrary,
     track: CoreTrack,
     queue: List<CoreTrack>,
 ) {
-    if (CorePlayer.state.value.currentTrack?.id == track.id) {
-        CorePlayer.togglePlay()
-    } else {
-        playTrack(library, track, queue)
+    if (CorePlayer.state.value.currentTrack?.id != track.id) {
+        library.recordPlayed(track.id)
     }
+    CorePlayer.playFromLibrary(
+        track, queue,
+        resumePosition = library.resumePosition(
+            track.id, track.duration,
+        ),
+    )
 }
 
 @Composable
@@ -431,6 +420,8 @@ private fun TrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     isFavorite: Boolean,
+    isLoading: Boolean = false,
+    isFailed: Boolean = false,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: (() -> Unit)?,
@@ -482,10 +473,18 @@ private fun TrackRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     when {
+                        isFailed ->
+                            "打开失败，点按重试 · " +
+                                track.subtitleFor(displayTitle)
+                        isCurrent && isLoading ->
+                            "音色加载中… · " +
+                                track.subtitleFor(displayTitle)
                         isCurrent && isPlaying ->
-                            "正在播放 · ${track.subtitleFor(displayTitle)}"
+                            "正在播放 · " +
+                                track.subtitleFor(displayTitle)
                         isCurrent ->
-                            "已暂停 · ${track.subtitleFor(displayTitle)}"
+                            "已暂停 · " +
+                                track.subtitleFor(displayTitle)
                         else -> track.subtitleFor(displayTitle)
                     },
                     color = if (isCurrent) Win.AccentBright else Win.TextDim,
@@ -839,10 +838,16 @@ internal fun Ui2LibraryPanel(
                                                     ),
                                             ) {
                                                 Text(
-                                                    if (playerState.isPlaying) {
-                                                        "播放中"
-                                                    } else {
-                                                        "已暂停"
+                                                    when {
+                                                        playerState.failedTrackId ==
+                                                            track.id ->
+                                                            "打开失败，点按重试"
+                                                        playerState.soundFontLoading ||
+                                                            playerState.isPreparing ->
+                                                            "音色加载中…"
+                                                        playerState.isPlaying ->
+                                                            "播放中"
+                                                        else -> "已暂停"
                                                     },
                                                     color = Color.White,
                                                     fontSize = 11.sp,
@@ -862,6 +867,10 @@ internal fun Ui2LibraryPanel(
                             isCurrent = playerState.currentTrack?.id == track.id,
                             isPlaying = playerState.isPlaying,
                             isFavorite = track.id in favorites,
+                            isLoading = playerState.soundFontLoading ||
+                                playerState.isPreparing,
+                            isFailed = playerState.failedTrackId ==
+                                track.id,
                             onPlay = { playOrToggle(library, track, filtered) },
                             onToggleFavorite = { library.toggleFavorite(track.id) },
                             onDelete = { deleteTrack(track) },
@@ -1397,6 +1406,10 @@ internal fun Ui2SearchPanel(
                                 isCurrent = playerState.currentTrack?.id == track.id,
                                 isPlaying = playerState.isPlaying,
                                 isFavorite = track.id in favorites,
+                                isLoading = playerState.soundFontLoading ||
+                                    playerState.isPreparing,
+                                isFailed = playerState.failedTrackId ==
+                                    track.id,
                                 onPlay = { playOrToggle(library, track, results) },
                                 onToggleFavorite = {
                                     library.toggleFavorite(track.id)
@@ -1935,7 +1948,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (playerState.isPreparing) {
+            if (playerState.isPreparing ||
+                playerState.soundFontLoading
+            ) {
                 Box(
                     Modifier.align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -1944,7 +1959,11 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        "准备中…",
+                        if (playerState.soundFontLoading) {
+                            "音色加载中…"
+                        } else {
+                            "准备中…"
+                        },
                         color = Color.White, fontSize = m.subSp,
                         fontWeight = FontWeight.Bold,
                     )

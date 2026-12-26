@@ -366,6 +366,9 @@ final class CorePlayer: ObservableObject {
     }
     @Published private(set) var isPlaying = false
     @Published private(set) var isPreparing = false
+    /// 当前曲解析失败/零时长：UI 明示失败并给重试，
+    /// 不再只剩一个看似能播的播放键（死钮）。
+    @Published private(set) var loadFailed = false
     /// 当前位置：转发时钟存储（非 @Published，
     /// tick 更新不失效 CorePlayer 观察者）。
     private(set) var position: Double {
@@ -484,6 +487,12 @@ final class CorePlayer: ObservableObject {
     private var lastPositionPublish = Date.distantPast
     private var sleepDeadline: Date?
     private var wasPlayingBeforeInterruption = false
+    /// 中断进行中：期间手动暂停须清掉中断前意图，
+    /// 中断结束不得违背用户刚下的暂停指令自动续播。
+    private var interruptionActive = false
+    /// 自动续播连续加载失败计数：坏曲自动跳下一首，
+    /// 但全队列皆坏时封顶停下，不无限循环跳。
+    private var consecutiveAutoLoadFailures = 0
     private var remoteCommandsInstalled = false
     /// 通知/远程命令注册 token：块观察者与远程
     /// 命令 handler 都被系统强持有，旧版不存
@@ -534,6 +543,14 @@ final class CorePlayer: ObservableObject {
     var wantsPlayback: Bool {
         isPlaying || pendingPlayAfterPrep
             || (isPreparing && pendingAutoplay)
+    }
+    /// 准备态（解析中或 SF2 后台加载中且尚未出声）：
+    /// 曲库大卡/列表/歌单详情统一显转圈，不假装
+    /// 已在播、也不留播放图标误导用户再点。
+    /// 双缓冲重建中旧声仍在响（isPlaying）不算准备态，
+    /// 图标保持暂停、点按真暂停。
+    var isPreparingPlayback: Bool {
+        !isPlaying && (isPreparing || isLoadingSoundFont)
     }
     /// 加载中用户意图：play/pause/seek 在解析完成前先记下，
     /// 解析成功按最新意图起播/落点，不吞操作。
@@ -615,9 +632,56 @@ final class CorePlayer: ObservableObject {
                      startAt: startPosition, queueIndexOverride: nil)
     }
 
+    /// 点播入口（单 load 版）：队列与下标先就地对齐，
+    /// 只 load 一次并带断点 resume。旧入口先
+    /// setQueue(autoplay:false) 触发一次解析、紧接着
+    /// 再 load(resume) 第二次解析，首解析纯浪费且
+    /// 大曲切歌双倍等。调用方传 library.resumePosition。
+    func playFromLibrary(_ track: CoreTrack,
+                         queue tracks: [CoreTrack],
+                         resumePosition: Double,
+                         autoplay: Bool = true) {
+        var list = tracks
+        if !list.contains(where: { $0.id == track.id }) {
+            list.insert(track, at: 0)
+        }
+        queue = list
+        loadInternal(track: track, autoplay: autoplay,
+                     startAt: resumePosition,
+                     queueIndexOverride: list.firstIndex {
+                         $0.id == track.id
+                     })
+    }
+
     private func loadInternal(track: CoreTrack, autoplay: Bool,
                               startAt startPosition: Double,
-                              queueIndexOverride: Int?) {
+                              queueIndexOverride: Int?,
+                              autoAdvance: Bool = false) {
+        // 同曲同文件解析中重复 load（旧点播入口
+        // setQueue+load 双发、准备中再点播）：合并为
+        // 一次解析，只更新最新意图/落点/队列槽位，
+        // 不作废在途解析重来一遍。
+        if isPreparing, parsed == nil,
+           let current = currentTrack,
+           current.id == track.id, current.url == track.url {
+            if let queueIndexOverride {
+                queueIndex = queueIndexOverride
+            }
+            pendingAutoplay = autoplay || pendingAutoplay
+            pendingStartPosition = max(0, startPosition)
+            position = duration > 0
+                ? min(pendingStartPosition, duration)
+                : pendingStartPosition
+            anchorPosition = position
+            lastTickCallback = position
+            errorMessage = nil
+            loadFailed = false
+            updateNowPlaying()
+            return
+        }
+        if !autoAdvance {
+            consecutiveAutoLoadFailures = 0
+        }
         // 切歌前把旧曲最终位置落断点（手动切歌不丢最后
         // 几秒）；旧文件已不存在（重命名迁移）不写旧 id。
         if let previous = currentTrack, previous.id != track.id,
@@ -666,6 +730,7 @@ final class CorePlayer: ObservableObject {
         // 旧曲数据冒充新曲起播（标题新、声音旧）。
         parsed = nil
         isPreparing = true
+        loadFailed = false
         isPlaying = false
         pendingAutoplay = effectiveAutoplay
         pendingStartPosition = max(0, startPosition)
@@ -704,6 +769,13 @@ final class CorePlayer: ObservableObject {
                 self.isPreparing = false
                 switch result {
                 case .success(let parsed):
+                    self.loadFailed = false
+                    // 连续失败计数只在真能播（时长>0）
+                    // 时清：零时长也算失败，在此清会让
+                    // 全队列零时长自动跳无限循环。
+                    if parsed.duration > 0 {
+                        self.consecutiveAutoLoadFailures = 0
+                    }
                     self.parsed = parsed
                     self.duration = parsed.duration
                     self.resetChannelState(from: parsed)
@@ -714,11 +786,22 @@ final class CorePlayer: ObservableObject {
                     self.lastTickCallback = self.anchorPosition
                     self.cancelPendingRebuild()
                     if parsed.duration <= 0 {
-                        // 零时长曲：不起播不假装在播，
-                        // 明说原因（自动跳下一首会全队列
-                        // 零时长时无限循环，故停在此处）。
+                        // 零时长曲：不起播不假装在播。
+                        // 自动续播撞上则有界跳下一首
+                        // （连续失败封顶，全队列零时长
+                        // 不无限循环）；手动点播停在此处
+                        // 明示失败，点按可重试/切歌。
+                        let wasAutoplay = self.pendingAutoplay
                         self.pendingAutoplay = false
-                        self.errorMessage = "曲目时长为零，无法播放"
+                        self.loadFailed = true
+                        if autoAdvance, wasAutoplay,
+                           self.skipAfterAutoLoadFailure() {
+                            self.errorMessage =
+                                "上一首时长为零无法播放，已自动跳到下一首"
+                        } else {
+                            self.errorMessage =
+                                "曲目时长为零，无法播放"
+                        }
                     } else if self.pendingAutoplay {
                         self.beginPlayback()
                     } else {
@@ -726,24 +809,100 @@ final class CorePlayer: ObservableObject {
                     }
                     self.updateNowPlaying()
                 case .failure(let error):
-                    self.errorMessage = error.localizedDescription
+                    // 失败态落定：清 pending 意图（不留
+                    // 假 wantsPlayback）、标 loadFailed
+                    // 供 UI 明示重试。自动续播撞坏曲
+                    // 有界跳下一首不堵死队列；手动点播
+                    // 停在此曲报错，播放键点按即重试
+                    // 解析（见 play()），不是死钮。
+                    let wasAutoplay = self.pendingAutoplay
+                    self.pendingAutoplay = false
+                    self.pendingPlayAfterPrep = false
+                    self.loadFailed = true
                     self.parsed = nil
                     self.isPlaying = false
+                    if autoAdvance, wasAutoplay,
+                       self.skipAfterAutoLoadFailure() {
+                        self.errorMessage =
+                            "上一首无法播放，已自动跳到下一首"
+                    } else {
+                        self.errorMessage =
+                            error.localizedDescription
+                    }
                     self.updateNowPlaying()
                 }
             }
         }
     }
 
-    /// 删曲清队列：队列移除该曲；正是当前曲则停播清当前，
-    /// 其余队列保留且下标按当前曲重对齐，上下首不播已删曲。
+    /// 自动续播加载失败跳下一首（有界）：尊重循环
+    /// 模式（随机另抽、列表循环回队首、播完停在
+    /// 队尾不跳）；连续失败达队列长度即停，
+    /// 全队列坏曲不无限循环。返回是否已跳。
+    private func skipAfterAutoLoadFailure() -> Bool {
+        guard queue.count > 1 else { return false }
+        consecutiveAutoLoadFailures += 1
+        guard consecutiveAutoLoadFailures < queue.count
+        else { return false }
+        let nextIndex: Int
+        if loopMode == .shuffle {
+            var candidate = queueIndex
+            while candidate == queueIndex {
+                candidate = Int.random(in: queue.indices)
+            }
+            nextIndex = candidate
+        } else if queue.indices.contains(queueIndex + 1) {
+            nextIndex = queueIndex + 1
+        } else if loopMode == .list {
+            nextIndex = 0
+        } else {
+            return false
+        }
+        loadInternal(track: queue[nextIndex], autoplay: true,
+                     startAt: 0, queueIndexOverride: nextIndex,
+                     autoAdvance: true)
+        return true
+    }
+
+    /// 删曲清队列：队列移除该曲；正是当前曲则顺延
+    /// 下一首（原槽位后一首顶上，删队尾按循环模式
+    /// 回队首或停），播放意图原样带过去——在播/
+    /// 准备中删当前曲下一首自动续播，暂停中删则
+    /// 下一首落暂停态。队列删空才停播清当前。
+    /// 其余队列保留且下标按当前曲重对齐。
     func removeFromQueue(trackID: String) {
         let wasCurrent = currentTrack?.id == trackID
+        let autoplay = wantsPlayback
+        let deletedIndex = wasCurrent
+            ? (queue.indices.contains(queueIndex)
+               && queue[queueIndex].id == trackID
+               ? queueIndex
+               : queue.firstIndex { $0.id == trackID } ?? 0)
+            : -1
         queue.removeAll { $0.id == trackID }
         if wasCurrent {
-            let remaining = queue
-            stopAndClear()
-            queue = remaining
+            guard !queue.isEmpty else {
+                stopAndClear()
+                return
+            }
+            let nextIndex: Int
+            if queue.indices.contains(deletedIndex) {
+                nextIndex = deletedIndex
+            } else if loopMode == .list
+                        || loopMode == .shuffle {
+                nextIndex = 0
+            } else {
+                // 删的是队尾且不循环：无下一首，
+                // 停播清当前、队列保留（同 next 队尾口径）
+                let remaining = queue
+                stopAndClear()
+                queue = remaining
+                return
+            }
+            loadInternal(track: queue[nextIndex],
+                         autoplay: autoplay, startAt: 0,
+                         queueIndexOverride: nextIndex,
+                         autoAdvance: autoplay)
         } else if let currentTrack {
             queueIndex = queue.firstIndex {
                 $0.id == currentTrack.id
@@ -762,6 +921,8 @@ final class CorePlayer: ObservableObject {
         // 加载中删当前曲：代际已失效，解析回调不会再清
         // isPreparing，这里必须清，免永久「准备中」假状态。
         isPreparing = false
+        loadFailed = false
+        wasPlayingBeforeInterruption = false
         pendingAutoplay = false
         pendingStartPosition = 0
         errorMessage = nil
@@ -788,6 +949,8 @@ final class CorePlayer: ObservableObject {
         nowPlayingArtworkTrackID = nil
         nowPlayingArtworkFetchID = nil
         nowPlayingArtworkFailedID = nil
+        // 停播清当前连合成引擎一并停，不留空转渲染
+        synth.stopEngine()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(
             false, options: .notifyOthersOnDeactivation)
@@ -820,6 +983,7 @@ final class CorePlayer: ObservableObject {
         // 长音、不把位置打回锚点。
         guard !isPlaying else { return }
         guard duration > 0 else {
+            loadFailed = true
             errorMessage = "曲目时长为零，无法播放"
             return
         }
@@ -841,14 +1005,23 @@ final class CorePlayer: ObservableObject {
     }
 
     func pause() {
+        // 中断期间手动暂停：清中断前意图，中断结束
+        // 不自动续播（中断自身触发的 pause 在回调里
+        // 于 pause 后才登记意图，不被此处误清）。
+        if interruptionActive {
+            wasPlayingBeforeInterruption = false
+        }
         if isPreparing {
             pendingAutoplay = false
+            synth.stopEngine()
             return
         }
         guard isPlaying else {
             // SF2 初次加载中（尚无声）取消起播意图：
             // 准备落定为备好暂停态，之后点播放直接起播。
             pendingPlayAfterPrep = false
+            synth.stopEngine()
+            updateNowPlaying()
             return
         }
         position = currentPositionNow()
@@ -881,10 +1054,13 @@ final class CorePlayer: ObservableObject {
             player.stop()
             timer?.invalidate()
             timer = nil
-            synth.stopAll()
+            // 暂停停引擎：合成器不空转渲染（试听/
+            // 续播 startIfNeeded 自会重启）
+            synth.stopEngine()
             anchorDate = nil
         } else {
             stopSound(keepPosition: true)
+            synth.stopEngine()
         }
         // 暂停即落断点（近尾/开头由曲库侧清除），
         // 不等 5 秒节流、杀进程不丢。
@@ -899,14 +1075,19 @@ final class CorePlayer: ObservableObject {
         updateNowPlaying()
     }
 
+    /// 全入口统一 toggle（大卡/列表/菜单/歌单详情/
+    /// 播放页/锁屏同一口径）：真在播才暂停；准备中
+    /// （解析/SF2 加载已登记起播）再点不取消意图——
+    /// 加载态未明示时用户连点是以为没点上，取消
+    /// 意图只会落成「点了没声音」。要取消走显式
+    /// pause（远程暂停/停止键/拔耳机/来电）或切歌。
+    /// 准备中尚无意图（暂停态解析）再点则登记起播。
     func togglePlay() {
-        if isPreparing {
-            pendingAutoplay.toggle()
-        } else if isPlaying {
+        if isPlaying {
             // 双缓冲重建中旧播放器仍在响，暂停必须真停
             pause()
-        } else if pendingPlayAfterPrep {
-            pendingPlayAfterPrep = false
+        } else if wantsPlayback {
+            return
         } else {
             play()
         }
@@ -928,7 +1109,18 @@ final class CorePlayer: ObservableObject {
             updateNowPlaying()
             return
         }
-        guard let parsed else { return }
+        guard let parsed else {
+            // 解析失败曲 seek/停止不做死钮：落点先记下
+            // 并回显位置，重试解析成功按此落点起播。
+            guard currentTrack != nil else { return }
+            pendingStartPosition = max(0, time)
+            position = duration > 0
+                ? min(pendingStartPosition, duration)
+                : pendingStartPosition
+            anchorPosition = position
+            updateNowPlaying()
+            return
+        }
         let target = min(max(0, time), parsed.duration)
         // 意图含 SF2 加载中 pending：加载中 seek（含
         // 上一首 >3 秒回曲首）续播，不误变暂停备好态
@@ -1010,7 +1202,8 @@ final class CorePlayer: ObservableObject {
                 loadInternal(track: track, autoplay: true,
                              startAt: 0,
                              queueIndexOverride: queueIndex >= 0
-                                 ? queueIndex : nil)
+                                 ? queueIndex : nil,
+                             autoAdvance: auto)
             }
             return
         }
@@ -1027,10 +1220,12 @@ final class CorePlayer: ObservableObject {
         if queue.indices.contains(nextIndex) {
             loadInternal(track: queue[nextIndex],
                          autoplay: autoplay,
-                         startAt: 0, queueIndexOverride: nextIndex)
+                         startAt: 0, queueIndexOverride: nextIndex,
+                         autoAdvance: auto)
         } else if loopMode == .list || loopMode == .shuffle {
             loadInternal(track: queue[0], autoplay: autoplay,
-                         startAt: 0, queueIndexOverride: 0)
+                         startAt: 0, queueIndexOverride: 0,
+                         autoAdvance: auto)
         } else {
             pause()
             seek(to: 0)
@@ -2963,10 +3158,23 @@ final class CorePlayer: ObservableObject {
                     // SF2 加载中/解析中已登记起播同样算
                     // 在播意图：旧版只看 isPlaying，来电
                     // 时准备完成照样起播盖过来电。
+                    // 意图在 pause 之后登记：pause 内
+                    // 中断期清意图逻辑不误清本次登记；
+                    // 中断期间用户手动暂停则清掉它，
+                    // 结束不再自动续播。
+                    self.interruptionActive = true
+                    let wasPlaying = self.wantsPlayback
+                    if wasPlaying {
+                        self.pause()
+                    } else {
+                        self.synth.stopEngine()
+                        self.auditionPlayer?.stop()
+                        self.auditionPlayer = nil
+                    }
                     self.wasPlayingBeforeInterruption =
-                        self.wantsPlayback
-                    if self.wantsPlayback { self.pause() }
+                        wasPlaying
                 case .ended:
+                    self.interruptionActive = false
                     if self.wasPlayingBeforeInterruption,
                        options.contains(.shouldResume) {
                         self.play()
@@ -3007,9 +3215,17 @@ final class CorePlayer: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if reason == .oldDeviceUnavailable {
-                    // 拔耳机：加载中待播意图同样暂停，
-                    // 不在准备完成后外放出声。
-                    if self.wantsPlayback { self.pause() }
+                    // 拔耳机：按 wantsPlayback 判（含解析/
+                    // SF2 加载中待播意图），暂停并停引擎，
+                    // 不在准备完成后外放出声；无播放意图
+                    // 时也停引擎与试听，防试听音外放。
+                    if self.wantsPlayback {
+                        self.pause()
+                    } else {
+                        self.synth.stopEngine()
+                        self.auditionPlayer?.stop()
+                        self.auditionPlayer = nil
+                    }
                 } else if reason == .newDeviceAvailable {
                     // 新路由（耳机/蓝牙）重申 48k 偏好，
                     // 不重探则新设备采样率随缘

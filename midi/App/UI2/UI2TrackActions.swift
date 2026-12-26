@@ -242,13 +242,38 @@ struct UI2TrackMenuItems: View {
     @ObservedObject private var playlistStore =
         UI2PlaylistStore.shared
 
+    /// 当前曲菜单与大卡/列表同一 toggle 口径：
+    /// 在播显暂停、准备中显准备中（再点不取消
+    /// 意图）、失败显重试；非当前曲单 load 带断点。
+    private var isCurrent: Bool {
+        engine.currentTrack?.id == track.id
+    }
+    private var playLabel: String {
+        guard isCurrent else { return "播放" }
+        if engine.isPreparingPlayback { return "准备中" }
+        if engine.loadFailed { return "重试播放" }
+        return engine.isPlaying ? "暂停" : "播放"
+    }
+    private var playIcon: String {
+        guard isCurrent else { return "play" }
+        if engine.isPreparingPlayback { return "hourglass" }
+        if engine.loadFailed { return "arrow.clockwise" }
+        return engine.isPlaying ? "pause" : "play"
+    }
+
     var body: some View {
         Button {
-            engine.playFromLibrary(
-                track,
-                queue: queue.isEmpty ? library.tracks : queue,
-                library: library)
-        } label: { Label("播放", systemImage: "play") }
+            if isCurrent {
+                engine.togglePlay()
+            } else {
+                engine.playFromLibrary(
+                    track,
+                    queue: queue.isEmpty
+                        ? library.tracks : queue,
+                    resumePosition:
+                        library.resumePosition(for: track))
+            }
+        } label: { Label(playLabel, systemImage: playIcon) }
         Button {
             library.toggleFavorite(track)
         } label: {
@@ -358,12 +383,32 @@ struct UI2PlaylistMenuItems: View {
     var body: some View {
         let tracks = playlistStore.resolve(
             playlist, tracks: library.tracks).0
+        let firstIsCurrent = tracks.first.map {
+            engine.currentTrack?.id == $0.id
+        } ?? false
         Button {
             if let first = tracks.first {
-                engine.playFromLibrary(first, queue: tracks,
-                                       library: library)
+                if firstIsCurrent {
+                    engine.togglePlay()
+                } else {
+                    engine.playFromLibrary(
+                        first, queue: tracks,
+                        resumePosition:
+                            library.resumePosition(for: first))
+                }
             }
-        } label: { Label("播放歌单", systemImage: "play") }
+        } label: {
+            Label(firstIsCurrent
+                  && engine.isPreparingPlayback
+                  ? "准备中"
+                  : firstIsCurrent && engine.loadFailed
+                      ? "重试播放"
+                      : firstIsCurrent && engine.isPlaying
+                          ? "暂停" : "播放歌单",
+                  systemImage: firstIsCurrent
+                      && engine.isPlaying
+                      ? "pause" : "play")
+        }
             .disabled(tracks.isEmpty)
         if !tracks.isEmpty {
             ShareLink(items: tracks.map(\.url)) {
