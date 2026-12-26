@@ -1107,17 +1107,15 @@ enum WCMcFolder {
         // 不同序列全保留：只播最大一条会丢歌。
         let bySeq = Dictionary(grouping: result.events,
                                by: \.sequence)
-        var seqSeen = Set<String>()
-        var mainSeq: [WCMcPlaysoundEvent] = []
-        for seq in bySeq.values.sorted(
-            by: { $0.count > $1.count }) {
-            let sig = seq.map {
-                "\($0.tick)|\($0.command)"
-            }.joined(separator: ";")
-            guard seqSeen.insert(sig).inserted
-            else { continue }
-            mainSeq.append(contentsOf: seq)
-        }
+        // 只播主序列：全部序列同起点叠播是乱音
+        // 首因。主序列按音数×时长评分选。
+        let mainSeq = bySeq.values.max { a, b in
+            let sa = a.count
+                * ((a.map(\.tick).max() ?? 0) + 1)
+            let sb = b.count
+                * ((b.map(\.tick).max() ?? 0) + 1)
+            return sa < sb
+        } ?? []
         var bucketEvents: [(tick: Int, command: String)] = []
         for event in mainSeq {
             var command = commentSafe(event.command)
@@ -1127,12 +1125,12 @@ enum WCMcFolder {
             }
             guard !command.isEmpty else { continue }
             let parsed = parsePlaysound(command)
-            if !parsed.sound.isEmpty {
+            guard !parsed.sound.isEmpty else { continue }
+            if true {
                 let vol = min(max(parsed.volume ?? 1, 0), 1) * 0.6
                 let pitch = min(max(parsed.pitch ?? 1, 0.01), 256)
-                command = "execute @a ~ ~ ~ playsound "
-                    + "\(parsed.sound) @s ~ ~ ~ "
-                    + "\(vol) \(pitch) \(vol)"
+                command = "playsound \(parsed.sound) "
+                    + "@a ~ ~ ~ \(vol) \(pitch) \(vol)"
             }
             bucketEvents.append((event.tick, command))
         }
