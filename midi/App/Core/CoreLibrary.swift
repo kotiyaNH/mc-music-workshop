@@ -1090,8 +1090,8 @@ final class CoreLibrary: ObservableObject {
                             + "曲库导入不直接解包。请用「打开方式/"
                             + "分享」把压缩包发给本 App，会自动"
                             + "识别存档/MIDI/音色/同步包；存档包"
-                            + "也可去工坊导出步「MC 存档」区"
-                            + "导入。")
+                            + "也可去工坊导出步选「存档里已有"
+                            + "的音乐」选进来识别。")
                     continue
                 }
                 let sourceSize = (try? FileManager.default

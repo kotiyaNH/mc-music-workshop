@@ -5,12 +5,12 @@ import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,13 +19,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +48,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,9 +71,20 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiConfirmationDialog
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSurface
 
 /**
  * MIDI 编辑器（安卓版，与 iOS MidiEditorView.swift 同规格）。
@@ -1694,11 +1709,13 @@ fun MidiEditorScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (state.isDirty) {
-                    Box(
-                        Modifier.size(6.dp)
-                            .background(Win.Green, CircleShape),
+                    // 未保存状态：MochiBadge（与设置页同口径，
+                    // 琥珀底白字保对比，弹出/收回由库给）
+                    MochiBadge(
+                        text = "● 未保存",
+                        color = Color(0xFF8A6D1F),
+                        contentColor = Color.White,
                     )
-                    Text("未保存", color = Win.TextDim, fontSize = 11.sp)
                 }
                 EditorChip("撤销", enabled = state.canUndo) {
                     act { state.undo() }
@@ -1946,28 +1963,54 @@ fun MidiEditorScreen(
             modifier = Modifier.weight(1f),
         ) {
             if (visibleNotes.isEmpty()) {
-                Text(
-                    "暂无音符：在卷帘长按空白，或点「＋ 加音」",
-                    color = Win.TextDim,
-                    fontSize = 12.sp,
+                MochiEmptyState(
+                    title = "暂无音符",
+                    message = "在卷帘长按空白，或点「＋ 加音」",
+                    modifier = Modifier.semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription =
+                            "暂无音符。在卷帘长按空白，或点加音"
+                    },
                 )
             } else {
                 LazyColumn(Modifier.weight(1f)) {
                     itemsIndexed(visibleNotes, key = { _, note -> note.id }) { index, note ->
                         val isSelected = note.id == state.selectedId
+                        // 音符行：MochiSurface 整行按压高光+
+                        // 焦点环，选中底色与点选/定位不变
+                        MochiSurface(
+                            modifier = Modifier.fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription =
+                                        "音符 ${MidiPitchNames.name(note.pitch)}，" +
+                                            "通道 ${note.channel + 1}，" +
+                                            barBeatText(
+                                                document,
+                                                note.startTick,
+                                            ) + "，点按选中"
+                                    stateDescription =
+                                        if (isSelected) {
+                                            "已选中"
+                                        } else {
+                                            "未选中"
+                                        }
+                                },
+                            shape = WinRadius.Inner,
+                            color = if (isSelected) {
+                                Win.SelectedSoft
+                            } else {
+                                Color.Transparent
+                            },
+                            contentColor = Win.TextMain,
+                            onClick = {
+                                act { state.select(note.id) }
+                                ensureVisible(note.startTick)
+                            },
+                        ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
-                                .clip(WinRadius.Inner)
-                                .background(
-                                    if (isSelected) Win.SelectedSoft
-                                    else Color.Transparent,
-                                )
-                                .clickable {
-                                    act { state.select(note.id) }
-                                    ensureVisible(note.startTick)
-                                }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                         ) {
                             if (isSelected) {
@@ -2020,105 +2063,88 @@ fun MidiEditorScreen(
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showExportConfirm) {
-        AlertDialog(
-            onDismissRequest = { showExportConfirm = false },
-            containerColor = Win.DialogGlass,
-            titleContentColor = Win.TextMain,
-            textContentColor = Win.TextDim,
-            title = { Text("导出为新 MIDI（有损重写）") },
-            text = {
-                Text(
-                    buildString {
-                        append("导出的是重新生成的 MIDI，只保留音符、速度图、")
-                        append("拍号、调号与每通道一个音色。\n")
-                        append("将丢弃：CC 控制器、弯音、歌词、SysEx、触后、")
-                        append("标记等非音符事件；中途换音色只留一个。\n")
-                        append(
-                            "拍号按 ${document.beatsPerBar}/" +
-                                "${document.beatUnit} 写出。\n",
-                        )
-                        if (overlapCount > 0) {
-                            append(
-                                "同通道同音高重叠 $overlapCount 处，" +
-                                    "导出时前音将被截断。\n",
-                            )
-                        }
-                        if (state.notes.isEmpty()) {
-                            append("当前为 0 个音符，导出的是空曲。\n")
-                        }
-                        append("建议另存为新文件，不要覆盖原曲；")
-                        append("文件名已消毒并带时间戳，不会与旧导出重名。")
-                    },
+    // 导出确认：MochiConfirmationDialog（玻璃卡+胶囊动作），
+    // 文案逐字保留；动作 onClick 后库自动调 onDismissRequest
+    // 关框（仓内先例），故动作内不重复关。点外/返回取消不变。
+    MochiConfirmationDialog(
+        visible = showExportConfirm,
+        onDismissRequest = { showExportConfirm = false },
+        title = "导出为新 MIDI（有损重写）",
+        message = buildString {
+            append("导出的是重新生成的 MIDI，只保留音符、速度图、")
+            append("拍号、调号与每通道一个音色。\n")
+            append("将丢弃：CC 控制器、弯音、歌词、SysEx、触后、")
+            append("标记等非音符事件；中途换音色只留一个。\n")
+            append(
+                "拍号按 ${document.beatsPerBar}/" +
+                    "${document.beatUnit} 写出。\n",
+            )
+            if (overlapCount > 0) {
+                append(
+                    "同通道同音高重叠 $overlapCount 处，" +
+                        "导出时前音将被截断。\n",
                 )
+            }
+            if (state.notes.isEmpty()) {
+                append("当前为 0 个音符，导出的是空曲。\n")
+            }
+            append("建议另存为新文件，不要覆盖原曲；")
+            append("文件名已消毒并带时间戳，不会与旧导出重名。")
+        },
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "另存导出",
+                role = MochiDialogActionRole.Primary,
+            ) {
+                startExport()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showExportConfirm = false
-                        startExport()
-                    },
-                ) {
-                    Text("另存导出")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExportConfirm = false }) {
-                    Text("取消")
-                }
-            },
-        )
-    }
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
 
-    if (showCloseConfirm) {
-        AlertDialog(
-            onDismissRequest = { showCloseConfirm = false },
-            containerColor = Win.DialogGlass,
-            titleContentColor = Win.TextMain,
-            textContentColor = Win.TextDim,
-            title = { Text("有未保存的修改") },
-            text = {
-                Text(
-                    if (draftEnabled) {
-                        "修改尚未导出确认。草稿已自动保存，" +
-                            "放弃关闭后重开同一曲目仍可恢复。"
-                    } else {
-                        "修改尚未导出确认，放弃关闭将丢失这些修改。"
-                    },
-                )
+    // 未保存关闭三动作：MochiDialog（先导出/放弃并关闭/
+    // 继续编辑一项不少）。先导出置 showExportConfirm 后库
+    // 自动关本框，两框不叠；放弃走危险色动作。
+    MochiDialog(
+        visible = showCloseConfirm,
+        onDismissRequest = { showCloseConfirm = false },
+        title = "有未保存的修改",
+        message = if (draftEnabled) {
+            "修改尚未导出确认。草稿已自动保存，" +
+                "放弃关闭后重开同一曲目仍可恢复。"
+        } else {
+            "修改尚未导出确认，放弃关闭将丢失这些修改。"
+        },
+        dismissOnOutsideTap = true,
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "先导出",
+                role = MochiDialogActionRole.Primary,
+            ) {
+                showExportConfirm = true
             },
-            confirmButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            showCloseConfirm = false
-                            onClose?.invoke()
-                        },
-                    ) {
-                        Text("放弃并关闭", color = Win.Danger)
-                    }
-                    TextButton(
-                        onClick = {
-                            showCloseConfirm = false
-                            showExportConfirm = true
-                        },
-                    ) {
-                        Text("先导出")
-                    }
-                }
+            MochiDialogAction(
+                label = "放弃并关闭",
+                role = MochiDialogActionRole.Destructive,
+            ) {
+                onClose?.invoke()
             },
-            dismissButton = {
-                TextButton(onClick = { showCloseConfirm = false }) {
-                    Text("继续编辑")
-                }
-            },
-        )
+            MochiDialogAction(
+                label = "继续编辑",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    ) {
     }
 }
 
@@ -2432,7 +2458,13 @@ private fun PianoRoll(
     }
 }
 
-/** 玻璃胶囊小按钮（同 iOS ChipButtonStyle 规格）。 */
+/**
+ * 编辑器小胶囊：MochiButton 小档换芯（高 32 保紧凑，
+ * 原自绘约 29）。不用 MochiChip：filled 兼主操作、danger
+ * 须红字，Chip 无颜色口径且会误报选中语义。无防连点
+ * 守卫：移调/缩放/力度/小节翻页需连点，与旧版一致；
+ * 按压高光/焦点环/触感由库给，禁用态文案语义补齐。
+ */
 @Composable
 private fun EditorChip(
     label: String,
@@ -2441,37 +2473,56 @@ private fun EditorChip(
     danger: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val bg = if (filled) Win.Accent else Win.GlassFill
+    val style = if (filled) {
+        MochiButtonStyle.ProminentGlass
+    } else {
+        MochiButtonStyle.Glass
+    }
     val fg = when {
         !enabled -> Win.TextDisabled
         filled -> Win.OnAccent
         danger -> Win.Danger
         else -> Win.TextMain
     }
-    Box(
-        Modifier.clip(WinRadius.Capsule)
-            .background(bg)
-            .border(
-                1.dp,
-                Brush.verticalGradient(
-                    listOf(Win.GlassHighlight, Color.Transparent),
-                ),
-                WinRadius.Capsule,
-            )
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
+    MochiButton(
+        onClick = onClick,
+        modifier = Modifier.height(32.dp)
+            .widthIn(min = 32.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                if (!enabled) stateDescription = "已禁用"
+            },
+        enabled = enabled,
+        style = style,
+        colors = MochiButtonDefaults.colors(style).copy(
+            container = if (filled) Win.Accent else Win.GlassFill,
+            content = fg,
+            outline = if (filled) {
+                Color.Transparent
+            } else {
+                Win.GlassHighlight
+            },
+            disabledContainer = Win.GlassFill,
+            disabledContent = Win.TextDisabled,
+        ),
+        contentPadding = PaddingValues(
+            horizontal = 10.dp, vertical = 0.dp,
+        ),
+        minHeight = 32.dp,
     ) {
         Text(
             label,
             color = fg,
             fontSize = 12.sp,
-            fontWeight = if (filled) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = if (filled) {
+                FontWeight.SemiBold
+            } else {
+                FontWeight.Medium
+            },
             maxLines = 1,
         )
     }
 }
-
 /** 小节.拍（均从 1 起）显示。 */
 private fun barBeatText(document: MidiEditorDocument, tick: Int): String {
     val safe = max(0, tick)

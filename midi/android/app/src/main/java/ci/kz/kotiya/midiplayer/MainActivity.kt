@@ -14,20 +14,27 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.SystemBarStyle
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -43,7 +50,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +88,13 @@ import ci.kz.kotiya.midiplayer.ui2.Ui2SoundPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2TracksPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2TransportPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2WorkshopPanel
+import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiConfirmationDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.theme.ColorSchemeMode
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ThemeController
@@ -194,24 +213,16 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
     }
-    val scheme = if (dark) {
-        darkColorScheme(
-            primary = Color(0xFFF2F2F2), onPrimary = Color(0xFF0A0A0A),
-            background = Color(0xFF0A0A0A), onBackground = Color(0xFFF2F2F2),
-            surface = Color(0xFF1A1A1A).copy(alpha = 0.92f),
-            onSurface = Color(0xFFF2F2F2),
-        )
-    } else {
-        lightColorScheme(
-            primary = Color(0xFF0A0A0A), onPrimary = Color(0xFFF2F2F2),
-            background = Color(0xFFF2F4F8), onBackground = Color(0xFF0A0A0A),
-            surface = Color.White.copy(alpha = 0.92f),
-            onSurface = Color(0xFF0A0A0A),
-        )
-    }
+    // Material 存量对齐 Win：Scaffold/SnackbarHost 与其它文件
+    // 的 material3 Text/Icon 尚未清完，MaterialTheme 不能删；
+    // 但全槽位绑 Win 中性色，不再让未指定槽位吃 M3 默认紫灰
+    // （旧版 secondaryContainer/surfaceContainerHigh 即此类）。
+    // 莫奈取色由下方 MochiTheme 供给 Mochi 组件，此处只保
+    // 存量 Material 表面与 Win 深浅一致。
+    val scheme = winMaterialScheme(dark)
     // Mochi 主题桥接（27.8.8）：莫奈取色随 App 深浅设置走，
     // 液态玻璃材质开启；系统栏图标仍由上方 SideEffect 管，
-    // 窗口系统与间距 token 不动。MaterialTheme 保留供存量组件。
+    // 窗口系统与间距 token 不动。
     val mochiController = remember(themeMode) {
         ThemeController(
             when (themeMode) {
@@ -228,6 +239,169 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
             systemBarAppearance = false,
             content = content,
         )
+    }
+}
+
+/**
+ * Win 调色板 -> Material colorScheme 全槽映射（存量组件用）。
+ * 调用前 Win.palette 已按深浅赋值，故深浅共用同一组 Win 取值，
+ * 仅构造器按 dark 选（未列槽位不存在：全部槽位都已指定）。
+ */
+private fun winMaterialScheme(dark: Boolean): ColorScheme {
+    val primary = Win.Accent
+    val onPrimary = Win.OnAccent
+    val primaryContainer = Win.SelectedBg
+    val onPrimaryContainer = Win.SelectedFg
+    val secondary = Win.TextDim
+    val onSecondary = Win.OnAccent
+    val secondaryContainer = Win.SelectedSoft
+    val onSecondaryContainer = Win.TextMain
+    val tertiary = Win.Green
+    val onTertiary = Win.OnAccent
+    val tertiaryContainer = Win.GreenSoft
+    val onTertiaryContainer = Win.TextMain
+    val background = Win.DisplayBg
+    val onBackground = Win.TextMain
+    val surface = Win.DialogGlass
+    val onSurface = Win.TextMain
+    val surfaceVariant = Win.PanelHigh
+    val onSurfaceVariant = Win.TextDim
+    val inverseSurface = Win.TextMain
+    val inverseOnSurface = Win.DisplayBg
+    val error = Win.Danger
+    val onError = Win.OnAccent
+    val errorContainer = Win.CloseHover.copy(alpha = 0.25f)
+    val onErrorContainer = Win.Danger
+    val outline = Win.ButtonBorder
+    val outlineVariant = Win.Border
+    val scrim = Color.Black.copy(alpha = 0.5f)
+    val surfaceBright = Win.PanelHigh
+    val surfaceDim = Win.DisplayBg
+    val surfaceContainerLowest = Win.DisplayBg
+    val surfaceContainerLow = Win.TitleBar
+    val surfaceContainer = Win.MenuBar
+    val surfaceContainerHigh = Win.ToolBar
+    val surfaceContainerHighest = Win.SelectedBg
+    return if (dark) {
+        darkColorScheme(
+            primary = primary, onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            inversePrimary = Win.AccentBright,
+            secondary = secondary, onSecondary = onSecondary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary, onTertiary = onTertiary,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            background = background, onBackground = onBackground,
+            surface = surface, onSurface = onSurface,
+            surfaceVariant = surfaceVariant,
+            onSurfaceVariant = onSurfaceVariant,
+            surfaceTint = Color.Transparent,
+            inverseSurface = inverseSurface,
+            inverseOnSurface = inverseOnSurface,
+            error = error, onError = onError,
+            errorContainer = errorContainer,
+            onErrorContainer = onErrorContainer,
+            outline = outline, outlineVariant = outlineVariant,
+            scrim = scrim,
+            surfaceBright = surfaceBright, surfaceDim = surfaceDim,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+            surfaceContainerHighest = surfaceContainerHighest,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainerLowest = surfaceContainerLowest,
+        )
+    } else {
+        lightColorScheme(
+            primary = primary, onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            inversePrimary = Win.AccentBright,
+            secondary = secondary, onSecondary = onSecondary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary, onTertiary = onTertiary,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            background = background, onBackground = onBackground,
+            surface = surface, onSurface = onSurface,
+            surfaceVariant = surfaceVariant,
+            onSurfaceVariant = onSurfaceVariant,
+            surfaceTint = Color.Transparent,
+            inverseSurface = inverseSurface,
+            inverseOnSurface = inverseOnSurface,
+            error = error, onError = onError,
+            errorContainer = errorContainer,
+            onErrorContainer = onErrorContainer,
+            outline = outline, outlineVariant = outlineVariant,
+            scrim = scrim,
+            surfaceBright = surfaceBright, surfaceDim = surfaceDim,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+            surfaceContainerHighest = surfaceContainerHighest,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainerLowest = surfaceContainerLowest,
+        )
+    }
+}
+
+/**
+ * Snackbar 玻璃定制：MochiSurface 胶囊 + DialogGlass 底 +
+ * 高光描边 + 投影，替代 Material 默认反色条。消息与可选
+ * 动作（performAction）语义与默认 Snackbar 一致；无动作时
+ * 与旧版一样不带关闭钮，靠超时自动消失。
+ */
+@Composable
+private fun GlassSnackbar(data: SnackbarData) {
+    val shape = WinRadius.Capsule
+    MochiSurface(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            .widthIn(max = 560.dp)
+            .shadow(16.dp, shape)
+            .border(1.dp, Win.GlassHighlight, shape)
+            .semantics { contentDescription = data.visuals.message },
+        shape = shape,
+        color = Win.DialogGlass,
+        contentColor = Win.TextMain,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                data.visuals.message,
+                color = Win.TextMain,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            val actionLabel = data.visuals.actionLabel
+            if (actionLabel != null) {
+                Spacer(Modifier.width(12.dp))
+                MochiButton(
+                    onClick = { data.performAction() },
+                    modifier = Modifier.heightIn(min = 40.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = actionLabel
+                        },
+                    style = MochiButtonStyle.Glass,
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(
+                        horizontal = 14.dp, vertical = 0.dp,
+                    ),
+                    minHeight = 40.dp,
+                ) {
+                    Text(
+                        actionLabel,
+                        color = Win.TextMain,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1145,7 +1319,11 @@ private fun McApp(
     val editorDegrade = editorState.second
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(snackbar) { data -> GlassSnackbar(data) }
+        },
+        containerColor = Win.DisplayBg,
+        contentColor = Win.TextMain,
         // insets 不跳变：全屏恒 0（瞬时栏露出不顶桌面），
         // 非全屏用忽略可见性的系统栏高（栏显隐不改布局）。
         // 只随 fullscreen 开关本身变一次，不随瞬时栏变。
@@ -1403,13 +1581,21 @@ private fun McApp(
         )
     }
 
+    // 错误/回执提示：Mochi 玻璃确认框（旧确认框换芯），
+    // 长回执原文照显、单动作「知道了」与点外关闭语义不变。
     errorMessage?.let { message ->
-        AlertDialog(
+        MochiConfirmationDialog(
+            visible = true,
             onDismissRequest = { errorMessage = null },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = { errorMessage = null }) { Text("知道了") }
-            },
+            title = "提示",
+            message = message,
+            actions = persistentListOf(
+                MochiDialogAction(
+                    label = "知道了",
+                    role = MochiDialogActionRole.Primary,
+                    onClick = { errorMessage = null },
+                ),
+            ),
         )
     }
 }

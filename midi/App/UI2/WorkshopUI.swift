@@ -19,7 +19,8 @@ import UniformTypeIdentifiers
 /// 持有并下传，旋转换布局树后可恢复焦点
 /// （见 UI2WorkshopView.focusedField）。
 enum UI2WorkshopField: Hashable {
-    case title, structureName, outputName
+    // heroTitle 是顶部面板曲名框焦点（曲名只此一处）
+    case title, heroTitle, structureName, outputName
 }
 
 /// CoreParsedMIDI -> WCSong：gameTick = 5 + round(秒*20)，
@@ -124,6 +125,37 @@ private struct WCShareItem: Identifiable {
     let receipt: WCReceipt
 }
 
+/// 导出完成卡（两来源共用一张）：来源/曲名/
+/// 时长/播放与停止指令/文件名/增长大小/分享，
+/// 全部是生成时快照；字段后改只标过期。
+struct WCExportDoneCard: Equatable {
+    /// 标题分清方式，不混称：注入副本=
+    /// 「注入完成，已导出存档副本」；行为包=
+    /// 「导出完成（未注入存档）」
+    var headline: String
+    var sourceLabel: String
+    /// ① 什么方式：注入存档副本 / 导出行为包等
+    var methodLabel: String
+    /// ② 进游戏具体表现：怎么导入、怎么播、
+    /// 活动栏显示什么
+    var inGameText: String
+    /// ③ 歌曲名（活动栏显示）+ 自定义指令名
+    var title: String
+    var customCommandName: String?
+    var durationTicks: Int?
+    var functionName: String?
+    /// 导出了什么文件：名 / 类型 / 大小
+    var fileName: String
+    var fileTypeLabel: String
+    /// 注入了什么：到哪个存档副本（行为包为 nil，
+    /// 明示未注入存档）
+    var targetSaveName: String?
+    /// 注入副本相对原存档的增长字节；行为包为 nil
+    var growthBytes: Int?
+    var byteCount: Int?
+    var noteCount: Int?
+}
+
 enum UI2WorkshopStep: String, CaseIterable, Identifiable {
     case song, syntax, voices, layout, simulator, export
     var id: String { rawValue }
@@ -144,7 +176,7 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .voices: return "声部"
         case .layout: return "布局占地"
         case .simulator: return "模拟器"
-        case .export: return "导出与注入"
+        case .export: return "其它导出"
         }
     }
     var icon: String {
@@ -203,11 +235,20 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
                 + "模拟器会一步步点亮发声，3D 里可以走进去，"
                 + "点方块看它的命令。"
         case .export:
-            return "可以导出网易世界压缩包、结构文件、国际版"
-                + " .mcworld，也可以把音乐写进存档的副本——"
-                + "原存档不会动。真正保存成功才记导出记录。"
+            return "注入所选歌和导出行为包在页面顶部"
+                + "统一面板；这里只放所选歌的其它格式"
+                + "（世界包/结构/塔注入），曲名用顶部"
+                + "面板填的。真正保存成功才记导出记录。"
         }
     }
+}
+
+/// 导出来源：默认工坊所选歌；存档已有音乐是
+/// 可选来源，用户明确点选才识别/导出它，
+/// 绝不默认导出存档里别人的歌。
+private enum WCExportSource: String {
+    case selectedSong
+    case saveMusic
 }
 
 struct UI2WorkshopView: View {
@@ -228,6 +269,9 @@ struct UI2WorkshopView: View {
     @EnvironmentObject private var library: CoreLibrary
     @EnvironmentObject private var player: CorePlayer
     @ObservedObject private var session = WCWorkshopSession.shared
+    /// 存档来源同一 store：统一面板来源行/状态/
+    /// 完成卡与存档区同源，不另造一份状态
+    @ObservedObject private var mcStore = WCMcFolderStore.shared
     /// 0=流水线 1=导出记录（常驻）
     @AppStorage("ui2WorkshopTab") private var tab = 0
     @AppStorage("ui2WorkshopStep") private var stepRaw =
@@ -235,6 +279,15 @@ struct UI2WorkshopView: View {
     /// 手选曲目 id（空=跟随当前播放，常驻）
     @AppStorage("ui2WorkshopSelectedTrackID")
     private var selectedTrackID = ""
+    /// 导出来源选择（常驻）：有选曲自动切
+    /// 「工坊所选歌」；用户手动切到存档已有
+    /// 音乐后，同曲不抢回，换曲再自动。
+    @AppStorage("ui2WorkshopExportSource")
+    private var exportSourceRaw =
+        WCExportSource.selectedSong.rawValue
+    /// 手动选来源时对应的曲目 id（空=无曲时选的）。
+    @AppStorage("ui2WorkshopExportSourceManualTrackID")
+    private var exportSourceManualTrackID = ""
     @State private var helpStep: UI2WorkshopStep?
     @State private var isParsing = false
     @State private var parseError: String?
@@ -247,6 +300,15 @@ struct UI2WorkshopView: View {
     @State private var recordedReceiptIDs: Set<UUID> = []
     /// 混音台警告确认指纹：同 kind+同设置再点才放行。
     @State private var mixerConfirmedKey: String?
+    /// 完成卡快照（选曲来源）：生成开始时捕获
+    /// 曲名/时长/原存档大小，回执到达时组卡；
+    /// 之后改字段只标过期，不改卡上生成实况。
+    @State private var pendingCardTitle = ""
+    @State private var pendingCardDurationTicks: Int?
+    @State private var pendingCardOriginalBytes: Int?
+    @State private var pendingCardTargetSaveName: String?
+    @State private var receiptCard: WCExportDoneCard?
+    @State private var copiedCommand: String?
     /// 导出步两输入框焦点：竖屏层叠卡与横屏
     /// 分栏是两棵树，旋转换树焦点被系统收掉；
     /// 记最近焦点+丢失时刻，旋转后 0.5s 内
@@ -300,9 +362,66 @@ struct UI2WorkshopView: View {
         player.channelVolumes.values.filter { $0 <= 0.01 }.count
     }
 
+    /// 主路恒为选存档注入所选歌：已选曲不用
+    /// 再在格式列表里找它。世界 zip 等退为
+    /// 「其它导出格式」。
     private var primaryExportKind: WCExportKind {
-        session.commandStyle == .international
-            ? .mcworld : .flatWorld
+        .injectFunctionSave
+    }
+
+    private var exportSource: WCExportSource {
+        WCExportSource(rawValue: exportSourceRaw)
+            ?? .selectedSong
+    }
+
+    /// 自动选来源：有选曲→工坊所选歌；无选曲
+    /// →存档已有音乐（并引导选曲）。用户对
+    /// 当前曲手动选过来源则不抢回；换曲后
+    /// 手动标记失效，重新自动。
+    private func syncAutoExportSource() {
+        if library.isLoading { return }
+        let trackID = effectiveTrack?.id ?? ""
+        if !trackID.isEmpty,
+           exportSourceManualTrackID == trackID {
+            return
+        }
+        if !exportSourceManualTrackID.isEmpty {
+            exportSourceManualTrackID = ""
+        }
+        let target: WCExportSource =
+            effectiveTrack == nil ? .saveMusic
+            : .selectedSong
+        if exportSource != target {
+            exportSourceRaw = target.rawValue
+        }
+        if target == .selectedSong {
+            fillDefaultExportTitleIfNeeded()
+        }
+    }
+
+    /// 用户明确点选来源：记下当前曲，同曲内
+    /// 自动逻辑不再抢回。
+    private func chooseExportSource(
+        _ source: WCExportSource
+    ) {
+        exportSourceRaw = source.rawValue
+        exportSourceManualTrackID =
+            effectiveTrack?.id ?? ""
+        if source == .selectedSong {
+            fillDefaultExportTitleIfNeeded()
+        }
+    }
+
+    /// 曲名默认填对：标题为空时按所选歌原名
+    /// 填（select 已填，这里兜手动清空/旧状态；
+    /// 用户改过的非空标题不覆盖）。
+    private func fillDefaultExportTitleIfNeeded() {
+        guard let track = effectiveTrack,
+              session.song?.id == track.id,
+              session.title.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        session.title = library.displayTitle(for: track)
     }
 
     /// 模拟器重置指纹：曲目+影响塔形的设置（不含标题/
@@ -395,6 +514,7 @@ struct UI2WorkshopView: View {
                 simulatorMode = 0
             }
             loadEffective()
+            syncAutoExportSource()
             // 离开期间混音台改动不触发本页 onChange，
             // 回工坊时按常驻开关重同步，防导出带旧混音；
             // 播放已切走则恢复手动声部，防混音残留进导出。
@@ -407,6 +527,18 @@ struct UI2WorkshopView: View {
         }
         .onChange(of: effectiveTrack?.id) { _, _ in
             loadEffective()
+            // 换曲重新自动选所选歌来源（同曲手动
+            // 切存档来源不抢，见 sync 内守卫）
+            syncAutoExportSource()
+        }
+        .onChange(of: library.isLoading) { _, loading in
+            // 曲库加载完才判定有无选曲（空库默认
+            // 存档来源+引导选曲，不误抢手动选择）
+            if !loading { syncAutoExportSource() }
+        }
+        .onChange(of: session.song?.id) { _, _ in
+            // 解析完成才有 session 曲名可填默认标题
+            fillDefaultExportTitleIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(
             for: .coreLibraryTrackRenamed)) { note in
@@ -453,7 +585,10 @@ struct UI2WorkshopView: View {
         }
         .onChange(of: session.lastReceipt?.id) { _, _ in
             if let receipt = session.lastReceipt {
+                receiptCard = makeDoneCard(receipt)
                 presentShare(receipt)
+            } else {
+                receiptCard = nil
             }
         }
         .sheet(item: $shareItem) { item in
@@ -607,14 +742,8 @@ struct UI2WorkshopView: View {
                 .allowsHitTesting(false)
             topRoundButton(
                 "square.and.arrow.up",
-                label: "跳到导出步骤") {
-                withAnimation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    .snappy(duration: 0.3))) {
-                    tab = 0
-                    stepRaw =
-                        UI2WorkshopStep.export.rawValue
-                }
+                label: "分享") {
+                shareFromTopBar()
             }
         }
         .frame(height: DesignTokens.scaled(
@@ -647,35 +776,571 @@ struct UI2WorkshopView: View {
         .accessibilityLabel(label)
     }
 
+    /// 右上角分享钮真接通（旧版只是跳导出步，
+    /// 已在导出步时点了像没反应）：按当前导
+    /// 出来源生成并弹系统分享——所选歌来源
+    /// 生成函数行为包 .mcpack（回执驱动分享
+    /// 面板），存档已有音乐来源生成其行为包
+    /// 分享。没法生成时跳到对应步并明说原因，
+    /// 绝不静默无反应。
+    private func shareFromTopBar() {
+        withAnimation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.3))) {
+            tab = 0
+        }
+        if session.isExporting {
+            session.setStatus(
+                "正在生成，生成完会自动弹分享面板。",
+                .info)
+            return
+        }
+        if exportSource == .saveMusic {
+            let store = WCMcFolderStore.shared
+            if store.isBusy {
+                store.setStatus(
+                    "存档正在处理中，等它完成再分享。",
+                    error: true)
+            } else if store.scanResult != nil {
+                // 生成存档已有音乐的行为包并分享
+                store.generateAndShare()
+            } else {
+                store.setStatus(
+                    "还没识别存档里的音乐：先在顶部面板"
+                        + "选存档压缩包进来识别，或切回"
+                        + "「工坊所选歌」来源分享所选歌。",
+                    error: true)
+            }
+            return
+        }
+        guard effectiveTrack != nil,
+              session.song != nil, !isParsing else {
+            session.setStatus(
+                "还没选好歌：先在 01 选曲并等解析"
+                    + "完成，再点分享生成行为包。",
+                .warning)
+            return
+        }
+        if exportDisabled(.functionPack) {
+            session.setStatus(
+                "还不能分享：等估算完成，或检查声部"
+                    + "静音是否把声音全关了（见顶部面板"
+                    + "提示）。",
+                .warning)
+            return
+        }
+        // 生成所选歌函数行为包，成功回执自动
+        // 弹系统分享（onChange lastReceipt）。
+        // 语法/混音警告先拦时状态行明说，再点
+        // 一次分享确认继续。
+        startExport(.functionPack)
+    }
+
+    // MARK: 统一导出/注入面板（唯一逻辑，推倒重做）
+    // 单一来源选择器 → 当前来源的曲名/指令字段
+    // （默认填好、可改、改了立刻生效）→ 主按钮
+    // （注入生成副本 / 导出行为包）→ 状态与完成卡。
+    // 非当前来源的字段/按钮/回执一律不显示，
+    // 06 步只剩所选歌的其它格式，不再混排。
+
+    private enum InjectPanelState {
+        case loading, noTrack, parseFailed, parsing
+        case exporting, estimating, noNotes, ready
+    }
+
+    private var injectPanelState: InjectPanelState {
+        if session.isExporting { return .exporting }
+        guard let track = effectiveTrack else {
+            return library.isLoading ? .loading : .noTrack
+        }
+        if parseError != nil { return .parseFailed }
+        if isParsing || session.song?.id != track.id {
+            return .parsing
+        }
+        guard let estimate = session.estimate else {
+            return .estimating
+        }
+        if estimate.functionEvents == 0 { return .noNotes }
+        return .ready
+    }
+
+    /// 当前生效曲名：字段留空用原曲名（与
+    /// session.options 同口径，预览/生成同源）
+    private var effectiveExportTitle: String {
+        let trimmed = session.title.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let track = effectiveTrack {
+            return library.displayTitle(for: track)
+        }
+        return session.song?.title ?? ""
+    }
+
+    private var exportInjectPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "archivebox.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Color.white.opacity(0.16),
+                                in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("导出 / 注入")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("选来源 → 曲名指令已填好可改 → "
+                         + "点主按钮生成 → 完成卡在下方")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            exportSourceSelector
+            saveEncryptionSelector
+            if exportSource == .selectedSong {
+                selectedSongPanelBody
+            } else {
+                WCMcFolderSection(
+                    outputFocus: $focusedField,
+                    session: session)
+            }
+            statusLine
+            doneCardArea
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
+                             style: .continuous)
+                .fill(LinearGradient(
+                    colors: cardColors(.export),
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing))
+                .overlay(RoundedRectangle(
+                    cornerRadius: DesignTokens.cardRadius,
+                    style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [.black.opacity(0.38),
+                                 .black.opacity(0.24)],
+                        startPoint: .top, endPoint: .bottom)))
+                .overlay(RoundedRectangle(
+                    cornerRadius: DesignTokens.cardRadius,
+                    style: .continuous)
+                    .stroke(Color.white.opacity(0.22),
+                            lineWidth: DesignTokens.glassStrokeWidth))
+                .shadow(color: .black.opacity(
+                            colorScheme == .dark ? 0.32 : 0.20),
+                        radius: 26, y: 14)
+        }
+    }
+
+    private var panelStateSubtitle: String {
+        let name = effectiveTrack.map {
+            "《\(library.displayTitle(for: $0))》"
+        } ?? ""
+        switch injectPanelState {
+        case .loading:
+            return "正在加载曲库…选好后曲名和指令"
+                + "自动填好，不用先填。"
+        case .noTrack:
+            return "还没选曲：先选一首，曲名和 "
+                + "/function 指令会自动填好，不用先填。"
+        case .parseFailed:
+            return "\(name)解析失败，换一首；选好后"
+                + "曲名指令自动填好，不用先填。"
+        case .parsing:
+            return "\(name)解析中，解析完曲名指令"
+                + "自动填好，不用先填。"
+        case .exporting:
+            return "正在生成…完成后下方出完成卡"
+                + "并弹分享面板。"
+        case .estimating:
+            return "\(name)估算中，曲名指令已填好"
+                + "可改，等估算完点主按钮。"
+        case .noNotes:
+            return "\(name)没有可注入的音，先检查 "
+                + "03 声部静音；曲名指令已填好。"
+        case .ready:
+            return "\(name)曲名指令已自动填好，"
+                + "不用先填；想改在点主按钮前改，"
+                + "改完立刻生效。"
+        }
+    }
+
+    private var panelPrimaryLabel: String {
+        switch injectPanelState {
+        case .loading: return "加载曲库中…"
+        case .noTrack: return "先选曲"
+        case .parseFailed: return "换一首歌"
+        case .parsing: return "解析中…"
+        case .exporting:
+            return "生成中 \(Int(session.exportProgress * 100))%…"
+        case .estimating: return "估算中…"
+        case .noNotes: return "去检查声部"
+        case .ready: return "注入所选歌"
+        }
+    }
+
+    private func panelGuidanceAction() {
+        switch injectPanelState {
+        case .loading:
+            session.setStatus("曲库加载中，等加载完选曲。",
+                              .info)
+        case .noTrack, .parseFailed:
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3))) {
+                tab = 0
+                stepRaw = UI2WorkshopStep.song.rawValue
+            }
+            session.setStatus(
+                "先在 01 选一首歌，曲名指令会自动填好，"
+                    + "再回顶部点「注入所选歌」。",
+                .warning)
+        case .parsing:
+            session.setStatus("所选歌解析中，等解析完再注入。",
+                              .info)
+        case .exporting:
+            session.setStatus("正在生成，等完成卡出来再操作。",
+                              .info)
+        case .estimating:
+            session.setStatus("估算中，等估算完再注入。", .info)
+        case .noNotes:
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3))) {
+                tab = 0
+                stepRaw = UI2WorkshopStep.voices.rawValue
+            }
+            session.setStatus(
+                "没有可注入的音：检查声部静音是否全关了。",
+                .warning)
+        case .ready:
+            break
+        }
+    }
+
+    private var selectedSongPanelBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(panelStateSubtitle)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.leading)
+            if let track = effectiveTrack,
+               session.song?.id == track.id {
+                workshopField(
+                    label: "曲名（活动栏显示）",
+                    placeholder: library.displayTitle(for: track),
+                    text: $session.title,
+                    hint: "已自动填好，不用先填；想改现在改，"
+                        + "留空用原曲名",
+                    focus: .heroTitle)
+                    .disabled(session.isExporting)
+                    .opacity(session.isExporting ? 0.5 : 1)
+                Text("自定义指令名随曲名走：/function "
+                     + mcWorkshopFunctionName(
+                        outputName: effectiveExportTitle)
+                     + "（改曲名立刻变；实际带内容哈希，"
+                     + "以完成卡为准）"
+                     + (session.estimate.map {
+                        " · 将生成 \($0.functionEvents.formatted()) 音"
+                            + " · 时长 \(WCMcFolder.mmss($0.functionDurationTicks))"
+                     } ?? ""))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.leading)
+            }
+            if session.isExporting {
+                ProgressView(value: session.exportProgress)
+                    .tint(.white)
+                HStack {
+                    Text(session.exportStage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                    Button(role: .destructive) {
+                        session.cancelExport()
+                    } label: {
+                        Label("取消", systemImage: "xmark.circle")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(
+                                DesignTokens.themed(hex: 0xFF9D94))
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                }
+            }
+            HStack(spacing: 10) {
+                Button {
+                    if injectPanelState == .ready {
+                        startExport(.injectFunctionSave)
+                    } else {
+                        panelGuidanceAction()
+                    }
+                } label: {
+                    Label(panelPrimaryLabel,
+                          systemImage: "archivebox")
+                        .font(.system(size: 16, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(Color.white,
+                                    in: RoundedRectangle(
+                                        cornerRadius: DesignTokens.smallCardRadius,
+                                        style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel(panelPrimaryLabel)
+                Button {
+                    if injectPanelState == .ready {
+                        startExport(.functionPack)
+                    } else {
+                        panelGuidanceAction()
+                    }
+                } label: {
+                    Text("导出行为包")
+                        .font(.system(size: 15, weight: .bold))
+                        .lineLimit(1)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(Color.white.opacity(0.16),
+                                    in: RoundedRectangle(
+                                        cornerRadius: DesignTokens.smallCardRadius,
+                                        style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+            Text("点「注入所选歌」选存档文件 → 选完自动"
+                 + "注入生成存档副本，原存档不动。"
+                 + "点「导出行为包」不选存档、不注入，"
+                 + "直接生成 .mcpack。")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.leading)
+        }
+    }
+
+    // MARK: 完成卡（两来源共用，只显示当前来源）
+
+    @ViewBuilder
+    private var doneCardArea: some View {
+        if exportSource == .selectedSong,
+           let card = receiptCard,
+           let receipt = session.lastReceipt,
+           card.fileName == receipt.fileName {
+            doneCardView(
+                card,
+                stale: effectiveExportTitle != card.title
+                    || (card.functionName != nil
+                        && session.commandStyle != .follow
+                        && session.commandStyle.resolve(
+                            suggested: receipt.kind
+                                .suggestedSyntax)
+                            != receipt.syntax)) {
+                reshare(receipt)
+            }
+        } else if exportSource == .saveMusic,
+                  let card = mcStore.doneCard {
+            doneCardView(
+                card, stale: mcStore.receiptFieldsStale) {
+                mcStore.reshareDoneCard()
+            }
+        }
+    }
+
+    private func formatBytes(_ bytes: Int?) -> String {
+        guard let bytes else { return "大小未知" }
+        if bytes >= 1024 * 1024 {
+            return String(format: "%.1f MB",
+                          Double(bytes) / 1048576)
+        }
+        return "\(max(1, bytes / 1024)) KB"
+    }
+
+    private func doneCardRow(
+        _ label: String, _ value: String
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white.opacity(0.65))
+                .frame(width: 72, alignment: .leading)
+            Text(value)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.leading)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func doneCardCommandRow(
+        _ label: String, _ command: String
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white.opacity(0.65))
+                .frame(width: 72, alignment: .leading)
+            Text(command)
+                .font(.system(size: 13, weight: .semibold,
+                              design: .monospaced))
+                .foregroundStyle(.white)
+                .textSelection(.enabled)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button {
+                UIPasteboard.general.string = command
+                copiedCommand = command
+            } label: {
+                Text(copiedCommand == command ? "已复制" : "复制")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.white, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+            .accessibilityLabel("复制\(label)指令")
+        }
+    }
+
+    private func doneCardView(
+        _ card: WCExportDoneCard, stale: Bool,
+        share: @escaping () -> Void
+    ) -> some View {
+        let notes = card.noteCount.map {
+            " · \($0.formatted()) 音"
+        } ?? ""
+        let sizeText = card.growthBytes.map {
+            "增长 \(formatBytes($0)) · 副本共 "
+                + formatBytes(card.byteCount)
+        } ?? formatBytes(card.byteCount)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(
+                        DesignTokens.themed(hex: 0x7EE2A8))
+                Text(card.headline)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if stale {
+                    Text("字段已改 · 需重新生成")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            DesignTokens.themed(hex: 0xFF9500),
+                            in: Capsule())
+                }
+            }
+            doneCardRow("方式", card.methodLabel)
+            doneCardRow("来源", card.sourceLabel)
+            doneCardRow("歌曲", "《\(card.title)》\(notes)"
+                        + (card.durationTicks.map {
+                            " · 时长 \(WCMcFolder.mmss($0))"
+                        } ?? ""))
+            if let custom = card.customCommandName {
+                doneCardRow("自定义指令名", custom)
+            }
+            if let fn = card.functionName {
+                doneCardCommandRow("播放指令",
+                                   "/function \(fn)")
+                doneCardCommandRow("停止指令",
+                                   "/function \(fn)_stop")
+            }
+            doneCardRow("导出了", "\(card.fileName) · "
+                        + "\(card.fileTypeLabel) · \(sizeText)")
+            if let target = card.targetSaveName {
+                doneCardRow("注入了", "《\(card.title)》\(notes)"
+                            + (card.functionName.map {
+                                " · 函数 \($0)"
+                            } ?? "")
+                            + " · 到存档副本「\(target)」")
+            } else {
+                doneCardRow("注入了", "未注入存档；文件里是"
+                            + "《\(card.title)》\(notes)"
+                            + (card.functionName.map {
+                                " · 函数 \($0)"
+                            } ?? ""))
+            }
+            doneCardRow("进游戏", card.inGameText)
+            if stale {
+                Text("曲名/指令已改，上面是生成时实况；"
+                     + "重新点主按钮才按新字段生成。")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(
+                        DesignTokens.themed(hex: 0xFF9500))
+            }
+            Button(action: share) {
+                Label("分享这个文件",
+                      systemImage: "square.and.arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(Color.white, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressScaleButtonStyle())
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.10),
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.smallCardRadius,
+                        style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.smallCardRadius,
+            style: .continuous)
+            .stroke(Color.white.opacity(0.18),
+                    lineWidth: DesignTokens.glassStrokeWidth))
+    }
+
     // MARK: 流水线步骤卡
 
     private var pipeline: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            // 回归原来的 Wallet 堆叠样式：负间距
-            // 叠卡、展开卡置顶层。展开卡底部多留
-            // 堆叠量内边距，内容不被下一张卡压；
-            // Dock 避让靠下方 safeAreaInset。
-            VStack(spacing: -22) {
-                ForEach(Array(UI2WorkshopStep.allCases
-                    .enumerated()), id: \.element.id) {
-                    index, step in
-                    stepCard(step)
-                        .scaleEffect(step == expanded
-                            ? 1 : 0.985, anchor: .top)
-                        .offset(y: step == expanded ? 0 : 4)
-                        .zIndex(step == expanded
-                            ? 100 : Double(index))
+            // 统一导出/注入面板恒置顶（见 exportInjectPanel）：
+            // 来源→字段→主按钮→完成卡全在这一张卡，
+            // 不埋 06 步、不与非当前来源混排。
+            VStack(spacing: DesignTokens.gap) {
+                exportInjectPanel
+                // 回归原来的 Wallet 堆叠样式：负间距
+                // 叠卡、展开卡置顶层。展开卡底部多留
+                // 堆叠量内边距，内容不被下一张卡压；
+                // Dock 避让靠下方 safeAreaInset。
+                VStack(spacing: -22) {
+                    ForEach(Array(UI2WorkshopStep.allCases
+                        .enumerated()), id: \.element.id) {
+                        index, step in
+                        stepCard(step)
+                            .scaleEffect(step == expanded
+                                ? 1 : 0.985, anchor: .top)
+                            .offset(y: step == expanded ? 0 : 4)
+                            .zIndex(step == expanded
+                                ? 100 : Double(index))
+                    }
                 }
-                statusLine
-                    .padding(.top, 34)
+                // 堆叠卡切换统一柔和弹簧：展开顶层上浮、
+                // 其余下沉让位，内容连贯不硬切不闪。
+                .animation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .spring(response: 0.45,
+                            dampingFraction: 0.85)),
+                    value: expanded)
             }
-            // 堆叠卡切换统一柔和弹簧：展开顶层上浮、
-            // 其余下沉让位，内容连贯不硬切不闪。
-            .animation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .spring(response: 0.45,
-                        dampingFraction: 0.85)),
-                value: expanded)
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
             .padding(.bottom, 16)
@@ -726,8 +1391,9 @@ struct UI2WorkshopView: View {
                 .scrollDismissesKeyboard(.interactively)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 14) {
+                        // 横屏同样置顶：右栏首行就是统一面板
+                        exportInjectPanel
                         stepCard(expanded)
-                        statusLine
                     }
                     .padding(.bottom, 16)
                 }
@@ -1002,7 +1668,9 @@ struct UI2WorkshopView: View {
             if session.isExporting {
                 return "导出中 \(Int(session.exportProgress * 100))%"
             }
-            return "主推 \(primaryExportKind.label)"
+            return exportSource == .saveMusic
+                ? "当前来源是存档音乐，这里不混排"
+                : "所选歌的世界包/结构/塔注入"
         }
     }
 
@@ -1536,14 +2204,7 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
             Divider().overlay(Color.white.opacity(0.18))
-            workshopField(
-                label: "导出标题",
-                placeholder: effectiveTrack.map {
-                    library.displayTitle(for: $0)
-                } ?? "留空用曲目标题",
-                text: $session.title,
-                hint: "留空自动用曲目标题",
-                focus: .title)
+            // 曲名只在顶部统一面板一处填，不在这里重复
             workshopField(
                 label: "结构名（命名空间:名称）",
                 placeholder: "mystructure:音乐",
@@ -2035,110 +2696,98 @@ struct UI2WorkshopView: View {
         return "命令样例（\(label)）"
     }
 
-    // MARK: 06 导出与注入
+    // MARK: 06 其它导出（主注入/行为包在顶部面板）
 
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("选一种格式导出，存出成功才记记录。")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.7))
-            // 状态行在导出卡内：失败/拦截/播放指令
-            // 不再埋到页面最底部像没反应
-            statusLine
-            if session.isExporting {
-                Text("导出中…")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                ProgressView(value: session.exportProgress)
-                    .tint(.white)
-                HStack {
-                    Text(session.exportStage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Spacer()
-                    Text("\(Int(session.exportProgress * 100))%")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.white)
-                }
-                Button(role: .destructive) {
-                    session.cancelExport()
-                } label: {
-                    Label("取消导出", systemImage: "xmark.circle")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
-                }
-                .buttonStyle(PressScaleButtonStyle())
+            if exportSource != .selectedSong {
+                Text("当前来源是存档里已有的音乐，注入和"
+                     + "导出行为包都在页面顶部面板；这里"
+                     + "不显示所选歌的其它格式，避免混排。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.leading)
             } else {
+                Text("所选歌的其它格式，曲名用顶部面板"
+                     + "填的「\(effectiveExportTitle)」；"
+                     + "注入所选歌和导出行为包在顶部面板。"
+                     + "存出成功才记记录。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .multilineTextAlignment(.leading)
                 ForEach(visibleExportKinds) { kind in
                     exportButton(kind)
                 }
-                functionTutorial
-                if let receipt = session.lastReceipt {
-                    Button {
-                        reshare(receipt)
-                    } label: {
-                        Label("分享刚导出的文件",
-                              systemImage: "square.and.arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, DesignTokens.margin)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.14),
-                                        in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    Text(receipt.fileName)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                }
                 exportHint
             }
-            saveEncryptionSelector
-            // MC 存档区在格式下方：存档转函数入口
-            WCMcFolderSection(
-                outputFocus: $focusedField,
-                session: session,
-                workshopSongTitle: effectiveTrack.map {
-                    library.displayTitle(for: $0)
-                })
         }
     }
 
-
-    /// 函数导入教程：三种选择一步步说清，
-    /// 不让人对着格式名猜。
-    private var functionTutorial: some View {
+    /// 导出来源二选一：默认工坊所选歌（有选曲
+    /// 自动选它）；存档已有音乐列为可选来源，
+    /// 点选了才识别/导出。
+    private var exportSourceSelector: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("函数导入教程", systemImage: "book")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.white)
-            Text("方式一 · 函数行为包：点上面「函数行为包"
-                 + " .mcpack」导出，把包分享到游戏导入，"
-                 + "在世界设置的行为包里启用，进世界输入"
-                 + " /function 函数名 播放。")
-            Text("方式二 · 选存档注入函数：点「选存档注入"
-                 + "函数」，选你的存档文件，生成的副本"
-                 + "直接导入游戏，进世界输入 /function "
-                 + "函数名 播放，不用再导入行为包。")
-            Text("方式三 · 存档转函数：下面 MC 存档区导入"
-                 + "带音乐的存档，识别后点「生成行为包"
-                 + "文件（不注入存档）」，拿到行为包后"
-                 + "同方式一；这一步只是生成文件，"
-                 + "还没注入存档。")
-            Text("停止播放：/function 函数名_stop。"
-                 + "函数名在导出回执里，中文曲名会自动"
-                 + "换成安全名，照回执里写的输入。")
+            Text("导出来源")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white.opacity(0.8))
+            exportSourceRow(
+                .selectedSong,
+                title: "工坊所选歌（默认）",
+                detail: effectiveTrack.map {
+                    "《\(library.displayTitle(for: $0))》"
+                        + " · 导出/注入的都是这首"
+                } ?? "还没选曲，先去 01 选曲")
+            exportSourceRow(
+                .saveMusic,
+                title: "存档里已有的音乐",
+                detail: mcStore.scanResult.map {
+                    "存档「\($0.saveName)」扫描的歌 · "
+                        + "\($0.playsoundCount.formatted()) 音"
+                } ?? "点选后选存档进来识别它")
         }
-        .font(.system(size: 12))
-        .foregroundStyle(.white.opacity(0.85))
-        .multilineTextAlignment(.leading)
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.08),
-                    in: RoundedRectangle(
-                        cornerRadius: 16, style: .continuous))
+    }
+
+    private func exportSourceRow(
+        _ source: WCExportSource,
+        title: String, detail: String
+    ) -> some View {
+        let selected = exportSource == source
+        return Button {
+            chooseExportSource(source)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected
+                      ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(selected
+                                     ? .black : .white)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .bold))
+                        .multilineTextAlignment(.leading)
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(selected
+                            ? Color.black.opacity(0.65)
+                            : .white.opacity(0.65))
+                        .multilineTextAlignment(.leading)
+                }
+                .foregroundStyle(selected ? .black : .white)
+                Spacer()
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.white
+                        : Color.white.opacity(0.12),
+                        in: RoundedRectangle(
+                            cornerRadius: DesignTokens.smallCardRadius,
+                            style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// 存档加密选择（持久化在 session）：世界 zip /
@@ -2178,9 +2827,8 @@ struct UI2WorkshopView: View {
                 Spacer()
             }
             Text(session.saveEncryption.detail
-                 + "注入存档时默认跟随进来状态（加密进来"
-                 + "默认加密、明文默认明文），手动改过则按"
-                 + "手动选择。结构文件不受此选择影响。")
+                 + "注入副本默认跟随存档进来状态，"
+                 + "手动改过按手动选择。")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.leading)
@@ -2189,19 +2837,23 @@ struct UI2WorkshopView: View {
         .opacity(session.isExporting ? 0.45 : 1)
     }
 
-    /// 全部导出格式直接摆出来给人选，不藏在
-    /// 「其他格式」后面（主推排第一）。
+    /// 其它导出格式（注入所选歌/导出行为包
+    /// 已在顶部面板主按钮，不在这里重复列）；
+    /// 世界包按语法排第一。
     private var visibleExportKinds: [WCExportKind] {
-        [primaryExportKind]
-            + WCExportKind.allCases.filter {
-                $0 != primaryExportKind
-            }
+        let world: WCExportKind =
+            session.commandStyle == .international
+            ? .mcworld : .flatWorld
+        return [world] + WCExportKind.allCases.filter {
+            $0 != world && $0 != primaryExportKind
+                && $0 != .functionPack
+        }
     }
 
     private func exportDisabled(
         _ kind: WCExportKind
     ) -> Bool {
-        session.song == nil || isParsing
+        session.isExporting || session.song == nil || isParsing
             || session.estimate == nil
             || (!kind.isFunctionKind
                 && session.estimate?.isOverLimit == true)
@@ -2261,7 +2913,7 @@ struct UI2WorkshopView: View {
                         Text(kind.label)
                             .font(.system(size: 15, weight: .bold))
                         if primary {
-                            Text("主推")
+                            Text("主路")
                                 .font(.system(size: 10,
                                               weight: .bold))
                                 .foregroundStyle(.white)
@@ -2323,6 +2975,13 @@ struct UI2WorkshopView: View {
         // session.export/inject 内同指纹复核后放行。
         if session.interceptSyntaxWarning(kind: kind) { return }
         if interceptMixerExport(kind: kind) { return }
+        // 完成卡快照：生成时曲名/时长定格，
+        // 之后改字段只标过期不改卡
+        pendingCardTitle = effectiveExportTitle
+        pendingCardDurationTicks =
+            session.estimate?.functionDurationTicks
+        pendingCardOriginalBytes = nil
+        pendingCardTargetSaveName = nil
         if kind == .injectSave
             || kind == .injectFunctionSave {
             startInject(kind)
@@ -2399,6 +3058,11 @@ struct UI2WorkshopView: View {
                 // 扩展名保持进来口径（.mcworld 进出同名）。
                 session.setStatus("正在识别存档加密状态…",
                                   .info)
+                pendingCardTargetSaveName =
+                    url.lastPathComponent
+                pendingCardOriginalBytes = (try? url
+                    .resourceValues(forKeys: [.fileSizeKey]))?
+                    .fileSize
                 let pickedURL = url
                 Task.detached(priority: .userInitiated) {
                     let result = Result {
@@ -2474,6 +3138,90 @@ struct UI2WorkshopView: View {
 
     // MARK: 分享（回执驱动）
 
+    /// 回执组完成卡：方式/标题分清注入与行为包，
+    /// 实际函数名从回执警告取（生成报告口径），
+    /// 曲名/时长/目标存档用生成时快照。
+    private func makeDoneCard(
+        _ receipt: WCReceipt
+    ) -> WCExportDoneCard {
+        let title = pendingCardTitle.isEmpty
+            ? effectiveExportTitle : pendingCardTitle
+        var functionName: String?
+        if let warning = receipt.warning,
+           let range = warning.range(of: "/function ") {
+            let rest = warning[range.upperBound...]
+            functionName = rest.split(
+                whereSeparator: { $0.isWhitespace
+                    || $0 == "（" || $0 == "；" })
+                .first.map(String.init)
+        }
+        let headline: String
+        let method: String
+        let inGame: String
+        switch receipt.kind {
+        case .injectFunctionSave:
+            headline = "注入完成，已导出存档副本"
+            method = "注入所选歌到存档副本"
+            inGame = "把副本导入游戏，进世界输入播放"
+                + "指令，活动栏显示「\(title)」和进度，"
+                + "音乐在世界里播放；不用再启用行为包。"
+        case .injectSave:
+            headline = "注入完成，已导出存档副本"
+            method = "注入所选歌塔到存档副本"
+            inGame = "把副本导入游戏，进世界按塔下按钮"
+                + "播放，活动栏显示「\(title)」和进度。"
+        case .functionPack:
+            headline = "导出完成（未注入存档）"
+            method = "导出函数行为包（未注入存档）"
+            inGame = "把 .mcpack 导入游戏并在世界行为包"
+                + "里启用，进世界输入播放指令，活动栏"
+                + "显示「\(title)」和进度，音乐在世界里播放。"
+        case .flatWorld, .mcworld:
+            headline = "导出完成"
+            method = "导出世界存档（塔已预生成）"
+            inGame = "把世界导入游戏，进世界按塔下按钮"
+                + "播放，活动栏显示「\(title)」和进度。"
+        case .structure:
+            headline = "导出完成"
+            method = "导出结构文件"
+            inGame = "在已有存档里用结构方块加载，"
+                + "按按钮播放「\(title)」。"
+        }
+        let ext = (receipt.fileName as NSString)
+            .pathExtension.lowercased()
+        let fileType: String
+        switch ext {
+        case "mcpack": fileType = "行为包 .mcpack"
+        case "mcworld": fileType = "存档 .mcworld"
+        case "mcstructure": fileType = "结构文件 .mcstructure"
+        case "zip":
+            fileType = receipt.kind == .injectFunctionSave
+                || receipt.kind == .injectSave
+                ? "存档副本 .zip" : "世界存档 .zip"
+        default: fileType = ext.isEmpty ? "文件" : ".\(ext) 文件"
+        }
+        let growth = pendingCardOriginalBytes.map {
+            receipt.byteCount - $0
+        }
+        return WCExportDoneCard(
+            headline: headline,
+            sourceLabel: "工坊所选歌",
+            methodLabel: method,
+            inGameText: inGame,
+            title: title,
+            customCommandName: receipt.kind.isFunctionKind
+                ? mcWorkshopFunctionName(outputName: title)
+                : nil,
+            durationTicks: pendingCardDurationTicks,
+            functionName: functionName,
+            fileName: receipt.fileName,
+            fileTypeLabel: fileType,
+            targetSaveName: pendingCardTargetSaveName,
+            growthBytes: growth,
+            byteCount: receipt.byteCount,
+            noteCount: receipt.events)
+    }
+
     private func presentShare(_ receipt: WCReceipt) {
         shareItem = WCShareItem(url: alignedURL(receipt),
                                 receipt: receipt)
@@ -2513,6 +3261,9 @@ struct UI2WorkshopView: View {
     private var recordsList: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
+                // 页签常驻：上次停在记录页，进工坊
+                // 第一眼也得有统一面板，不靠切页找
+                exportInjectPanel
                 HStack {
                     Text("最近 20 条，分享保存成功才记录")
                         .font(.system(size: 12))
@@ -2537,9 +3288,8 @@ struct UI2WorkshopView: View {
                             .foregroundStyle(DesignTokens.ink)
                         Button {
                             tab = 0
-                            stepRaw = UI2WorkshopStep.export.rawValue
                         } label: {
-                            Text("去导出一首")
+                            Text("去顶部面板导出")
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(DesignTokens.primaryInk)
                                 .padding(.horizontal, 20)
@@ -2637,14 +3387,25 @@ struct UI2WorkshopView: View {
     }
 
     @ViewBuilder
-    private var statusLine: some View {
-        if let status = session.status {
-            let color: Color = switch session.statusKind {
-            case .success: canvasSuccess
-            case .warning: canvasWarning
-            case .error: canvasError
-            case .cancelled, .info: DesignTokens.inkSecondary
+    /// 状态只显示当前来源的：选曲来源看 session，
+    /// 存档来源看 mcStore，非当前来源的回执/警告
+    /// 不混排。只在统一面板内出现一处。
+    private var currentSourceStatus:
+        (text: String, isError: Bool)? {
+        exportSource == .selectedSong
+            ? session.status.map {
+                ($0, session.statusKind == .error
+                    || session.statusKind == .warning)
             }
+            : mcStore.status.map { ($0, mcStore.statusIsError) }
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        if let current = currentSourceStatus {
+            let status = current.text
+            let color: Color = current.isError
+                ? canvasError : DesignTokens.inkSecondary
             HStack(spacing: 7) {
                 Circle().fill(color).frame(width: 7, height: 7)
                 Text(status)

@@ -3,14 +3,12 @@ package ci.kz.kotiya.midiplayer
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,11 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,11 +34,12 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,10 +57,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
 
 /**
  * MC 模拟器（26.4.0，独立文件不堆 MainActivity）：
@@ -403,17 +405,31 @@ internal fun McSimulatorModule(
 
     ModuleCard("08", "MC 模拟器", enterIndex = enterIndex) {
         when {
-            parsed == null -> Text(
-                "选曲解析后，这里模拟命令方块塔逐 tick 播放与 3D 结构，" +
-                    "导出前先验有没有声、结构对不对。",
-                color = Win.TextDim, fontSize = 12.sp,
+            parsed == null -> MochiEmptyState(
+                title = "尚未选曲",
+                message = "选曲解析后，这里模拟命令方块塔逐 tick " +
+                    "播放与 3D 结构，导出前先验有没有声、" +
+                    "结构对不对。",
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = "尚未选曲。选曲解析后，" +
+                        "这里模拟命令方块塔逐 tick 播放与 3D 结构"
+                },
             )
-            simError != null -> Text(
-                "模拟不可用：$simError",
-                color = Win.Danger, fontSize = 12.sp,
+            simError != null -> MochiEmptyState(
+                title = "模拟不可用",
+                message = simError,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = "模拟不可用：$simError"
+                },
             )
-            sim == null -> Text(
-                "模拟构建中…", color = Win.TextDim, fontSize = 12.sp,
+            sim == null -> MochiEmptyState(
+                title = "模拟构建中…",
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = "模拟构建中"
+                },
             )
             else -> {
                 Row(
@@ -499,6 +515,7 @@ internal fun McSimulatorModule(
                         SimPill(
                             label = "${s}×",
                             selected = speed == s,
+                            selectable = true,
                         ) { speed = s }
                     }
                 }
@@ -582,29 +599,65 @@ internal fun McSimulatorModule(
     }
 }
 
+/**
+ * 模拟器小胶囊：倍速等选中型走 MochiChip（selected 语义
+ * 真实），播放/停止/全屏等动作型走 MochiButton 小档
+ * （高 32 保紧凑，原自绘约 31；primary 反色保留）。
+ * 无防连点守卫：播放/停止/倍速连点与旧版一致。
+ */
 @Composable
 private fun SimPill(
     label: String,
     primary: Boolean = false,
     selected: Boolean = false,
+    selectable: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Box(
-        Modifier.clip(RoundedCornerShape(50.dp))
-            .background(
-                when {
-                    primary -> Win.TextMain
-                    selected -> Win.SelectedBg
-                    else -> Win.ButtonBg
+    if (selectable) {
+        MochiChip(
+            label = label,
+            selected = selected,
+            onClick = onClick,
+            modifier = Modifier.height(32.dp)
+                .widthIn(min = 32.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = label
+                    stateDescription =
+                        if (selected) "已选中" else "未选中"
                 },
-            )
-            .border(
-                1.dp,
-                if (primary) Color.Transparent else Win.GlassHighlight,
-                RoundedCornerShape(50.dp),
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+        return
+    }
+    val style = if (primary) {
+        MochiButtonStyle.ProminentGlass
+    } else {
+        MochiButtonStyle.Glass
+    }
+    MochiButton(
+        onClick = onClick,
+        modifier = Modifier.height(32.dp)
+            .widthIn(min = 32.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+            },
+        style = style,
+        colors = MochiButtonDefaults.colors(style).copy(
+            container = when {
+                primary -> Win.TextMain
+                selected -> Win.SelectedBg
+                else -> Win.ButtonBg
+            },
+            content = if (primary) Win.OnAccent else Win.TextMain,
+            outline = if (primary) {
+                Color.Transparent
+            } else {
+                Win.GlassHighlight
+            },
+        ),
+        contentPadding = PaddingValues(
+            horizontal = 12.dp, vertical = 0.dp,
+        ),
+        minHeight = 32.dp,
     ) {
         Text(
             label,
@@ -635,18 +688,25 @@ private fun SimProgressRow(
             color = Win.TextDim, fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
         )
-        Slider(
+        // 进度滑杆：MochiSlider 换芯（相对拖动不跳指），
+        // 拖动回调即 seek/暂停，与旧 Slider 语义一致
+        MochiSlider(
             value = if (sim.totalTicks > 0) {
-                tickFloat / sim.totalTicks
+                (tickFloat / sim.totalTicks).coerceIn(0f, 1f)
             } else {
                 0f
             },
             onValueChange = onSeekFraction,
-            modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(
-                thumbColor = Win.TextMain,
-                activeTrackColor = Win.TextMain,
-                inactiveTrackColor = Win.Border,
+            modifier = Modifier.weight(1f)
+                .semantics {
+                    contentDescription = "模拟进度，当前 tick " +
+                        "${tickFloat.toInt()} / ${sim.totalTicks}"
+                },
+            valueRange = 0f..1f,
+            enabled = sim.totalTicks > 0,
+            colors = MochiSliderDefaults.colors(
+                activeTrack = Win.TextMain,
+                inactiveTrack = Win.Border,
             ),
         )
     }

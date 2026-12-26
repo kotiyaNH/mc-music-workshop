@@ -134,12 +134,16 @@ internal fun Ui2EditorPanel(
     var dirty by remember(parsed) { mutableStateOf(false) }
     // 编辑器本体（工具在 MidiEditorScreen 内），宽窄同一接线
     val editorBox: @Composable (Modifier) -> Unit = { mod ->
-        Box(
-            mod.clip(Ui2.CardRadius)
-                .background(Ui2.CardFill)
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                .padding(8.dp),
+        // 编辑器外框：MochiSurface 换芯（原自绘 clip+
+        // background+border）；画布与内边距原样。
+        MochiSurface(
+            modifier = mod
+                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+            shape = Ui2.CardRadius,
+            color = Ui2.CardFill,
+            contentColor = Win.TextMain,
         ) {
+        Box(Modifier.fillMaxSize().padding(8.dp)) {
             MidiEditorScreen(
                 parsed = parsed,
                 title = title,
@@ -148,6 +152,7 @@ internal fun Ui2EditorPanel(
                 onDirtyChanged = { dirty = it },
                 enableDraft = true,
             )
+        }
         }
     }
     // 检查器栏：保存状态/草稿说明/真实操作，宽窗右侧分区

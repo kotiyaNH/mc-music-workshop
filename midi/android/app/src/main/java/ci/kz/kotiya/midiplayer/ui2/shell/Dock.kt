@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -419,6 +420,10 @@ fun ShellDock(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (cover.isPreparing) {
+                        // 保留 Material 不定转圈：仓内实证的
+                        // MochiProgressRing 只有定值 progress，
+                        // MochiWavyProgressBar 是横条装不进
+                        // 圆形封面位，无不定环 API 可换。
                         CircularProgressIndicator(
                             color = Color.White,
                             strokeWidth = 2.dp,
@@ -1092,19 +1097,24 @@ private fun PinnedTile(
             verticalArrangement = Arrangement.Top,
         ) {
             Box(contentAlignment = Alignment.BottomCenter) {
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                        .background(kind.tileColor()),
-                    contentAlignment = Alignment.Center,
+                // 图标砖：MochiSurface 换芯（原自绘 clip+background）
+                MochiSurface(
+                    modifier = Modifier.size(40.dp),
+                    shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                    color = kind.tileColor(),
+                    contentColor = Color.White,
                 ) {
-                    Icon(
-                        kind.icon(),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(21.dp),
-                    )
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            kind.icon(),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
                 if (running) {
                     Box(
@@ -1188,17 +1198,23 @@ private fun RecommendRow(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                    .background(accent),
-                contentAlignment = Alignment.Center,
+            // 图标砖：MochiSurface 换芯（原自绘 clip+background）
+            MochiSurface(
+                modifier = Modifier.size(32.dp),
+                shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                color = accent,
+                contentColor = Color.White,
             ) {
-                Icon(
-                    icon, contentDescription = null, tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
+                Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        icon, contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(ShellTokens.TitleGap))
             Column(Modifier.weight(1f)) {

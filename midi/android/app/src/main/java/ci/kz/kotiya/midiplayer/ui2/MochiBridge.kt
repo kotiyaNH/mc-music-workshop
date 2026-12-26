@@ -3,14 +3,24 @@ package ci.kz.kotiya.midiplayer.ui2
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -24,48 +34,106 @@ import ui.feice.mochi.basic.MochiSegmentedDefaults
  * 桥接只做三件事：保原高度档位、保防连点守卫、保文案语义；
  * 动效/玻璃/圆角/按压反馈由库给（果冻滑块、径向高光、G2 圆角），
  * 比旧自绘胶囊更好。库无对应组件的功能一律保留原实现，一项不少。
+ *
+ * 按钮只剩一个核心 [MochiBridgeButton]：Ui2Glass 的
+ * Ui2PrimaryButton/Ui2GhostButton 与本文件的
+ * MochiPrimaryButton/MochiGhostButton/MochiEntryButton
+ * 全部委托它，各自只报档位（样式/守卫/高度/字重），
+ * 不再五份 MochiButton 拷贝。调用签名全部保留兼容。
  */
+
+/** 按钮核心：守卫+高度档位+语义统一，样式与文案色由调用方定。
+ *  [textColor] 为 null 时不写色、走库内容色（主/入口钮原样）。 */
+@Composable
+internal fun MochiBridgeButton(
+    text: String,
+    style: MochiButtonStyle,
+    guardMs: Long,
+    minHeight: Dp,
+    horizontalPadding: Dp,
+    fontSize: TextUnit,
+    fontWeight: FontWeight,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    textColor: Color? = null,
+    onClick: () -> Unit,
+) {
+    val guard = remember(guardMs) { Ui2ClickGuard(guardMs) }
+    MochiButton(
+        onClick = { if (guard.tryAcquire()) onClick() },
+        modifier = modifier
+            .heightIn(min = minHeight)
+            .widthIn(min = ShellTokens.TouchTarget)
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+                if (!enabled) stateDescription = "已禁用"
+            },
+        enabled = enabled,
+        style = style,
+        minHeight = minHeight,
+        contentPadding = PaddingValues(
+            horizontal = horizontalPadding, vertical = 0.dp,
+        ),
+    ) {
+        if (textColor == null) {
+            Text(
+                text, fontSize = fontSize, fontWeight = fontWeight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Text(
+                text, color = textColor, fontSize = fontSize,
+                fontWeight = fontWeight, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 /** 主按钮（原 Ui2PrimaryButton 档位：高 56、守卫 500ms）。 */
 @Composable
 internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
-    val guard = remember { Ui2ClickGuard(500L) }
-    MochiButton(
-        onClick = { if (guard.tryAcquire()) onClick() },
+    MochiBridgeButton(
+        text = text,
         style = MochiButtonStyle.ProminentGlass,
+        guardMs = 500L,
         minHeight = 56.dp,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-    ) {
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
+        horizontalPadding = 16.dp,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Bold,
+        onClick = onClick,
+    )
 }
 
 /** 次按钮（原 Ui2GhostButton 档位：高 44、守卫 350ms）。 */
 @Composable
 internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
-    val guard = remember { Ui2ClickGuard(350L) }
-    MochiButton(
-        onClick = { if (guard.tryAcquire()) onClick() },
+    MochiBridgeButton(
+        text = text,
         style = MochiButtonStyle.Glass,
+        guardMs = 350L,
         minHeight = 44.dp,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-    ) {
-        Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
+        horizontalPadding = 16.dp,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        textColor = Win.TextMain,
+        onClick = onClick,
+    )
 }
 
 /** 入口胶囊（原歌单·工具：高 48 与筛选行同高，补 350ms 守卫）。 */
 @Composable
 internal fun MochiEntryButton(text: String, onClick: () -> Unit) {
-    val guard = remember { Ui2ClickGuard(350L) }
-    MochiButton(
-        onClick = { if (guard.tryAcquire()) onClick() },
+    MochiBridgeButton(
+        text = text,
         style = MochiButtonStyle.Glass,
+        guardMs = 350L,
         minHeight = 48.dp,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-    ) {
-        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
+        horizontalPadding = 16.dp,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        onClick = onClick,
+    )
 }
 
 /**

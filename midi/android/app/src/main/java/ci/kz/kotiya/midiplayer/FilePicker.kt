@@ -14,12 +14,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeContent
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -47,22 +50,9 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,9 +68,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -91,6 +89,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonColors
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiConfirmationDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiSearchBar
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.basic.MochiTextFieldDefaults
+import ui.feice.mochi.basic.MochiVerticalDivider
+import ui.feice.mochi.basic.MochiWavyProgressBar
 import java.io.File
 import java.util.Locale
 
@@ -99,7 +113,8 @@ import java.util.Locale
  * 导入 MIDI / .sf2 全部走这里。布局仿 Windows 资源管理器「打开」对话框：
  * 标题栏、后退/前进/上一级、地址栏面包屑、搜索框、左侧导航窗格、
  * 右侧详细信息列表（列头排序）、底部文件名+文件类型+打开/取消、状态行。
- * 选择类控件（下拉/复选/开关/按钮）用安卓最新 Material 3 样式。
+ * 选择类控件（下拉/复选/开关/按钮/搜索/确认框）全走 Mochi
+ * 玻璃组件，选中色统一 Win.SelectedSoft，不再吃 Material 默认色。
  *
  * 浏览任意目录需要「所有文件访问」权限（Android 11+ 只能跳系统设置页
  * 打开开关，不能用普通运行时弹窗申请）：跳转前先弹用途说明
@@ -570,42 +585,47 @@ internal fun WinFilePickerDialog(
         }
     }
 
-    if (showAccessPurpose) {
-        AlertDialog(
-            onDismissRequest = { showAccessPurpose = false },
-            containerColor = Win.DialogGlass,
-            titleContentColor = Win.TextMain,
-            textContentColor = Win.TextDim,
-            title = { Text("需要「所有文件访问」权限") },
-            text = {
-                Text(
-                    "用途：只在本机浏览目录，读取你选中的 " +
-                        "MIDI、音色库、存档或同步包文件" +
-                        "（保存时写入你选的位置），" +
-                        "只在本机读取处理，不上传。\n\n" +
-                        "不给也能用：可从系统文件管理器把文件" +
-                        "分享/打开到本应用逐个导入，也可浏览" +
-                        "应用曲库/音色库目录；只是不能在本" +
-                        "选择器里浏览全部目录。\n\n" +
-                        "点「继续」将跳到系统设置页，打开" +
-                        "开关后返回即可浏览。",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { doRequestAccess() }) {
-                    Text("继续去系统设置")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showAccessPurpose = false },
-                ) {
-                    Text("暂不")
-                }
-            },
-        )
+    // 搜索词变更统一入口：MochiSearchBar 输入与取消钮都走这里，
+    // 改词即清已选/覆盖确认，防导入看不见的旧选（与旧版一致）。
+    fun onSearchChange(value: String) {
+        if (value != searchQuery) {
+            searchQuery = value
+            selected = emptySet()
+            overwriteConfirm = null
+            if (mode != PickerMode.SAVE) {
+                fileNameText = ""
+            }
+        }
     }
 
+    // 跳转前用途说明：Mochi 玻璃确认框，文案与动作与
+    // 旧确认框逐字一致；点了先执行 onClick 再回调关框。
+    MochiConfirmationDialog(
+        visible = showAccessPurpose,
+        onDismissRequest = { showAccessPurpose = false },
+        title = "需要「所有文件访问」权限",
+        message = "用途：只在本机浏览目录，读取你选中的 " +
+            "MIDI、音色库、存档或同步包文件" +
+            "（保存时写入你选的位置），" +
+            "只在本机读取处理，不上传。\n\n" +
+            "不给也能用：可从系统文件管理器把文件" +
+            "分享/打开到本应用逐个导入，也可浏览" +
+            "应用曲库/音色库目录；只是不能在本" +
+            "选择器里浏览全部目录。\n\n" +
+            "点「继续」将跳到系统设置页，打开" +
+            "开关后返回即可浏览。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "继续去系统设置",
+                role = MochiDialogActionRole.Primary,
+                onClick = { doRequestAccess() },
+            ),
+            MochiDialogAction(
+                label = "暂不",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -634,10 +654,11 @@ internal fun WinFilePickerDialog(
                     },
                 ),
             ) {
-            Surface(
+            MochiSurface(
                 // 透底修复（26.4.5 P0）：Win.Panel 深色仅 6%
                 // alpha，对话框几乎全透、下层窗口锐利透出；
                 // 改 DialogGlass 92% 与其它对话框一致。
+                // 容器换 MochiSurface（不可点档），玻璃底不变。
                 color = Win.DialogGlass,
                 contentColor = Win.TextMain,
                 shape = RoundedCornerShape(if (maximized) 0.dp else 16.dp),
@@ -682,7 +703,7 @@ internal fun WinFilePickerDialog(
                                 PickerMode.SYNC_IMPORT ->
                                     "打开 — 选择曲库同步包"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 14.sp,
                             color = Win.TextMain,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -708,44 +729,50 @@ internal fun WinFilePickerDialog(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(
-                            onClick = { goBack() },
+                        PickerNavIconButton(
+                            description = "后退",
                             enabled = backStack.isNotEmpty(),
+                            onClick = { goBack() },
                         ) {
                             Icon(
-                                Icons.Filled.ArrowBack, "后退",
+                                Icons.Filled.ArrowBack, null,
                                 tint = if (backStack.isNotEmpty()) {
                                     Win.TextMain
                                 } else {
-                                    Win.TextDim
+                                    Win.TextDisabled
                                 },
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                        IconButton(
-                            onClick = { goForward() },
+                        PickerNavIconButton(
+                            description = "前进",
                             enabled = forwardStack.isNotEmpty(),
+                            onClick = { goForward() },
                         ) {
                             Icon(
-                                Icons.Filled.ArrowForward, "前进",
+                                Icons.Filled.ArrowForward, null,
                                 tint = if (forwardStack.isNotEmpty()) {
                                     Win.TextMain
                                 } else {
-                                    Win.TextDim
+                                    Win.TextDisabled
                                 },
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                        IconButton(
-                            onClick = { goUp() },
+                        PickerNavIconButton(
+                            description = "上一级",
                             enabled = currentDir != null,
+                            onClick = { goUp() },
                         ) {
                             Text(
                                 "↑",
                                 color = if (currentDir != null) {
                                     Win.TextMain
                                 } else {
-                                    Win.TextDim
+                                    Win.TextDisabled
                                 },
-                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                         // 地址栏面包屑（可点段跳转）
@@ -768,64 +795,81 @@ internal fun WinFilePickerDialog(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(10.dp))
-                                        .clickable { navigateTo(crumb.second) }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                // 面包屑段：MochiSurface 整段可点，
+                                // 当前段（末段）SelectedSoft 底+粗体。
+                                val isCurrentCrumb =
+                                    index == crumbs.lastIndex
+                                MochiSurface(
+                                    modifier = Modifier.semantics {
+                                        contentDescription =
+                                            "转到 " + crumb.first
+                                        if (isCurrentCrumb) {
+                                            stateDescription = "当前目录"
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isCurrentCrumb) {
+                                        Win.SelectedSoft
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    contentColor = Win.TextMain,
+                                    onClick = { navigateTo(crumb.second) },
                                 ) {
-                                    Text(
-                                        crumb.first,
-                                        color = Win.TextMain,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                    )
+                                    Box(
+                                        Modifier.padding(
+                                            horizontal = 8.dp,
+                                            vertical = 6.dp,
+                                        ),
+                                    ) {
+                                        Text(
+                                            crumb.first,
+                                            color = Win.TextMain,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isCurrentCrumb) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            },
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { value ->
-                                if (value != searchQuery) {
-                                    searchQuery = value
-                                    // 改搜索词即清已选，防导入看不见的旧选
-                                    selected = emptySet()
-                                    overwriteConfirm = null
-                                    if (mode != PickerMode.SAVE) {
-                                        fileNameText = ""
-                                    }
-                                }
-                            },
-                            placeholder = { Text("搜索") },
-                            leadingIcon = { Icon(Icons.Filled.Search, null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Win.PanelHigh,
-                                unfocusedContainerColor = Win.PanelHigh,
-                                focusedBorderColor = Win.AccentBright,
-                                unfocusedBorderColor = Win.ButtonBorder,
-                                focusedTextColor = Win.TextMain,
-                                unfocusedTextColor = Win.TextMain,
-                            ),
-                            modifier = Modifier.widthIn(min = 72.dp, max = 200.dp),
+                        // 搜索：MochiSearchBar（清除钮+聚焦取消钮），
+                        // 高 48 与导航钮同档；取消走 onSearchChange
+                        // 同样清已选，不绕过旧逻辑。
+                        MochiSearchBar(
+                            query = searchQuery,
+                            onQueryChange = { onSearchChange(it) },
+                            modifier = Modifier
+                                .widthIn(min = 72.dp, max = 200.dp)
+                                .semantics {
+                                    contentDescription = "搜索文件"
+                                },
+                            placeholder = "搜索",
+                            cancelText = "清除搜索",
+                            onCancel = { onSearchChange("") },
+                            height = 48.dp,
                         )
                     }
-                    HorizontalDivider(color = Win.Border)
+                    PickerDivider()
                     // 无权限提示：文案写清只能跳系统页打开开关
                     if (!hasAccess) {
                         Row(
                             Modifier.fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.secondaryContainer)
+                                .background(Win.SelectedSoft)
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     "需要「所有文件访问」权限才能浏览全部目录",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = Win.TextMain,
                                 )
                                 Text(
                                     "用途只在本机读取你选中的文件，不上传；" +
@@ -834,14 +878,16 @@ internal fun WinFilePickerDialog(
                                         "申请：点按钮先看说明，再跳系统页" +
                                         "打开开关后返回，即可浏览。" +
                                         "未授权时只能浏览应用曲库/音色库目录。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    fontSize = 12.sp,
+                                    color = Win.TextDim,
                                 )
                             }
                             Spacer(Modifier.width(12.dp))
-                            Button(onClick = { requestAccess() }) {
-                                Text("申请全部文件访问")
-                            }
+                            PickerMochiButton(
+                                text = "申请全部文件访问",
+                                primary = true,
+                                onClick = { requestAccess() },
+                            )
                         }
                     }
                     // 主体：左导航窗格 + 右详细信息列表
@@ -859,7 +905,8 @@ internal fun WinFilePickerDialog(
                                 ) {
                                     Text(
                                         "导航窗格",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
                                         color = Win.TextDim,
                                         modifier = Modifier.padding(
                                             horizontal = 10.dp, vertical = 6.dp,
@@ -869,55 +916,71 @@ internal fun WinFilePickerDialog(
                                         val isCurrent =
                                             currentDir?.absolutePath ==
                                                 place.dir.absolutePath
-                                        Row(
-                                            Modifier.fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(
-                                                    if (isCurrent) {
-                                                        MaterialTheme.colorScheme
-                                                            .secondaryContainer
-                                                    } else {
-                                                        Color.Transparent
-                                                    }
-                                                )
-                                                .clickable { navigateTo(place.dir) }
-                                                .padding(
-                                                    horizontal = 12.dp,
-                                                    vertical = 10.dp,
-                                                ),
-                                            verticalAlignment =
-                                                Alignment.CenterVertically,
+                                        // 左导航项：MochiSurface 整行可点，
+                                        // 当前位置 SelectedSoft 底。
+                                        MochiSurface(
+                                            modifier = Modifier.fillMaxWidth()
+                                                .semantics {
+                                                    contentDescription =
+                                                        place.label
+                                                    stateDescription =
+                                                        if (isCurrent) {
+                                                            "当前目录"
+                                                        } else {
+                                                            "未选中"
+                                                        }
+                                                },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isCurrent) {
+                                                Win.SelectedSoft
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            contentColor = Win.TextMain,
+                                            onClick = {
+                                                navigateTo(place.dir)
+                                            },
                                         ) {
-                                            Icon(
-                                                place.icon, null,
-                                                tint = if (isCurrent) {
-                                                    MaterialTheme.colorScheme
-                                                        .onSecondaryContainer
-                                                } else {
-                                                    Win.TextDim
-                                                },
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(
-                                                place.label,
-                                                color = if (isCurrent) {
-                                                    MaterialTheme.colorScheme
-                                                        .onSecondaryContainer
-                                                } else {
-                                                    Win.TextMain
-                                                },
-                                                style = MaterialTheme.typography
-                                                    .bodyMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .padding(
+                                                        horizontal = 12.dp,
+                                                        vertical = 10.dp,
+                                                    ),
+                                                verticalAlignment =
+                                                    Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    place.icon, null,
+                                                    tint = if (isCurrent) {
+                                                        Win.TextMain
+                                                    } else {
+                                                        Win.TextDim
+                                                    },
+                                                    modifier =
+                                                        Modifier.size(20.dp),
+                                                )
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(
+                                                    place.label,
+                                                    color = Win.TextMain,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = if (isCurrent) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                Box(
-                                    Modifier.width(1.dp).fillMaxHeight()
-                                        .background(Win.Border)
+                                MochiVerticalDivider(
+                                    Modifier.fillMaxHeight(),
+                                    color = Win.Border,
                                 )
                             }
                             Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -981,13 +1044,27 @@ internal fun WinFilePickerDialog(
                                         }
                                     }
                                 }
-                                HorizontalDivider(color = Win.Border)
+                                PickerDivider()
                                 when {
                                     loading -> Box(
-                                        Modifier.weight(1f).fillMaxWidth(),
+                                        Modifier.weight(1f).fillMaxWidth()
+                                            .padding(horizontal = 48.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        CircularProgressIndicator()
+                                        // 加载：Mochi 波浪进度（不定值扫过），
+                                        // 与下载进度同组件。
+                                        MochiWavyProgressBar(
+                                            progress = null,
+                                            modifier = Modifier
+                                                .widthIn(max = 220.dp)
+                                                .fillMaxWidth()
+                                                .semantics {
+                                                    contentDescription =
+                                                        "正在加载文件列表"
+                                                },
+                                            color = Win.AccentBright,
+                                            trackColor = Win.ButtonBg,
+                                        )
                                     }
                                     loadError != null -> Box(
                                         Modifier.weight(1f).fillMaxWidth()
@@ -998,14 +1075,35 @@ internal fun WinFilePickerDialog(
                                             horizontalAlignment =
                                                 Alignment.CenterHorizontally,
                                         ) {
-                                            Text(loadError ?: "", color = Win.TextMain)
+                                            MochiEmptyState(
+                                                title = "无法读取此目录",
+                                                message = loadError ?: "",
+                                                modifier = Modifier.semantics {
+                                                    liveRegion =
+                                                        LiveRegionMode.Polite
+                                                    contentDescription =
+                                                        loadError ?: ""
+                                                },
+                                                icon = {
+                                                    Icon(
+                                                        Icons.Filled.Folder,
+                                                        contentDescription =
+                                                            null,
+                                                        tint = Win.TextDim,
+                                                        modifier = Modifier
+                                                            .size(28.dp),
+                                                    )
+                                                },
+                                            )
                                             if (!hasAccess) {
                                                 Spacer(Modifier.height(12.dp))
-                                                Button(
-                                                    onClick = { requestAccess() }
-                                                ) {
-                                                    Text("申请全部文件访问")
-                                                }
+                                                PickerMochiButton(
+                                                    text = "申请全部文件访问",
+                                                    primary = true,
+                                                    onClick = {
+                                                        requestAccess()
+                                                    },
+                                                )
                                             }
                                         }
                                     }
@@ -1014,13 +1112,39 @@ internal fun WinFilePickerDialog(
                                             .padding(20.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(
+                                        // 空态：MochiEmptyState 模糊淡入，
+                                        // 保留读屏 polite 播报。
+                                        val emptyTitle =
                                             if (searchQuery.isNotBlank()) {
-                                                "没有找到匹配「$searchQuery」的文件"
+                                                "没有找到匹配「" +
+                                                    searchQuery + "」的文件"
                                             } else {
-                                                "此文件夹为空（或没有符合类型的文件）"
+                                                "此文件夹为空"
+                                            }
+                                        MochiEmptyState(
+                                            title = emptyTitle,
+                                            message =
+                                                if (searchQuery.isNotBlank()) {
+                                                    "换个关键词，或在底部" +
+                                                        "切换文件类型"
+                                                } else {
+                                                    "或没有符合当前类型的" +
+                                                        "文件"
+                                                },
+                                            modifier = Modifier.semantics {
+                                                liveRegion =
+                                                    LiveRegionMode.Polite
+                                                contentDescription = emptyTitle
                                             },
-                                            color = Win.TextDim,
+                                            icon = {
+                                                Icon(
+                                                    Icons.Filled.Folder,
+                                                    contentDescription = null,
+                                                    tint = Win.TextDim,
+                                                    modifier =
+                                                        Modifier.size(28.dp),
+                                                )
+                                            },
                                         )
                                     }
                                     else -> LazyColumn(
@@ -1093,14 +1217,17 @@ internal fun WinFilePickerDialog(
                             }
                         }
                     }
-                    HorizontalDivider(color = Win.Border)
+                    PickerDivider()
                     // 底部：文件名 + 文件类型下拉 + 打开/取消。
                     // 响应式（26.4.5 P0）：窄屏（<560dp）拆两行，
                     // 文件名独占一行、类型/打开/取消第二行；
                     // 旧版单行硬挤，输入框被压到几乎不可用。
                     val fileNameField: @Composable (Modifier) -> Unit =
                         { mod ->
-                            OutlinedTextField(
+                            // 文件名：MochiTextField 胶囊（48 高与
+                            // 按钮同档）；无清除钮（与工坊输出名同
+                            // 口径），手改清已选/覆盖确认逻辑不变。
+                            MochiTextField(
                                 value = fileNameText,
                                 onValueChange = { value ->
                                     fileNameText = value
@@ -1112,35 +1239,74 @@ internal fun WinFilePickerDialog(
                                         selected = emptySet()
                                     }
                                 },
+                                modifier = mod.heightIn(min = 48.dp)
+                                    .semantics {
+                                        contentDescription = "文件名"
+                                    },
+                                placeholder = "文件名",
                                 singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Win.PanelHigh,
-                                    unfocusedContainerColor = Win.PanelHigh,
-                                    focusedBorderColor = Win.AccentBright,
-                                    unfocusedBorderColor = Win.ButtonBorder,
-                                    focusedTextColor = Win.TextMain,
-                                    unfocusedTextColor = Win.TextMain,
+                                clearButton = false,
+                                textStyle = TextStyle(
+                                    color = Win.TextMain,
+                                    fontSize = 14.sp,
                                 ),
-                                modifier = mod,
+                                colors = MochiTextFieldDefaults.colors(
+                                    container = Win.PanelHigh,
+                                    content = Win.TextMain,
+                                    placeholder = Win.TextDim,
+                                    cursor = Win.AccentBright,
+                                    icon = Win.TextDim,
+                                    error = Win.Danger,
+                                    errorContainer = Win.PanelHigh,
+                                    supporting = Win.TextDim,
+                                ),
                             )
                         }
-                    val typeButton: @Composable () -> Unit = {
-                            Box {
-                                OutlinedButton(
+                    val typeButton: @Composable (Modifier) -> Unit =
+                        { mod ->
+                            Box(mod) {
+                                // 文件类型：Mochi 玻璃胶囊触发钮，
+                                // 菜单走 LatestMenu（A 线 Mochi 换芯，
+                                // 签名兼容；面板方向由库锚定触发区
+                                // 决定，旧 offsetYDp 不再传）。
+                                MochiButton(
                                     onClick = { typeMenuExpanded = true },
-                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.semantics(
+                                        mergeDescendants = true,
+                                    ) {
+                                        contentDescription =
+                                            "文件类型：" + filter.label
+                                        stateDescription =
+                                            if (typeMenuExpanded) {
+                                                "已展开"
+                                            } else {
+                                                "已收起"
+                                            }
+                                    },
+                                    style = MochiButtonStyle.Glass,
+                                    cornerRadius = 24.dp,
+                                    contentPadding = PaddingValues(
+                                        horizontal = 16.dp, vertical = 0.dp,
+                                    ),
+                                    minHeight = 48.dp,
                                 ) {
-                                    Text(filter.label)
+                                    Text(
+                                        filter.label,
+                                        color = Win.TextMain,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Spacer(Modifier.width(6.dp))
-                                    Text("▾")
+                                    Text(
+                                        "▾",
+                                        color = Win.TextDim,
+                                        fontSize = 13.sp,
+                                    )
                                 }
                                 LatestMenu(
                                     expanded = typeMenuExpanded,
                                     onDismiss = { typeMenuExpanded = false },
-                                    // 底部按钮的下拉必须向上展开，
-                                    // 默认向下会溢出对话框底部看不见
-                                    offsetYDp = -(filters.size * 54f + 16f),
                                     entries = filters.mapIndexed { index, item ->
                                         MenuEntry(
                                             label = item.label,
@@ -1156,23 +1322,25 @@ internal fun WinFilePickerDialog(
                                     },
                                 )
                             }
-                    }
+                        }
                     val openButton: @Composable () -> Unit = {
-                            Button(
-                                onClick = { confirmPick() },
+                            PickerMochiButton(
+                                text = if (mode == PickerMode.SAVE) {
+                                    "保存(S)"
+                                } else {
+                                    "打开(O)"
+                                },
+                                primary = true,
                                 enabled = canOpen,
-                                shape = RoundedCornerShape(50),
-                            ) {
-                                Text(if (mode == PickerMode.SAVE) "保存(S)" else "打开(O)")
-                            }
+                                onClick = { confirmPick() },
+                            )
                     }
                     val cancelButton: @Composable () -> Unit = {
-                            OutlinedButton(
+                            PickerMochiButton(
+                                text = "取消",
+                                primary = false,
                                 onClick = onDismiss,
-                                shape = RoundedCornerShape(50),
-                            ) {
-                                Text("取消")
-                            }
+                            )
                     }
                     BoxWithConstraints(
                         Modifier.fillMaxWidth().background(Win.ToolBar)
@@ -1188,7 +1356,8 @@ internal fun WinFilePickerDialog(
                                         Alignment.CenterVertically,
                                 ) {
                                     Text("文件名(N):",
-                                        color = Win.TextMain)
+                                        color = Win.TextMain,
+                                        fontSize = 14.sp)
                                     Spacer(Modifier.width(8.dp))
                                     fileNameField(Modifier.weight(1f))
                                 }
@@ -1199,7 +1368,9 @@ internal fun WinFilePickerDialog(
                                     verticalAlignment =
                                         Alignment.CenterVertically,
                                 ) {
-                                    typeButton()
+                                    typeButton(
+                                        Modifier.weight(1f, fill = false),
+                                    )
                                     Row(
                                         horizontalArrangement =
                                             Arrangement.spacedBy(8.dp),
@@ -1216,11 +1387,13 @@ internal fun WinFilePickerDialog(
                                 verticalAlignment =
                                     Alignment.CenterVertically,
                             ) {
-                                Text("文件名(N):", color = Win.TextMain)
+                                Text("文件名(N):", color = Win.TextMain, fontSize = 14.sp)
                                 Spacer(Modifier.width(8.dp))
                                 fileNameField(Modifier.weight(1f))
                                 Spacer(Modifier.width(10.dp))
-                                typeButton()
+                                typeButton(
+                                    Modifier.widthIn(max = 300.dp),
+                                )
                                 Spacer(Modifier.width(10.dp))
                                 openButton()
                                 Spacer(Modifier.width(8.dp))
@@ -1248,46 +1421,170 @@ internal fun WinFilePickerDialog(
                                 }
                                 if (!hasAccess) append(" · 未获全部文件访问权限")
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 12.sp,
                             color = Win.TextDim,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            "显示隐藏文件",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Win.TextDim,
-                        )
-                        Spacer(Modifier.width(6.dp))
                         if (overwriteConfirm != null) {
                             Text(
                                 "「" + overwriteConfirm!!.name +
                                     "」已存在，再点一次保存将覆盖",
-                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 12.sp,
                                 color = Win.Danger,
                                 modifier = Modifier.padding(end = 10.dp),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Switch(
-                            checked = showHidden,
-                            onCheckedChange = { value ->
-                                showHidden = value
-                                selected = emptySet()
-                                overwriteConfirm = null
-                                if (mode != PickerMode.SAVE) {
-                                    fileNameText = ""
+                        // 显示隐藏：整段 toggleable + MochiSwitch
+                        // 只显示（与设置开关行同惯用法），标签与
+                        // 开关同热区；切换清已选/落盘逻辑不变。
+                        Row(
+                            Modifier.heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .toggleable(
+                                    value = showHidden,
+                                    interactionSource = remember {
+                                        MutableInteractionSource()
+                                    },
+                                    indication = null,
+                                    enabled = true,
+                                    role = Role.Switch,
+                                ) { value ->
+                                    showHidden = value
+                                    selected = emptySet()
+                                    overwriteConfirm = null
+                                    if (mode != PickerMode.SAVE) {
+                                        fileNameText = ""
+                                    }
+                                    prefs.edit()
+                                        .putBoolean(
+                                            PREF_PICKER_HIDDEN, value,
+                                        )
+                                        .apply()
                                 }
-                                prefs.edit()
-                                    .putBoolean(PREF_PICKER_HIDDEN, value)
-                                    .apply()
-                            },
-                        )
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "显示隐藏文件",
+                                fontSize = 12.sp,
+                                color = Win.TextDim,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            MochiSwitch(
+                                checked = showHidden,
+                                onCheckedChange = null,
+                                enabled = true,
+                            )
+                        }
                     }
                 }
             }
             }
         }
+    }
+}
+
+/** 选择器分隔线：1dp Win.Border（无 Mochi 横线组件实证，不编 API）。 */
+@Composable
+private fun PickerDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Win.Border))
+}
+
+/**
+ * 选择器 Mochi 按钮配色：坐在已定底的工具栏/横幅上，底色半透明
+ * 透出下层（与壳层 shellMochiColors 同口径），按压/高光由库给。
+ */
+private fun pickerMochiColors(
+    container: Color,
+    content: Color,
+    outline: Color = Color.Transparent,
+): MochiButtonColors = MochiButtonColors(
+    container = container,
+    content = content,
+    outline = outline,
+    pressedContainer = Win.SelectedSoft,
+    glow = Color.White.copy(alpha = 0.22f),
+    disabledContainer = container,
+    disabledContent = content.copy(alpha = 0.38f),
+)
+
+/** 导航图标钮（后退/前进/上一级）：MochiIconButton 48 触控档。 */
+@Composable
+private fun PickerNavIconButton(
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    MochiIconButton(
+        onClick = onClick,
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = description
+            if (!enabled) stateDescription = "已禁用"
+        },
+        enabled = enabled,
+        style = MochiButtonStyle.Tonal,
+        colors = pickerMochiColors(
+            container = Win.ButtonBg,
+            content = if (enabled) Win.TextMain else Win.TextDisabled,
+            outline = Win.ButtonBorder,
+        ),
+        size = 48.dp,
+    ) {
+        content()
+    }
+}
+
+/**
+ * 选择器主/次按钮：主操作 ProminentGlass、次操作 Glass
+ * （与 Ui2PrimaryButton/Ui2GhostButton 同档），高 48 胶囊。
+ */
+@Composable
+private fun PickerMochiButton(
+    text: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    MochiButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+                if (!enabled) stateDescription = "已禁用"
+            },
+        enabled = enabled,
+        style = if (primary) {
+            MochiButtonStyle.ProminentGlass
+        } else {
+            MochiButtonStyle.Glass
+        },
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(
+            horizontal = 16.dp, vertical = 0.dp,
+        ),
+        minHeight = 48.dp,
+    ) {
+        Text(
+            text,
+            color = when {
+                primary -> Color.Unspecified
+                !enabled -> Win.TextDisabled
+                else -> Win.TextMain
+            },
+            fontSize = 14.sp,
+            fontWeight = if (primary) {
+                FontWeight.Bold
+            } else {
+                FontWeight.SemiBold
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

@@ -12,11 +12,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,11 +49,10 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
-import ci.kz.kotiya.midiplayer.winGlassBackdrop
-import androidx.compose.foundation.layout.PaddingValues
-import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSwitch
 import android.os.SystemClock
@@ -65,8 +61,8 @@ import android.os.SystemClock
  * UI2 设计层（安卓全重建路3）。
  *
  * 玻璃铁律：一屏只一层玻璃——窗口本体是唯一真模糊层
- * （winGlassBackdrop 采样桌面+下层窗口，模糊强度用户定
- * 25%，见 [Ui2BlurPercent]）；窗内卡片一律高不透明实色
+ * （壳层采样环境光底布，模糊强度用户定 25%，见
+ * [Ui2BlurPercent]）；窗内卡片一律高不透明实色
  * 填充，不再叠第二层透玻璃，避免文字压文字。卡片只用
  * 细高光描边 + 顶部渐变提质感，不透下层内容。
  * 白字压亮底时底色黑覆盖 ≥54% 保 4.5:1（[Ui2Scrim]）。
@@ -98,17 +94,6 @@ internal object Ui2 {
     val Highlight: Color
         get() = Color.White.copy(alpha = if (Win.isDark) 0.20f else 0.55f)
     val Accent: Color get() = Win.AccentBright
-}
-
-/** 窗口玻璃层：唯一真模糊（25%），挂在窗口根表面。 */
-@Composable
-internal fun Modifier.ui2WindowGlass(
-    cornerDp: Float = ShellTokens.WindowCorner.value,
-): Modifier {
-    // 用户定版模糊 25：与 DesktopStore 同步一次（设置滑杆
-    // 改后以用户值为准，这里只在未设置/偏离时不强写，
-    // 避免每次重组写盘；集成方启动时调 ensureBlur25）。
-    return this.winGlassBackdrop(cornerDp)
 }
 
 /** 启动时把窗口模糊定到用户拍板的 25（只写一次）。 */
@@ -150,36 +135,49 @@ internal fun rememberPressScale(
     return scale
 }
 
-/** 实色卡片容器（非玻璃层）：描边+顶部高光渐变。 */
+/** 实色卡片容器（非玻璃层）：MochiSurface 换芯，描边+顶部
+ *  高光渐变保留；[onClick] 非空时整卡可点（按压指示+焦点环
+ *  由库给），为空时纯容器与旧版一致。签名兼容既有调用，
+ *  onClick 为新增可选参。 */
 @Composable
 internal fun Ui2Card(
     modifier: Modifier = Modifier,
     fill: Color = Ui2.CardFill,
+    onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier
-            .clip(Ui2.CardRadius)
-            .background(fill)
-            .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+    MochiSurface(
+        modifier = modifier,
+        shape = Ui2.CardRadius,
+        color = fill,
+        contentColor = Win.TextMain,
+        onClick = onClick,
     ) {
-        Box(
-            Modifier.fillMaxWidth().height(46.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.10f),
-                            Color.Transparent,
+        // 旧版渐变层 fillMaxWidth 使卡恒满宽，内层照此保宽，
+        // 描边/渐变才横贯整卡不随内容收缩
+        Box(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.fillMaxWidth().height(46.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.10f),
+                                Color.Transparent,
+                            ),
                         ),
                     ),
-                ),
-        )
-        Column(Modifier.padding(ShellTokens.CardPadding)) { content() }
+            )
+            Column(
+                Modifier.fillMaxWidth()
+                    .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
+                    .padding(ShellTokens.CardPadding),
+            ) { content() }
+        }
     }
 }
 
-/** 主按钮：Mochi ProminentGlass（27.8.8 全面重构换芯，
- *  高度档位/守卫/语义不变，玻璃动效由库给）。 */
+/** 主按钮：委托 MochiBridge 按钮核心（ProminentGlass，
+ *  高度档位/守卫 500ms/语义不变，玻璃动效由库给）。 */
 @Composable
 internal fun Ui2PrimaryButton(
     text: String,
@@ -187,27 +185,22 @@ internal fun Ui2PrimaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val guard = remember { Ui2ClickGuard(500L) }
-    MochiButton(
-        onClick = { if (guard.tryAcquire()) onClick() },
-        modifier = modifier
-            .heightIn(min = ShellTokens.CapsulePrimaryHeight)
-            .widthIn(min = ShellTokens.TouchTarget)
-            .semantics(mergeDescendants = true) {
-                contentDescription = text
-                if (!enabled) stateDescription = "已禁用"
-            },
-        enabled = enabled,
+    MochiBridgeButton(
+        text = text,
         style = MochiButtonStyle.ProminentGlass,
+        guardMs = 500L,
         minHeight = ShellTokens.CapsulePrimaryHeight,
-        contentPadding = PaddingValues(horizontal = ShellTokens.Gap, vertical = 0.dp),
-    ) {
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+        horizontalPadding = ShellTokens.Gap,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier,
+        enabled = enabled,
+        onClick = onClick,
+    )
 }
 
-/** 次按钮：Mochi Glass（换芯同上）。[repeatable] 豁免守卫。 */
+/** 次按钮：委托 MochiBridge 按钮核心（Glass）。
+ *  [repeatable] 豁免守卫（步进/测速连点）。 */
 @Composable
 internal fun Ui2GhostButton(
     text: String,
@@ -217,36 +210,23 @@ internal fun Ui2GhostButton(
     repeatable: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val guard = remember(repeatable) {
-        Ui2ClickGuard(if (repeatable) 0L else 350L)
-    }
-    MochiButton(
-        onClick = { if (guard.tryAcquire()) onClick() },
-        modifier = modifier
-            .heightIn(min = ShellTokens.CapsuleSecondaryHeight)
-            .widthIn(min = ShellTokens.TouchTarget)
-            .semantics(mergeDescendants = true) {
-                contentDescription = text
-                if (!enabled) stateDescription = "已禁用"
-            },
-        enabled = enabled,
+    MochiBridgeButton(
+        text = text,
         style = MochiButtonStyle.Glass,
+        guardMs = if (repeatable) 0L else 350L,
         minHeight = ShellTokens.CapsuleSecondaryHeight,
-        contentPadding = PaddingValues(horizontal = ShellTokens.CardPadding, vertical = 0.dp),
-    ) {
-        Text(
-            text,
-            color = when {
-                !enabled -> Win.TextDisabled
-                danger -> Win.Danger
-                else -> Win.TextMain
-            },
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+        horizontalPadding = ShellTokens.CardPadding,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = modifier,
+        enabled = enabled,
+        textColor = when {
+            !enabled -> Win.TextDisabled
+            danger -> Win.Danger
+            else -> Win.TextMain
+        },
+        onClick = onClick,
+    )
 }
 
 /** 选中胶囊：MochiChip（换芯，触控区 48、large 档 48 高）。 */
@@ -256,7 +236,6 @@ internal fun Ui2Chip(
     selected: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    compact: Boolean = false,
     large: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -289,7 +268,10 @@ internal fun Ui2Chip(
     }
 }
 
-/** 开关行：标题+说明+主题色 Switch（非系统绿）。 */
+/** 开关行：标题+说明+主题色 Switch（非系统绿）。行容器换
+ *  MochiSurface（透明底、不自带点击，免与开关语义打架）；
+ *  整行 toggleable + Role.Switch 语义与按压底色原样保留，
+ *  读屏仍按开关播报、点任意处切换。 */
 @Composable
 internal fun Ui2SwitchRow(
     title: String,
@@ -300,37 +282,44 @@ internal fun Ui2SwitchRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    Row(
-        Modifier.fillMaxWidth()
-            .heightIn(min = ShellTokens.TouchTarget)
-            .clip(Ui2.InnerRadius)
-            .background(
-                if (pressed) Ui2.CardFillSoft else Color.Transparent,
-            )
-            .toggleable(
-                value = checked,
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Switch,
-            ) { onCheckedChange(it) }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    MochiSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = Ui2.InnerRadius,
+        color = Color.Transparent,
+        contentColor = Win.TextMain,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = Win.TextMain, fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) {
-                Text(subtitle, color = Win.TextDim, fontSize = 12.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(
+            Modifier.fillMaxWidth()
+                .heightIn(min = ShellTokens.TouchTarget)
+                .clip(Ui2.InnerRadius)
+                .background(
+                    if (pressed) Ui2.CardFillSoft else Color.Transparent,
+                )
+                .toggleable(
+                    value = checked,
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Switch,
+                ) { onCheckedChange(it) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Win.TextMain, fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) {
+                    Text(subtitle, color = Win.TextDim, fontSize = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
+            MochiSwitch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+            )
         }
-        MochiSwitch(
-            checked = checked,
-            onCheckedChange = null,
-            enabled = enabled,
-        )
     }
 }
 
@@ -421,7 +410,8 @@ internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {
     }
 }
 
-/** 状态行：成功绿/警告琥珀/错误红，带淡入。 */
+/** 状态行：MochiSurface 换芯，成功/错误配色与淡入展开不变，
+ *  读屏 liveRegion（错误 assertive、状态 polite）原样保留。 */
 @Composable
 internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
     AnimatedVisibility(
@@ -434,8 +424,8 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
             Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
         ) + fadeOut(Ui2Motion.FadeOut),
     ) {
-        Box(
-            Modifier.fillMaxWidth()
+        MochiSurface(
+            modifier = Modifier.fillMaxWidth()
                 .semantics(mergeDescendants = true) {
                     liveRegion = if (isError) {
                         LiveRegionMode.Assertive
@@ -447,32 +437,37 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
                         isError -> "错误：$text"
                         else -> "状态：$text"
                     }
-                }
-                .clip(Ui2.InnerRadius)
-                .background(
-                    if (isError) {
-                        Color(0xFF5B1F2A).copy(alpha = 0.92f)
-                    } else {
-                        Ui2.CardFillSoft
-                    },
-                )
-                .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
-                .padding(
-                    horizontal = ShellTokens.CardPadding,
-                    vertical = 12.dp,
-                ),
+                },
+            shape = Ui2.InnerRadius,
+            color = if (isError) {
+                Color(0xFF5B1F2A).copy(alpha = 0.92f)
+            } else {
+                Ui2.CardFillSoft
+            },
+            contentColor = if (isError) {
+                Color(0xFFF2A9B8)
+            } else {
+                Win.TextMain
+            },
         ) {
             Text(
                 text,
                 color = if (isError) Color(0xFFF2A9B8) else Win.TextMain,
                 fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth()
+                    .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
+                    .padding(
+                        horizontal = ShellTokens.CardPadding,
+                        vertical = 12.dp,
+                    ),
             )
         }
     }
 }
 
-/** 统一空态：标题+一句指引+可选真动作，居中不堆卡片。
- *  替代拿状态行冒充空态的旧写法，读屏按 polite 播报。 */
+/** 统一空态：MochiEmptyState 换芯（标题+一句指引居中、
+ *  模糊淡入由库给），可选真动作保留在空态下方居中；
+ *  读屏按 polite 播报。签名与旧版一致。 */
 @Composable
 internal fun Ui2EmptyState(
     title: String,
@@ -482,27 +477,19 @@ internal fun Ui2EmptyState(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .semantics {
-                liveRegion = LiveRegionMode.Polite
-                contentDescription =
-                    if (hint.isNullOrBlank()) title else "$title。$hint"
-            }
             // 父级已给页边距：横 0 防双叠，竖 16
             .padding(vertical = ShellTokens.Gap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            title, color = Win.TextMain, fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold, maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        MochiEmptyState(
+            title = title,
+            message = hint,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription =
+                    if (hint.isNullOrBlank()) title else "$title。$hint"
+            },
         )
-        if (!hint.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                hint, color = Win.TextDim, fontSize = 13.sp,
-                maxLines = 3, overflow = TextOverflow.Ellipsis,
-            )
-        }
         if (actionText != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             Ui2GhostButton(actionText) { onAction() }

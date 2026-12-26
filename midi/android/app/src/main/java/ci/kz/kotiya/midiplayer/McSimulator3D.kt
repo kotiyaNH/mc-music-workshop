@@ -3,10 +3,10 @@ package ci.kz.kotiya.midiplayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -46,6 +48,13 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +80,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
 
 /**
  * 工坊 3D 强化（第一人称漫游，独立文件，只新建不改 McSimulator）：
@@ -631,14 +644,23 @@ private fun McSimulator3DCard(
     var showFull by remember { mutableStateOf(false) }
     ModuleCard("09", "工坊 3D 漫游", enterIndex = enterIndex) {
         if (sim == null) {
-            Text(
-                placeholder,
-                color = if (placeholderIsError) {
-                    Win.Danger
-                } else {
-                    Win.TextDim
+            // 空态/错误/构建中：MochiEmptyState，原文案
+            // 全保留在标题或说明，读屏 polite 播报
+            MochiEmptyState(
+                title = when {
+                    placeholderIsError -> "3D 漫游不可用"
+                    placeholder == "模拟构建中…" -> placeholder
+                    else -> "尚未选曲"
                 },
-                fontSize = 12.sp,
+                message = if (placeholder == "模拟构建中…") {
+                    null
+                } else {
+                    placeholder
+                },
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = placeholder
+                },
             )
         } else {
             McSimulator3DContent(sim, onToggleFull = { showFull = true })
@@ -860,15 +882,32 @@ private fun FpTickText(state: McFp3DState, totalTicks: Int) {
     )
 }
 
-/** 玻璃胶囊小按钮（点击型）。 */
+/**
+ * 第一人称小胶囊（点击型）：MochiButton 小档换芯
+ * （高 32 保紧凑，原自绘约 31），玻璃底透画布保留。
+ * 无防连点守卫：复位/播放/飞到此块连点与旧版一致。
+ */
 @Composable
 private fun FpPill(label: String, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(50.dp))
-            .background(Win.BarGlass)
-            .border(1.dp, Win.GlassHighlight, RoundedCornerShape(50.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+    MochiButton(
+        onClick = onClick,
+        modifier = Modifier.height(32.dp)
+            .widthIn(min = 32.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+            },
+        style = MochiButtonStyle.Glass,
+        colors = MochiButtonDefaults.colors(
+            MochiButtonStyle.Glass,
+        ).copy(
+            container = Win.BarGlass,
+            content = Win.TextMain,
+            outline = Win.GlassHighlight,
+        ),
+        contentPadding = PaddingValues(
+            horizontal = 12.dp, vertical = 0.dp,
+        ),
+        minHeight = 32.dp,
     ) {
         Text(
             label, color = Win.TextMain, fontSize = 12.sp,
@@ -877,14 +916,43 @@ private fun FpPill(label: String, onClick: () -> Unit) {
     }
 }
 
-/** 玻璃胶囊按住按钮：按下置 true、抬起/取消置 false，
- *  供前进/后退/升/降持续移动。 */
+/**
+ * 玻璃胶囊按住按钮：手势原样保留（库无按住型按钮），
+ * 按下置 true、抬起/取消置 false，供前进/后退/升/降
+ * 持续移动；换皮为按下反色，补按钮语义与按住状态，
+ * 销毁时兜底置 false 不留 stuck 输入。回调走
+ * rememberUpdatedState，换塔不串旧状态也不重启手势。
+ */
 @Composable
 private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
+    var pressed by remember { mutableStateOf(false) }
+    val currentOnHold by rememberUpdatedState(onHold)
+    DisposableEffect(Unit) {
+        onDispose { currentOnHold(false) }
+    }
     Box(
         Modifier.clip(RoundedCornerShape(50.dp))
-            .background(Win.BarGlass)
-            .border(1.dp, Win.GlassHighlight, RoundedCornerShape(50.dp))
+            .background(
+                if (pressed) Win.TextMain else Win.BarGlass,
+            )
+            .border(
+                1.dp,
+                if (pressed) {
+                    Color.Transparent
+                } else {
+                    Win.GlassHighlight
+                },
+                RoundedCornerShape(50.dp),
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "按住$label"
+                role = Role.Button
+                stateDescription = if (pressed) {
+                    "按住中"
+                } else {
+                    "未按住"
+                }
+            }
             .pointerInput(label) {
                 awaitPointerEventScope {
                     while (true) {
@@ -892,7 +960,8 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
                             .firstOrNull { it.changedToDown() }
                             ?: continue
                         down.consume()
-                        onHold(true)
+                        pressed = true
+                        currentOnHold(true)
                         var done = false
                         while (!done) {
                             val event = awaitPointerEvent()
@@ -903,28 +972,39 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
                             }
                             change?.consume()
                         }
-                        onHold(false)
+                        pressed = false
+                        currentOnHold(false)
                     }
                 }
             }
             .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         Text(
-            label, color = Win.TextMain, fontSize = 12.sp,
+            label,
+            color = if (pressed) Win.OnAccent else Win.TextMain,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
         )
     }
 }
 
-/** 虚拟摇杆：拖动方向即走动方向（上=前进），松手归零回中。
- *  摇杆头偏移在 layout 阶段读 State，拖动不重组。 */
+/**
+ * 虚拟摇杆：手势原样保留（库无摇杆），拖动方向即走动
+ * 方向（上=前进），松手归零回中；换皮为玻璃底盘+
+ * 实心摇杆头+中心点，补读屏说明。摇杆头偏移在
+ * layout 阶段读 State，拖动不重组（语义不读偏移值）。
+ */
 @Composable
 private fun FpJoystick(state: McFp3DState, modifier: Modifier) {
     Box(
         modifier.size(112.dp)
             .clip(CircleShape)
-            .background(Win.GlassFill)
+            .background(Win.BarGlass)
             .border(1.dp, Win.GlassHighlight, CircleShape)
+            .semantics(mergeDescendants = true) {
+                contentDescription =
+                    "虚拟摇杆，拖动走动，上为前进，松手归零"
+            }
             .pointerInput(state) {
                 awaitPointerEventScope {
                     while (true) {
@@ -974,9 +1054,16 @@ private fun FpJoystick(state: McFp3DState, modifier: Modifier) {
             }
                 .size(44.dp)
                 .clip(CircleShape)
-                .background(Win.BarGlass)
+                .background(Win.SelectedBg)
                 .border(1.dp, Win.GlassHighlight, CircleShape),
-        )
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(6.dp)
+                    .clip(CircleShape)
+                    .background(Win.TextMain),
+            )
+        }
     }
 }
 

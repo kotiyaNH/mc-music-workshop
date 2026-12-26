@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,9 +21,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -30,8 +29,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ui.feice.mochi.basic.MochiCheckbox
+import ui.feice.mochi.basic.MochiCheckboxDefaults
+import ui.feice.mochi.basic.MochiSurface
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,23 +55,42 @@ internal fun ColumnHeader(
     modifier: Modifier = Modifier,
     onClick: (SortKey) -> Unit,
 ) {
-    Box(
-        modifier.height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable { onClick(key) }
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.CenterStart,
+    // 列头：MochiSurface 整块可点（按压高光+焦点环由库给），
+    // 排序切换逻辑与旧 clickable 逐字一致。
+    MochiSurface(
+        modifier = modifier.height(40.dp).semantics {
+            contentDescription = label + "列，点按排序"
+            stateDescription = when {
+                currentKey != key -> "未按此列排序"
+                ascending -> "已按此列升序排序"
+                else -> "已按此列降序排序"
+            }
+        },
+        shape = RoundedCornerShape(10.dp),
+        color = if (currentKey == key) {
+            Win.SelectedSoft
+        } else {
+            Color.Transparent
+        },
+        contentColor = Win.TextMain,
+        onClick = { onClick(key) },
     ) {
-        Text(
-            label + if (currentKey == key) {
-                if (ascending) " ▲" else " ▼"
-            } else {
-                ""
-            },
-            style = MaterialTheme.typography.labelLarge,
-            color = Win.TextMain,
-            maxLines = 1,
-        )
+        Box(
+            Modifier.matchParentSize().padding(horizontal = 8.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                label + if (currentKey == key) {
+                    if (ascending) " ▲" else " ▼"
+                } else {
+                    ""
+                },
+                color = Win.TextMain,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -81,7 +108,6 @@ internal fun FileRow(
     onDoubleClick: () -> Unit = {},
     onToggleCheck: (Boolean) -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
     // stat 只按路径算一次，选中态重组不重复打文件系统
     val meta = remember(file.absolutePath) {
         Triple(file.isDirectory, file.lastModified(), file.length())
@@ -91,7 +117,9 @@ internal fun FileRow(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(
-                if (isSelected) scheme.secondaryContainer else Color.Transparent
+                // 选中色统一 Win.SelectedSoft（与全界面选中档一致），
+                // 不再吃 Material secondaryContainer 默认色。
+                if (isSelected) Win.SelectedSoft else Color.Transparent
             )
             .combinedClickable(
                 onClick = onClick,
@@ -102,10 +130,34 @@ internal fun FileRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (mode == PickerMode.MIDI && !isDir) {
-            Checkbox(
-                checked = isSelected,
-                onCheckedChange = onToggleCheck,
-            )
+            // Mochi 勾选圈只显示、48dp 热区整块切换（与曲库批量
+            // 勾选同惯用法）：热区宽与列头/文件夹占位同为 48，
+            // 图标列对齐不变；点热区只切换勾选，不触发整行单选。
+            Box(
+                Modifier.size(48.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "选择 " + file.name
+                        stateDescription =
+                            if (isSelected) "已选中" else "未选中"
+                    }
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null,
+                        role = Role.Checkbox,
+                    ) { onToggleCheck(!isSelected) },
+                contentAlignment = Alignment.Center,
+            ) {
+                MochiCheckbox(
+                    checked = isSelected,
+                    onCheckedChange = null,
+                    colors = MochiCheckboxDefaults.colors(
+                        checked = Win.AccentBright,
+                        ring = Win.TextDim,
+                    ),
+                )
+            }
         } else if (mode == PickerMode.MIDI) {
             Spacer(Modifier.width(48.dp))
         }
@@ -122,12 +174,8 @@ internal fun FileRow(
         Column(Modifier.weight(1f)) {
             Text(
                 file.name,
-                color = if (isSelected) {
-                    scheme.onSecondaryContainer
-                } else {
-                    Win.TextMain
-                },
-                style = MaterialTheme.typography.bodyMedium,
+                color = Win.TextMain,
+                fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -135,7 +183,7 @@ internal fun FileRow(
                 Text(
                     file.parent ?: "",
                     color = Win.TextDim,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -145,7 +193,7 @@ internal fun FileRow(
             Text(
                 formatFileDate(meta.second),
                 color = Win.TextDim,
-                style = MaterialTheme.typography.bodySmall,
+                fontSize = 12.sp,
                 modifier = Modifier.width(150.dp).padding(start = 8.dp),
                 maxLines = 1,
             )
@@ -154,7 +202,7 @@ internal fun FileRow(
             Text(
                 typeLabel(file),
                 color = Win.TextDim,
-                style = MaterialTheme.typography.bodySmall,
+                fontSize = 12.sp,
                 modifier = Modifier.width(120.dp).padding(start = 8.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -163,7 +211,7 @@ internal fun FileRow(
         Text(
             if (isDir) "" else formatBytes(meta.third),
             color = Win.TextDim,
-            style = MaterialTheme.typography.bodySmall,
+            fontSize = 12.sp,
             modifier = Modifier.width(96.dp).padding(start = 8.dp),
             maxLines = 1,
         )

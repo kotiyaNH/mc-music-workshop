@@ -33,20 +33,52 @@ enum class Win2Kind(val title: String, val minWidthDp: Float, val minHeightDp: F
     HELP("使用说明", 300f, 320f),
 }
 
-/** 窗口几何：桌面占比 0..1，旋转/分屏自适应不丢位置。 */
+/** keep-visible：窗口拖入四周隐藏区后屏内至少露出的 dp 数
+ *  （kotiya 定量约 64dp，标题栏/边缘热区可抓回）。 */
+internal const val Win2KeepVisibleDp = 64f
+
+/** 上出屏时标题栏至少留在屏内的 dp 数（标题可达可抓）。 */
+internal const val Win2TitleKeepDp = 32f
+
+/** 松手吸附阈值 dp（拖动/缩放中不吸，只松手吸）。 */
+internal const val Win2SnapDp = 8f
+
+/**
+ * 窗口几何：桌面占比（虚拟桌面坐标，可为负/大于 1）。
+ * 活动范围 = 屏幕 + 四周隐藏区域：可大部分拖出屏，
+ * 只保 keep-visible 一部分在屏内仍可拖回，不锁死。
+ */
 data class Win2Rect(val x: Float, val y: Float, val w: Float, val h: Float) {
     /**
-     * 夹到桌面内：宽高不小于最小尺寸（窄屏最小尺寸超过屏宽时
-     * 以屏宽为准，不抛 coerce 区间为空），底边不越过 [maxBottom]
-     * （Dock 上方安全线），避免窗口被拖/缩到 Dock 后面找不回。
+     * keep-visible 钳制：宽高不小于最小尺寸、不大于虚拟
+     * 桌面跨度；位置只夹到「屏内至少露 [keepX]/[keepY]」
+     * （x ∈ [keepX-w, 1-keepX]，y 上限为 Dock 安全线
+     * [maxBottom] 上方露 keepY、下限 [minY] 保标题栏可达），
+     * 不把出屏窗口拉回屏内。keep 为 0 时退化为旧整窗屏内。
      */
-    fun clamped(minW: Float, minH: Float, maxBottom: Float = 1f): Win2Rect {
+    fun clamped(
+        minW: Float,
+        minH: Float,
+        maxBottom: Float = 1f,
+        keepX: Float = 0f,
+        keepY: Float = 0f,
+        minY: Float = 0f,
+    ): Win2Rect {
         val bottom = maxBottom.coerceIn(0.2f, 1f)
-        val cw = w.coerceIn(minW.coerceIn(0.05f, 1f), 1f)
-        val ch = h.coerceIn(minH.coerceIn(0.05f, bottom), bottom)
+        val kx = keepX.coerceIn(0f, 0.5f)
+        val ky = keepY.coerceIn(0f, 0.5f)
+        val maxW = 2f - 2f * kx
+        // 高上限与缩放底边虚拟界（bottom+1-ky）减标题下限同源
+        val maxH = 1f + bottom - ky - minY
+        val cw = w.coerceIn(minW.coerceIn(0.05f, maxW), maxW)
+        val ch = h.coerceIn(minH.coerceIn(0.05f, maxH), maxH)
+        val xLo = kx - cw
+        val xHi = (1f - kx).coerceAtLeast(xLo)
+        val yLo = maxOf(minY, ky - ch)
+        val yHi = (bottom - ky).coerceAtLeast(yLo)
         return Win2Rect(
-            x.coerceIn(0f, (1f - cw).coerceAtLeast(0f)),
-            y.coerceIn(0f, (bottom - ch).coerceAtLeast(0f)),
+            x.coerceIn(xLo, xHi),
+            y.coerceIn(yLo, yHi),
             cw, ch,
         )
     }
@@ -133,12 +165,20 @@ class Win2Manager(context: Context) {
         else -> 3
     }
 
-    /** 按当前桌面把 rect 夹到最小尺寸与 Dock 安全线内。 */
+    /**
+     * 按当前桌面做 keep-visible 钳制：屏内至少露
+     * [Win2KeepVisibleDp]、标题栏上出屏至少留
+     * [Win2TitleKeepDp]；已出屏停放的窗口不拉回。
+     */
     fun clampForDesktop(kind: Win2Kind, rect: Win2Rect): Win2Rect =
         rect.clamped(
             minW = kind.minWidthDp / desktopWidthDp,
             minH = kind.minHeightDp / desktopHeightDp,
             maxBottom = bottomLimit(desktopHeightDp),
+            keepX = Win2KeepVisibleDp / desktopWidthDp,
+            keepY = Win2KeepVisibleDp / desktopHeightDp,
+            minY = -(ShellTokens.TitleBarHeight.value -
+                Win2TitleKeepDp) / desktopHeightDp,
         )
 
     fun state(kind: Win2Kind): Win2State =
@@ -228,18 +268,18 @@ class Win2Manager(context: Context) {
 
     /**
      * 拖动结束吸附：左/右/居中/中线对齐与贴顶/贴 Dock 安全线，
-     * 14dp 内吸住。拖动中不吸（不粘手），松手落到明确排布位。
+     * [Win2SnapDp] 内吸住，边距统一 PageMargin。拖动中不吸
+     * （不粘手不跳变）；出屏停放远离吸附目标时不拉回。
      */
     fun snapWindow(kind: Win2Kind) {
         val s = state(kind)
         if (s.maximized) return
         val r = clampForDesktop(kind, s.rect)
-        val marginX = (if (desktopWidthDp < ShellTokens.TabletMinWidthDp) 12f else 18f) /
-            desktopWidthDp
-        val marginY = 16f / desktopHeightDp
+        val marginX = ShellTokens.PageMargin.value / desktopWidthDp
+        val marginY = ShellTokens.PageMargin.value / desktopHeightDp
         val bottom = bottomLimit(desktopHeightDp)
-        val snapX = 14f / desktopWidthDp
-        val snapY = 14f / desktopHeightDp
+        val snapX = Win2SnapDp / desktopWidthDp
+        val snapY = Win2SnapDp / desktopHeightDp
         fun nearest(value: Float, targets: List<Float>, threshold: Float): Float =
             targets.minByOrNull { kotlin.math.abs(value - it) }
                 ?.takeIf { kotlin.math.abs(value - it) <= threshold } ?: value
@@ -298,12 +338,21 @@ class Win2Manager(context: Context) {
                 val o = arr.getJSONObject(i)
                 val kind = Win2Kind.entries
                     .firstOrNull { it.name == o.optString("kind") } ?: continue
+                // 恢复不钳位置：出屏停放的布局原样回来，
+                // 显示层 keep-visible 钳制保可抓回；只防
+                // 非有限/退化尺寸把窗口弄没。
                 val rect = Win2Rect(
-                    o.optDouble("x", 0.1).toFloat(),
-                    o.optDouble("y", 0.1).toFloat(),
-                    o.optDouble("w", 0.6).toFloat(),
-                    o.optDouble("h", 0.7).toFloat(),
-                ).clamped(0.2f, 0.2f, bottomLimit(desktopHeightDp))
+                    o.optDouble("x", 0.1).toFloat()
+                        .takeIf { it.isFinite() } ?: 0.1f,
+                    o.optDouble("y", 0.1).toFloat()
+                        .takeIf { it.isFinite() } ?: 0.1f,
+                    o.optDouble("w", 0.6).toFloat()
+                        .takeIf { it.isFinite() }
+                        ?.coerceIn(0.05f, 2f) ?: 0.6f,
+                    o.optDouble("h", 0.7).toFloat()
+                        .takeIf { it.isFinite() }
+                        ?.coerceIn(0.05f, 2f) ?: 0.7f,
+                )
                 val z = o.optInt("z", 0)
                 zTop = maxOf(zTop, z)
                 windows[kind] = Win2State(

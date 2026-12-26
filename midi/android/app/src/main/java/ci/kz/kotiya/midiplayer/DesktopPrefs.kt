@@ -229,7 +229,7 @@ internal object DesktopStore {
     /** 窗口模糊语义：percent 0~100（默认 25），半径
      *  dp = percent*1.2 线性（25% = 定版 30dp，见
      *  AmbientBackdrop windowGlassBlur / Ui2Theme
-     *  winBackdropBlur），与设置滑杆同一口径；
+     *  windowGlassBlur），与设置滑杆同一口径；
      *  NaN/Infinity 回退默认 25。 */
     fun setBlurPercent(v: Float, persist: Boolean = true) {
         val clamped = v.takeIf { it.isFinite() }

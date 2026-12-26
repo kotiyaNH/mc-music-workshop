@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.Win
+import ui.feice.mochi.basic.MochiSurface
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -441,10 +442,15 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
             if (state.hasImage) "自定义" else "默认",
         )
         Spacer(Modifier.height(10.dp))
+        // 预览框：MochiSurface 换芯（原自绘 clip+background）
+        MochiSurface(
+            modifier = Modifier.fillMaxWidth().height(110.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = Win.ButtonBg,
+            contentColor = Win.TextDim,
+        ) {
         Box(
-            Modifier.fillMaxWidth().height(110.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Win.ButtonBg),
+            Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap != null) {
@@ -476,6 +482,7 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
                     color = Win.TextDim, fontSize = 12.sp,
                 )
             }
+        }
         }
         Spacer(Modifier.height(10.dp))
         Row(

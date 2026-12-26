@@ -358,7 +358,7 @@ enum SharedArchiveImporter {
             WCMcFolderStore.shared.importArchive(
                 at: url, securityScoped: scoped)
             notice("已识别为世界存档压缩包，导入中，"
-                + "去工坊导出步「MC 存档」区看识别结果")
+                + "去工坊导出步选「存档里已有的音乐」看识别结果")
         case .extracted(let extracted):
             if scoped { url.stopAccessingSecurityScopedResource() }
             defer {
@@ -621,7 +621,7 @@ enum SharedArchiveImporter {
                 "含 \(nestedWorlds) 个内嵌世界包"
                     + "（.zip/.mcworld，多为批量导出包）："
                     + "先解压，再把单个世界包分享/导入，"
-                    + "或到工坊导出步「MC 存档」区导入。")
+                    + "或到工坊导出步选「存档里已有的音乐」选进来识别。")
         }
         if structureFiles > 0 {
             extracted.notes.append(

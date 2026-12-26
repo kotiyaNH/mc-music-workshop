@@ -3238,7 +3238,7 @@ enum WCMcFolder {
                 + "几秒齐响（总时长仅 "
                 + "\(mmss(report.durationTicks))）。"
                 + "这不是工坊选曲的音符；要注入选的歌，"
-                + "请用工坊「选存档注入函数」；要转存档"
+                + "请切回工坊「工坊所选歌」来源注入；要转存档"
                 + "已有音乐，请换带时钟分数的存档。")
         }
         guard report.generatedNoteCount > 0 else {

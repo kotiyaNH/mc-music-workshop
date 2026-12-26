@@ -9,7 +9,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -36,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,8 +43,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -52,7 +57,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +66,11 @@ import kotlin.math.roundToInt
 
 /**
  * 玻璃窗口框：标题栏拖动、四边+四角自由缩放（可见细边 +
- * 大抓取区、最小尺寸、边缘吸附）、左上 Mac 红绿灯、双击最大化。
+ * 大抓取区、最小尺寸、松手吸附）、左上 Mac 红绿灯、双击最大化。
+ * 活动范围 = 屏幕 + 四周隐藏区（虚拟桌面）：可大部分拖出屏，
+ * 屏内至少露 64dp、标题栏上出屏至少留 32dp，仍可抓回；
+ * 拖动/缩放增量重基准（过冲当帧丢弃、反向即动、双轴独立），
+ * 抓取先冻结当前显示几何，slop 位移补回，跟手无跳变。
  * 最小化走 Mac Genie 式吸入 Dock 动画，还原反向飞出；
  * 关闭只做短促缩放淡出。全屏关闭冻结最后一帧几何，避免
  * close() 同步清 maximized 后窗口先跳回小尺寸再消失而抽搐。
@@ -96,6 +104,23 @@ fun Win2Frame(
     } else {
         0.3f
     }
+    // keep-visible 分数：与 Win2Manager.clampForDesktop 同源
+    val keepXFrac = if (desktopWidthDp > 0f) {
+        Win2KeepVisibleDp / desktopWidthDp
+    } else {
+        0f
+    }
+    val keepYFrac = if (desktopHeightDp > 0f) {
+        Win2KeepVisibleDp / desktopHeightDp
+    } else {
+        0f
+    }
+    val minYFrac = if (desktopHeightDp > 0f) {
+        -(ShellTokens.TitleBarHeight.value - Win2TitleKeepDp) /
+            desktopHeightDp
+    } else {
+        0f
+    }
     val rect = if (state.maximized) {
         if (desktopWidthDp > 0f && desktopHeightDp > 0f) {
             // 最大化边距与页面边距同口径 20（抓取环仍 14，
@@ -111,16 +136,19 @@ fun Win2Frame(
             Win2Rect(0.01f, 0.01f, 0.98f, 0.86f)
         }
     } else {
-        // 显示层归一：恢复的旧布局/旋转后的相对坐标即使小于最小
-        // 尺寸或压进 Dock 区，画面也守最小尺寸与安全线（不改存档，
+        // 显示层 keep-visible 归一：出屏停放不拉回，只保
+        // 屏内至少露 64dp、标题可达与最小尺寸（不改存档，
         // 用户一拖动 move() 才把归一结果写回）。
-        state.rect.clamped(minWFrac, minHFrac, bottomLimit)
+        state.rect.clamped(
+            minWFrac, minHFrac, bottomLimit,
+            keepXFrac, keepYFrac, minYFrac,
+        )
     }
     var dragging by remember(kind) { mutableStateOf(false) }
     var resizing by remember(kind) { mutableStateOf(false) }
-    var resizeStartRect by remember(kind) { mutableStateOf(rect) }
-    var resizeTotalX by remember(kind) { mutableStateOf(0f) }
-    var resizeTotalY by remember(kind) { mutableStateOf(0f) }
+    // 拖动/缩放当前基准 rect：抓取时冻结 displayRect，
+    // 每帧增量加到已钳制的基准上（过冲丢弃、反向即动）
+    var gestureRect by remember(kind) { mutableStateOf(rect) }
     val visible = state.open && !state.minimized
     var lastHideMode by remember(kind) {
         mutableStateOf(WindowHideMode.CLOSE)
@@ -192,8 +220,21 @@ fun Win2Frame(
         label = "winVisibility",
     )
     val displayRect = Win2Rect(animX, animY, animW, animH)
-    val widthDp = (displayRect.w * desktopWidthDp).dp
-    val heightDp = (displayRect.h * desktopHeightDp).dp
+    val displayRectNow by rememberUpdatedState(displayRect)
+    // 尺寸与 offset 同源按 px 取整：右/底边 px =
+    // offset px + 环 px + 尺寸 px，不再 dp/px 双算漂移 1px
+    val widthDp = if (density.density > 0f) {
+        ((displayRect.w * desktopWidthDp * density.density)
+            .roundToInt() / density.density).dp
+    } else {
+        (displayRect.w * desktopWidthDp).dp
+    }
+    val heightDp = if (density.density > 0f) {
+        ((displayRect.h * desktopHeightDp * density.density)
+            .roundToInt() / density.density).dp
+    } else {
+        (displayRect.h * desktopHeightDp).dp
+    }
     val elevation by animateFloatAsState(
         targetValue = if (focused) 24f else 8f,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
@@ -287,34 +328,64 @@ fun Win2Frame(
                     Modifier
                         .fillMaxWidth()
                         .height(ShellTokens.TitleBarHeight)
-                        .pointerInput(kind, effectiveMaximized) {
-                            if (effectiveMaximized) return@pointerInput
-                            detectDragGestures(
-                                onDragStart = {
-                                    dragging = true
-                                    manager.focus(kind)
-                                },
-                                onDragEnd = {
-                                    dragging = false
-                                    manager.snapWindow(kind)
-                                    manager.commitLayout()
-                                },
-                                onDragCancel = {
-                                    dragging = false
-                                    manager.commitLayout()
-                                },
-                            ) { change, drag ->
-                                change.consume()
-                                val cur = manager.state(kind).rect
-                                val dx = drag.x / density.density / desktopWidthDp
-                                val dy = drag.y / density.density / desktopHeightDp
-                                manager.move(
-                                    kind,
-                                    cur.copy(x = cur.x + dx, y = cur.y + dy)
-                                        .clamped(minWFrac, minHFrac, bottomLimit),
+                        .then(
+                            if (effectiveMaximized) {
+                                Modifier
+                            } else {
+                                Modifier.windowDragGesture(
+                                    onStart = {
+                                        // 抓取冻结当前显示几何：
+                                        // 动画中途抓也不跳到目标位
+                                        gestureRect =
+                                            displayRectNow.clamped(
+                                                minWFrac, minHFrac,
+                                                bottomLimit, keepXFrac,
+                                                keepYFrac, minYFrac,
+                                            )
+                                        dragging = true
+                                        manager.focus(kind)
+                                        manager.move(
+                                            kind, gestureRect,
+                                        )
+                                    },
+                                    onDrag = { drag ->
+                                        if (desktopWidthDp > 0f &&
+                                            desktopHeightDp > 0f
+                                        ) {
+                                            // 增量加已钳制基准：
+                                            // 过冲当帧丢弃、贴边
+                                            // 反向即动、沿边可滑
+                                            gestureRect =
+                                                gestureRect.copy(
+                                                    x = gestureRect.x +
+                                                        drag.x /
+                                                        density.density /
+                                                        desktopWidthDp,
+                                                    y = gestureRect.y +
+                                                        drag.y /
+                                                        density.density /
+                                                        desktopHeightDp,
+                                                ).clamped(
+                                                    minWFrac, minHFrac,
+                                                    bottomLimit,
+                                                    keepXFrac, keepYFrac,
+                                                    minYFrac,
+                                                )
+                                            manager.move(
+                                                kind, gestureRect,
+                                            )
+                                        }
+                                    },
+                                    onEnd = { released ->
+                                        dragging = false
+                                        if (released) {
+                                            manager.snapWindow(kind)
+                                        }
+                                        manager.commitLayout()
+                                    },
                                 )
-                            }
-                        }
+                            },
+                        )
                         .pointerInput(kind) {
                             detectTapGestures(onDoubleTap = { manager.toggleMaximize(kind) })
                         }
@@ -371,51 +442,82 @@ fun Win2Frame(
                 }
             }
         }
-            // 四边+四角缩放：细边指示 + 玻璃外抓取环，吸附与最小尺寸。
+            // 四边+四角缩放：细边指示 + 玻璃外抓取环。
+            // 增量重基准（过冲丢弃、反向即动、双轴独立、
+            // 对边锚定）；吸附只在松手、阈值 8dp、边距
+            // 统一 PageMargin，缩放中不粘不跳。
             if (visible && !effectiveMaximized) {
-                val onResize: (ResizeEdge, Float, Float, Boolean) -> Unit =
-                    { edge, totalXPx, totalYPx, finished ->
-                        if (finished) {
-                            resizing = false
-                            dragging = false
-                            manager.commitLayout()
-                        } else {
-                            val dx = totalXPx / density.density / desktopWidthDp
-                            val dy = totalYPx / density.density / desktopHeightDp
-                            manager.move(
-                                kind,
-                                resizedRect(
-                                    start = resizeStartRect,
-                                    edge = edge,
-                                    dx = dx,
-                                    dy = dy,
-                                    minW = minWFrac,
-                                    minH = minHFrac,
-                                    desktopWidthDp = desktopWidthDp,
-                                    desktopHeightDp = desktopHeightDp,
-                                    bottomLimit = bottomLimit,
-                                ),
-                            )
-                        }
-                    }
+                // 底边贴近 Dock 安全线时底手柄内移避 Dock，
+                // 不被 Dock 胶囊盖住抓不到
+                val bottomNearDock = displayRect.y +
+                    displayRect.h > bottomLimit -
+                    24f / desktopHeightDp.coerceAtLeast(1f)
                 for (edge in ResizeEdge.entries) {
                     ResizeHandle(
                         edge = edge,
                         active = resizing,
+                        bottomInsetDp = if (
+                            bottomNearDock && edge in setOf(
+                                ResizeEdge.BOTTOM,
+                                ResizeEdge.BOTTOM_LEFT,
+                                ResizeEdge.BOTTOM_RIGHT,
+                            )
+                        ) {
+                            14f
+                        } else {
+                            0f
+                        },
                         onStart = {
+                            gestureRect = displayRectNow.clamped(
+                                minWFrac, minHFrac, bottomLimit,
+                                keepXFrac, keepYFrac, minYFrac,
+                            )
                             resizing = true
                             dragging = true
-                            resizeStartRect = rect
-                            resizeTotalX = 0f
-                            resizeTotalY = 0f
                             manager.focus(kind)
+                            manager.move(kind, gestureRect)
                         },
                         onDrag = { dragX, dragY ->
-                            resizeTotalX += dragX
-                            resizeTotalY += dragY
-                            onResize(edge, resizeTotalX, resizeTotalY, false)
+                            if (desktopWidthDp > 0f &&
+                                desktopHeightDp > 0f
+                            ) {
+                                gestureRect = resizedRect(
+                                    start = gestureRect,
+                                    edge = edge,
+                                    dx = dragX / density.density /
+                                        desktopWidthDp,
+                                    dy = dragY / density.density /
+                                        desktopHeightDp,
+                                    minW = minWFrac,
+                                    minH = minHFrac,
+                                    keepX = keepXFrac,
+                                    keepY = keepYFrac,
+                                    minY = minYFrac,
+                                    bottomLimit = bottomLimit,
+                                )
+                                manager.move(kind, gestureRect)
+                            }
                         },
-                        onEnd = { onResize(edge, resizeTotalX, resizeTotalY, true) },
+                        onEnd = { released ->
+                            if (released) {
+                                gestureRect = snappedResizeRect(
+                                    rect = gestureRect,
+                                    edge = edge,
+                                    minW = minWFrac,
+                                    minH = minHFrac,
+                                    keepX = keepXFrac,
+                                    keepY = keepYFrac,
+                                    minY = minYFrac,
+                                    desktopWidthDp = desktopWidthDp,
+                                    desktopHeightDp = desktopHeightDp,
+                                    bottomLimit = bottomLimit,
+                                )
+                                manager.move(kind, gestureRect)
+                            }
+                            resizing = false
+                            dragging = false
+                            manager.commitLayout()
+                        },
                     )
                 }
             }
@@ -538,15 +640,83 @@ private enum class ResizeEdge {
     LEFT, RIGHT, TOP, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
 }
 
+/**
+ * 窗口拖动手势：slop 内不激活（点按/双击/红绿灯不受扰），
+ * 过 slop 时把已累积位移整段补给 onDrag（不丢 slop 距离、
+ * 不滞后手指）；之后逐帧增量。回调经 rememberUpdatedState
+ * 恒为最新（桌面尺寸/几何变化不吃 stale 闭包跳变）。
+ * 子级已消费的 down（如红绿灯）不接管。
+ */
+@Composable
+private fun Modifier.windowDragGesture(
+    onStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onEnd: (Boolean) -> Unit,
+): Modifier {
+    val startNow by rememberUpdatedState(onStart)
+    val dragNow by rememberUpdatedState(onDrag)
+    val endNow by rememberUpdatedState(onEnd)
+    return this.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val down = awaitPointerEvent().changes
+                    .firstOrNull { it.changedToDown() }
+                    ?: continue
+                if (down.isConsumed) continue
+                var total = Offset.Zero
+                var activated = false
+                var done = false
+                while (!done) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes
+                        .firstOrNull { it.id == down.id }
+                    if (change == null) {
+                        if (activated) endNow(false)
+                        done = true
+                    } else if (change.changedToUpOrCanceled()) {
+                        if (activated) {
+                            change.consume()
+                            endNow(
+                                event.type ==
+                                    PointerEventType.Release,
+                            )
+                        }
+                        done = true
+                    } else if (change.pressed) {
+                        // positionChange 以当前布局帧变换
+                        // 前后位置，窗口跟随移动不抵消位移
+                        val delta = change.positionChange()
+                        if (!activated) {
+                            total += delta
+                            if (total.getDistance() >
+                                viewConfiguration.touchSlop
+                            ) {
+                                activated = true
+                                startNow()
+                                change.consume()
+                                dragNow(total)
+                            }
+                        } else {
+                            change.consume()
+                            dragNow(delta)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     edge: ResizeEdge,
     active: Boolean,
+    bottomInsetDp: Float = 0f,
     onStart: () -> Unit,
     onDrag: (Float, Float) -> Unit,
-    onEnd: () -> Unit,
+    onEnd: (Boolean) -> Unit,
 ) {
-    val modifier = when (edge) {
+    val baseModifier = when (edge) {
         // 手柄宽 22dp，其中 14dp 在玻璃外的抓取环、仅 8dp 压窗边；
         // 角手柄同为 22dp（旧 30dp 压进玻璃 16dp，左上角正盖
         // 红绿灯关闭钮左半、底角盖内容边缘钮），只压玻璃角 8dp，
@@ -576,6 +746,13 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
         ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(22.dp)
         ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(22.dp)
     }
+    // 底边贴 Dock 时手柄整体内移（offset 不改命中尺寸），
+    // 抓取区落在 Dock 胶囊上方仍可达
+    val modifier = if (bottomInsetDp > 0f) {
+        baseModifier.offset(y = (-bottomInsetDp).dp)
+    } else {
+        baseModifier
+    }
     val edgeName = when (edge) {
         ResizeEdge.LEFT -> "左边缘"
         ResizeEdge.RIGHT -> "右边缘"
@@ -592,16 +769,11 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
                 contentDescription = "缩放窗口，$edgeName"
                 stateDescription = "拖动缩放"
             }
-            .pointerInput(edge) {
-                detectDragGestures(
-                    onDragStart = { onStart() },
-                    onDragEnd = { onEnd() },
-                    onDragCancel = { onEnd() },
-                ) { change, drag ->
-                    change.consume()
-                    onDrag(drag.x, drag.y)
-                }
-            },
+            .windowDragGesture(
+                onStart = onStart,
+                onDrag = { drag -> onDrag(drag.x, drag.y) },
+                onEnd = onEnd,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         // 可见细边/角标：平时低调，缩放中提亮。
@@ -621,6 +793,34 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     }
 }
 
+private fun edgeMoves(edge: ResizeEdge): BooleanArray = booleanArrayOf(
+    edge in setOf(
+        ResizeEdge.LEFT, ResizeEdge.TOP_LEFT, ResizeEdge.BOTTOM_LEFT,
+    ),
+    edge in setOf(
+        ResizeEdge.RIGHT, ResizeEdge.TOP_RIGHT, ResizeEdge.BOTTOM_RIGHT,
+    ),
+    edge in setOf(
+        ResizeEdge.TOP, ResizeEdge.TOP_LEFT, ResizeEdge.TOP_RIGHT,
+    ),
+    edge in setOf(
+        ResizeEdge.BOTTOM, ResizeEdge.BOTTOM_LEFT, ResizeEdge.BOTTOM_RIGHT,
+    ),
+)
+
+/** 边钳制：窄屏最小尺寸超虚拟界时区间可为空，
+ *  以 hi（最小尺寸/keep 上界）为准不抛 coerce。 */
+private fun clampEdge(value: Float, lo: Float, hi: Float): Float =
+    if (lo <= hi) value.coerceIn(lo, hi) else hi
+
+/**
+ * 增量缩放一帧：只动抓取边、对边锚定；边钳制在虚拟桌面
+ * （屏内至少露 keep、标题上界 minY、最小/最大尺寸），
+ * 过冲在当帧丢弃——调用方以返回 rect 为下一帧基准，
+ * 反向立即生效、贴边沿另一轴可滑，不累积死区。
+ * 标题被拖到屏外上方（y<0）时抓底边下拖先把窗口
+ * 平移回标题可见，再继续缩放，边缘热区可拖回。
+ */
 private fun resizedRect(
     start: Win2Rect,
     edge: ResizeEdge,
@@ -628,40 +828,101 @@ private fun resizedRect(
     dy: Float,
     minW: Float,
     minH: Float,
+    keepX: Float,
+    keepY: Float,
+    minY: Float,
+    bottomLimit: Float = 1f,
+): Win2Rect {
+    val (movesLeft, movesRight, movesTop, movesBottom) =
+        edgeMoves(edge)
+    val bottom = bottomLimit.coerceIn(0.2f, 1f)
+    val kx = keepX.coerceIn(0f, 0.5f)
+    val ky = keepY.coerceIn(0f, 0.5f)
+    val maxW = 2f - 2f * kx
+    val maxH = 1f + bottom - ky - minY
+    val mw = minW.coerceIn(0.05f, maxW)
+    val mh = minH.coerceIn(0.05f, maxH)
+    var left = start.x
+    var top = start.y
+    var right = start.x + start.w
+    var bottomEdge = start.y + start.h
+    var dyLeft = dy
+    if (movesBottom && !movesTop && top < 0f && dyLeft > 0f) {
+        val shift = minOf(dyLeft, -top)
+        top += shift
+        bottomEdge += shift
+        dyLeft -= shift
+    }
+    if (movesLeft) {
+        left = clampEdge(left + dx,
+            maxOf(kx - 1f, right - maxW),
+            minOf(right - mw, 1f - kx),
+        )
+    }
+    if (movesRight) {
+        right = clampEdge(right + dx,
+            maxOf(left + mw, kx),
+            minOf(2f - kx, left + maxW),
+        )
+    }
+    if (movesTop) {
+        top = clampEdge(top + dy,
+            maxOf(minY, bottomEdge - maxH),
+            minOf(bottomEdge - mh, bottom - ky),
+        )
+    }
+    if (movesBottom) {
+        bottomEdge = clampEdge(bottomEdge + dyLeft,
+            maxOf(top + mh, ky),
+            minOf(bottom + 1f - ky, top + maxH),
+        )
+    }
+    // 边钳制与 clamped 同界：归一不再移锚点
+    return Win2Rect(left, top, right - left, bottomEdge - top)
+        .clamped(mw, mh, bottom, kx, ky, minY)
+}
+
+/**
+ * 松手吸附（缩放中不吸）：抓取边距目标 [Win2SnapDp] 内
+ * 吸住，边距统一 PageMargin，分栏线 1/3·1/2·2/3 与
+ * Dock 安全线同口径；吸附后仍守最小尺寸/keep-visible，
+ * 钳制优先于吸附。出屏停放远离目标不拉回。
+ */
+private fun snappedResizeRect(
+    rect: Win2Rect,
+    edge: ResizeEdge,
+    minW: Float,
+    minH: Float,
+    keepX: Float,
+    keepY: Float,
+    minY: Float,
     desktopWidthDp: Float,
     desktopHeightDp: Float,
     bottomLimit: Float = 1f,
 ): Win2Rect {
-    var left = start.x
-    var top = start.y
-    var right = start.x + start.w
-    var bottom = start.y + start.h
-    val movesLeft = edge in setOf(
-        ResizeEdge.LEFT, ResizeEdge.TOP_LEFT, ResizeEdge.BOTTOM_LEFT,
-    )
-    val movesRight = edge in setOf(
-        ResizeEdge.RIGHT, ResizeEdge.TOP_RIGHT, ResizeEdge.BOTTOM_RIGHT,
-    )
-    val movesTop = edge in setOf(
-        ResizeEdge.TOP, ResizeEdge.TOP_LEFT, ResizeEdge.TOP_RIGHT,
-    )
-    val movesBottom = edge in setOf(
-        ResizeEdge.BOTTOM, ResizeEdge.BOTTOM_LEFT, ResizeEdge.BOTTOM_RIGHT,
-    )
-    // 窄屏最小宽可超过屏宽：先把 min 夹到桌面内，coerce 区间永不为空
-    val mw = minW.coerceIn(0.05f, 1f)
-    val mh = minH.coerceIn(0.05f, bottomLimit.coerceIn(0.2f, 1f))
-    if (movesLeft) left = (start.x + dx).coerceIn(0f, (right - mw).coerceAtLeast(0f))
-    if (movesRight) right = (start.x + start.w + dx)
-        .coerceIn((left + mw).coerceAtMost(1f), 1f)
-    if (movesTop) top = (start.y + dy).coerceIn(0f, (bottom - mh).coerceAtLeast(0f))
-    if (movesBottom) bottom = (start.y + start.h + dy)
-        .coerceIn((top + mh).coerceAtMost(bottomLimit), bottomLimit)
-
-    // 吸附：屏幕边距（与默认平铺同口径）、1/3·1/2·2/3 分栏线、
-    // Dock 安全线，14dp 内吸住，缩放后能与邻窗严丝合缝平铺。
-    val snapX = if (desktopWidthDp > 0f) 14f / desktopWidthDp else 0.01f
-    val snapY = if (desktopHeightDp > 0f) 14f / desktopHeightDp else 0.01f
+    val (movesLeft, movesRight, movesTop, movesBottom) =
+        edgeMoves(edge)
+    val bottom = bottomLimit.coerceIn(0.2f, 1f)
+    val kx = keepX.coerceIn(0f, 0.5f)
+    val ky = keepY.coerceIn(0f, 0.5f)
+    val maxW = 2f - 2f * kx
+    val maxH = 1f + bottom - ky - minY
+    val mw = minW.coerceIn(0.05f, maxW)
+    val mh = minH.coerceIn(0.05f, maxH)
+    var left = rect.x
+    var top = rect.y
+    var right = rect.x + rect.w
+    var bottomEdge = rect.y + rect.h
+    val snapX = if (desktopWidthDp > 0f) {
+        Win2SnapDp / desktopWidthDp
+    } else {
+        0.01f
+    }
+    val snapY = if (desktopHeightDp > 0f) {
+        Win2SnapDp / desktopHeightDp
+    } else {
+        0.01f
+    }
     val marginX = if (desktopWidthDp > 0f) {
         ShellTokens.PageMargin.value / desktopWidthDp
     } else {
@@ -674,34 +935,44 @@ private fun resizedRect(
     }
     fun snap(value: Float, targets: List<Float>, threshold: Float): Float =
         targets.minByOrNull { kotlin.math.abs(value - it) }
-            ?.takeIf { kotlin.math.abs(value - it) <= threshold } ?: value
-    if (movesLeft) left = snap(left, listOf(marginX, 1f / 3f, 0.5f, 2f / 3f), snapX)
-        .coerceIn(0f, (right - mw).coerceAtLeast(0f))
-    if (movesRight) right = snap(
-        right, listOf(1f / 3f, 0.5f, 2f / 3f, 1f - marginX), snapX,
-    ).coerceIn((left + mw).coerceAtMost(1f), 1f)
-    if (movesTop) top = snap(top, listOf(marginY, 0.5f), snapY)
-        .coerceIn(0f, (bottom - mh).coerceAtLeast(0f))
-    if (movesBottom) bottom = snap(bottom, listOf(0.5f, bottomLimit), snapY)
-        .coerceIn((top + mh).coerceAtMost(bottomLimit), bottomLimit)
-    return Win2Rect(left, top, right - left, bottom - top)
-        .clamped(mw, mh, bottomLimit)
+            ?.takeIf { kotlin.math.abs(value - it) <= threshold }
+            ?: value
+    if (movesLeft) {
+        left = clampEdge(
+            snap(
+                left,
+                listOf(marginX, 1f / 3f, 0.5f, 2f / 3f),
+                snapX,
+            ),
+            maxOf(kx - 1f, right - maxW),
+            minOf(right - mw, 1f - kx),
+        )
+    }
+    if (movesRight) {
+        right = clampEdge(
+            snap(
+                right,
+                listOf(1f / 3f, 0.5f, 2f / 3f, 1f - marginX),
+                snapX,
+            ),
+            maxOf(left + mw, kx),
+            minOf(2f - kx, left + maxW),
+        )
+    }
+    if (movesTop) {
+        top = clampEdge(
+            snap(top, listOf(marginY, 0.5f), snapY),
+            maxOf(minY, bottomEdge - maxH),
+            minOf(bottomEdge - mh, bottom - ky),
+        )
+    }
+    if (movesBottom) {
+        bottomEdge = clampEdge(
+            snap(bottomEdge, listOf(0.5f, bottom), snapY),
+            maxOf(top + mh, ky),
+            minOf(bottom + 1f - ky, top + maxH),
+        )
+    }
+    return Win2Rect(left, top, right - left, bottomEdge - top)
+        .clamped(mw, mh, bottom, kx, ky, minY)
 }
-
-/** 通用按压缩放（Dock/开始菜单/胶囊共用动画口径）。 */
-@Composable
-fun Modifier.pressScale(interaction: MutableInteractionSource): Modifier {
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = if (DesktopStore.config.elegantMotion) {
-            spring(dampingRatio = 0.6f, stiffness = 600f)
-        } else {
-            snap()
-        },
-        label = "pressScale",
-    )
-    return this.graphicsLayer { scaleX = scale; scaleY = scale }
-}
-
-val Dp.asFloat: Float get() = value

@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.8}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-106}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-72}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.9}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-107}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-73}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -507,6 +507,21 @@ grep -q "回收站" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/U
 grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt \
   || bad "红绿灯窗口系统被动"
 echo "Mochi 重构门通过"
+
+say "6g. 残留全拆门 (安卓旧UI清零/窗口隐藏区/导出来源, 27.8.9)"
+# Material 交互件清零（注释提及不算：排除 // 行）
+if grep -rn 'AlertDialog\|OutlinedTextField\|OutlinedButton' midi/android --include='*.kt' | grep -v '//' | grep -q .; then
+  bad "安卓 Material 残留回归（AlertDialog/Outlined*）"
+fi
+grep -q "MochiSurface" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt \
+  || bad "Ui2Card/StatusLine MochiSurface 换芯丢失"
+grep -q "64" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt \
+  || bad "窗口隐藏区 keep-visible 64dp 丢失"
+grep -q "所选歌" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt \
+  || bad "安卓导出来源所选歌主路丢失"
+grep -q "工坊所选歌" midi/App/UI2/WorkshopUI.swift \
+  || bad "iOS 导出来源所选歌主路丢失"
+echo "残留全拆门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

@@ -3,8 +3,10 @@ package ci.kz.kotiya.midiplayer.ui2
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
@@ -146,6 +148,38 @@ private enum class Ui2ExportKind(val label: String, val desc: String) {
     INJECT("注入存档副本", "原存档不动"),
     FUNCTION_PACK("函数行为包 .mcpack", "当前曲目直导，进世界 /function 播放"),
     INJECT_FUNCTION("选存档注入函数", "函数直接注入存档副本"),
+}
+
+/**
+ * 导出/注入单一来源（推倒重做）：全屏只认一个当前来源，
+ * 自定义名/预览/主按钮/回执全绑它，非当前来源不混排。
+ * SONG=曲库所选歌；ARCHIVE=存档里已有的歌（扫描转换）。
+ */
+private enum class Ui2SourceKind { SONG, ARCHIVE }
+
+/** 生成回执：绑来源键，切走不显示、切回还在，不挂错来源。 */
+private data class Ui2Receipt(
+    val sourceKey: String,
+    val title: String,
+    val fileName: String,
+    val playCommand: String?,
+    val detail: String,
+    val sourceLabel: String = "",
+    val durationText: String? = null,
+    val sizeText: String? = null,
+    // 卡片措辞不混称：注入类「注入完成 · 已导出副本」，
+    // 纯导出「导出完成 · 未注入存档」。
+    val headline: String = "导出完成 · 未注入存档",
+    val method: String = "",
+    val inGame: String = "",
+    val exportedWhat: String = "",
+    val injectedWhat: String = "未注入任何存档",
+)
+
+private fun ui2DurationText(seconds: Double): String {
+    if (!seconds.isFinite() || seconds <= 0) return "—"
+    val total = seconds.roundToInt()
+    return "%d:%02d".format(total / 60, total % 60)
 }
 
 private data class Ui2Step(
@@ -396,18 +430,27 @@ internal fun Ui2WorkshopPanel(
             ?: CoreLibrary.stripHashPrefix(it.title)
             ?: "未命名曲目"
     } ?: "音乐"
-    // 导出曲名：默认原曲名（所选曲 displayTitle），同屏可
-    // 重命名；按曲 id 存改名，切歌不串、改回原名即默认。
-    // 导入曲名（MIDI 内嵌/文件名）在选曲卡同屏明示对照。
-    var exportTitleEdits by remember {
+    // 单一来源状态：选择器决定全屏逻辑，默认所选歌。
+    // 自定义名只有一份，按来源键存（song:<id> /
+    // archive:<存档路径>），默认值由当前来源自动填好，
+    // 改了立刻进预览/生成/回执；切来源不串名。
+    var sourceKindName by rememberSaveable {
+        mutableStateOf(Ui2SourceKind.SONG.name)
+    }
+    val sourceKind = Ui2SourceKind.entries.firstOrNull {
+        it.name == sourceKindName
+    } ?: Ui2SourceKind.SONG
+    var sourceNameEdits by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
-    fun effectiveExportTitle(): String {
-        val id = song?.id
-        val edited = id?.let { exportTitleEdits[it] }
-        return edited?.trim()?.ifBlank { null }
-            ?: displayTitle(song)
+    var selectedArchivePath by rememberSaveable {
+        mutableStateOf<String?>(null)
     }
+    fun songSourceKey(): String = "song:" + (song?.id ?: "none")
+    fun songDefaultName(): String = displayTitle(song)
+    fun songExportTitle(): String =
+        sourceNameEdits[songSourceKey()]?.trim()
+            ?.ifBlank { null } ?: songDefaultName()
 
     var syntaxTick by remember { mutableIntStateOf(0) }
     // 语法聚焦重读：设置页改了语法、工坊窗常驻不重建时，
@@ -609,19 +652,108 @@ internal fun Ui2WorkshopPanel(
         mutableStateOf<List<McArchiveImport.SaveEntry>>(emptyList())
     }
     var archiveBusy by remember { mutableStateOf(false) }
-    // playsound 扫描转换（函数导入）：按存档目录存结果，
-    // 输出名默认存档名、改名实时跟随文件名与播放指令。
+    // playsound 扫描转换（存档来源）：按存档目录存结果，
+    // 但界面只认选中的那一个存档条目，其余不混排。
     var archiveScans by remember {
         mutableStateOf<Map<String, McPlaysoundScan.ScanResult>>(
             emptyMap(),
         )
     }
-    var archiveOutputNames by remember {
-        mutableStateOf<Map<String, String>>(emptyMap())
-    }
     var copiedPlayCommand by remember { mutableStateOf<String?>(null) }
     var pendingInjectKind by remember {
         mutableStateOf(Ui2ExportKind.INJECT)
+    }
+    // 回执/再次保存绑来源键：只在当前来源下显示。
+    var receipt by remember { mutableStateOf<Ui2Receipt?>(null) }
+    var lastExport by remember {
+        mutableStateOf<Triple<File, String, String?>?>(null)
+    }
+    val selectedArchiveEntry = archiveSaves.firstOrNull {
+        it.dir.path == selectedArchivePath
+    } ?: archiveSaves.firstOrNull()
+    val selectedArchiveScan = selectedArchiveEntry?.let {
+        archiveScans[it.dir.path]
+    }
+    fun archiveSourceKey(
+        entry: McArchiveImport.SaveEntry?,
+    ): String = "archive:" + (entry?.dir?.path ?: "none")
+    fun archiveDefaultName(
+        entry: McArchiveImport.SaveEntry,
+    ): String = archiveScans[entry.dir.path]?.detectedTitle
+        ?.takeIf { it.isNotBlank() } ?: entry.name
+    fun archiveExportName(
+        entry: McArchiveImport.SaveEntry,
+    ): String = sourceNameEdits[archiveSourceKey(entry)]
+        ?.trim()?.ifBlank { null } ?: archiveDefaultName(entry)
+    fun currentSourceKey(): String = when (sourceKind) {
+        Ui2SourceKind.SONG -> songSourceKey()
+        Ui2SourceKind.ARCHIVE ->
+            archiveSourceKey(selectedArchiveEntry)
+    }
+    fun currentSourceDefaultName(): String = when (sourceKind) {
+        Ui2SourceKind.SONG -> songDefaultName()
+        Ui2SourceKind.ARCHIVE -> selectedArchiveEntry?.let {
+            archiveDefaultName(it)
+        } ?: "存档里已有的歌"
+    }
+    fun currentSourceName(): String = when (sourceKind) {
+        Ui2SourceKind.SONG -> songExportTitle()
+        Ui2SourceKind.ARCHIVE -> selectedArchiveEntry?.let {
+            archiveExportName(it)
+        } ?: currentSourceDefaultName()
+    }
+    val visibleReceipt = receipt?.takeIf {
+        it.sourceKey == currentSourceKey()
+    }
+    val visibleLastExport = lastExport?.takeIf {
+        it.third == currentSourceKey()
+    }
+    // 交保存框的是保留件的副本：副本被主界面删除不影响
+    // 再次保存。两来源共用同一条交接/回执通道。
+    fun handOffExport(retained: File, name: String) {
+        scope.launch {
+            try {
+                val (copy, fileReceipt) =
+                    withContext(Dispatchers.IO) {
+                        val dir = File(context.cacheDir, "exports")
+                            .apply { mkdirs() }
+                        val target = File.createTempFile(
+                            "ws-save-", "-" + name, dir,
+                        )
+                        try {
+                            target to MusicExporter.copyAtomically(
+                                retained, target,
+                            )
+                        } catch (e: Throwable) {
+                            target.delete()
+                            throw e
+                        }
+                    }
+                status = "副本已回读校验：" +
+                    "${fileReceipt.sizeBytes / 1024} KB" +
+                    " · SHA ${fileReceipt.shortSha}，" +
+                    "选择保存位置落盘"
+                statusError = false
+                onExport(copy, name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "保存准备失败：" +
+                    (e.message ?: "未知错误")
+                statusError = true
+            }
+        }
+    }
+    fun retainExport(
+        file: File,
+        name: String,
+        sourceKey: String,
+    ) {
+        val previous = lastExport?.first
+        lastExport = Triple(file, name, sourceKey)
+        if (previous != null && previous != file) {
+            previous.delete()
+        }
     }
     LaunchedEffect(archivePick) {
         val pick = archivePick ?: return@LaunchedEffect
@@ -635,7 +767,11 @@ internal fun Ui2WorkshopPanel(
             }
             archiveSaves = result.saves
             archiveScans = emptyMap()
-            archiveOutputNames = emptyMap()
+            selectedArchivePath =
+                result.saves.firstOrNull()?.dir?.path
+            sourceNameEdits = sourceNameEdits.filterKeys {
+                !it.startsWith("archive:")
+            }
             copiedPlayCommand = null
             status = "已导入「${result.archiveName}」：" +
                 result.saves.joinToString("；") {
@@ -734,6 +870,7 @@ internal fun Ui2WorkshopPanel(
     }
     fun scanArchive(entry: McArchiveImport.SaveEntry) {
         if (archiveBusy) return
+        selectedArchivePath = entry.dir.path
         archiveBusy = true
         val key = entry.dir.path
         status = "「${entry.name}」进来时是${entry.encryptionLabel}。" +
@@ -749,13 +886,9 @@ internal fun Ui2WorkshopPanel(
                     McPlaysoundScan.scan(entry.dir, entry.name)
                 }
                 archiveScans = archiveScans + (key to scanned)
-                if (key !in archiveOutputNames) {
-                    // 默认输出名：存档识别原曲名优先，
-                    // 其次存档名；手改过不覆盖。
-                    archiveOutputNames = archiveOutputNames +
-                        (key to (scanned.detectedTitle
-                            ?: entry.name))
-                }
+                // 默认名自动填识别原曲名（派生值）；用户
+                // 已手改的自定义名在 sourceNameEdits 里，
+                // 不被扫描结果覆盖。
                 if (scanned.playsoundCount > 0) {
                     status = "识别完成：" +
                         (scanned.detectedTitle?.let {
@@ -792,17 +925,28 @@ internal fun Ui2WorkshopPanel(
         withBeatTableZip: Boolean,
     ) {
         if (archiveBusy) return
+        if (sourceKind != Ui2SourceKind.ARCHIVE ||
+            entry.dir.path != selectedArchiveEntry?.dir?.path
+        ) {
+            status = "当前来源不是这个存档，已取消生成"
+            statusError = true
+            return
+        }
         val scanned = archiveScans[entry.dir.path] ?: return
         if (scanned.playsoundCount == 0) return
         archiveBusy = true
-        val outputName = archiveOutputNames[entry.dir.path]
-            ?: entry.name
+        // 启动时定死来源/名字：生成途中改名或切来源，
+        // 回执仍绑启动那一份，不串到新名字下。
+        val outputName = archiveExportName(entry)
+        val sourceKey = archiveSourceKey(entry)
         scope.launch {
             try {
                 val syntax = effectiveSyntax(
                     Ui2ExportKind.FUNCTION_PACK,
                 )
                 var receiptWarnings: List<String> = emptyList()
+                var genBase = ""
+                var genNotes = 0
                 val out = withContext(Dispatchers.IO) {
                     val (files, receipt) = McPlaysoundScan
                         .makeExportFilesWithReceipt(
@@ -810,14 +954,15 @@ internal fun Ui2WorkshopPanel(
                             displayName = outputName,
                         )
                     receiptWarnings = receipt.warnings
+                    genBase = receipt.base
+                    genNotes = receipt.noteCount
                     val dir = File(
                         context.cacheDir, "exports",
                     ).apply { mkdirs() }
                     if (withBeatTableZip) {
-                        val base = McPlaysoundScan.sanitizeOutputName(
-                            outputName, "playsound",
+                        val zipFile = File(
+                            dir, "${receipt.base}-函数导入.zip",
                         )
-                        val zipFile = File(dir, "$base-函数导入.zip")
                         java.util.zip.ZipOutputStream(
                             zipFile.outputStream().buffered(),
                         ).use { zip ->
@@ -837,16 +982,46 @@ internal fun Ui2WorkshopPanel(
                         }
                     }
                 }
-                status = (if (withBeatTableZip) {
+                val playCommand = "/function $genBase"
+                val detail = (if (withBeatTableZip) {
                     "已生成行为包与节拍表（zip），" +
                         "解压后把 .mcpack 导入游戏并在" +
                         "世界行为包里启用。"
                 } else {
                     "已生成行为包，把 .mcpack 导入游戏" +
                         "并启用后进世界输入播放指令。"
-                }) + receiptWarningText(receiptWarnings)
+                }) + " $genNotes 音 · 进世界输入 " +
+                    "$playCommand 播放，停止加 _stop。" +
+                    receiptWarningText(receiptWarnings)
+                receipt = Ui2Receipt(
+                    sourceKey, outputName, out.name,
+                    playCommand, detail,
+                    sourceLabel = "存档里已有的歌 · ${entry.name}",
+                    durationText = ui2DurationText(
+                        scanned.durationTicks / 20.0,
+                    ),
+                    sizeText = "${out.length() / 1024} KB",
+                    headline = "导出完成 · 未注入存档",
+                    method = if (withBeatTableZip) {
+                        "生成行为包 + 节拍表（zip）"
+                    } else {
+                        "生成函数行为包"
+                    },
+                    inGame = "把 .mcpack 导入游戏并在世界" +
+                        "行为包里启用，进世界输入 " +
+                        "$playCommand 播放，活动栏显示" +
+                        "「$outputName」",
+                    exportedWhat = if (withBeatTableZip) {
+                        "行为包与节拍表 zip：${out.name}"
+                    } else {
+                        "函数行为包：${out.name}"
+                    },
+                    injectedWhat = "未注入任何存档",
+                )
+                retainExport(out, out.name, sourceKey)
+                status = detail
                 statusError = false
-                onExport(out, out.name)
+                handOffExport(out, out.name)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -861,11 +1036,18 @@ internal fun Ui2WorkshopPanel(
         entry: McArchiveImport.SaveEntry,
     ) {
         if (archiveBusy) return
+        if (sourceKind != Ui2SourceKind.ARCHIVE ||
+            entry.dir.path != selectedArchiveEntry?.dir?.path
+        ) {
+            status = "当前来源不是这个存档，已取消注入"
+            statusError = true
+            return
+        }
         val scanned = archiveScans[entry.dir.path] ?: return
         if (scanned.playsoundCount == 0) return
         archiveBusy = true
-        val outputName = archiveOutputNames[entry.dir.path]
-            ?: entry.name
+        val outputName = archiveExportName(entry)
+        val sourceKey = archiveSourceKey(entry)
         scope.launch {
             try {
                 val pair = withContext(Dispatchers.IO) {
@@ -895,10 +1077,19 @@ internal fun Ui2WorkshopPanel(
                     tmp.delete()
                     Triple(out, grownKB, injected)
                 }
-                val base = McPlaysoundScan.sanitizeOutputName(
-                    outputName, "playsound",
+                // 文件名与实际函数名同源（带内容哈希）
+                val named = File(
+                    pair.first.parentFile,
+                    "${pair.third.base}-注入函数.zip",
                 )
-                status = "一步注入函数并导出存档成功" +
+                val outFile = if (named == pair.first ||
+                    pair.first.renameTo(named)
+                ) {
+                    named
+                } else {
+                    pair.first
+                }
+                val detail = "一步注入函数并导出存档成功" +
                     "（自检回读通过：${pair.third.noteCount} 音 · " +
                     "${pair.third.bucketCount} 桶），文件增长约 " +
                     "${pair.second} KB；${pair.third.encryptionNote}；" +
@@ -913,8 +1104,31 @@ internal fun Ui2WorkshopPanel(
                     "${pair.third.playCommand} 开始播放，输入 " +
                     "${pair.third.playCommand}_stop 停止。" +
                     receiptWarningText(pair.third.warnings)
+                receipt = Ui2Receipt(
+                    sourceKey, outputName, outFile.name,
+                    pair.third.playCommand, detail,
+                    sourceLabel = "存档里已有的歌 · ${entry.name}",
+                    durationText = ui2DurationText(
+                        scanned.durationTicks / 20.0,
+                    ),
+                    sizeText = "增长约 ${pair.second} KB · " +
+                        "共 ${outFile.length() / 1024} KB",
+                    headline = "注入完成 · 已导出副本",
+                    method = "注入函数到存档副本",
+                    inGame = "进副本世界输入 " +
+                        "${pair.third.playCommand} 播放，" +
+                        "活动栏显示「$outputName」；" +
+                        "原存档不动",
+                    exportedWhat = "注入后的存档副本：" +
+                        outFile.name,
+                    injectedWhat = "函数行为包（${pair.third.noteCount} 音 · " +
+                        "${pair.third.bucketCount} 桶，双写注册" +
+                        "+命令开关）",
+                )
+                retainExport(outFile, outFile.name, sourceKey)
+                status = detail
                 statusError = false
-                onExport(pair.first, pair.first.name)
+                handOffExport(outFile, outFile.name)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -937,14 +1151,6 @@ internal fun Ui2WorkshopPanel(
         status = "播放指令已复制：$command"
         statusError = false
     }
-    // 上次导出绑 songId：切歌后不把上一首的「再次保存」
-    // 挂在新曲名下，切回原曲才再显示。
-    var lastExport by remember {
-        mutableStateOf<Triple<File, String, String?>?>(null)
-    }
-    val visibleLastExport =
-        lastExport?.takeIf { it.third == song?.id }
-
     // 混音台只对正在播放的曲有效：选曲 != 播放曲时带入
     // 无意义，开关禁用并注明，不假装已带入。
     val mixerAvailable = song != null && currentSong != null &&
@@ -958,10 +1164,12 @@ internal fun Ui2WorkshopPanel(
         mixerConfirmed = false
         mismatchKey = ""
         injectRetry = null
-        // 切歌清上一首的 status（导出完成/失败/警告都属于
-        // 上一首，挂在新曲下会误读成新曲的结果）
-        status = null
-        statusError = false
+        // 切歌清上一首的 status（只在所选歌来源下；
+        // 存档来源的状态不被后台切歌清掉）
+        if (sourceKind == Ui2SourceKind.SONG) {
+            status = null
+            statusError = false
+        }
         parsed = null
         estimate = null
         parseError = null
@@ -1011,7 +1219,7 @@ internal fun Ui2WorkshopPanel(
             emptySet()
         }
         return ExportOptions(
-            title = effectiveExportTitle()
+            title = songExportTitle()
                 .filter { it.code >= 0x20 && it.code != 0x7F }
                 .trim().take(512).ifBlank { "音乐" },
             structureName = "mystructure:音乐",
@@ -1054,7 +1262,7 @@ internal fun Ui2WorkshopPanel(
         if (applyMixer) soloChannels else emptySet(),
         if (applyMixer) channelUserVolumes else emptyMap(),
         if (applyMixer) transpose else 0, song?.id,
-        currentSong?.id, effectiveExportTitle(),
+        currentSong?.id, songExportTitle(),
     ) {
         estimateGeneration += 1
         val generation = estimateGeneration
@@ -1097,39 +1305,13 @@ internal fun Ui2WorkshopPanel(
         }
     }
 
-    // 交保存框的是保留件的副本：副本被主界面删除不影响再次保存
-    fun handOffExport(retained: File, name: String) {
-        scope.launch {
-            try {
-                val (copy, receipt) = withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "exports")
-                        .apply { mkdirs() }
-                    val target = File.createTempFile(
-                        "ws-save-", "-" + name, dir,
-                    )
-                    try {
-                        target to MusicExporter.copyAtomically(
-                            retained, target,
-                        )
-                    } catch (e: Throwable) {
-                        target.delete()
-                        throw e
-                    }
-                }
-                status = "副本已回读校验：${receipt.sizeBytes / 1024} KB" +
-                    " · SHA ${receipt.shortSha}，选择保存位置落盘"
-                statusError = false
-                onExport(copy, name)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                status = "保存准备失败：${e.message ?: "未知错误"}"
-                statusError = true
-            }
-        }
-    }
-
     fun startExport(kind: Ui2ExportKind, saveFile: File? = null): Boolean {
+        if (sourceKind != Ui2SourceKind.SONG) {
+            status = "当前来源是存档里已有的歌，" +
+                "所选歌的导出已停用；切回所选歌再导"
+            statusError = true
+            return false
+        }
         val current = parsed ?: run {
             status = "先选一首曲目并等解析完成"
             statusError = true
@@ -1176,7 +1358,7 @@ internal fun Ui2WorkshopPanel(
             statusError = false
             return false
         }
-        val rawTitle = effectiveExportTitle().ifBlank { "音乐" }
+        val rawTitle = songExportTitle().ifBlank { "音乐" }
         val title = MusicExporter.sanitizeFileBase(
             rawTitle, "音乐",
         )
@@ -1208,9 +1390,9 @@ internal fun Ui2WorkshopPanel(
                     kind == Ui2ExportKind.INJECT_FUNCTION),
         )
         val expectedEstimate = estimate
-        // 导出归属曲在启动时定死：导出途中切歌，完成回执
-        // 与再次保存仍绑原曲，不挂到新曲名下
-        val exportSongId = song?.id
+        // 导出归属来源在启动时定死：导出途中切歌/改名，
+        // 完成回执与再次保存仍绑启动那一份。
+        val exportSourceKey = songSourceKey()
         exporting = true
         progress = 0f
         stage = "准备导出…"
@@ -1229,7 +1411,10 @@ internal fun Ui2WorkshopPanel(
                         cacheDir.canonicalFile,
                 ) { "导出文件名不合法" }
                 var injectNote: String? = null
-                var receipt: MusicExporter.FileReceipt? = null
+                var fileReceipt: MusicExporter.FileReceipt? = null
+                var actualFileName = fileName
+                var actualPlayCommand: String? = null
+                var growthKB: Long? = null
                 withContext(Dispatchers.Default) {
                     val job = currentCoroutineContext()[Job]
                     val checkCancelled: () -> Unit = {
@@ -1283,7 +1468,7 @@ internal fun Ui2WorkshopPanel(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
                             )
-                            receipt = MusicExporter.writeAtomically(
+                            fileReceipt = MusicExporter.writeAtomically(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
@@ -1292,7 +1477,7 @@ internal fun Ui2WorkshopPanel(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
                             )
-                            receipt = MusicExporter.writeAtomically(
+                            fileReceipt = MusicExporter.writeAtomically(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
@@ -1300,7 +1485,7 @@ internal fun Ui2WorkshopPanel(
                             val bytes = MusicExporter.buildStructure(
                                 current, options, onProgress, checkCancelled,
                             )
-                            receipt = MusicExporter.writeAtomically(
+                            fileReceipt = MusicExporter.writeAtomically(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
@@ -1336,9 +1521,13 @@ internal fun Ui2WorkshopPanel(
                                         displayName = rawTitle,
                                     )
                             val bytes = packFiles[0].bytes
-                            receipt = MusicExporter.writeAtomically(
+                            fileReceipt = MusicExporter.writeAtomically(
                                 cacheFile, bytes, checkCancelled,
                             )
+                            actualFileName =
+                                "${packReceipt.base}.mcpack"
+                            actualPlayCommand =
+                                "/function ${packReceipt.base}"
                             injectNote = "已生成函数行为包" +
                                 "（自检回读通过，$tag，" +
                                 "${packReceipt.noteCount} 音），" +
@@ -1390,6 +1579,11 @@ internal fun Ui2WorkshopPanel(
                                         CommandStyle.FOLLOW,
                                     displayName = rawTitle,
                                 )
+                            actualPlayCommand =
+                                injected.playCommand
+                            growthKB = ((cacheFile.length() -
+                                save.length()).coerceAtLeast(0) /
+                                1024)
                             val grownKB = ((cacheFile.length() -
                                 save.length()).coerceAtLeast(0) /
                                 1024)
@@ -1414,7 +1608,7 @@ internal fun Ui2WorkshopPanel(
                                 receiptWarningText(
                                     injected.warnings,
                                 )
-                            receipt = MusicExporter.receiptOf(cacheFile)
+                            fileReceipt = MusicExporter.receiptOf(cacheFile)
                         }
                         Ui2ExportKind.INJECT -> {
                             val save = saveFile
@@ -1467,12 +1661,12 @@ internal fun Ui2WorkshopPanel(
                                     ""
                                 } + "；" + result.encryptionNote +
                                 (result.warning?.let { "；$it" } ?: "")
-                            receipt = MusicExporter.receiptOf(cacheFile)
+                            fileReceipt = MusicExporter.receiptOf(cacheFile)
                         }
                     }
                 }
                 if (injectNote == null) {
-                    injectNote = "已生成 $fileName" + when {
+                    injectNote = "已生成 $actualFileName" + when {
                         kind == Ui2ExportKind.STRUCTURE ->
                             if (options.saveEncryption ==
                                 SaveEncryption.ENCRYPTED
@@ -1487,7 +1681,7 @@ internal fun Ui2WorkshopPanel(
                         else -> "（解密存档：明文 db）"
                     }
                 }
-                val finalReceipt = receipt
+                val finalReceipt = fileReceipt
                     ?: throw IllegalStateException("导出未生成回执，请重试")
                 require(finalReceipt.sizeBytes == cacheFile.length()) {
                     "导出回执与文件大小不一致，请重试"
@@ -1497,14 +1691,13 @@ internal fun Ui2WorkshopPanel(
                 stage = "生成完成，选择保存位置…"
                 // 保留件不直接交保存框：主界面保存/取消后会删
                 // 交出去的文件，直接交会让"再次保存"指向已删文件
-                val previous = lastExport?.first
-                lastExport = Triple(cacheFile, fileName, exportSongId)
+                retainExport(
+                    cacheFile, actualFileName, exportSourceKey,
+                )
                 pendingFile = null
-                if (previous != null && previous != cacheFile) {
-                    previous.delete()
-                }
                 injectRetry = null
-                status = (injectNote ?: "已生成 $fileName") +
+                val detail = (injectNote
+                    ?: "已生成 $actualFileName") +
                     if (kind == Ui2ExportKind.FUNCTION_PACK ||
                         kind == Ui2ExportKind.INJECT_FUNCTION
                     ) {
@@ -1514,6 +1707,68 @@ internal fun Ui2WorkshopPanel(
                     } +
                     "${finalReceipt.sizeBytes / 1024} KB · " +
                     "SHA ${finalReceipt.shortSha}（已回读校验）"
+                receipt = Ui2Receipt(
+                    exportSourceKey, rawTitle, actualFileName,
+                    actualPlayCommand, detail,
+                    sourceLabel = "所选歌",
+                    durationText = ui2DurationText(
+                        current.durationSec,
+                    ),
+                    sizeText = (growthKB?.let {
+                        "增长约 $it KB · "
+                    } ?: "") +
+                        "${finalReceipt.sizeBytes / 1024} KB · " +
+                        "SHA ${finalReceipt.shortSha}",
+                    headline = when (kind) {
+                        Ui2ExportKind.INJECT,
+                        Ui2ExportKind.INJECT_FUNCTION ->
+                            "注入完成 · 已导出副本"
+                        else -> "导出完成 · 未注入存档"
+                    },
+                    method = kind.label,
+                    inGame = when (kind) {
+                        Ui2ExportKind.INJECT_FUNCTION ->
+                            "进副本世界输入 " +
+                                "${actualPlayCommand ?: ""} " +
+                                "播放，活动栏显示" +
+                                "「$rawTitle」；原存档不动"
+                        Ui2ExportKind.FUNCTION_PACK ->
+                            "把 .mcpack 导入游戏并在世界" +
+                                "行为包里启用，进世界输入 " +
+                                "${actualPlayCommand ?: ""} " +
+                                "播放，活动栏显示「$rawTitle」"
+                        Ui2ExportKind.INJECT ->
+                            "进副本世界按按钮播放" +
+                                "「$rawTitle」；原存档不动"
+                        Ui2ExportKind.STRUCTURE ->
+                            "用结构方块把「$rawTitle」" +
+                                "加载进已有存档后按按钮播放"
+                        else ->
+                            "导入世界后进世界按按钮播放" +
+                                "「$rawTitle」"
+                    },
+                    exportedWhat = when (kind) {
+                        Ui2ExportKind.INJECT,
+                        Ui2ExportKind.INJECT_FUNCTION ->
+                            "注入后的存档副本：" +
+                                actualFileName
+                        Ui2ExportKind.FUNCTION_PACK ->
+                            "函数行为包：" + actualFileName
+                        Ui2ExportKind.STRUCTURE ->
+                            "结构文件：" + actualFileName
+                        else -> "世界文件：" + actualFileName
+                    },
+                    injectedWhat = when (kind) {
+                        Ui2ExportKind.INJECT_FUNCTION ->
+                            "函数行为包（${expectedEstimate?.events} 音，" +
+                                "双写注册+命令开关）"
+                        Ui2ExportKind.INJECT ->
+                            "命令方块音乐塔" +
+                                "（${expectedEstimate?.blocks} 块）"
+                        else -> "未注入任何存档"
+                    },
+                )
+                status = detail
                 statusError = false
                 if (directImportMc &&
                     kind != Ui2ExportKind.STRUCTURE &&
@@ -1546,7 +1801,7 @@ internal fun Ui2WorkshopPanel(
                             status = (status ?: "") +
                                 "；直接导入未成（" + result.reason +
                                 "），改走保存文件"
-                            handOffExport(cacheFile, fileName)
+                            handOffExport(cacheFile, actualFileName)
                         }
                     }
                 } else {
@@ -1561,7 +1816,7 @@ internal fun Ui2WorkshopPanel(
                             else -> ""
                         }
                     }
-                    handOffExport(cacheFile, fileName)
+                    handOffExport(cacheFile, actualFileName)
                 }
             } catch (e: CancellationException) {
                 pendingFile?.delete()
@@ -1583,6 +1838,10 @@ internal fun Ui2WorkshopPanel(
     LaunchedEffect(savePick?.second) {
         val pick = savePick ?: return@LaunchedEffect
         if (pick.second == consumedSavePick) return@LaunchedEffect
+        if (sourceKind != Ui2SourceKind.SONG) {
+            consumedSavePick = pick.second
+            return@LaunchedEffect
+        }
         if (parsed == null) {
             consumedSavePick = pick.second
             status = "先选一首曲目并等解析完成，再注入"
@@ -1622,11 +1881,109 @@ internal fun Ui2WorkshopPanel(
         }
     }
 
+    // 函数名/播放指令预览：与生成同源同口径异步算
+    // （净化名+内容哈希），改名/换来源/改设置立刻重算；
+    // 键不匹配时不显示旧预览，宁可显示计算中不误导。
+    val previewSyntaxForKind = effectiveSyntax(
+        Ui2ExportKind.INJECT_FUNCTION,
+    )
+    val previewKey = when (sourceKind) {
+        Ui2SourceKind.SONG -> if (parsed == null) {
+            null
+        } else {
+            "song|" + currentSourceKey() + "|" +
+                songExportTitle() + "|" +
+                previewSyntaxForKind.name + "|" + optionsKey
+        }
+        Ui2SourceKind.ARCHIVE -> {
+            val entry = selectedArchiveEntry
+            val scanned = selectedArchiveScan
+            if (entry == null || scanned == null ||
+                scanned.playsoundCount == 0
+            ) {
+                null
+            } else {
+                "archive|" + currentSourceKey() + "|" +
+                    archiveExportName(entry) + "|" +
+                    previewSyntaxForKind.name + "|" +
+                    System.identityHashCode(scanned) + "|" +
+                    scanned.playsoundCount + "|" +
+                    scanned.durationTicks
+            }
+        }
+    }
+    var previewBaseState by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    val previewBase = previewBaseState?.takeIf {
+        it.first == previewKey && it.second.isNotEmpty()
+    }?.second
+    val previewEmpty = previewBaseState?.let {
+        it.first == previewKey && it.second.isEmpty()
+    } == true
+    LaunchedEffect(previewKey) {
+        val key = previewKey ?: return@LaunchedEffect
+        delay(200)
+        try {
+            val base = withContext(Dispatchers.Default) {
+                when (sourceKind) {
+                    Ui2SourceKind.SONG -> {
+                        val current = parsed
+                            ?: return@withContext null
+                        val opts = optionsFor(side).copy(
+                            syntax = previewSyntaxForKind,
+                        )
+                        val (events, _) = MusicExporter
+                            .functionEventsWithStats(current, opts)
+                        if (events.isEmpty()) {
+                            null
+                        } else {
+                            val result = McPlaysoundScan
+                                .songResult(
+                                    songExportTitle(), events,
+                                    originalDurationTicks =
+                                        if (current.durationSec > 0) {
+                                            5 + kotlin.math.round(
+                                                current.durationSec *
+                                                    20.0 / opts.speed,
+                                            ).toInt()
+                                        } else {
+                                            0
+                                        },
+                                )
+                            McPlaysoundScan.previewBase(
+                                result, songExportTitle(),
+                                previewSyntaxForKind,
+                            )
+                        }
+                    }
+                    Ui2SourceKind.ARCHIVE -> {
+                        val entry = selectedArchiveEntry
+                            ?: return@withContext null
+                        val scanned = selectedArchiveScan
+                            ?: return@withContext null
+                        McPlaysoundScan.previewBase(
+                            scanned, archiveExportName(entry),
+                            previewSyntaxForKind,
+                        )
+                    }
+                }
+            }
+            previewBaseState = key to (base ?: "")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 预览算不出不拦生成，回执以实际生成为准
+        }
+    }
+
     // 注入确认弹窗：MochiDialog（玻璃卡+滑选按钮），文案与
     // 确认/取消接线原样；动作 onClick 后库自动调
     // onDismissRequest，其赋值与动作内重复赋值同值无害。
     // 点外面关闭保留原 Dialog 行为（dismissOnOutsideTap）。
-    pendingInject?.let { pick ->
+    pendingInject?.takeIf {
+        sourceKind == Ui2SourceKind.SONG
+    }?.let { pick ->
         val saveFile = pick.first
         MochiDialog(
             visible = true,
@@ -1637,7 +1994,18 @@ internal fun Ui2WorkshopPanel(
             title = "注入存档副本？",
             message =
                 "存档：${saveFile.name}\n" +
-                    "曲目：${effectiveExportTitle()}\n" +
+                    "来源：所选歌\n" +
+                    "曲目：${songExportTitle()}\n" +
+                    if (pendingInjectKind ==
+                        Ui2ExportKind.INJECT_FUNCTION
+                    ) {
+                        previewBase?.let {
+                            "播放指令：/function $it\n"
+                        } ?: ""
+                    } else {
+                        "方式：注入命令方块音乐塔，" +
+                            "进副本世界按按钮播放\n"
+                    } +
                     if (pendingInjectKind ==
                         Ui2ExportKind.INJECT_FUNCTION
                     ) {
@@ -1744,34 +2112,242 @@ internal fun Ui2WorkshopPanel(
             maxWidth >= 700.dp -> 2
             else -> 1
         }
-        fun summaryFor(index: Int): String = when (index) {
-            0 -> effectiveExportTitle() +
-                if (parseWarning != null) " · 部分解析" else ""
-            1 -> when (commandStyle) {
-                CommandStyle.FOLLOW -> "跟随格式（自动）"
-                CommandStyle.NETEASE -> "网易旧语法"
-                CommandStyle.INTERNATIONAL -> "国际新语法"
+        fun summaryFor(index: Int): String {
+            if (sourceKind == Ui2SourceKind.ARCHIVE) {
+                return when (index) {
+                    0 -> selectedArchiveEntry?.name
+                        ?: "导入存档压缩包"
+                    1 -> when (commandStyle) {
+                        CommandStyle.FOLLOW -> "跟随格式（自动）"
+                        CommandStyle.NETEASE -> "网易旧语法"
+                        CommandStyle.INTERNATIONAL ->
+                            "国际新语法"
+                    }
+                    2, 3, 4 -> "存档来源不参与"
+                    else -> visibleReceipt?.fileName
+                        ?: currentSourceName()
+                }
             }
-            2 -> parsed?.let {
-                "${it.channels.size} 声部" +
-                    if (mutedVoices.isNotEmpty()) {
-                        " · 静音 ${mutedVoices.size}"
+            return when (index) {
+                0 -> songExportTitle() +
+                    if (parseWarning != null) {
+                        " · 部分解析"
                     } else {
                         ""
                     }
-            } ?: "待解析"
-            3 -> estimate?.let {
-                "${it.blocks} 块 · ${it.sizeX}×${it.sizeY}×${it.sizeZ}"
-            } ?: if (estimating) "估算中…" else "待估算"
-            4 -> estimate?.let { "${it.events} 条命令" } ?: "—"
-            else -> visibleLastExport?.second ?: "四种格式"
+                1 -> when (commandStyle) {
+                    CommandStyle.FOLLOW -> "跟随格式（自动）"
+                    CommandStyle.NETEASE -> "网易旧语法"
+                    CommandStyle.INTERNATIONAL -> "国际新语法"
+                }
+                2 -> parsed?.let {
+                    "${it.channels.size} 声部" +
+                        if (mutedVoices.isNotEmpty()) {
+                            " · 静音 ${mutedVoices.size}"
+                        } else {
+                            ""
+                        }
+                } ?: "待解析"
+                3 -> estimate?.let {
+                    "${it.blocks} 块 · " +
+                        "${it.sizeX}×${it.sizeY}×${it.sizeZ}"
+                } ?: if (estimating) "估算中…" else "待估算"
+                4 -> estimate?.let {
+                    "${it.events} 条命令"
+                } ?: "—"
+                else -> visibleReceipt?.fileName
+                    ?: songExportTitle()
+            }
         }
         val stepContent: @Composable (Int) -> Unit = { index ->
-            when (index) {
+            if (sourceKind == Ui2SourceKind.ARCHIVE &&
+                index in 2..4
+            ) {
+                Text(
+                    "当前来源是存档里已有的歌：声部/布局/" +
+                        "模拟器只对所选歌生效，这一步不参与" +
+                        "生成。切回「所选歌」来源才会显示。",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = if (wide) 14.sp else 13.sp,
+                )
+            } else when (index) {
                 0 -> {
-                    if (song == null) {
+                    if (sourceKind == Ui2SourceKind.ARCHIVE) {
+                        // 存档来源：导入→选一个存档→扫描。
+                        // 其余存档只作选择项，不各带一套按钮。
                         Text(
-                            "曲库为空：先导入一首 MIDI 再来工坊。",
+                            "识别存档里已有的 playsound 歌，" +
+                                "不注入所选歌。加密/明文自动" +
+                                "识别，原包不动。",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Ui2PrimaryButton(
+                            if (archiveBusy) "处理中…" else
+                                "导入存档压缩包（.zip / .mcworld）",
+                            Modifier.fillMaxWidth(),
+                        ) {
+                            if (!archiveBusy) onPickArchive()
+                        }
+                        if (archiveSaves.isEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "还没有导入存档。导入后在这里" +
+                                    "选一个存档扫描，06 步改名" +
+                                    "生成。",
+                                color = Color.White
+                                    .copy(alpha = 0.75f),
+                                fontSize = 12.sp,
+                            )
+                        }
+                        for (entry in archiveSaves) {
+                            val sel = entry.dir.path ==
+                                selectedArchiveEntry?.dir?.path
+                            Spacer(Modifier.height(8.dp))
+                            MochiSurface(
+                                modifier = Modifier.fillMaxWidth()
+                                    .border(
+                                        if (sel) 1.5.dp else 0.5.dp,
+                                        if (sel) {
+                                            Color.White
+                                        } else {
+                                            Ui2.Highlight
+                                        },
+                                        Ui2.InnerRadius,
+                                    ),
+                                enabled = !archiveBusy,
+                                shape = Ui2.InnerRadius,
+                                color = if (sel) {
+                                    Color.White
+                                } else {
+                                    Color.Black.copy(alpha = 0.35f)
+                                },
+                                contentColor = if (sel) {
+                                    Color.Black
+                                } else {
+                                    Color.White
+                                },
+                                onClick = {
+                                    selectedArchivePath =
+                                        entry.dir.path
+                                    copiedPlayCommand = null
+                                },
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 8.dp,
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            entry.name,
+                                            color = if (sel) {
+                                                Color.Black
+                                            } else {
+                                                Color.White
+                                            },
+                                            fontSize = 14.sp,
+                                            fontWeight =
+                                                FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "进来是" +
+                                                entry.encryptionLabel +
+                                                (archiveScans[
+                                                    entry.dir.path
+                                                ]?.let {
+                                                    " · 已扫描 " +
+                                                        "${it.playsoundCount} 音"
+                                                } ?: " · 未扫描"),
+                                            color = if (sel) {
+                                                Color.Black.copy(
+                                                    alpha = 0.65f,
+                                                )
+                                            } else {
+                                                Color.White.copy(
+                                                    alpha = 0.75f,
+                                                )
+                                            },
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                    if (sel) {
+                                        Spacer(Modifier.width(8.dp))
+                                        MochiSelectionCheck(true)
+                                    }
+                                }
+                            }
+                        }
+                        selectedArchiveEntry?.let { entry ->
+                            Spacer(Modifier.height(10.dp))
+                            Ui2PrimaryButton(
+                                when {
+                                    archiveBusy -> "处理中…"
+                                    selectedArchiveScan != null ->
+                                        "重新扫描「${entry.name}」"
+                                    else ->
+                                        "扫描「${entry.name}」里已有的歌"
+                                },
+                                Modifier.fillMaxWidth(),
+                                enabled = !archiveBusy,
+                            ) {
+                                scanArchive(entry)
+                            }
+                            selectedArchiveScan?.let { scanned ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    (scanned.detectedTitle?.let {
+                                        "识别原曲名「$it」 · "
+                                    } ?: "") +
+                                        "${scanned.playsoundCount} 音 · " +
+                                        "${scanned.sequenceCount} 条序列 · " +
+                                        "时长 " + ui2DurationText(
+                                            scanned.durationTicks /
+                                                20.0,
+                                        ) +
+                                        " · 命令方块 " +
+                                        "${scanned.commandBlockCount} 个" +
+                                        if (scanned.discardedSequences > 0) {
+                                            " · 丢弃 " +
+                                                "${scanned.discardedSequences} 序列/" +
+                                                "${scanned.discardedNotes} 音"
+                                        } else {
+                                            ""
+                                        },
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "当前：${scanned.encryptionState.label}" +
+                                        " · 曲名已自动填好，去 06 " +
+                                        "改名/生成",
+                                    color = Color.White
+                                        .copy(alpha = 0.8f),
+                                    fontSize = 12.sp,
+                                )
+                                for (warning in scanned.warnings) {
+                                    Text(
+                                        warning,
+                                        color = Color.White
+                                            .copy(alpha = 0.65f),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (song == null) {
+                        Text(
+                            "曲库为空：先导入一首 MIDI 再来工坊，" +
+                                "或切到「存档里已有的歌」来源。",
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = if (wide) 14.sp else 13.sp,
                         )
@@ -1781,61 +2357,17 @@ internal fun Ui2WorkshopPanel(
                             color = Color.White.copy(alpha = 0.8f),
                             fontSize = 12.sp,
                         )
-                        // 所选/导入曲名同屏：所选默认原曲名可重命名
-                        // （导出/活动栏/函数名都跟它），导入曲名
-                        // （MIDI 内嵌名/文件名）只读对照。
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "所选曲名（导出用，可改）",
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        // Mochi 胶囊输入框：彩卡上白字/白光标，
-                        // 关清除钮保原编辑语义（不一键清空标题）
-                        MochiTextField(
-                            value = exportTitleEdits[song.id]
-                                ?: displayTitle(song),
-                            onValueChange = { value ->
-                                exportTitleEdits =
-                                    if (value == displayTitle(song)) {
-                                        exportTitleEdits - song.id
-                                    } else {
-                                        exportTitleEdits +
-                                            (song.id to value)
-                                    }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = "所选曲名",
-                            singleLine = true,
-                            clearButton = false,
-                            textStyle = TextStyle(
-                                color = Color.White,
-                                fontSize = 14.sp,
-                            ),
-                            colors = MochiTextFieldDefaults.colors(
-                                container = Color.White
-                                    .copy(alpha = 0.14f),
-                                content = Color.White,
-                                placeholder = Color.White
-                                    .copy(alpha = 0.5f),
-                                cursor = Color.White,
-                                icon = Color.White.copy(alpha = 0.7f),
-                                supporting = Color.White
-                                    .copy(alpha = 0.65f),
-                            ),
-                        )
+                        // 导入曲名只读对照；自定义名只有
+                        // 06 步一份，默认已填所选歌原名。
                         Text(
                             "导入曲名：" + (parsed?.trackNames
                                 ?.firstOrNull()?.takeIf {
                                     it.isNotBlank()
                                 } ?: parsed?.fileName
                                 ?: song.file?.name ?: "—") +
-                                " · 函数名：" +
-                                McPlaysoundScan.sanitizeOutputName(
-                                    effectiveExportTitle(), "playsound",
-                                ) + "_内容哈希（生成后回执为准）",
+                                " · 导出名默认「" +
+                                songDefaultName() +
+                                "」，去 06 可改",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 11.sp,
                         )
@@ -1862,7 +2394,6 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        // 宽窗详情区双列选曲，窄窗单列
                         val songCols = detailCols
                         Column(
                             Modifier.fillMaxWidth()
@@ -1879,8 +2410,6 @@ internal fun Ui2WorkshopPanel(
                                 ) {
                                     for (item in row) {
                                         val sel = item.id == song.id
-                                        // 选曲行：MochiSurface 按压高光+
-                                        // 48 触控下限，选中白底原样
                                         MochiSurface(
                                             modifier = Modifier.weight(1f),
                                             enabled = !exporting,
@@ -2240,526 +2769,712 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
                 else -> {
-                    // 存档加密选择（世界 zip/注入生效，结构无 db
-                    // 不适用）：未点选时注入副本默认跟随原存档、
-                    // 新建世界默认明文；点选后按显式选择输出。
+                    // 导出/注入（推倒重做）：只显示当前
+                    // 来源的一套——一份自定义名、一个预览、
+                    // 主按钮、回执卡；非当前来源不混排。
+                    val isSongSource =
+                        sourceKind == Ui2SourceKind.SONG
+                    val archiveEntry = selectedArchiveEntry
+                    val archiveScan = selectedArchiveScan
+                    val sourceReady = if (isSongSource) {
+                        song != null && parsed != null
+                    } else {
+                        archiveEntry != null &&
+                            archiveScan != null &&
+                            archiveScan.playsoundCount > 0
+                    }
                     Text(
-                        "存档加密",
+                        if (isSongSource) {
+                            "来源：所选歌「${displayTitle(song)}」"
+                        } else {
+                            "来源：存档里已有的歌" +
+                                (archiveEntry?.let {
+                                    " · ${it.name}"
+                                } ?: "（还没导入存档）")
+                        },
                         color = Color.White,
                         fontSize = if (wide) 14.sp else 13.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for ((value, label, desc) in listOf(
-                            Triple(
-                                SaveEncryption.DECRYPTED,
-                                "解密存档",
-                                "明文 db · 国际版/通用",
-                            ),
-                            Triple(
-                                SaveEncryption.ENCRYPTED,
-                                "加密存档",
-                                "网易 db 加密 · 注入沿用原密钥",
-                            ),
-                        )) {
-                            // 未显式点选时两边都不打勾：
-                            // 注入走默认跟随，不是已选明文。
-                            // MochiSurface 按压高光，选中勾换
-                            // MochiSelectionCheck（原 ✓ 前缀退役）
-                            val sel = saveEncryptionExplicit &&
-                                saveEncryption == value
-                            MochiSurface(
-                                modifier = Modifier.weight(1f)
-                                    .border(
-                                        if (sel) 1.5.dp else 0.5.dp,
-                                        if (sel) {
-                                            Color.White
-                                        } else {
-                                            Ui2.Highlight
-                                        },
-                                        Ui2.InnerRadius,
-                                    ),
-                                enabled = !exporting,
-                                shape = Ui2.InnerRadius,
-                                color = if (sel) {
-                                    Color.White
-                                } else {
-                                    Color.Black.copy(alpha = 0.35f)
-                                },
-                                contentColor = if (sel) {
-                                    Color.Black
-                                } else {
-                                    Color.White
-                                },
-                                onClick = {
-                                    saveEncryptionName = value.name
-                                    saveEncryptionExplicit = true
-                                },
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(
-                                            horizontal = 16.dp,
-                                            vertical = 8.dp,
-                                        ),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
+                    Text(
+                        "歌曲名 / 自定义指令名（已自动填好，" +
+                            "不用先填；改了立刻生效）",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    MochiTextField(
+                        value = sourceNameEdits[currentSourceKey()]
+                            ?: currentSourceDefaultName(),
+                        onValueChange = { value ->
+                            val key = currentSourceKey()
+                            sourceNameEdits =
+                                if (value ==
+                                    currentSourceDefaultName()
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            label,
-                                            color = if (sel) {
-                                                Color.Black
-                                            } else {
-                                                Color.White
-                                            },
-                                            fontSize = if (wide) {
-                                                15.sp
-                                            } else {
-                                                14.sp
-                                            },
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Text(
-                                            desc,
-                                            color = if (sel) {
-                                                Color.Black
-                                                    .copy(alpha = 0.65f)
-                                            } else {
-                                                Color.White
-                                                    .copy(alpha = 0.75f)
-                                            },
-                                            fontSize = 12.sp,
-                                        )
+                                    sourceNameEdits - key
+                                } else {
+                                    sourceNameEdits + (key to value)
+                                }
+                            copiedPlayCommand = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "歌曲名 / 自定义指令名",
+                        singleLine = true,
+                        clearButton = false,
+                        textStyle = TextStyle(
+                            color = Color.White,
+                            fontSize = 14.sp,
+                        ),
+                        colors = MochiTextFieldDefaults.colors(
+                            container = Color.White
+                                .copy(alpha = 0.14f),
+                            content = Color.White,
+                            placeholder = Color.White
+                                .copy(alpha = 0.5f),
+                            cursor = Color.White,
+                            icon = Color.White.copy(alpha = 0.7f),
+                            supporting = Color.White
+                                .copy(alpha = 0.65f),
+                        ),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    // 预览与生成同源：实际函数名带内容
+                    // 哈希，改名立刻重算，不拿净化名冒充。
+                    if (!sourceReady) {
+                        Text(
+                            if (isSongSource) {
+                                if (song == null) {
+                                    "先在 01 选一首歌"
+                                } else if (parseError != null) {
+                                    "这首歌解析失败，暂不能生成"
+                                } else {
+                                    "正在解析，解析完显示播放指令"
+                                }
+                            } else if (archiveEntry == null) {
+                                "先在 01 导入存档压缩包"
+                            } else if (archiveScan == null) {
+                                "先在 01 扫描这个存档"
+                            } else {
+                                "这个存档里没扫到 playsound 歌"
+                            },
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp,
+                        )
+                    } else if (previewBase == null) {
+                        Text(
+                            if (previewEmpty) {
+                                "当前设置没有可生成的音符，" +
+                                    "检查声部是否全关了"
+                            } else {
+                                "播放指令计算中…" +
+                                    "（按当前名字与设置）"
+                            },
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp,
+                        )
+                    } else {
+                        Text(
+                            "进游戏播放：/function $previewBase",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "停止：/function ${previewBase}_stop" +
+                                " · 活动栏显示「" +
+                                currentSourceName() + "」" +
+                                if (commandStyle ==
+                                    CommandStyle.FOLLOW
+                                ) {
+                                    " · 跟随格式：注入时探测" +
+                                        "存档平台，指令以回执为准"
+                                } else {
+                                    ""
+                                },
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Ui2GhostButton(
+                            if (copiedPlayCommand ==
+                                "/function $previewBase"
+                            ) {
+                                "已复制播放指令"
+                            } else {
+                                "复制播放指令"
+                            },
+                            Modifier.fillMaxWidth(),
+                        ) {
+                            copyPlayCommand(
+                                "/function $previewBase",
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (isSongSource) {
+                        Ui2PrimaryButton(
+                            "选存档注入副本（注入函数）",
+                            Modifier.fillMaxWidth(),
+                            enabled = sourceReady && !exporting,
+                        ) {
+                            pendingInjectKind =
+                                Ui2ExportKind.INJECT_FUNCTION
+                            onPickSave()
+                        }
+                        Text(
+                            "点按钮选存档 → 确认 → 自动注入" +
+                                "生成副本 → 选保存位置；" +
+                                "原存档不动",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Ui2GhostButton(
+                            "生成行为包文件（未注入存档）",
+                            Modifier.fillMaxWidth(),
+                            enabled = sourceReady && !exporting,
+                        ) {
+                            startExport(
+                                Ui2ExportKind.FUNCTION_PACK,
+                            )
+                        }
+                    } else {
+                        Ui2PrimaryButton(
+                            "注入函数并导出存档副本",
+                            Modifier.fillMaxWidth(),
+                            enabled = sourceReady && !archiveBusy,
+                        ) {
+                            archiveEntry?.let {
+                                injectAndExportArchive(it)
+                            }
+                        }
+                        Text(
+                            "函数写进这个存档的副本并打包" +
+                                "导出，原存档不动",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Ui2GhostButton(
+                            "生成行为包文件（未注入存档）",
+                            Modifier.fillMaxWidth(),
+                            enabled = sourceReady && !archiveBusy,
+                        ) {
+                            archiveEntry?.let {
+                                generateArchiveFunction(
+                                    it, withBeatTableZip = false,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Ui2GhostButton(
+                            "生成节拍表+函数 zip（未注入存档）",
+                            Modifier.fillMaxWidth(),
+                            enabled = sourceReady && !archiveBusy,
+                        ) {
+                            archiveEntry?.let {
+                                generateArchiveFunction(
+                                    it, withBeatTableZip = true,
+                                )
+                            }
+                        }
+                        if (!sourceReady) {
+                            Spacer(Modifier.height(8.dp))
+                            Ui2GhostButton(
+                                "去 01 导入 / 扫描存档",
+                                Modifier.fillMaxWidth(),
+                            ) {
+                                tab = 0
+                                expanded = 0
+                            }
+                        }
+                    }
+                    // 完成卡片：只认当前来源的回执。
+                    visibleReceipt?.let { done ->
+                        Spacer(Modifier.height(12.dp))
+                        MochiSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = Ui2.InnerRadius,
+                            color = Color.White,
+                            contentColor = Color.Black,
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    done.headline,
+                                    color = Color.Black,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    "方式：${done.method}",
+                                    color = Color.Black,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "进游戏表现：${done.inGame}",
+                                    color = Color.Black
+                                        .copy(alpha = 0.85f),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
+                                    "来源：${done.sourceLabel}" +
+                                        " · 歌曲名「${done.title}」" +
+                                        (done.durationText?.let {
+                                            " · 时长 $it"
+                                        } ?: ""),
+                                    color = Color.Black
+                                        .copy(alpha = 0.75f),
+                                    fontSize = 12.sp,
+                                )
+                                done.playCommand?.let { cmd ->
+                                    Text(
+                                        "播放指令：$cmd",
+                                        color = Color.Black,
+                                        fontSize = 13.sp,
+                                        fontWeight =
+                                            FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        "停止指令：${cmd}_stop",
+                                        color = Color.Black
+                                            .copy(alpha = 0.75f),
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Text(
+                                    "导出了什么文件：" +
+                                        done.exportedWhat,
+                                    color = Color.Black
+                                        .copy(alpha = 0.85f),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
+                                    "注入了什么内容：" +
+                                        done.injectedWhat,
+                                    color = Color.Black
+                                        .copy(alpha = 0.85f),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
+                                    "文件名：${done.fileName}" +
+                                        (done.sizeText?.let {
+                                            " · $it"
+                                        } ?: ""),
+                                    color = Color.Black
+                                        .copy(alpha = 0.65f),
+                                    fontSize = 11.sp,
+                                )
+                                Text(
+                                    done.detail,
+                                    color = Color.Black
+                                        .copy(alpha = 0.65f),
+                                    fontSize = 11.sp,
+                                )
+                                visibleLastExport?.let {
+                                    (file, name, _) ->
+                                    Spacer(Modifier.height(6.dp))
+                                    Ui2PrimaryButton(
+                                        "分享 $name",
+                                        Modifier.fillMaxWidth(),
+                                        enabled = !exporting &&
+                                            !archiveBusy,
+                                    ) {
+                                        if (!file.isFile ||
+                                            file.length() <= 0
+                                        ) {
+                                            lastExport = null
+                                            status = "导出缓存已" +
+                                                "不存在，请重新生成"
+                                            statusError = true
+                                        } else {
+                                            try {
+                                                val uri =
+                                                    FileProvider
+                                                        .getUriForFile(
+                                                            context,
+                                                            "ci.kz.kotiya.midiplayer" +
+                                                                ".fileprovider",
+                                                            file,
+                                                        )
+                                                val intent = Intent(
+                                                    Intent.ACTION_SEND,
+                                                ).apply {
+                                                    type = "*/*"
+                                                    putExtra(
+                                                        Intent.EXTRA_STREAM,
+                                                        uri,
+                                                    )
+                                                    putExtra(
+                                                        Intent.EXTRA_TITLE,
+                                                        name,
+                                                    )
+                                                    addFlags(
+                                                        Intent
+                                                            .FLAG_GRANT_READ_URI_PERMISSION,
+                                                    )
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(
+                                                        intent,
+                                                        "分享 $name",
+                                                    ),
+                                                )
+                                            } catch (e: Exception) {
+                                                status = "分享失败：" +
+                                                    (e.message
+                                                        ?: "未知错误")
+                                                statusError = true
+                                            }
+                                        }
                                     }
-                                    if (sel) {
-                                        Spacer(Modifier.width(8.dp))
-                                        MochiSelectionCheck(true)
+                                    Spacer(Modifier.height(8.dp))
+                                    Ui2GhostButton(
+                                        "再次保存 $name",
+                                        Modifier.fillMaxWidth(),
+                                        enabled = !exporting &&
+                                            !archiveBusy,
+                                    ) {
+                                        if (file.isFile &&
+                                            file.length() > 0
+                                        ) {
+                                            handOffExport(file, name)
+                                        } else {
+                                            lastExport = null
+                                            status = "导出缓存已" +
+                                                "不存在，请重新生成"
+                                            statusError = true
+                                        }
+                                    }
+                                }
+                                done.playCommand?.let { cmd ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Ui2GhostButton(
+                                        if (copiedPlayCommand ==
+                                            cmd
+                                        ) {
+                                            "已复制播放指令"
+                                        } else {
+                                            "复制播放指令"
+                                        },
+                                        Modifier.fillMaxWidth(),
+                                    ) {
+                                        copyPlayCommand(cmd)
                                     }
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        if (saveEncryptionExplicit) {
-                            "已显式选择" +
-                                if (saveEncryption ==
-                                    SaveEncryption.ENCRYPTED
-                                ) {
-                                    "加密存档"
-                                } else {
-                                    "解密明文"
-                                } +
-                                "：注入副本按此输出。"
-                        } else {
-                            "未显式选择：注入副本默认跟随原存档" +
-                                "加密状态，新建世界默认明文。" +
-                                "点选上方任一项即按你的选择输出。"
-                        },
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Ui2SwitchRow(
-                        "直接导入 MC",
-                        "导出后直接进 MC，失败改保存文件",
-                        directImportMc,
-                    ) { directImportMc = it }
-                    Spacer(Modifier.height(12.dp))
-                    // 导出格式：宽窗双列卡，窄窗单列行
-                    val kindCols = if (detailW >= 540.dp) 2 else 1
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (row in Ui2ExportKind.entries.chunked(kindCols)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp),
-                            ) {
-                                for (kind in row) {
-                                    // 导出格式动作卡：MochiButton
-                                    // 按压形变+指尖高光+触感；
-                                    // Tonal 自定义色保彩卡上黑罩
-                                    // 对比（玻璃样式会垫主题面色
-                                    // 洗淡，不用）。接线原样。
-                                    MochiButton(
-                                        onClick = {
-                                            if (kind ==
-                                                Ui2ExportKind.INJECT ||
-                                                kind == Ui2ExportKind
-                                                    .INJECT_FUNCTION
-                                            ) {
-                                                pendingInjectKind = kind
-                                                // 先选存档文件、回来
-                                                // 自动导（警告在
-                                                // startExport 内）
-                                                onPickSave()
+                    if (isSongSource) {
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "存档加密",
+                            color = Color.White,
+                            fontSize = if (wide) 14.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                        ) {
+                            for ((value, label, desc) in listOf(
+                                Triple(
+                                    SaveEncryption.DECRYPTED,
+                                    "解密存档",
+                                    "明文 db · 国际版/通用",
+                                ),
+                                Triple(
+                                    SaveEncryption.ENCRYPTED,
+                                    "加密存档",
+                                    "网易 db 加密 · 注入沿用原密钥",
+                                ),
+                            )) {
+                                val sel = saveEncryptionExplicit &&
+                                    saveEncryption == value
+                                MochiSurface(
+                                    modifier = Modifier.weight(1f)
+                                        .border(
+                                            if (sel) 1.5.dp
+                                            else 0.5.dp,
+                                            if (sel) {
+                                                Color.White
                                             } else {
-                                                startExport(kind)
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                            .border(
-                                                0.5.dp, Ui2.Highlight,
-                                                Ui2.InnerRadius,
-                                            ),
-                                        enabled = !exporting,
-                                        style = MochiButtonStyle.Tonal,
-                                        colors = MochiButtonColors(
-                                            container = Color.Black
-                                                .copy(alpha = 0.35f),
-                                            content = Color.White,
-                                            outline = Color.Transparent,
-                                            pressedContainer = Color.White
-                                                .copy(alpha = 0.12f),
-                                            glow = Color.White
-                                                .copy(alpha = 0.24f),
-                                            disabledContainer = Color.Black
-                                                .copy(alpha = 0.35f),
-                                            disabledContent = Color.White
-                                                .copy(alpha = 0.38f),
-                                        ),
-                                        cornerRadius =
-                                            ShellTokens.CornerSmall,
-                                        contentPadding = PaddingValues(
-                                            horizontal = 16.dp,
-                                            vertical = if (wide) {
-                                                16.dp
-                                            } else {
-                                                8.dp
+                                                Ui2.Highlight
                                             },
+                                            Ui2.InnerRadius,
                                         ),
-                                    ) {
-                                        Ui2WsExportIcon(
-                                            kind,
-                                            Modifier.size(
-                                                if (wide) 54.dp else 46.dp,
+                                    enabled = !exporting,
+                                    shape = Ui2.InnerRadius,
+                                    color = if (sel) {
+                                        Color.White
+                                    } else {
+                                        Color.Black
+                                            .copy(alpha = 0.35f)
+                                    },
+                                    contentColor = if (sel) {
+                                        Color.Black
+                                    } else {
+                                        Color.White
+                                    },
+                                    onClick = {
+                                        saveEncryptionName =
+                                            value.name
+                                        saveEncryptionExplicit = true
+                                    },
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(
+                                                horizontal = 16.dp,
+                                                vertical = 8.dp,
                                             ),
-                                        )
-                                        Column(Modifier.weight(1f)) {
-                                            Text(kind.label,
-                                                color = Color.White,
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                label,
+                                                color = if (sel) {
+                                                    Color.Black
+                                                } else {
+                                                    Color.White
+                                                },
                                                 fontSize = if (wide) {
                                                     15.sp
                                                 } else {
                                                     14.sp
                                                 },
                                                 fontWeight =
-                                                    FontWeight.Bold)
-                                            Text(kind.desc,
-                                                color = Color.White.copy(
-                                                    alpha = 0.75f,
-                                                ),
-                                                fontSize = 12.sp)
+                                                    FontWeight.Bold,
+                                            )
+                                            Text(
+                                                desc,
+                                                color = if (sel) {
+                                                    Color.Black.copy(
+                                                        alpha = 0.65f,
+                                                    )
+                                                } else {
+                                                    Color.White.copy(
+                                                        alpha = 0.75f,
+                                                    )
+                                                },
+                                                fontSize = 12.sp,
+                                            )
                                         }
-                                        Text("›", color = Color.White,
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.Bold)
+                                        if (sel) {
+                                            Spacer(
+                                                Modifier.width(8.dp),
+                                            )
+                                            MochiSelectionCheck(true)
+                                        }
                                     }
-                                }
-                                repeat(kindCols - row.size) {
-                                    Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "存档压缩包导入识别",
-                        color = Color.White, fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        "1 导入存档压缩包（.zip / .mcworld），" +
-                            "加密/明文自动识别\n" +
-                            "2 点存档自动解密只读识别，" +
-                            "输出前可以改名\n" +
-                            "3 生成后复制播放指令；" +
-                            "需要时一键加密回去\n" +
-                            "打包保持进来状态，加密/解密" +
-                            "你点了才改，原包不动。",
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 12.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Ui2PrimaryButton(
-                        if (archiveBusy) "处理中…" else
-                            "导入存档压缩包",
-                        Modifier.fillMaxWidth(),
-                    ) {
-                        if (!archiveBusy) onPickArchive()
-                    }
-                    for (entry in archiveSaves) {
                         Spacer(Modifier.height(8.dp))
-                        MochiSurface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = Ui2.InnerRadius,
-                            color = Color.Black.copy(alpha = 0.35f),
-                            contentColor = Color.White,
-                        ) {
+                        Text(
+                            if (saveEncryptionExplicit) {
+                                "已显式选择" +
+                                    if (saveEncryption ==
+                                        SaveEncryption.ENCRYPTED
+                                    ) {
+                                        "加密存档"
+                                    } else {
+                                        "解密明文"
+                                    } +
+                                    "：注入副本按此输出。"
+                            } else {
+                                "未显式选择：注入副本默认跟随" +
+                                    "原存档加密状态，新建世界" +
+                                    "默认明文。点选上方任一项" +
+                                    "即按你的选择输出。"
+                            },
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Ui2SwitchRow(
+                            "直接导入 MC",
+                            "导出后直接进 MC，失败改保存文件",
+                            directImportMc,
+                        ) { directImportMc = it }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "其他导出方式（未注入存档，" +
+                                "命令方块注入除外）",
+                            color = Color.White,
+                            fontSize = if (wide) 14.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val kindCols =
+                            if (detailW >= 540.dp) 2 else 1
+                        val otherKinds = listOf(
+                            Ui2ExportKind.FLAT_ZIP,
+                            Ui2ExportKind.MCWORLD,
+                            Ui2ExportKind.STRUCTURE,
+                            Ui2ExportKind.INJECT,
+                        )
                         Column(
-                            Modifier.fillMaxWidth()
-                                .padding(16.dp),
                             verticalArrangement =
                                 Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                entry.name,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "进来是${entry.encryptionLabel}",
-                                color = Color.White.copy(
-                                    alpha = 0.75f,
-                                ),
-                                fontSize = 12.sp,
-                            )
-                            // 窄窗/大字体按钮全纵排整宽，
-                            // 不挤压截断尾字
-                            Ui2GhostButton(
-                                "导出存档副本（不注入）",
-                                Modifier.fillMaxWidth(),
-                            ) {
-                                archiveAction(entry, "repackage")
-                            }
-                            Ui2GhostButton(
-                                "统一为网易加密",
-                                Modifier.fillMaxWidth(),
-                            ) {
-                                archiveAction(entry, "encrypt")
-                            }
-                            Ui2GhostButton(
-                                "统一为解密明文",
-                                Modifier.fillMaxWidth(),
-                            ) {
-                                archiveAction(entry, "decrypt")
-                            }
-                            Ui2GhostButton(
-                                if (archiveBusy) "处理中…" else
-                                    "识别 playsound 并生成函数",
-                                Modifier.fillMaxWidth(),
-                            ) {
-                                scanArchive(entry)
-                            }
-                            archiveScans[entry.dir.path]?.let { scanned ->
-                                val outputName =
-                                    archiveOutputNames[entry.dir.path]
-                                        ?: entry.name
-                                // 实际函数名带内容哈希，
-                                // 预览与生成同口径
-                                val previewSyntax =
-                                    effectiveSyntax(
-                                        Ui2ExportKind.FUNCTION_PACK,
-                                    )
-                                val base = remember(
-                                    scanned, outputName,
-                                    previewSyntax,
+                            for (row in otherKinds.chunked(kindCols)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp),
                                 ) {
-                                    McPlaysoundScan.previewBase(
-                                        scanned, outputName,
-                                        previewSyntax,
-                                    )
-                                }
-                                val playCommand =
-                                    "/function $base"
-                                Text(
-                                    "导入曲名：${entry.name}" +
-                                        (scanned.detectedTitle
-                                            ?.let {
-                                                " · 存档识别原曲名" +
-                                                    "「$it」" +
-                                                    "（活动栏优先" +
-                                                    "显示它）"
-                                            } ?: ""),
-                                    color = Color.White.copy(
-                                        alpha = 0.8f,
-                                    ),
-                                    fontSize = 12.sp,
-                                )
-                                Text(
-                                    "${scanned.playsoundCount} 音 · " +
-                                        "${scanned.sequenceCount} " +
-                                        "条序列 · " +
-                                        "${scanned.durationTicks} " +
-                                        "tick · 命令方块 " +
-                                        "${scanned.commandBlockCount} 个" +
-                                        if (scanned.discardedSequences > 0) {
-                                            " · 丢弃 " +
-                                                "${scanned.discardedSequences}" +
-                                                " 序列/" +
-                                                "${scanned.discardedNotes} 音"
-                                        } else {
-                                            ""
-                                        },
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    "当前：${scanned.encryptionState.label}",
-                                    color = Color.White.copy(
-                                        alpha = 0.85f,
-                                    ),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                for (warning in scanned.warnings) {
-                                    Text(
-                                        warning,
-                                        color = Color.White.copy(
-                                            alpha = 0.65f,
-                                        ),
-                                        fontSize = 11.sp,
-                                    )
-                                }
-                                Text(
-                                    "所选曲名/输出名称（默认识别" +
-                                        "原曲名，可改；函数名跟它，" +
-                                        "活动栏识别名优先）",
-                                    color = Color.White.copy(
-                                        alpha = 0.8f,
-                                    ),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                // Mochi 胶囊输入框（占位/白字同
-                                // 选曲名框，关清除钮保原语义）
-                                MochiTextField(
-                                    value = outputName,
-                                    onValueChange = { value ->
-                                        archiveOutputNames =
-                                            archiveOutputNames +
-                                            (entry.dir.path to value)
-                                        copiedPlayCommand = null
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    placeholder = "输出名称",
-                                    singleLine = true,
-                                    clearButton = false,
-                                    textStyle = TextStyle(
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                    ),
-                                    colors =
-                                        MochiTextFieldDefaults.colors(
-                                            container = Color.White
-                                                .copy(alpha = 0.14f),
-                                            content = Color.White,
-                                            placeholder = Color.White
-                                                .copy(alpha = 0.5f),
-                                            cursor = Color.White,
-                                            icon = Color.White
-                                                .copy(alpha = 0.7f),
-                                            supporting = Color.White
-                                                .copy(alpha = 0.65f),
-                                        ),
-                                )
-                                Text(
-                                    "将生成 $base.mcpack 行为包" +
-                                        "（含函数与调度）与节拍表。" +
-                                        "函数名只用小写字母/数字/" +
-                                        "下划线，中文名自动换安全名。",
-                                    color = Color.White.copy(
-                                        alpha = 0.65f,
-                                    ),
-                                    fontSize = 11.sp,
-                                )
-                                Text(
-                                    "播放指令（改上面输出名称即可自定义）",
-                                    color = Color.White.copy(
-                                        alpha = 0.8f,
-                                    ),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                // 窄窗指令与复制钮纵排，长函数名
-                                // 换行不截断
-                                MochiSurface(
-                                    modifier = Modifier.fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                    shape = Ui2.InnerRadius,
-                                    color = Color.White
-                                        .copy(alpha = 0.14f),
-                                    contentColor = Color.White,
-                                ) {
-                                    Text(
-                                        playCommand,
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .align(Alignment.CenterStart)
-                                            .padding(
-                                                horizontal = 16.dp,
-                                                vertical = 8.dp,
+                                    for (kind in row) {
+                                        MochiButton(
+                                            onClick = {
+                                                if (kind ==
+                                                    Ui2ExportKind.INJECT
+                                                ) {
+                                                    pendingInjectKind =
+                                                        kind
+                                                    onPickSave()
+                                                } else {
+                                                    startExport(kind)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .border(
+                                                    0.5.dp,
+                                                    Ui2.Highlight,
+                                                    Ui2.InnerRadius,
+                                                ),
+                                            enabled = !exporting,
+                                            style =
+                                                MochiButtonStyle.Tonal,
+                                            colors = MochiButtonColors(
+                                                container = Color.Black
+                                                    .copy(alpha = 0.35f),
+                                                content = Color.White,
+                                                outline =
+                                                    Color.Transparent,
+                                                pressedContainer =
+                                                    Color.White.copy(
+                                                        alpha = 0.12f,
+                                                    ),
+                                                glow = Color.White
+                                                    .copy(alpha = 0.24f),
+                                                disabledContainer =
+                                                    Color.Black.copy(
+                                                        alpha = 0.35f,
+                                                    ),
+                                                disabledContent =
+                                                    Color.White.copy(
+                                                        alpha = 0.38f,
+                                                    ),
                                             ),
-                                    )
-                                }
-                                Ui2GhostButton(
-                                    if (copiedPlayCommand ==
-                                        playCommand
-                                    ) {
-                                        "已复制播放指令"
-                                    } else {
-                                        "复制播放指令"
-                                    },
-                                    Modifier.fillMaxWidth(),
-                                    enabled =
-                                        scanned.playsoundCount > 0,
-                                ) {
-                                    if (scanned.playsoundCount > 0) {
-                                        copyPlayCommand(playCommand)
+                                            cornerRadius =
+                                                ShellTokens.CornerSmall,
+                                            contentPadding =
+                                                PaddingValues(
+                                                    horizontal = 16.dp,
+                                                    vertical = if (wide) {
+                                                        16.dp
+                                                    } else {
+                                                        8.dp
+                                                    },
+                                                ),
+                                        ) {
+                                            Ui2WsExportIcon(
+                                                kind,
+                                                Modifier.size(
+                                                    if (wide) 54.dp
+                                                    else 46.dp,
+                                                ),
+                                            )
+                                            Column(
+                                                Modifier.weight(1f),
+                                            ) {
+                                                Text(
+                                                    kind.label,
+                                                    color = Color.White,
+                                                    fontSize = if (wide) {
+                                                        15.sp
+                                                    } else {
+                                                        14.sp
+                                                    },
+                                                    fontWeight =
+                                                        FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    kind.desc,
+                                                    color = Color.White
+                                                        .copy(
+                                                            alpha = 0.75f,
+                                                        ),
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                            Text(
+                                                "›",
+                                                color = Color.White,
+                                                fontSize = 20.sp,
+                                                fontWeight =
+                                                    FontWeight.Bold,
+                                            )
+                                        }
                                     }
-                                }
-                                Ui2PrimaryButton(
-                                    "注入函数并导出存档",
-                                    Modifier.fillMaxWidth(),
-                                    enabled =
-                                        scanned.playsoundCount > 0 &&
-                                            !archiveBusy,
-                                ) {
-                                    injectAndExportArchive(entry)
-                                }
-                                Text(
-                                    "一步完成：函数写进存档副本并" +
-                                        "打包导出，原存档不动。",
-                                    color = Color.White.copy(
-                                        alpha = 0.65f,
-                                    ),
-                                    fontSize = 11.sp,
-                                )
-                                Ui2GhostButton(
-                                    "生成行为包文件（不注入存档）",
-                                    Modifier.fillMaxWidth(),
-                                    enabled =
-                                        scanned.playsoundCount > 0,
-                                ) {
-                                    generateArchiveFunction(
-                                        entry,
-                                        withBeatTableZip = false,
-                                    )
-                                }
-                                Ui2GhostButton(
-                                    "生成节拍表+函数（zip）",
-                                    Modifier.fillMaxWidth(),
-                                    enabled =
-                                        scanned.playsoundCount > 0,
-                                ) {
-                                    generateArchiveFunction(
-                                        entry,
-                                        withBeatTableZip = true,
-                                    )
+                                    repeat(kindCols - row.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
+                    } else if (archiveEntry != null) {
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            "这个存档的其他操作",
+                            color = Color.White,
+                            fontSize = if (wide) 14.sp else 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "打包保持进来状态；加密/解密" +
+                                "你点了才改，原包不动。",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Ui2GhostButton(
+                            "导出存档副本（不注入）",
+                            Modifier.fillMaxWidth(),
+                            enabled = !archiveBusy,
+                        ) {
+                            archiveAction(archiveEntry, "repackage")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Ui2GhostButton(
+                            "统一为网易加密",
+                            Modifier.fillMaxWidth(),
+                            enabled = !archiveBusy,
+                        ) {
+                            archiveAction(archiveEntry, "encrypt")
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Ui2GhostButton(
+                            "统一为解密明文",
+                            Modifier.fillMaxWidth(),
+                            enabled = !archiveBusy,
+                        ) {
+                            archiveAction(archiveEntry, "decrypt")
                         }
                     }
                     if (exporting) {
@@ -2791,7 +3506,9 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
-                    injectRetry?.let { save ->
+                    injectRetry?.takeIf {
+                        sourceKind == Ui2SourceKind.SONG
+                    }?.let { save ->
                         Spacer(Modifier.height(10.dp))
                         Ui2PrimaryButton(
                             "按警告继续注入 ${save.name}",
@@ -2800,22 +3517,6 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             if (startExport(pendingInjectKind, save)) {
                                 injectRetry = null
-                            }
-                        }
-                    }
-                    visibleLastExport?.let { (file, name, _) ->
-                        Spacer(Modifier.height(10.dp))
-                        Ui2PrimaryButton(
-                            "再次保存 $name",
-                            Modifier.fillMaxWidth(),
-                            enabled = !exporting,
-                        ) {
-                            if (file.isFile && file.length() > 0) {
-                                handOffExport(file, name)
-                            } else {
-                                lastExport = null
-                                status = "导出缓存已不存在，请重新导出"
-                                statusError = true
                             }
                         }
                     }
@@ -2836,7 +3537,7 @@ internal fun Ui2WorkshopPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    displayTitle(song),
+                    currentSourceName(),
                     color = Win.TextMain,
                     fontSize = if (wide) 20.sp else 17.sp,
                     fontWeight = FontWeight.ExtraBold, maxLines = 1,
@@ -2861,12 +3562,22 @@ internal fun Ui2WorkshopPanel(
                     onClick = {
                         tab = 0
                         expanded = 5
-                        startExport(Ui2ExportKind.FLAT_ZIP)
+                        if (sourceKind ==
+                            Ui2SourceKind.SONG
+                        ) {
+                            startExport(Ui2ExportKind.FLAT_ZIP)
+                        }
                     },
                     modifier = Modifier.semantics(
                         mergeDescendants = true,
                     ) {
-                        contentDescription = "快速导出网易版世界 zip"
+                        contentDescription = if (sourceKind ==
+                            Ui2SourceKind.SONG
+                        ) {
+                            "快速导出网易版世界 zip"
+                        } else {
+                            "去导出与注入（存档来源）"
+                        }
                     },
                     enabled = !exporting,
                     style = MochiButtonStyle.Filled,
@@ -2894,6 +3605,274 @@ internal fun Ui2WorkshopPanel(
                         fontWeight = FontWeight.Bold)
                 }
             }
+
+            // 单一来源选择器：全屏只认这一个当前来源，
+            // 01 选什么、06 自定义名/预览/主按钮/回执
+            // 全跟它走；切来源清上一来源的状态文案，
+            // 回执按来源键隐藏不混排。
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for ((kind, label, desc) in listOf(
+                    Triple(
+                        Ui2SourceKind.SONG,
+                        "所选歌",
+                        "曲库选歌注入存档",
+                    ),
+                    Triple(
+                        Ui2SourceKind.ARCHIVE,
+                        "存档里已有的歌",
+                        "扫描存档转换生成",
+                    ),
+                )) {
+                    val sel = sourceKind == kind
+                    MochiSurface(
+                        modifier = Modifier.weight(1f)
+                            .border(
+                                if (sel) 1.5.dp else 0.5.dp,
+                                if (sel) {
+                                    Win.TextMain
+                                } else {
+                                    Ui2.Highlight
+                                },
+                                Ui2.InnerRadius,
+                            ),
+                        enabled = !exporting && !archiveBusy,
+                        shape = Ui2.InnerRadius,
+                        color = if (sel) {
+                            Color(0xFF1E6B4A)
+                        } else {
+                            Ui2.CardFill
+                        },
+                        contentColor = if (sel) {
+                            Color.White
+                        } else {
+                            Win.TextMain
+                        },
+                        onClick = {
+                            if (!sel) {
+                                sourceKindName = kind.name
+                                status = null
+                                statusError = false
+                                copiedPlayCommand = null
+                                pendingInject = null
+                                injectRetry = null
+                            }
+                        },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(
+                                    horizontal = 14.dp,
+                                    vertical = 8.dp,
+                                ),
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    label,
+                                    color = if (sel) {
+                                        Color.White
+                                    } else {
+                                        Win.TextMain
+                                    },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    desc,
+                                    color = if (sel) {
+                                        Color.White
+                                            .copy(alpha = 0.8f)
+                                    } else {
+                                        Win.TextDim
+                                    },
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (sel) {
+                                Spacer(Modifier.width(6.dp))
+                                MochiSelectionCheck(true)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // 主按钮跟当前来源：所选歌=选存档注入副本；
+            // 存档来源=注入函数并导出该存档副本（未就绪
+            // 回 01 导入/扫描）。名字默认填好，06 可改。
+            val heroIsSong =
+                sourceKind == Ui2SourceKind.SONG
+            val heroBusy = exporting || archiveBusy
+            val heroReady = if (heroIsSong) {
+                song != null && parsed != null && !heroBusy
+            } else {
+                selectedArchiveEntry != null &&
+                    selectedArchiveScan != null &&
+                    (selectedArchiveScan?.playsoundCount ?: 0) > 0 &&
+                    !heroBusy
+            }
+            val heroEnabled = !heroBusy
+            val heroTitle = when {
+                heroBusy -> "正在处理，请稍等"
+                heroIsSong && song == null ->
+                    "先选一首歌，再注入存档"
+                heroIsSong && parseError != null ->
+                    "这首歌解析失败，暂不能注入"
+                heroIsSong && parsed == null ->
+                    "正在解析「${songExportTitle()}」…"
+                heroIsSong ->
+                    "选存档注入「${currentSourceName()}」"
+                selectedArchiveEntry == null ->
+                    "导入存档，扫描已有的歌"
+                selectedArchiveScan == null ->
+                    "扫描「${selectedArchiveEntry?.name}」"
+                (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
+                    "这个存档里没扫到歌"
+                else ->
+                    "注入「${currentSourceName()}」并导出副本"
+            }
+            val heroSub = when {
+                heroBusy -> stage.ifBlank {
+                    "导出/注入进行中"
+                }
+                heroIsSong && song == null ->
+                    "曲库为空 · 点这里看选曲（01）"
+                heroIsSong && parseError != null ->
+                    "点这里回 01 选曲查看原因"
+                heroIsSong && parsed == null ->
+                    "歌曲名已自动填好不用先填，06 可改；" +
+                        "解析完成点此选存档注入副本"
+                heroIsSong && parseWarning != null ->
+                    "⚠ 部分解析 · 歌曲名已自动填好，06 " +
+                        "可改；点此选存档，确认后注入生成" +
+                        "副本（原存档不动）"
+                heroIsSong ->
+                    "歌曲名已自动填好不用先填，06 可改；" +
+                        "点此选存档，确认后注入生成副本" +
+                        "（原存档不动）"
+                selectedArchiveEntry == null ->
+                    "点这里去 01 导入存档压缩包"
+                selectedArchiveScan == null ->
+                    "点这里去 01 扫描，曲名自动填好"
+                (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
+                    "点这里回 01 换一个存档扫描"
+                else ->
+                    "歌曲名已自动填好不用先填，06 可改；" +
+                        "点此注入函数并导出存档副本" +
+                        "（原存档不动）"
+            }
+            val heroGuard = remember { Ui2ClickGuard(500L) }
+            MochiSurface(
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(min = if (wide) 76.dp else 72.dp)
+                    .border(
+                        if (heroReady) 1.5.dp else 0.5.dp,
+                        if (heroReady) {
+                            Color.White.copy(alpha = 0.85f)
+                        } else {
+                            Ui2.Highlight
+                        },
+                        Ui2.CardRadius,
+                    )
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "$heroTitle。$heroSub"
+                    },
+                enabled = heroEnabled,
+                shape = Ui2.CardRadius,
+                color = if (heroReady) {
+                    Color(0xFF1E6B4A)
+                } else {
+                    Ui2.CardFill
+                },
+                contentColor = if (heroReady) {
+                    Color.White
+                } else {
+                    Win.TextMain
+                },
+                onClick = if (heroEnabled) {
+                    {
+                        if (heroGuard.tryAcquire()) {
+                            when {
+                                heroReady && heroIsSong -> {
+                                    pendingInjectKind =
+                                        Ui2ExportKind
+                                            .INJECT_FUNCTION
+                                    onPickSave()
+                                }
+                                heroReady && !heroIsSong -> {
+                                    selectedArchiveEntry?.let {
+                                        injectAndExportArchive(it)
+                                    }
+                                }
+                                else -> {
+                                    tab = 0
+                                    expanded = 0
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(
+                            horizontal = 18.dp,
+                            vertical = 12.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            heroTitle,
+                            color = if (heroReady) {
+                                Color.White
+                            } else {
+                                Win.TextMain
+                            },
+                            fontSize = if (wide) 19.sp else 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            heroSub,
+                            color = if (heroReady) {
+                                Color.White.copy(alpha = 0.85f)
+                            } else {
+                                Win.TextDim
+                            },
+                            fontSize = 12.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (heroEnabled) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "›",
+                            color = if (heroReady) {
+                                Color.White
+                            } else {
+                                Win.TextDim
+                            },
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
 
             // 页签按左右位置横滑：记录在右、流水线在左
             AnimatedContent(

@@ -8,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +47,11 @@ import ci.kz.kotiya.midiplayer.core2.CoreCoverEngine
 import ci.kz.kotiya.midiplayer.core2.CoreCoverKind
 import ci.kz.kotiya.midiplayer.core2.CoreCoverOverride
 import ci.kz.kotiya.midiplayer.core2.CoreCoverStore
+import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.basic.MochiSelectFrame
+import ui.feice.mochi.basic.MochiSelectionCheck
+import ui.feice.mochi.basic.MochiSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,12 +102,18 @@ internal fun Ui2CoverPickerDialog(
     }
 
     Dialog(onDismissRequest = onDismiss) {
+        // 内层卡：MochiSurface 换芯（原自绘 clip+background+
+        // border）；内边距与滚动原样。
+        MochiSurface(
+            modifier = Modifier.fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+            shape = Ui2.CardRadius,
+            color = Ui2.CardFill,
+            contentColor = Win.TextMain,
+        ) {
         Column(
             Modifier.fillMaxWidth()
-                .heightIn(max = 640.dp)
-                .clip(Ui2.CardRadius)
-                .background(Ui2.CardFill)
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
                 .padding(20.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -136,43 +146,49 @@ internal fun Ui2CoverPickerDialog(
                         val selected = current?.kind ==
                             CoreCoverKind.PRESET &&
                             current.ref == presetId
-                        Box(
-                            Modifier.weight(1f)
-                                .aspectRatio(1f)
-                                .clip(Ui2.InnerRadius)
-                                .border(
-                                    if (selected) 3.dp else 0.5.dp,
-                                    if (selected) {
-                                        Win.AccentBright
-                                    } else {
-                                        Ui2.Highlight
-                                    },
-                                    Ui2.InnerRadius,
-                                )
-                                .clickable(enabled = !busy) {
+                        // 预制格：MochiSelectFrame（选中同心描边+
+                        // 回弹、单选语义）+ SelectionCheck 勾 +
+                        // MochiBadge「已选」；库无 enabled，busy
+                        // 时吞点击（原 clickable enabled 同义）。
+                        MochiSelectFrame(
+                            selected = selected,
+                            onClick = {
+                                if (!busy) {
                                     CoreCoverStore.setPreset(
                                         context, scopeKey, presetId,
                                     )
                                     onStatus("封面已更换为预制图")
                                     onDismiss()
-                                },
-                            contentAlignment = Alignment.Center,
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                                .aspectRatio(1f),
+                            cornerRadius = ShellTokens.CornerSmall,
                         ) {
-                            PresetThumb(presetId, Modifier.fillMaxWidth())
-                            if (selected) {
-                                Text(
-                                    "已选", color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .background(
-                                            Color.Black.copy(alpha = 0.55f),
-                                        )
-                                        .padding(
-                                            horizontal = 6.dp,
-                                            vertical = 2.dp,
-                                        ),
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .aspectRatio(1f),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                PresetThumb(
+                                    presetId, Modifier.fillMaxWidth(),
                                 )
+                                if (selected) {
+                                    MochiSelectionCheck(
+                                        true,
+                                        Modifier.align(Alignment.TopEnd)
+                                            .padding(4.dp),
+                                    )
+                                    MochiBadge(
+                                        text = "已选",
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 4.dp),
+                                        color = Color.Black
+                                            .copy(alpha = 0.55f),
+                                        contentColor = Color.White,
+                                    )
+                                }
                             }
                         }
                     }
@@ -278,6 +294,7 @@ internal fun Ui2CoverPickerDialog(
                     onDismiss()
                 }
             }
+        }
         }
     }
 }

@@ -60,7 +60,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +91,9 @@ import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiWavyProgressBar
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderDefaults
@@ -120,40 +125,28 @@ private fun ui2InstrumentName(ch: CoreChannelInfo): String =
 private fun ui2TrackDisplayTitle(title: String): String =
     CoreLibrary.stripHashPrefix(title) ?: "未命名曲目"
 
-/** 无曲空态：单行提示 + 去曲库（不堆卡片、不放死按钮）。 */
+/** 无曲空态：MochiEmptyState + 去曲库（不堆卡片、不放死按钮）。
+ *  长降级文案进 message，短标题进 title，不截断原因。 */
 @Composable
 internal fun Ui2EmptyPanel(
     title: String,
     onGoLibrary: () -> Unit,
 ) {
-    BoxWithConstraints(
+    Box(
         Modifier.fillMaxSize().padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // 窄窗（分屏/竖屏）上下排，避免按钮把提示挤成省略号
-        if (maxWidth < 520.dp) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    title,
-                    color = Win.TextDim, fontSize = 14.sp,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(16.dp))
-                Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    color = Win.TextDim, fontSize = 14.sp,
-                    // 降级说明是长文案：允许换行到 4 行
-                    // 再省略，不把原因截成一截
-                    maxLines = 4, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(Modifier.width(16.dp))
-                Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
-            }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            MochiEmptyState(
+                title = if (title.length > 12) "暂时打不开" else title,
+                message = if (title.length > 12) title else null,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = title
+                },
+            )
+            Spacer(Modifier.height(16.dp))
+            Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
         }
     }
 }
@@ -862,11 +855,17 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                             state.soloChannels.isNotEmpty(),
                     ) { CorePlayer.clearMuteSolo() }
                 }
+                // 混音主控条：MochiSurface 容器换芯（原自绘
+                // clip+background+border），内边距原样。
+                MochiSurface(
+                    modifier = Modifier.fillMaxWidth()
+                        .border(0.5.dp, Ui2.Highlight, Ui2.SmallRadius),
+                    shape = Ui2.SmallRadius,
+                    color = Ui2.CardFillSoft,
+                    contentColor = Win.TextMain,
+                ) {
                 Box(
                     Modifier.fillMaxWidth()
-                        .clip(Ui2.SmallRadius)
-                        .background(Ui2.CardFillSoft)
-                        .border(0.5.dp, Ui2.Highlight, Ui2.SmallRadius)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     if (mixerWide) {
@@ -915,6 +914,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                             }
                         }
                     }
+                }
                 }
             }
             // DAW 框架：标尺行 + 轨道头/时间轴行
@@ -1001,11 +1001,17 @@ private fun DawFrame(
     val timeTextPx = with(density) { 9.sp.toPx() }
     val frameShape = RoundedCornerShape(14.dp)
 
-    BoxWithConstraints(
-        modifier.clip(frameShape)
-            .background(Ui2.CardFill)
+    // DAW 框架外框：MochiSurface 换芯（原自绘 clip+
+    // background+border）；内层 BoxWithConstraints 尺寸
+    // 口径不变，画布/标尺/轨道头原样。
+    MochiSurface(
+        modifier = modifier
             .border(0.5.dp, Ui2.Highlight, frameShape),
+        shape = frameShape,
+        color = Ui2.CardFill,
+        contentColor = Win.TextMain,
     ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         // 轨道头随窗宽分档且不超窗宽 46%：旧版手机写死 184dp，
         // 360dp 窗时间轴只剩 176dp；超宽屏又封顶 256dp 名称常省略。
         val headerTier = when {
@@ -1637,6 +1643,7 @@ private fun DawFrame(
             }
         }
     }
+    }
 }
 
 // ---------------- 三面板入口（统一 DAW） ----------------
@@ -1811,16 +1818,21 @@ internal fun Ui2ScorePanel(
     // 手势内读量化位置真值，与绘制口径一致
     val scaleNow by rememberUpdatedState(scale)
     val scoreBox: @Composable (Modifier) -> Unit = { mod ->
+        // 谱面框：MochiSurface 换芯（原自绘 clip+background+
+        // border）；点按跳转手势留在内层 Box，画布原样。
+        MochiSurface(
+            modifier = mod
+                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+            shape = Ui2.CardRadius,
+            color = if (Win.isDark) {
+                Color(0xFF101820).copy(alpha = 0.96f)
+            } else {
+                Color.White.copy(alpha = 0.96f)
+            },
+            contentColor = Win.TextMain,
+        ) {
         Box(
-            mod.clip(Ui2.CardRadius)
-                .background(
-                    if (Win.isDark) {
-                        Color(0xFF101820).copy(alpha = 0.96f)
-                    } else {
-                        Color.White.copy(alpha = 0.96f)
-                    },
-                )
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
+            Modifier.fillMaxSize()
                 .pointerInput(score, channel) {
                     if (score == null) return@pointerInput
                     detectTapGestures { offset ->
@@ -1851,18 +1863,36 @@ internal fun Ui2ScorePanel(
                         )
                     }
                 }
-            } else {
+            } else if (scoreError != null) {
                 Text(
-                    scoreError ?: "谱面解析中…",
-                    color = if (scoreError != null) {
-                        Color(0xFFF87171)
-                    } else {
-                        Win.TextDim
-                    },
+                    scoreError,
+                    color = Color(0xFFF87171),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(24.dp),
                 )
+            } else {
+                // 谱面解析加载：空态 + 不定波浪进度
+                Column(
+                    Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    MochiEmptyState(
+                        title = "谱面解析中…",
+                        modifier = Modifier.semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = "谱面解析中"
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    MochiWavyProgressBar(
+                        progress = null,
+                        modifier = Modifier.width(180.dp),
+                        color = Win.AccentBright,
+                        trackColor = Win.ButtonBg,
+                    )
+                }
             }
+        }
         }
     }
     val scoreControls: @Composable () -> Unit = {

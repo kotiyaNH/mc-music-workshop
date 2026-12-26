@@ -3,6 +3,16 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-26 · v27.8.9 残留全拆+窗口隐藏区+导出逻辑重做（vc73/build107，本地提交，未推送、真机未验）
+
+- 背景：kotiya「安卓还是不够彻底残留全部拆了」+真机视频窗口拖边错位/拖到底卡死+隐藏区域露一两厘米可拖回+导出逻辑全部重做+导出模块卡片。
+- 残留全拆：Ui2Card/StatusLine/EmptyState/SwitchRow/ModuleCard 换 MochiSurface/EmptyState；LatestMenu→MochiIconDropdown、TitleBarButton→MochiIconButton；FilePicker 整屏 Material 全换 Mochi（确认框/搜索/文本框/开关/勾选/空态）；EditorChip/SimPill/FpPill 定义换芯、模拟器 Slider→MochiSlider；歌词/音符行/曲目行/精选卡→MochiSurface，状态胶囊→MochiBadge，确认流程→MochiConfirmationDialog，空态加载→MochiEmptyState+不定波浪，CoverPicker→MochiSelectFrame。死代码删净：旧 backdrop 栈/手绘图标集/ui2WindowGlass 等，Ui2Theme 1265→562 行。Material 交互件 grep 清零（仅注释提及）。
+- 窗口根治：根因缩放实时吸附14dp粘跳+总位移过冲死区+整窗屏内clamp/Dock盖手柄。改吸附只松手8dp、增量重基准过冲当帧丢弃反向即动双轴独立、抓取冻结displayRect、slop补位移、底手柄避Dock；虚拟桌面隐藏区 keep-visible 屏内至少露约64dp可拖回，open/restore/snap/旋转不拉回。离线模拟 sim.py 全过（连续性/反向/横滑/fuzz/锚定/吸附/拖出拖回）。
+- 导出逻辑推倒重做双端：单一来源选择器（默认所选歌/可选存档已有音乐手动选才识别），曲名指令默认填好不用先填、点主按钮前任意改即时生效，置顶大按钮「注入所选歌」一眼可见，旧混排面板/脱节字段全拆，预览回执函数名同源。分享钮接通真分享。完成模块卡：注入完成已导出副本/导出完成未注入存档不混称，方式/进游戏表现/歌曲名+自定义指令名/导出了什么/注入了什么/分享。
+- 保留：红绿灯定版热区、Dock胶囊结构、窗口框/缩放、画布类（卷帘/五线谱/DAW/模拟器/封面）、全屏Dialog容器、Dock不定进度环（库无不定环API）、FpHoldPill/摇杆手势。
+- 自查10轮：1四线审计清点 2共享层换芯 3FilePicker整屏 4胶囊定义清片 5逐屏残留 6窗口根因审计 7离线拖动模拟全过 8导出双端重做对照 9preflight新增6g残留门全过 10git diff终检压仓workflow不入。版本27.8.9/107/vc73。
+- 未验：安卓/iOS编译（本机无JDK/SDK，云端验）、真机拖出拖回、LatestMenu展开方向、导出卡观感、Mochi真机触感。
+
 ## 2026-12-26 · v27.8.8 安卓 Mochi 全面重构（同批 vc72，五线并行，本地提交，未推送、未构建、真机未验）
 
 - 背景：kotiya「开始安卓的全面重构」+极致完美主义+多线并发不省额度。五线按屏并行（搜索音色歌单/工坊/设置/走带混音菜单对话框/Dock桌面）+主线共享层换芯。

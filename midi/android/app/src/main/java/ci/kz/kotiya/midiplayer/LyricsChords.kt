@@ -4,13 +4,12 @@ package ci.kz.kotiya.midiplayer
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -41,8 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -61,13 +61,18 @@ import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.ui2.Ui2
 import ci.kz.kotiya.midiplayer.ui2.Ui2Card
 import ci.kz.kotiya.midiplayer.ui2.Ui2Chip
-import ci.kz.kotiya.midiplayer.ui2.Ui2EmptyState
 import ci.kz.kotiya.midiplayer.ui2.Ui2SectionHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.basic.MochiSurface
 
 /**
  * 歌词 + 和弦（同步 iOS LyricsChordsView.swift，安卓多窗口形态）：
@@ -731,12 +736,41 @@ fun LyricsChordsPanel(
 ) {
     if (parsed == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Ui2EmptyState(
-                title = "未打开曲目",
-                hint = "先在曲库打开一首 MIDI，这里同步显示歌词与逐拍和弦",
-                actionText = if (onGoLibrary != null) "去曲库" else null,
-                onAction = onGoLibrary,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                MochiEmptyState(
+                    title = "未打开曲目",
+                    message = "先在曲库打开一首 MIDI，这里同步" +
+                        "显示歌词与逐拍和弦",
+                    modifier = Modifier.semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = "未打开曲目。先在曲库" +
+                            "打开一首 MIDI，这里同步显示歌词与逐拍和弦"
+                    },
+                )
+                if (onGoLibrary != null) {
+                    Spacer(Modifier.height(16.dp))
+                    MochiButton(
+                        onClick = { onGoLibrary.invoke() },
+                        modifier = Modifier.semantics(
+                            mergeDescendants = true,
+                        ) {
+                            contentDescription = "去曲库"
+                        },
+                        style = MochiButtonStyle.Glass,
+                        minHeight = 44.dp,
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp, vertical = 0.dp,
+                        ),
+                    ) {
+                        Text(
+                            "去曲库", color = Win.TextMain,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
         return
     }
@@ -969,32 +1003,18 @@ private fun chordDetail(
     return "本拍无足够音高信息"
 }
 
+/** 信息胶囊：MochiBadge 换芯，高亮/柔和两档色不变。 */
 @Composable
 private fun InfoChip(text: String, highlighted: Boolean) {
-    Box(
-        Modifier.clip(Ui2.Capsule)
-            .background(
-                if (highlighted) Win.Accent else Ui2.CardFillSoft,
-            )
-            .border(
-                0.5.dp,
-                if (highlighted) Color.Transparent else Ui2.Highlight,
-                Ui2.Capsule,
-            )
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    ) {
-        Text(
-            text,
-            color = if (highlighted) Win.OnAccent else Win.TextDim,
-            fontSize = 12.sp,
-            fontWeight = if (highlighted) {
-                FontWeight.Bold
-            } else {
-                FontWeight.Normal
-            },
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-    }
+    MochiBadge(
+        text = text,
+        color = if (highlighted) Win.Accent else Ui2.CardFillSoft,
+        contentColor = if (highlighted) {
+            Win.OnAccent
+        } else {
+            Win.TextDim
+        },
+    )
 }
 
 @Composable
@@ -1018,9 +1038,14 @@ private fun ProgressionCard(
         )
         Spacer(Modifier.height(10.dp))
         if (segments.isEmpty()) {
-            Text(
-                "无可识别和弦（纯打击乐或音符过少）",
-                color = Win.TextDim, fontSize = 13.sp,
+            MochiEmptyState(
+                title = "无可识别和弦",
+                message = "纯打击乐或音符过少",
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription =
+                        "无可识别和弦。纯打击乐或音符过少"
+                },
             )
             return@Ui2Card
         }
@@ -1040,36 +1065,34 @@ private fun ProgressionCard(
         ) {
             itemsIndexed(segments, key = { _, seg -> seg.id }) { _, seg ->
                 val isCurrent = seg.id == currentId
-                val interaction = remember(seg.id) {
-                    MutableInteractionSource()
-                }
-                Column(
-                    Modifier.heightIn(min = 48.dp)
-                        .clip(Ui2.InnerRadius)
-                        .background(
-                            if (isCurrent) Win.Accent else Ui2.CardFillSoft,
-                        )
-                        .border(
-                            0.5.dp,
-                            if (isCurrent) {
-                                Color.Transparent
-                            } else {
-                                Ui2.Highlight
-                            },
-                            Ui2.InnerRadius,
-                        )
+                // 和弦块：MochiSurface 按压高光+焦点环，
+                // 当前反色、点按 seek 与语义不变；描边走
+                // 内层叠层不被 Surface 底色盖住
+                MochiSurface(
+                    modifier = Modifier.heightIn(min = 48.dp)
                         .semantics(mergeDescendants = true) {
                             contentDescription = "和弦 ${seg.chord?.symbol}" +
                                 "，第 ${seg.bar} 小节 ${seg.beat} 拍，点按跳转"
                             stateDescription =
                                 if (isCurrent) "当前" else "未选中"
-                        }
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            role = Role.Button,
-                        ) { onSeek(seg.start) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        },
+                    shape = Ui2.InnerRadius,
+                    color = if (isCurrent) {
+                        Win.Accent
+                    } else {
+                        Ui2.CardFillSoft
+                    },
+                    contentColor = if (isCurrent) {
+                        Win.OnAccent
+                    } else {
+                        Win.TextMain
+                    },
+                    onClick = { onSeek(seg.start) },
+                ) {
+                Column(
+                    Modifier.padding(
+                        horizontal = 12.dp, vertical = 8.dp,
+                    ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -1092,6 +1115,14 @@ private fun ProgressionCard(
                         fontSize = 10.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (!isCurrent) {
+                    Box(
+                        Modifier.matchParentSize().border(
+                            0.5.dp, Ui2.Highlight, Ui2.InnerRadius,
+                        ),
+                    )
+                }
                 }
             }
         }
@@ -1133,9 +1164,15 @@ private fun LyricsCard(
         }
         Spacer(Modifier.height(8.dp))
         if (analysis.lines.isEmpty()) {
-            Ui2EmptyState(
+            MochiEmptyState(
                 title = "此曲无歌词",
-                hint = "导入带歌词（meta lyric）的 MIDI 后这里同步滚动",
+                message = "导入带歌词（meta lyric）的 MIDI " +
+                    "后这里同步滚动",
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = "此曲无歌词。导入带歌词" +
+                        "的 MIDI 后这里同步滚动"
+                },
             )
             return@Ui2Card
         }
@@ -1178,14 +1215,11 @@ private fun LyricRow(
     isPlaying: Boolean,
     onSeek: (Double) -> Unit,
 ) {
-    val interaction = remember(line.id) { MutableInteractionSource() }
-    Row(
-        Modifier.fillMaxWidth()
+    // 歌词行：MochiSurface 整行按压高光+焦点环，
+    // 当前行底色、点行 seek 与语义不变
+    MochiSurface(
+        modifier = Modifier.fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(Ui2.SmallRadius)
-            .background(
-                if (isCurrent) Win.SelectedSoft else Color.Transparent,
-            )
             .semantics(mergeDescendants = true) {
                 contentDescription = "歌词 ${line.text}，点按跳转"
                 stateDescription = when {
@@ -1193,12 +1227,18 @@ private fun LyricRow(
                     isPast -> "已唱"
                     else -> "未唱"
                 }
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onSeek(line.start) }
+            },
+        shape = Ui2.SmallRadius,
+        color = if (isCurrent) {
+            Win.SelectedSoft
+        } else {
+            Color.Transparent
+        },
+        contentColor = Win.TextMain,
+        onClick = { onSeek(line.start) },
+    ) {
+    Row(
+        Modifier.fillMaxWidth()
             .padding(
                 horizontal = 10.dp,
                 vertical = if (isCurrent) 10.dp else 7.dp,
@@ -1229,17 +1269,15 @@ private fun LyricRow(
                 val fraction = ((position - line.start) /
                     max(0.1, line.end - line.start))
                     .coerceIn(0.0, 1.0).toFloat()
-                Box(
-                    Modifier.fillMaxWidth().height(3.dp)
-                        .clip(Ui2.Capsule)
-                        .background(Win.TextDisabled.copy(alpha = 0.25f)),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(fraction).height(3.dp)
-                            .clip(Ui2.Capsule)
-                            .background(Win.Accent),
-                    )
-                }
+                // 当前行进度：MochiProgressBar 弹簧过渡，
+                // 高 3 与原自绘条一致
+                MochiProgressBar(
+                    progress = fraction,
+                    color = Win.Accent,
+                    trackColor = Win.TextDisabled
+                        .copy(alpha = 0.25f),
+                    height = 3.dp,
+                )
             }
         }
         Spacer(Modifier.width(8.dp))
@@ -1249,6 +1287,7 @@ private fun LyricRow(
             fontSize = 11.sp, fontFamily = FontFamily.Monospace,
             maxLines = 1,
         )
+    }
     }
 }
 

@@ -251,31 +251,39 @@ fun ShellRoot(
                                     .padding(vertical = ShellTokens.TitleGap),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Box(
-                                    Modifier.size(ShellTokens.TouchTarget)
-                                        .clip(
-                                            RoundedCornerShape(
-                                                ShellTokens.CornerSmall,
-                                            ),
-                                        )
-                                        .background(
-                                            ShellTokens.GlassTint
-                                                .copy(alpha = 0.72f),
-                                        )
+                                // 桌面图标砖：MochiSurface 换芯
+                                // （原自绘 clip+background+border）
+                                MochiSurface(
+                                    modifier = Modifier
+                                        .size(ShellTokens.TouchTarget)
                                         .border(
                                             0.5.dp, ShellTokens.GlassBorder,
                                             RoundedCornerShape(
                                                 ShellTokens.CornerSmall,
                                             ),
                                         ),
-                                    contentAlignment = Alignment.Center,
+                                    shape = RoundedCornerShape(
+                                        ShellTokens.CornerSmall,
+                                    ),
+                                    color = ShellTokens.GlassTint
+                                        .copy(alpha = 0.72f),
+                                    contentColor =
+                                        ShellTokens.TextPrimary,
                                 ) {
-                                    Icon(
-                                        kind.icon(),
-                                        contentDescription = null,
-                                        tint = ShellTokens.TextPrimary,
-                                        modifier = Modifier.size(24.dp),
-                                    )
+                                    Box(
+                                        Modifier.fillMaxSize(),
+                                        contentAlignment =
+                                            Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            kind.icon(),
+                                            contentDescription = null,
+                                            tint =
+                                                ShellTokens.TextPrimary,
+                                            modifier =
+                                                Modifier.size(24.dp),
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.height(ShellTokens.IconGap))
                                 Text(

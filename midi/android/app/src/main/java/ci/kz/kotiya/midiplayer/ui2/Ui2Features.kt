@@ -98,6 +98,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiCheckbox
 import ui.feice.mochi.basic.MochiCheckboxDefaults
+import ui.feice.mochi.basic.MochiConfirmationDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderDefaults
@@ -177,14 +180,20 @@ internal fun Ui2FeaturesEntryButton(
                 Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier
+                // 全屏面板内层：MochiSurface 换芯（原自绘
+                // clip+background+border）；Dialog 容器与
+                // 94%×92% 尺寸口径不变。
+                MochiSurface(
+                    modifier = Modifier
                         .width(minOf(maxWidth * 0.94f, 1240.dp))
                         .height(maxHeight * 0.92f)
-                        .clip(Ui2.CardRadius)
-                        .background(Ui2.CardFill)
-                        .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                        .padding(24.dp),
+                        .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+                    shape = Ui2.CardRadius,
+                    color = Ui2.CardFill,
+                    contentColor = Win.TextMain,
+                ) {
+                Box(
+                    Modifier.fillMaxSize().padding(24.dp),
                 ) {
                     Ui2FeaturesPanel(
                     library = library,
@@ -194,6 +203,7 @@ internal fun Ui2FeaturesEntryButton(
                     },
                         onClose = { open = false },
                     )
+                }
                 }
             }
         }
@@ -357,16 +367,35 @@ private fun FeatureTextField(
 
 /** 空态：MochiEmptyState 模糊淡入，保留读屏 polite 播报。 */
 @Composable
-private fun FeatureEmptyState(title: String, hint: String? = null) {
-    MochiEmptyState(
-        title = title,
-        message = hint,
-        modifier = Modifier.semantics {
-            liveRegion = LiveRegionMode.Polite
-            contentDescription =
-                if (hint.isNullOrBlank()) title else "$title。$hint"
-        },
-    )
+private fun FeatureEmptyState(
+    title: String,
+    hint: String? = null,
+    loading: Boolean = false,
+) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        MochiEmptyState(
+            title = title,
+            message = hint,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription =
+                    if (hint.isNullOrBlank()) title else "$title。$hint"
+            },
+        )
+        if (loading) {
+            Spacer(Modifier.height(8.dp))
+            // 加载中：不定波浪进度（无总量扫过）
+            MochiWavyProgressBar(
+                progress = null,
+                modifier = Modifier.fillMaxWidth(0.6f),
+                color = Win.AccentBright,
+                trackColor = Win.ButtonBg,
+            )
+        }
+    }
 }
 
 /**
@@ -459,6 +488,7 @@ private fun PlaylistsTab(
     var renamingId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<CorePlaylist?>(null) }
     var coverPlaylist by remember { mutableStateOf<CorePlaylist?>(null) }
     val coverContext = androidx.compose.ui.platform.LocalContext.current
     coverPlaylist?.let { target ->
@@ -469,6 +499,35 @@ private fun PlaylistsTab(
             onStatus = { status = it },
         )
     }
+    // 删歌单确认：危险红字/点外取消；确认才清封面+删歌单，
+    // 库先执行 onClick 再回调 onDismissRequest 关框。
+    MochiConfirmationDialog(
+        visible = deleteTarget != null,
+        onDismissRequest = { deleteTarget = null },
+        title = "确认删除歌单？",
+        message = "将删除歌单「${deleteTarget?.name ?: ""}」" +
+            "（含其自定义封面），歌单里的曲目文件不受影响。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "删除歌单",
+                role = MochiDialogActionRole.Destructive,
+                onClick = {
+                    deleteTarget?.let { target ->
+                        CoreCoverStore.clear(
+                            coverContext,
+                            CoreCoverStore.playlistKey(target.id),
+                        )
+                        store.delete(target.id)
+                        status = "已删除歌单「${target.name}」"
+                    }
+                },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -564,13 +623,10 @@ private fun PlaylistsTab(
                         Ui2GhostButton("更换封面") {
                             coverPlaylist = playlist
                         }
+                        // 删歌单先确认（MochiConfirmationDialog
+                        // 在下方组合），不再点按即删
                         Ui2GhostButton("删除歌单", danger = true) {
-                            CoreCoverStore.clear(
-                                coverContext,
-                                CoreCoverStore.playlistKey(playlist.id),
-                            )
-                            store.delete(playlist.id)
-                            status = "已删除歌单「${playlist.name}」"
+                            deleteTarget = playlist
                         }
                     }
                     Ui2Expand(renamingId == playlist.id) {
@@ -949,6 +1005,7 @@ private fun RecommendTab(
                 } else {
                     "先导入 MIDI，或到「在线曲库」粘贴直链下载。"
                 },
+                loading = isLoading,
             )
             items.isEmpty() -> FeatureEmptyState(
                 "暂时没有可推荐的曲目",
@@ -1692,7 +1749,7 @@ private fun BatchTab(
     var exporting by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf<String?>(null) }
     var receipts by remember { mutableStateOf<List<BatchReceipt>>(emptyList()) }
-    var confirmMismatch by remember { mutableStateOf(false) }
+    var showMismatchDialog by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
 
     val style = remember {
@@ -1758,17 +1815,17 @@ private fun BatchTab(
         val pruned = next intersect trackIds
         if (pruned != selected) {
             selected = pruned
-            confirmMismatch = false
+            showMismatchDialog = false
         }
     }
     LaunchedEffect(trackIds) {
         if (selected != effectiveSelected) {
             selected = effectiveSelected
-            confirmMismatch = false
+            showMismatchDialog = false
         }
     }
 
-    fun startExport() {
+    fun startExport(force: Boolean = false) {
         // 导出当刻重读工坊语法/加密：批量页已组合时在工坊
         // 窗改了选择，remember 的旧值不许悄悄沿用
         val freshStyle = CommandStyle.entries.firstOrNull {
@@ -1808,10 +1865,10 @@ private fun BatchTab(
         }
         val chosen = tracks.filter { it.id in effectiveSelected }
         if (chosen.isEmpty() || exporting) return
-        if (mismatch && !confirmMismatch) {
-            confirmMismatch = true
-            progressText = "警告：你选的是${syntaxLabel}，与该格式通常用的" +
-                "语法不一致，进游戏可能无声。再点一次按${syntaxLabel}继续。"
+        if (mismatch && !force) {
+            // 语法不一致确认走 MochiConfirmationDialog
+            // （原两步「再点一次」退役），确认才 force 导出
+            showMismatchDialog = true
             return
         }
         exporting = true
@@ -1851,7 +1908,7 @@ private fun BatchTab(
                 progressText = "批量导出失败：${e.message ?: "未知错误"}"
             } finally {
                 exporting = false
-                confirmMismatch = false
+                showMismatchDialog = false
             }
         }
     }
@@ -1871,7 +1928,7 @@ private fun BatchTab(
                 selectedIndex = kind.ordinal,
                 onSelect = {
                     kind = BatchKind.entries[it]
-                    confirmMismatch = false
+                    showMismatchDialog = false
                 },
                 scrollable = true,
             )
@@ -1897,15 +1954,14 @@ private fun BatchTab(
                 Ui2GhostButton("取消导出", danger = true) { job?.cancel() }
             } else {
                 Ui2PrimaryButton(
-                    if (confirmMismatch) "确认按${syntaxLabel}导出"
-                    else "批量导出 ${effectiveSelected.size} 首",
+                    "批量导出 ${effectiveSelected.size} 首",
                     enabled = effectiveSelected.isNotEmpty(),
                 ) { startExport() }
             }
         }
         progressText?.let {
             Spacer(Modifier.height(8.dp))
-            Ui2StatusLine(it, isError = mismatch && confirmMismatch)
+            Ui2StatusLine(it)
         }
         if (receipts.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -1980,6 +2036,26 @@ private fun BatchTab(
             }
         }
     }
+    // 批量导出语法警告确认：确认按所选语法继续，取消不导出；
+    // 选择/格式变化时 showMismatchDialog 已重置（见上）。
+    MochiConfirmationDialog(
+        visible = showMismatchDialog,
+        onDismissRequest = { showMismatchDialog = false },
+        title = "语法不一致，继续导出？",
+        message = "你选的是${syntaxLabel}，与该格式通常用的" +
+            "语法不一致，进游戏可能无声。确认按${syntaxLabel}继续？",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "按${syntaxLabel}导出",
+                role = MochiDialogActionRole.Destructive,
+                onClick = { startExport(force = true) },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
 }
 
 /**

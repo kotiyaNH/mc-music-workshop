@@ -15,11 +15,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -85,6 +83,7 @@ import ci.kz.kotiya.midiplayer.core2.CoreNote
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
+import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.util.Locale
 import kotlin.math.abs
@@ -93,20 +92,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiBadge
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogTextField
 import ui.feice.mochi.basic.MochiDropdownDefaults
+import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderDefaults
+import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
@@ -426,10 +429,29 @@ private fun TrackRow(
         isCurrent -> Color(0xFFD8EEF5).copy(alpha = 0.96f)
         else -> Ui2.CardFill
     }
-    Ui2Card(
-        modifier.fillMaxWidth().clip(Ui2.CardRadius).clickable { onPlay() },
-        fill = fill,
+    // 曲目行整卡：MochiSurface 按压高光+焦点环（原 Ui2Card
+    // 裸 clickable 无反馈）；顶部高光渐变与卡内边距原样保留，
+    // 行内收藏/菜单钮各自消费点击不触发整行。
+    MochiSurface(
+        modifier = modifier.fillMaxWidth()
+            .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+        shape = Ui2.CardRadius,
+        color = fill,
+        contentColor = Win.TextMain,
+        onClick = onPlay,
     ) {
+        Box(
+            Modifier.fillMaxWidth().height(46.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
+        Column(Modifier.padding(ShellTokens.CardPadding)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 长按封面直接换封面（菜单里也有入口）
             Box(
@@ -537,6 +559,7 @@ private fun TrackRow(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -702,26 +725,16 @@ internal fun Ui2LibraryPanel(
 
         when {
             isLoading && tracks.isEmpty() -> {
-                Ui2Card(Modifier.fillMaxWidth()) {
-                    Text(
-                        "正在扫描曲库…",
-                        color = Win.TextMain, fontSize = m.titleSp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                ExtraLoadingState("正在扫描曲库…")
             }
             tracks.isEmpty() -> {
-                Ui2Card(Modifier.fillMaxWidth()) {
-                    Text(
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ExtraEmptyState(
                         "曲库还是空的",
-                        color = Win.TextMain,
-                        fontSize = (m.titleSp.value + 2f).sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
                         "导入 .mid / .midi 后，点一首就能播放。",
-                        color = Win.TextDim, fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(16.dp))
                     Row {
@@ -734,8 +747,11 @@ internal fun Ui2LibraryPanel(
                 }
             }
             filtered.isEmpty() -> {
-                Ui2Card(Modifier.fillMaxWidth()) {
-                    Text(
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ExtraEmptyState(
                         if (query.isNotBlank()) {
                             "没有找到「${query.trim()}」"
                         } else if (filter == "fav") {
@@ -743,17 +759,11 @@ internal fun Ui2LibraryPanel(
                         } else {
                             "还没有最近播放"
                         },
-                        color = Win.TextMain, fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
                         when {
                             query.isNotBlank() -> "换个关键词试试。"
                             filter == "fav" -> "点曲目右侧的 ☆ 收藏。"
                             else -> "播一首就会出现在这里。"
                         },
-                        color = Win.TextDim, fontSize = 13.sp,
                     )
                     Spacer(Modifier.height(16.dp))
                     Row {
@@ -788,26 +798,21 @@ internal fun Ui2LibraryPanel(
                             ) {
                                 items(featured, key = { "feat-${it.id}" }) { track ->
                                     val title = displayTitles[track.id] ?: track.title
-                                    val coverInteraction = remember(track.id) {
-                                        MutableInteractionSource()
-                                    }
-                                    val coverScale =
-                                        rememberPressScale(coverInteraction)
-                                    Box(
-                                        Modifier.size(width = m.featuredW, height = m.featuredH)
-                                            .graphicsLayer {
-                                                scaleX = coverScale
-                                                scaleY = coverScale
-                                            }
-                                            .clip(Ui2.CardRadius)
-                                            .clickable(
-                                                interactionSource =
-                                                    coverInteraction,
-                                                indication = null,
-                                            ) {
-                                                playOrToggle(library, track, tracks)
-                                            },
+                                    // 精选卡：MochiSurface 按压高光换芯，
+                                    // 删自绘 rememberPressScale 缩放。
+                                    MochiSurface(
+                                        modifier = Modifier.size(
+                                            width = m.featuredW,
+                                            height = m.featuredH,
+                                        ),
+                                        shape = Ui2.CardRadius,
+                                        color = Color.Transparent,
+                                        contentColor = Color.White,
+                                        onClick = {
+                                            playOrToggle(library, track, tracks)
+                                        },
                                     ) {
+                                    Box(Modifier.fillMaxSize()) {
                                         TrackCover(track, Modifier.fillMaxSize())
                                         Column(
                                             Modifier.align(Alignment.BottomStart)
@@ -842,34 +847,28 @@ internal fun Ui2LibraryPanel(
                                             )
                                         }
                                         if (playerState.currentTrack?.id == track.id) {
-                                            Box(
-                                                Modifier.align(Alignment.TopEnd)
-                                                    .padding(8.dp)
-                                                    .clip(Ui2.Capsule)
-                                                    .background(Ui2.Scrim)
-                                                    .padding(
-                                                        horizontal = 8.dp,
-                                                        vertical = 4.dp,
-                                                    ),
-                                            ) {
-                                                Text(
-                                                    when {
-                                                        playerState.failedTrackId ==
-                                                            track.id ->
-                                                            "打开失败，点按重试"
-                                                        playerState.soundFontLoading ||
-                                                            playerState.isPreparing ->
-                                                            "音色加载中…"
-                                                        playerState.isPlaying ->
-                                                            "播放中"
-                                                        else -> "已暂停"
-                                                    },
-                                                    color = Color.White,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                            }
+                                            // 状态胶囊：MochiBadge（原自绘
+                                            // clip+background+padding）
+                                            MochiBadge(
+                                                text = when {
+                                                    playerState.failedTrackId ==
+                                                        track.id ->
+                                                        "打开失败，点按重试"
+                                                    playerState.soundFontLoading ||
+                                                        playerState.isPreparing ->
+                                                        "音色加载中…"
+                                                    playerState.isPlaying ->
+                                                        "播放中"
+                                                    else -> "已暂停"
+                                                },
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp),
+                                                color = Ui2.Scrim,
+                                                contentColor = Color.White,
+                                            )
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -1090,18 +1089,22 @@ private fun SoundFontList(
             )
             if (progress >= 0f) {
                 ProgressBar(progress)
+            } else {
+                // 无总量：不定波浪进度，不再只有一行文字
+                MochiWavyProgressBar(
+                    progress = null,
+                    modifier = Modifier.fillMaxWidth().semantics {
+                        contentDescription = "正在导入「$name」"
+                    },
+                    color = Color(0xFF22A8C7),
+                    trackColor = Win.ButtonBg,
+                )
             }
         }
         Ui2StatusLine(status)
 
         if (entries.isEmpty()) {
-            Ui2Card(Modifier.fillMaxWidth()) {
-                Text(
-                    "音色库列表加载中…",
-                    color = Win.TextMain, fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            ExtraLoadingState("音色库列表加载中…")
         }
         for (chunk in entries.chunked(columns.coerceAtLeast(1))) {
           Row(
@@ -1159,9 +1162,13 @@ private fun SoundFontList(
                     }
                     Spacer(Modifier.width(8.dp))
                     when {
-                        downloading -> Ui2Chip("下载中", selected = true) {
-                            status = "「${entry.shortName}」正在下载，进度见下方"
-                        }
+                        // 状态 chip 转 MochiBadge：只表状态不再
+                        // 冒充可点（进度在卡下方明示）
+                        downloading -> MochiBadge(
+                            text = "下载中",
+                            color = Ui2.Accent.copy(alpha = 0.20f),
+                            contentColor = Ui2.Accent,
+                        )
                         entry.isDownloadable && !entry.isDownloaded ->
                             Ui2PrimaryButton(
                                 if (download?.error != null) "重试下载" else "下载",
@@ -1169,9 +1176,11 @@ private fun SoundFontList(
                                 status = ""
                                 store.download(entry)
                             }
-                        inUse -> Ui2Chip("使用中", selected = true) {
-                            status = "「${entry.shortName}」正在使用"
-                        }
+                        inUse -> MochiBadge(
+                            text = "使用中",
+                            color = Ui2.Accent.copy(alpha = 0.20f),
+                            contentColor = Ui2.Accent,
+                        )
                         else -> Ui2PrimaryButton("选用") {
                             status = ""
                             confirmDeleteId = null
@@ -1180,20 +1189,10 @@ private fun SoundFontList(
                     }
                     if (canDelete && !downloading) {
                         Spacer(Modifier.width(8.dp))
-                        if (confirmDeleteId == entry.id) {
-                            Ui2GhostButton("确认删除", danger = true) {
-                                deleteEntry(entry)
-                            }
-                        } else {
-                            Ui2GhostButton("删除", danger = true) {
-                                confirmDeleteId = entry.id
-                                status = if (entry.isDownloadable) {
-                                    "再点一次「确认删除」删掉「${entry.shortName}」" +
-                                        "的下载文件（${entry.sizeLabel}）"
-                                } else {
-                                    "再点一次「确认删除」删掉导入的「${entry.shortName}」"
-                                }
-                            }
+                        // 删除确认走 MochiConfirmationDialog
+                        // （原两步「再点一次」退役）
+                        Ui2GhostButton("删除", danger = true) {
+                            confirmDeleteId = entry.id
                         }
                     }
                 }
@@ -1208,6 +1207,16 @@ private fun SoundFontList(
                             color = Win.TextDim, fontSize = 12.sp,
                         )
                     } else {
+                        MochiWavyProgressBar(
+                            progress = null,
+                            modifier = Modifier.fillMaxWidth()
+                                .semantics {
+                                    contentDescription = "下载中"
+                                },
+                            color = Color(0xFF22A8C7),
+                            trackColor = Win.ButtonBg,
+                        )
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             "下载中…",
                             color = Win.TextDim, fontSize = 12.sp,
@@ -1229,6 +1238,66 @@ private fun SoundFontList(
         Text(
             "只支持 .sf2，SF3 / DLS 不支持。",
             color = Win.TextDim, fontSize = 12.sp,
+        )
+    }
+    // 音色删除确认：危险红字/点外取消，确认逻辑与原两步
+    // 一致（正用先切回随包库再删，见 deleteEntry）；库先
+    // 执行 onClick 再回调 onDismissRequest 关框。
+    val confirmEntry = entries.firstOrNull { it.id == confirmDeleteId }
+    MochiConfirmationDialog(
+        visible = confirmEntry != null,
+        onDismissRequest = { confirmDeleteId = null },
+        title = "确认删除音色库？",
+        message = if (confirmEntry?.isDownloadable == true) {
+            "将删掉「${confirmEntry.shortName}」的下载文件" +
+                "（${confirmEntry.sizeLabel}），需要时可重新下载。"
+        } else {
+            "将删掉导入的「${confirmEntry?.shortName ?: ""}」，" +
+                "删后需重新导入 .sf2。"
+        },
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "确认删除",
+                role = MochiDialogActionRole.Destructive,
+                onClick = { confirmEntry?.let { deleteEntry(it) } },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
+}
+
+/** 空态：MochiEmptyState 居中，动作钮由调用方排在下方。 */
+@Composable
+private fun ExtraEmptyState(title: String, message: String? = null) {
+    MochiEmptyState(
+        title = title,
+        message = message,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription =
+                if (message.isNullOrBlank()) title else "$title。$message"
+        },
+    )
+}
+
+/** 加载态：MochiEmptyState + 不定波浪进度（无总量时扫过）。 */
+@Composable
+private fun ExtraLoadingState(title: String, message: String? = null) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ExtraEmptyState(title, message)
+        Spacer(Modifier.height(8.dp))
+        MochiWavyProgressBar(
+            progress = null,
+            modifier = Modifier.fillMaxWidth(0.6f).semantics {
+                contentDescription = title
+            },
+            color = Color(0xFF22A8C7),
+            trackColor = Win.ButtonBg,
         )
     }
 }
@@ -1353,19 +1422,16 @@ internal fun Ui2SearchPanel(
             SearchField(query, "输入曲名搜索…", metrics = m) { query = it }
             when {
                 isLoading && tracks.isEmpty() -> {
-                    Ui2StatusLine("正在扫描曲库…")
+                    ExtraLoadingState("正在扫描曲库…")
                 }
                 tracks.isEmpty() -> {
-                    Ui2Card(Modifier.fillMaxWidth()) {
-                        Text(
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ExtraEmptyState(
                             "还没有可搜索的曲目",
-                            color = Win.TextMain, fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
                             "先导入 .mid / .midi 文件。",
-                            color = Win.TextDim, fontSize = 13.sp,
                         )
                         Spacer(Modifier.height(16.dp))
                         Row {
@@ -1378,16 +1444,13 @@ internal fun Ui2SearchPanel(
                     }
                 }
                 results.isEmpty() -> {
-                    Ui2Card(Modifier.fillMaxWidth()) {
-                        Text(
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ExtraEmptyState(
                             "没有找到「${query.trim()}」",
-                            color = Win.TextMain, fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
                             "换个关键词，或清除搜索。",
-                            color = Win.TextDim, fontSize = 13.sp,
                         )
                         Spacer(Modifier.height(16.dp))
                         Ui2PrimaryButton("清除搜索") { query = "" }
@@ -1475,6 +1538,15 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                 if (playerState.soundFontLoading) {
                     Spacer(Modifier.height(8.dp))
                     Ui2StatusLine("正在加载音色库…")
+                    Spacer(Modifier.height(8.dp))
+                    MochiWavyProgressBar(
+                        progress = null,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "正在加载音色库"
+                        },
+                        color = Color(0xFF22A8C7),
+                        trackColor = Win.ButtonBg,
+                    )
                 }
             }
         }
@@ -1690,16 +1762,32 @@ internal fun Ui2ControlPanel(
     }
     // 通栏进工坊卡（>=1040 与正在播放并排）
     val workshopCard: @Composable (Modifier) -> Unit = { cardModifier ->
-        Ui2Card(
-            cardModifier.clip(Ui2.CardRadius).clickable {
-                onOpenWindow(Win2Kind.WORKSHOP)
-            },
-            fill = if (Win.isDark) {
+        // 工坊卡整卡：MochiSurface 按压高光（原 Ui2Card 裸
+        // clickable）；内边距与高光渐变原样，钮内点击自消费。
+        MochiSurface(
+            modifier = cardModifier
+                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
+            shape = Ui2.CardRadius,
+            color = if (Win.isDark) {
                 Color(0xFF123B33).copy(alpha = 0.96f)
             } else {
                 Color(0xFFD9F0E7).copy(alpha = 0.96f)
             },
+            contentColor = Win.TextMain,
+            onClick = { onOpenWindow(Win2Kind.WORKSHOP) },
         ) {
+            Box(
+                Modifier.fillMaxWidth().height(46.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.10f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
+            Column(Modifier.padding(ShellTokens.CardPadding)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -1719,6 +1807,7 @@ internal fun Ui2ControlPanel(
                     onOpenWindow(Win2Kind.WORKSHOP)
                 }
             }
+            }
         }
     }
     Column(
@@ -1728,7 +1817,7 @@ internal fun Ui2ControlPanel(
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
         if (isLoading) {
-            Ui2StatusLine("正在扫描曲库…")
+            ExtraLoadingState("正在扫描曲库…")
         }
 
         // 统计区：窄窗 2x2，平板四项一行吃满宽度。
@@ -1773,47 +1862,36 @@ internal fun Ui2ControlPanel(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
                 itemsIndexed(strip, key = { _, track -> track.id }) { _, track ->
                     val title = displayTitles[track.id] ?: track.title
-                    val stripInteraction = remember(track.id) {
-                        MutableInteractionSource()
-                    }
-                    val stripScale = rememberPressScale(stripInteraction)
-                    Column(
-                        Modifier.width(m.strip)
-                            .graphicsLayer {
-                                scaleX = stripScale; scaleY = stripScale
-                            }
-                            .clickable(
-                                interactionSource = stripInteraction,
-                                indication = null,
-                            ) {
-                                playOrToggle(library, track, tracks)
-                                onOpenWindow(Win2Kind.TRANSPORT)
-                            },
+                    // 近期条：MochiSurface 按压高光换芯，删自绘
+                    // rememberPressScale 缩放与裸 clickable。
+                    MochiSurface(
+                        modifier = Modifier.width(m.strip),
+                        shape = Ui2.CardRadius,
+                        color = Color.Transparent,
+                        contentColor = Win.TextMain,
+                        onClick = {
+                            playOrToggle(library, track, tracks)
+                            onOpenWindow(Win2Kind.TRANSPORT)
+                        },
                     ) {
+                    Column(Modifier.fillMaxWidth()) {
                         Box(
                             Modifier.size(m.strip).clip(Ui2.CardRadius),
                         ) {
                             TrackCover(track, Modifier.fillMaxSize())
                             if (current?.id == track.id) {
-                                Box(
-                                    Modifier.align(Alignment.BottomStart)
-                                        .fillMaxWidth()
-                                        .background(Ui2.Scrim)
-                                        .padding(
-                                            horizontal = 10.dp, vertical = 5.dp,
-                                        ),
-                                ) {
-                                    Text(
-                                        if (playerState.isPlaying) {
-                                            "播放中"
-                                        } else {
-                                            "已暂停"
-                                        },
-                                        color = Color.White,
-                                        fontSize = (m.subSp.value - 1f).sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
+                                MochiBadge(
+                                    text = if (playerState.isPlaying) {
+                                        "播放中"
+                                    } else {
+                                        "已暂停"
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(8.dp),
+                                    color = Ui2.Scrim,
+                                    contentColor = Color.White,
+                                )
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -1830,6 +1908,7 @@ internal fun Ui2ControlPanel(
                             fontSize = (m.subSp.value - 1f).sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                    }
                     }
                 }
             }
@@ -1981,23 +2060,18 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             if (playerState.isPreparing ||
                 playerState.soundFontLoading
             ) {
-                Box(
-                    Modifier.align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .clip(Ui2.Capsule)
-                        .background(Ui2.Scrim)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        if (playerState.soundFontLoading) {
-                            "音色加载中…"
-                        } else {
-                            "准备中…"
-                        },
-                        color = Color.White, fontSize = m.subSp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                // 加载胶囊：MochiBadge（原自绘 clip+background）
+                MochiBadge(
+                    text = if (playerState.soundFontLoading) {
+                        "音色加载中…"
+                    } else {
+                        "准备中…"
+                    },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(16.dp),
+                    color = Ui2.Scrim,
+                    contentColor = Color.White,
+                )
             }
         }
     }

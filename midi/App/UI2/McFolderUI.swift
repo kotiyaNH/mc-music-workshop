@@ -39,15 +39,10 @@ final class WCMcFolderStore: ObservableObject {
     /// 不被识别覆盖（只覆盖自动填的名）。
     @Published var outputName = "playsound"
     /// 存档导入曲名（活动栏显示，可重命名）。
-    /// 默认填原曲名：工坊所选曲原名优先，其次
-    /// 存档内识别曲名（核心暂未提供该字段）；
-    /// 绝不拿存档名冒充，实在无原名留空提示填。
+    /// 默认填存档内识别原曲名；绝不借工坊选曲名、
+    /// 不拿存档名冒充，实在无原名留空提示填。
     @Published var songDisplayName = ""
-    /// 工坊所选曲原名（WorkshopUI 下传，与
-    /// 存档导入曲名同屏分两行显示，不混源）。
-    @Published private(set) var workshopSongTitle: String?
-    /// 存档内识别原曲名（活动栏默认名优先级
-    /// 最高：识别名 > 工坊名；手改后手改优先）。
+    /// 存档内识别原曲名（活动栏默认名；手改优先）。
     @Published private(set) var detectedTitle: String?
     /// 生成预览报告（generationReport 真调用：
     /// 界面音数/时长/去重排除警告与实际生成
@@ -55,6 +50,43 @@ final class WCMcFolderStore: ObservableObject {
     @Published private(set) var generationPreview:
         WCMcGenerationReport?
     @Published private(set) var generationPreviewError: String?
+    /// 预览快照口径：报告是按哪个输出名/语法算的。
+    /// 改字段后旧报告（如旧函数名 m_1）立刻失效，
+    /// 界面只显示新净化名+更新中，不拿旧名冒充。
+    @Published private(set) var generationPreviewOutputName: String?
+    @Published private(set) var generationPreviewSyntax:
+        WCCommandSyntax?
+    var generationPreviewIsCurrent: Bool {
+        generationPreview != nil
+            && generationPreviewOutputName == outputName
+            && generationPreviewSyntax == currentSyntax
+    }
+    /// 完成卡（存档来源）：生成时快照，字段后改
+    /// 只标过期；分享按钮重开同一批文件。
+    @Published private(set) var doneCard: WCExportDoneCard?
+    private var doneCardShareURLs: [URL] = []
+    private var doneCardOutputName: String?
+    private var doneCardDisplayName: String?
+    private var doneCardSyntax: WCCommandSyntax?
+    var receiptFieldsStale: Bool {
+        guard doneCard != nil else { return false }
+        return doneCardOutputName != outputName
+            || doneCardDisplayName
+                != activityBarTitle(outputName: outputName)
+            || doneCardSyntax != currentSyntax
+    }
+    func reshareDoneCard() {
+        guard !doneCardShareURLs.isEmpty,
+              doneCardShareURLs.allSatisfy({
+                  FileManager.default.fileExists(
+                      atPath: $0.path)
+              }) else {
+            setStatus("分享失败：缓存文件已清理，请重新生成。",
+                      error: true)
+            return
+        }
+        presentShare(doneCardShareURLs)
+    }
     /// 当前所选实际语法（视图按三档解析下传，
     /// 预览/生成/注入/自检全链同值）。
     private(set) var currentSyntax: WCCommandSyntax = .netease
@@ -69,22 +101,6 @@ final class WCMcFolderStore: ObservableObject {
     /// 用户编辑导入曲名时调用（自动预填不算）。
     func markSongDisplayNameEdited() {
         songDisplayNameEdited = true
-    }
-
-    /// 工坊选曲变化下传：未手改导入曲名且无
-    /// 存档识别名时，自动预填才跟随工坊原名
-    /// （优先级：识别名 > 工坊名）。
-    func setWorkshopSongTitle(_ title: String?) {
-        let cleaned = title?.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        let value = (cleaned?.isEmpty == false)
-            ? cleaned : nil
-        guard value != workshopSongTitle else { return }
-        workshopSongTitle = value
-        // 断借名（27.8.7）：存档扫描的音符与工坊
-        // 选曲不是同一首，导入曲名绝不跟随工坊名
-        // 预填——借名正是「选的和播的不是一个」
-        // 的来源。工坊所选只作只读对照行。
     }
 
     /// 视图下传所选实际语法并刷新生成预览。
@@ -107,6 +123,8 @@ final class WCMcFolderStore: ObservableObject {
         else {
             generationPreview = nil
             generationPreviewError = nil
+            generationPreviewOutputName = nil
+            generationPreviewSyntax = nil
             return
         }
         let name = outputName
@@ -125,8 +143,12 @@ final class WCMcFolderStore: ObservableObject {
                 case .success(let report):
                     self.generationPreview = report
                     self.generationPreviewError = nil
+                    self.generationPreviewOutputName = name
+                    self.generationPreviewSyntax = syntax
                 case .failure(let error):
                     self.generationPreview = nil
+                    self.generationPreviewOutputName = nil
+                    self.generationPreviewSyntax = nil
                     self.generationPreviewError =
                         error.localizedDescription
                 }
@@ -135,8 +157,7 @@ final class WCMcFolderStore: ObservableObject {
     }
 
     /// 活动栏实际曲名：手改名 > 存档识别名 >
-    /// 工坊原名 > 函数名。绝不回落存档名冒充
-    /// 原曲名，故此处永不传 nil 给核心。
+    /// 函数名。绝不借工坊选曲名/存档名冒充。
     func activityBarTitle(outputName: String) -> String {
         let edited = songDisplayName.trimmingCharacters(
             in: .whitespacesAndNewlines)
@@ -155,9 +176,6 @@ final class WCMcFolderStore: ObservableObject {
     func markOutputNameEdited() {
         outputNameEdited = true
     }
-    /// 函数导出后回读自检结果（UI 明示通过/差异）。
-    @Published private(set) var exportSelfCheck: String?
-    @Published private(set) var exportSelfCheckPassed = false
 
     /// 操作代际：单飞守卫（isBusy）防并发，代际防
     /// 作废任务的迟到回调写回/泄漏容器。
@@ -182,7 +200,7 @@ final class WCMcFolderStore: ObservableObject {
         saves.first { $0.id == selectedSaveID }
     }
 
-    private func setStatus(_ text: String?, error: Bool = false) {
+    func setStatus(_ text: String?, error: Bool = false) {
         status = text
         statusIsError = error
     }
@@ -196,10 +214,10 @@ final class WCMcFolderStore: ObservableObject {
                       error: true)
             return
         }
-        setStatus("正在打开文件选择器…选存档 .zip 或 "
-            + ".mcworld 压缩包即可，加密/明文自动识别。"
-            + ".mcpack/.mcaddon 是附加包不是存档，"
-            + "选了会明示无法当存档导入。")
+        setStatus("正在打开文件选择器…这一步是选存档"
+            + "文件进来识别：选 .zip 或 .mcworld 压缩包"
+            + "即可，加密/明文自动识别。.mcpack/.mcaddon "
+            + "是附加包不是存档，选了会明示无法识别。")
         DocumentPicker.shared.present(
             types: [.zip,
                     UTType(importedAs: "ci.kz.kotiya.mcworld"),
@@ -213,16 +231,16 @@ final class WCMcFolderStore: ObservableObject {
                     self.importArchive(at: url)
                 } else {
                     self.setStatus("没有选到压缩包，请再点"
-                        + "「导入存档压缩包」。")
+                        + "「选存档压缩包进来识别」。")
                 }
             case .failure(let error):
                 if (error as NSError).code
                     == NSUserCancelledError {
-                    self.setStatus("已取消导入压缩包。")
+                    self.setStatus("已取消选存档压缩包。")
                 } else {
                     self.setStatus("文件选择器没能打开："
                         + error.localizedDescription
-                        + "。请再点一次导入。", error: true)
+                        + "。请再点一次选存档进来识别。", error: true)
                 }
             }
         }
@@ -274,9 +292,12 @@ final class WCMcFolderStore: ObservableObject {
                     self.detectedTitle = nil
                     self.generationPreview = nil
                     self.generationPreviewError = nil
-                    self.exportSelfCheck = nil
+                    self.generationPreviewOutputName = nil
+                    self.generationPreviewSyntax = nil
+                    self.doneCard = nil
+                    self.doneCardShareURLs = []
                     // 新压缩包：导入曲名重置不串名，
-                    // 按工坊所选原名重新预填（无则空）
+                    // 识别到原曲名才预填（无则空）
                     self.songNameSaveID = nil
                     self.songDisplayNameEdited = false
                     self.songDisplayName = ""
@@ -284,7 +305,7 @@ final class WCMcFolderStore: ObservableObject {
                     let states = imported.saves.map {
                         "「\($0.name)」进来时\($0.encryptionState.label)"
                     }.joined(separator: "；")
-                    self.setStatus("已导入压缩包：\(states)。"
+                    self.setStatus("已选进压缩包：\(states)。"
                         + "默认保持原状态，点存档只读识别。")
                     if imported.saves.count == 1,
                        let only = imported.saves.first,
@@ -292,7 +313,7 @@ final class WCMcFolderStore: ObservableObject {
                         self.scan(only)
                     }
                 case .failure(let error):
-                    self.setStatus("导入压缩包失败："
+                    self.setStatus("选进压缩包识别失败："
                         + error.localizedDescription, error: true)
                 }
             }
@@ -658,7 +679,10 @@ final class WCMcFolderStore: ObservableObject {
                     + levelNote + "；"
                     + (conflictNotes + report.warnings)
                         .joined(separator: "；")
-                return (dest, "\(base)|\(grownKB)|\(receipt)")
+                return (dest, "\(base)|\(grownKB)"
+                    + "|\(report.durationTicks)"
+                    + "|\(report.generatedNoteCount)"
+                    + "|\(receipt)")
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation
@@ -670,9 +694,39 @@ final class WCMcFolderStore: ObservableObject {
                     let fn = parts.first.map(String.init) ?? ""
                     let kb = parts.count > 1
                         ? String(parts[1]) : "0"
-                    let receipt = parts.count > 2
-                        ? parts.dropFirst(2)
+                    let receipt = parts.count > 4
+                        ? parts.dropFirst(4)
                             .joined(separator: "|") : ""
+                    self.doneCardOutputName = name
+                    self.doneCardDisplayName = disp
+                    self.doneCardSyntax = syntax
+                    self.doneCardShareURLs = [pair.0]
+                    self.doneCard = WCExportDoneCard(
+                        headline: "注入完成，已导出存档副本",
+                        sourceLabel: "存档「\(save.name)」扫描的歌",
+                        methodLabel: "注入存档里的歌回存档副本",
+                        inGameText: "把副本导入游戏，进世界"
+                            + "输入播放指令，活动栏显示"
+                            + "「\(disp)」和进度，音乐在世界里"
+                            + "播放；不用再启用行为包。",
+                        title: disp,
+                        customCommandName:
+                            mcWorkshopFunctionName(
+                                outputName: name),
+                        durationTicks: parts.count > 2
+                            ? Int(parts[2]) : nil,
+                        functionName: fn,
+                        fileName: pair.0.lastPathComponent,
+                        fileTypeLabel: ext == "mcworld"
+                            ? "存档 .mcworld" : "存档副本 .zip",
+                        targetSaveName: save.name,
+                        growthBytes: (Int(kb) ?? 0) * 1024,
+                        byteCount: (try? pair.0
+                            .resourceValues(
+                                forKeys: [.fileSizeKey]))?
+                            .fileSize,
+                        noteCount: parts.count > 3
+                            ? Int(parts[3]) : nil)
                     self.setStatus("注入成功并已导出存档，"
                         + "文件增长约 \(kb) KB。\(receipt)"
                         + "进世界输入 /function \(fn) "
@@ -750,10 +804,13 @@ final class WCMcFolderStore: ObservableObject {
         scanResult = nil
         generationPreview = nil
         generationPreviewError = nil
-        exportSelfCheck = nil
-        // 切换存档：导入曲名重置不串名，按工坊
-        // 所选原名预填（无原名留空提示填，绝不
-        // 拿存档名冒充）；同存档重扫保留手改。
+        generationPreviewOutputName = nil
+        generationPreviewSyntax = nil
+        doneCard = nil
+        doneCardShareURLs = []
+        // 切换存档：导入曲名重置不串名，识别到
+        // 原曲名才预填（绝不拿存档名冒充）；
+        // 同存档重扫保留手改。
         if songNameSaveID != save.id {
             songNameSaveID = save.id
             detectedTitle = nil
@@ -781,12 +838,23 @@ final class WCMcFolderStore: ObservableObject {
                 switch result {
                 case .success(let scanned):
                     self.scanResult = scanned
-                    // 导入曲名预填优先级：存档内识别
-                    // 原曲名 > 工坊所选原名 > 留空提示
-                    // 填；手改过不覆盖，绝不拿存档名
-                    // 冒充。识别名另存 detectedTitle，
-                    // 活动栏以它为默认最高优先级。
+                    // 导入曲名只认存档内识别原曲名；
+                    // 手改过不覆盖，绝不拿存档名冒充。
                     self.detectedTitle = scanned.detectedTitle
+                    // 输出名默认填对：识别到原曲名就用
+                    // 它（未手改时），不再默认存档名；
+                    // 没识别名才保留存档名兜底。
+                    if let detected = scanned.detectedTitle?
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines),
+                       !detected.isEmpty,
+                       !self.outputNameEdited
+                        || self.outputName
+                            == self.autoOutputName {
+                        self.outputName = detected
+                        self.autoOutputName = detected
+                        self.outputNameEdited = false
+                    }
                     if !self.songDisplayNameEdited {
                         // 只认存档识别名，不借工坊选曲名
                         let prefill = scanned.detectedTitle
@@ -829,7 +897,7 @@ final class WCMcFolderStore: ObservableObject {
         let disp = activityBarTitle(outputName: name)
         let syntax = currentSyntax
         Task.detached(priority: .userInitiated) {
-            let result = Result { () -> ([URL], String, Bool) in
+            let result = Result { () -> ([URL], String, Bool, String, Int, Int) in
                 let (files, report) = try WCMcFolder
                     .makeExportFilesWithReport(
                         result: scanResult, outputName: name,
@@ -921,7 +989,9 @@ final class WCMcFolderStore: ObservableObject {
                                 .joined(separator: "；"))
                     : "自检没过，已取消分享："
                         + problems.joined(separator: "；")
-                return (urls, check, problems.isEmpty)
+                return (urls, check, problems.isEmpty, base,
+                        report.durationTicks,
+                        report.generatedNoteCount)
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else {
@@ -935,8 +1005,6 @@ final class WCMcFolderStore: ObservableObject {
                 self.isBusy = false
                 switch result {
                 case .success(let triple):
-                    self.exportSelfCheck = triple.1
-                    self.exportSelfCheckPassed = triple.2
                     self.setStatus("已生成行为包，"
                         + "把 .mcpack 导入游戏、在世界"
                         + "设置的行为包里启用，进世界后"
@@ -945,6 +1013,40 @@ final class WCMcFolderStore: ObservableObject {
                         error: !triple.2)
                     // 自检不过不分享坏包，差异摆在状态行
                     if triple.2 {
+                        self.doneCardOutputName = name
+                        self.doneCardDisplayName = disp
+                        self.doneCardSyntax = syntax
+                        self.doneCardShareURLs = triple.0
+                        let packURL = triple.0.first {
+                            $0.pathExtension == "mcpack"
+                        }
+                        self.doneCard = WCExportDoneCard(
+                            headline: "导出完成（未注入存档）",
+                            sourceLabel: "存档「\(scanResult.saveName)」扫描的歌",
+                            methodLabel: "导出函数行为包（未注入存档）",
+                            inGameText: "把 .mcpack 导入游戏"
+                                + "并在世界行为包里启用，进世界"
+                                + "输入播放指令，活动栏显示"
+                                + "「\(disp)」和进度，音乐在"
+                                + "世界里播放。",
+                            title: disp,
+                            customCommandName:
+                                mcWorkshopFunctionName(
+                                    outputName: name),
+                            durationTicks: triple.4,
+                            functionName: triple.3,
+                            fileName: packURL?
+                                .lastPathComponent
+                                ?? "\(triple.3).mcpack",
+                            fileTypeLabel: "行为包 .mcpack",
+                            targetSaveName: nil,
+                            growthBytes: nil,
+                            byteCount: packURL.flatMap {
+                                (try? $0.resourceValues(
+                                    forKeys: [.fileSizeKey]))?
+                                    .fileSize
+                            },
+                            noteCount: triple.5)
                         self.presentShare(triple.0)
                     }
                 case .failure(let error):
@@ -1302,9 +1404,6 @@ struct WCMcFolderSection: View {
     /// 导出存档按选择器变换（旧版两套系统脱节：
     /// 明文选加密导出仍明文、选解密像重复解）。
     @ObservedObject var session: WCWorkshopSession
-    /// 工坊所选曲原名（与存档导入曲名同屏
-    /// 分行显示，默认预填导入曲名）。
-    var workshopSongTitle: String? = nil
     @ObservedObject private var store = WCMcFolderStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -1330,7 +1429,6 @@ struct WCMcFolderSection: View {
     @State private var confirm: Confirm?
     @State private var copiedPlayCommand = false
         @State private var copyToken = UUID()
-    @State private var guideAppeared = false
 
     private var popAnimation: Animation? {
         UI2Motion.resolve(reduceMotion: reduceMotion,
@@ -1339,33 +1437,23 @@ struct WCMcFolderSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.gap) {
-            Divider().overlay(Color.white.opacity(0.18))
             HStack(spacing: 8) {
-                Image(systemName: "folder.badge.gearshape")
-                    .font(.system(size: 16, weight: .semibold))
+                Text("选存档识别 → 曲名指令已填好可改 → "
+                     + "点主按钮生成 → 完成卡在下方")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("MC 存档")
-                        .font(DesignTokens.headingFont(17))
-                        .foregroundStyle(.white)
-                    Text("播存档里扫到的歌，不是工坊选曲")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                Spacer()
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
                 if store.isBusy {
                     ProgressView().tint(.white)
                 }
             }
-
-            beginnerGuide
-
             // 压缩包导入是唯一入口：网易 MC 文件夹
             // 不暴露给「文件」，选不到存档目录。
             Button {
                 store.pickArchive()
             } label: {
-                Label("导入存档压缩包（.zip / .mcworld）",
+                Label("选存档压缩包进来识别（.zip / .mcworld）",
                       systemImage: "archivebox")
                     .font(.system(size: 14, weight: .bold))
                     .lineLimit(1)
@@ -1396,7 +1484,7 @@ struct WCMcFolderSection: View {
                 saveList
             } else {
                 Text("把存档文件夹压缩成 zip，或直接用 "
-                    + ".mcworld 文件，点上面导入即可。"
+                    + ".mcworld 文件，点上面选进来识别即可。"
                     + "网易版存档文件夹在「文件」里看不到，"
                     + "选文件时找不到存档目录是正常的。")
                     .font(.system(size: 12))
@@ -1413,16 +1501,6 @@ struct WCMcFolderSection: View {
             // 时置灰并写明原因，不藏按钮）。
             outputNameAndCommand
 
-            if let status = store.status {
-                Text(status)
-                    .font(.system(size: 12))
-                    .foregroundStyle(store.statusIsError
-                        ? DesignTokens.themed(hex: 0xFF9D94)
-                        : .white.opacity(0.8))
-                    .multilineTextAlignment(.leading)
-                    .transition(.opacity)
-                    .id(status)
-            }
         }
         .onChange(of: store.scanResult?.encryptionState) {
             _, state in
@@ -1435,20 +1513,12 @@ struct WCMcFolderSection: View {
         }
         .animation(popAnimation,
                    value: store.scanResult == nil)
-        .animation(popAnimation, value: store.status)
         .sensoryFeedback(.success, trigger: copyToken)
         .onAppear {
-            store.setWorkshopSongTitle(workshopSongTitle)
             // 语法三档解析后下传，预览/生成/注入
             // /自检全链同值（自动档函数包建议网易）。
             store.setSyntax(session.commandStyle
                 .resolve(suggested: .netease))
-            withAnimation(popAnimation) {
-                guideAppeared = true
-            }
-        }
-        .onChange(of: workshopSongTitle) { _, title in
-            store.setWorkshopSongTitle(title)
         }
         .onChange(of: session.commandStyle) { _, style in
             store.setSyntax(style.resolve(suggested: .netease))
@@ -1545,43 +1615,6 @@ struct WCMcFolderSection: View {
         }
     }
 
-    /// 四步说清：导入 → 识别 → 生成 → 进游戏播放。
-    private var beginnerGuide: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            guideStep(1, "点下面「导入存档压缩包」，选带音乐的存档")
-            guideStep(2, "点存档，等它识别出多少音")
-            guideStep(3, "点「生成行为包文件（不注入存档）」，拿到 .mcpack")
-            guideStep(4, "把行为包导入游戏并启用，进世界输入播放指令")
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.08),
-                    in: RoundedRectangle(
-                        cornerRadius: 16, style: .continuous))
-    }
-
-    private func guideStep(
-        _ number: Int, _ text: String
-    ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(number)")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.black)
-                .frame(width: 18, height: 18)
-                .background(Color.white, in: Circle())
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.85))
-                .multilineTextAlignment(.leading)
-        }
-        .opacity(guideAppeared ? 1 : 0)
-        .offset(y: guideAppeared ? 0 : 8)
-        .animation(
-            popAnimation?.delay(
-                UI2Motion.staggerDelay(number - 1)),
-            value: guideAppeared)
-    }
-
     private func copyPlayCommand(_ command: String) {
         UIPasteboard.general.string = command
         copyToken = UUID()
@@ -1599,21 +1632,56 @@ struct WCMcFolderSection: View {
         }
     }
 
-    /// 输出名 + 播放指令常显区：导入前按默认名
-    /// 显示，改名后文件名/函数名/指令实时随改；
-    /// 生成后自检结果同区显示。
+    /// 当前来源字段与主按钮，顺序固定：
+    /// 曲名（自动填好可改）→ 自定义指令名
+    /// （输出名称，改了指令预览立刻变）→
+    /// 指令预览 → 主按钮。预览报告与当前字段
+    /// 对不上时只显示新净化名+更新中，旧函数名
+    /// （如 m_1）绝不继续冒充当前指令。
     private var outputNameAndCommand: some View {
-        // 实际函数名=净化名+内容哈希，以生成
-        // 预览报告为准；预览未就绪先显示净化名
-        // 并在文案里明说带哈希后缀。
         let sanitized = mcWorkshopFunctionName(
             outputName: store.outputName)
-        let base = store.generationPreview?
-            .functionName ?? sanitized
+        let previewCurrent = store.generationPreviewIsCurrent
+        let base = previewCurrent
+            ? (store.generationPreview?.functionName
+                ?? sanitized)
+            : sanitized
         let playCommand = "/function \(base)"
+        let ready = store.scanResult != nil && !store.isBusy
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("输出名称（可重命名，文件名与函数名随改）")
+                Text("曲名（活动栏显示，已自动填好可改）")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                TextField("填写存档曲名（活动栏显示）",
+                          text: Binding(
+                    get: { store.songDisplayName },
+                    set: {
+                        store.songDisplayName = $0
+                        store.markSongDisplayNameEdited()
+                    }))
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.14),
+                                in: RoundedRectangle(
+                                    cornerRadius: 12,
+                                    style: .continuous))
+                Text("活动栏将显示「\(store.activityBarTitle(outputName: store.outputName))」"
+                     + (store.songDisplayName
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        .isEmpty
+                        ? "（还没识别到原曲名，填上才显示对的名字）"
+                        : "，改曲名立刻生效"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .multilineTextAlignment(.leading)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("自定义指令名（输出名称，文件名与函数名随改）")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
                 TextField("输出名称", text: Binding(
@@ -1636,72 +1704,12 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
-                // 曲名同屏两行分清来源：工坊所选
-                // （只读展示）/ 存档导入（可重命名，
-                // 活动栏显示这个）。默认已填原曲名，
-                // 空着明说要填，不拿存档名冒充。
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text("工坊所选：")
-                            .font(.system(size: 11,
-                                          weight: .bold))
-                            .foregroundStyle(
-                                .white.opacity(0.8))
-                        Text(store.workshopSongTitle
-                             ?? "还没选曲")
-                            .font(.system(size: 13,
-                                          weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    HStack(spacing: 6) {
-                        Text("存档导入：")
-                            .font(.system(size: 11,
-                                          weight: .bold))
-                            .foregroundStyle(
-                                .white.opacity(0.8))
-                        TextField("填写导入曲名（活动栏显示）",
-                                  text: Binding(
-                            get: { store.songDisplayName },
-                            set: {
-                                store.songDisplayName = $0
-                                store.markSongDisplayNameEdited()
-                            }))
-                            .font(.system(size: 14))
-                            .foregroundStyle(.white)
-                            .autocorrectionDisabled()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color.white.opacity(0.14),
-                                in: RoundedRectangle(
-                                    cornerRadius: 12,
-                                    style: .continuous))
-                    if store.songDisplayName
-                        .trimmingCharacters(
-                            in: .whitespacesAndNewlines)
-                        .isEmpty {
-                        Text("还没填导入曲名：填上原曲名，"
-                            + "活动栏才显示对的名字；"
-                            + "不填则显示函数名。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(
-                                .white.opacity(0.65))
-                    }
-                }
-                Text("这一步只是生成行为包文件，还没注入存档；"
-                    + "要注入用导出格式里的「选存档注入函数」。"
-                    + "播放按 tick 间隔调度，不是全部同时响；"
-                    + "脉冲触发的节拍靠推断，可能与原曲有出入。")
+                Text(previewCurrent
+                     ? "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
+                     : "指令预览更新中：将生成 \(sanitized) 加内容哈希后缀，实际函数名以完成卡为准。")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
-                Text("将生成 \(base).mcpack 行为包"
-                    + "（含函数与调度）与节拍表。"
-                    + "函数名带内容哈希后缀防同名"
-                    + "跨包双跑，中文名自动换安全名。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
             VStack(alignment: .leading, spacing: 6) {
                 if let existing = store.scanResult?
@@ -1715,37 +1723,21 @@ struct WCMcFolderSection: View {
                         + "行为包手动导入时请先停用旧包。")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.orange)
-                } else if store.scanResult != nil {
-                    Text("已扫存档已有函数，无同名冲突。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.65))
                 }
-                Text("播放指令（改上面输出名称即可自定义）：先把 .mcpack 导入游戏"
-                    + "并在世界行为包里启用，进世界后"
-                    + "输入这条指令播放")
+                Text(previewCurrent
+                     ? "播放指令（改上面自定义指令名立刻变）"
+                     : "播放指令预览（更新中，实际以完成卡为准）")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
-                    .multilineTextAlignment(.leading)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Text(playCommand)
-                            .font(.system(size: 13, weight: .semibold,
-                                          design: .monospaced))
-                            .foregroundStyle(.white)
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity,
-                                   alignment: .leading)
-                        copyCommandButton(playCommand)
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(playCommand)
-                            .font(.system(size: 13, weight: .semibold,
-                                          design: .monospaced))
-                            .foregroundStyle(.white)
-                            .autocorrectionDisabled()
-                            .frame(maxWidth: .infinity,
-                                   alignment: .leading)
+                HStack(spacing: 8) {
+                    Text(playCommand)
+                        .font(.system(size: 13, weight: .semibold,
+                                      design: .monospaced))
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if previewCurrent {
                         copyCommandButton(playCommand)
                     }
                 }
@@ -1764,51 +1756,53 @@ struct WCMcFolderSection: View {
                         .foregroundStyle(.white)
                 }
             }
-            Button {
-                store.generateAndShare()
-            } label: {
-                Label(store.scanResult == nil
-                        ? "生成行为包文件（先导入存档识别）"
-                        : "生成行为包文件（不注入存档）",
-                      systemImage: "square.and.arrow.up")
-                    .font(.system(size: 14, weight: .bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.white, in: Capsule())
-                    .contentShape(Capsule())
+            HStack(spacing: 10) {
+                Button {
+                    store.injectAndExport()
+                } label: {
+                    Text(store.scanResult == nil
+                         ? "先选存档识别" : "注入回存档副本")
+                        .font(.system(size: 15, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(Color.white,
+                                    in: RoundedRectangle(
+                                        cornerRadius: DesignTokens.smallCardRadius,
+                                        style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(!ready)
+                .opacity(ready ? 1 : 0.45)
+                Button {
+                    store.generateAndShare()
+                } label: {
+                    Text("导出行为包")
+                        .font(.system(size: 15, weight: .bold))
+                        .lineLimit(1)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(Color.white.opacity(0.16),
+                                    in: RoundedRectangle(
+                                        cornerRadius: DesignTokens.smallCardRadius,
+                                        style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(!ready)
+                .opacity(ready ? 1 : 0.45)
             }
-            .buttonStyle(PressScaleButtonStyle())
-            .disabled(store.isBusy || store.scanResult == nil)
-            .opacity(store.scanResult == nil ? 0.45 : 1)
-            Button {
-                store.injectAndExport()
-            } label: {
-                Label("注入存档里的歌并导出",
-                      systemImage: "square.and.arrow.down")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(Color.white, in: Capsule())
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .disabled(store.isBusy || store.scanResult == nil)
-            .opacity(store.scanResult == nil ? 0.45 : 1)
-            Text("一步完成：函数写进存档副本并打包导出，"
-                + "原存档不动。")
+            Text("点「注入回存档副本」把存档里扫到的歌"
+                + "写进副本并导出，原存档不动。"
+                + "点「导出行为包」不注入存档，直接"
+                + "生成 .mcpack。播放按 tick 间隔调度。")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.65))
-            if let check = store.exportSelfCheck {
-                Text(check)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(store.exportSelfCheckPassed
-                        ? .white
-                        : DesignTokens.themed(hex: 0xFF9D94))
-                    .multilineTextAlignment(.leading)
-            }
+                .multilineTextAlignment(.leading)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1816,6 +1810,7 @@ struct WCMcFolderSection: View {
                     in: RoundedRectangle(
                         cornerRadius: 16, style: .continuous))
     }
+
 
     private func copyCommandButton(_ playCommand: String) -> some View {
         Button {
@@ -1866,9 +1861,10 @@ struct WCMcFolderSection: View {
             // 头条数字以生成预览为准（与实际生成
             // 一致）；预览未就绪才显示扫描口径并
             // 明说，绝不拿扫描数冒充生成数。
-            if let preview = store.generationPreview {
-                Text("来源：存档「\(result.saveName)」扫描"
-                    + "（非工坊选曲）· 将生成 "
+            if store.generationPreviewIsCurrent,
+               let preview = store.generationPreview {
+                Text("来源：存档「\(result.saveName)」扫描的歌"
+                    + " · 将生成 "
                     + "\(preview.generatedNoteCount.formatted()) 音 · "
                     + "时长 \(preview.durationTicks.formatted()) tick"
                     + "（\(WCMcFolder.mmss(preview.durationTicks))）· "

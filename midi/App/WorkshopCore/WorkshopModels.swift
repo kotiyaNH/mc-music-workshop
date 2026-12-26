@@ -279,10 +279,10 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .flatWorld: return "网易版世界 zip（推荐）"
         case .structure: return "结构文件 .mcstructure"
-        case .injectSave: return "注入存档副本…"
+        case .injectSave: return "选存档文件，注入所选歌塔…"
         case .mcworld: return "国际版世界 .mcworld"
-        case .functionPack: return "函数行为包 .mcpack"
-        case .injectFunctionSave: return "选存档注入函数…"
+        case .functionPack: return "导出函数行为包 .mcpack"
+        case .injectFunctionSave: return "选存档文件，注入所选歌…"
         }
     }
 
@@ -314,14 +314,16 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .flatWorld: head = "网易版导入存档，塔已预生成按按钮即播；"
         case .structure: head = "放进已有存档用结构方块加载；"
         case .injectSave:
-            head = "选存档 zip（加密/解密自动识别，只读，"
-                + "原存档不动）→ 生成注入副本 → 分享面板另存；"
+            head = "先选存档文件进来（加密/解密自动识别，"
+                + "原存档不动），再导出注入了所选歌塔的"
+                + "存档副本，分享面板另存；"
         case .mcworld: head = "国际基岩存档，塔已预生成按按钮即播；"
         case .functionPack:
-            head = "当前曲目直接生成行为包，导入游戏启用后"
-                + "输入 /function 函数名按节拍播放；"
+            head = "把所选歌导出成行为包文件；把包导入游戏"
+                + "启用后，输入 /function 函数名按节拍播放；"
         case .injectFunctionSave:
-            head = "选你的存档文件，把函数直接注入存档副本，"
+            head = "先选你的存档文件进来，再导出一份注入了"
+                + "所选歌的存档副本；把副本导入游戏，"
                 + "进世界输入 /function 函数名播放，"
                 + "不用再单独导入行为包；"
         }
