@@ -44,14 +44,23 @@ object ShellTokens {
     const val WindowBlurPercent = 25f
     val WindowBlurRadiusDp = (WindowBlurPercent * 1.2f).dp
 
-    // ---- 安全区/几何统一规范（2026-12-25 排查定版）----
-    // 左右边距 20、胶囊主 56/次 44、圆钮 48、圆角 32/28/16
-    // 三档；各页只引 token，不再散落字面量（卡片内边距等
-    // 内部间距除外）。底距以物理底推导：Dock 底距 12 +
-    // 胶囊 56，内容末行避让 84（再留 16 呼吸）。
-    val PageMargin = 20.dp
-    /** 顶栏距安全区顶（窗内顶栏同口径）。 */
-    val TopBarGap = 10.dp
+    // ---- 间距体系（2026-12-26 kotiya 提示词）----
+    // 全部 4 的倍数，由外到内递减、同层级同档：
+    // 页边距 24 / 卡片间·不同组 16 / 标题与说明·
+    // 同组 8 / 文字与图标 4；真实视觉间距合并计算，
+    // 同一间隙只垫一份不双叠。胶囊主 56/次 44、
+    // 圆钮 48、圆角 32/28/16 三档。底距以物理底
+    // 推导：Dock 底距 16 + 胶囊 56，内容末行避让
+    // 再留 16 呼吸（与 iOS DesignTokens 同档）。
+    val PageMargin = 24.dp
+    /** 卡片间 / 不同组间距。 */
+    val Gap = 16.dp
+    /** 标题与说明 / 同组间距。 */
+    val TitleGap = 8.dp
+    /** 文字与图标间距。 */
+    val IconGap = 4.dp
+    /** 顶栏距安全区顶（窗内顶栏同口径，同组档）。 */
+    val TopBarGap = 8.dp
     val CapsulePrimaryHeight = 56.dp
     val CapsuleSecondaryHeight = 44.dp
     val RoundButtonSize = 48.dp
@@ -67,7 +76,7 @@ object ShellTokens {
     val DockCorner = CornerMedium
     val TitleBarHeight = 48.dp
     val DockHeight = CapsulePrimaryHeight
-    val DockBottomMargin = 12.dp
+    val DockBottomMargin = 16.dp
     /** 内容区底部安全间距：Dock 高 + 下边距 + 16 呼吸。 */
     val BottomSafeInset = DockHeight + DockBottomMargin + 16.dp
     /** 窗口底边可贴线：Dock 顶边上方只留 4dp，拖动可贴底栏不进 Dock 后。 */

@@ -1206,9 +1206,9 @@ final class MidiEditorState: ObservableObject {
 /// （maxHeight .infinity）→ 底部检查器可收起
 /// （收起只剩一行把手，音符列表收进检查器内切换）。
 /// 安全区口径（DesignTokens）：左右 dawMargin
-/// 16（DAW 二级面口径，非全 App margin 20）、
-/// 顶距安全区 topBarInset 经 scaled 横屏 ×0.85
-/// （与播放页同缩放口径）、底 padding 8（安全区
+/// 16（DAW 二级面口径，非全 App margin 24）、
+/// 顶距安全区 topBarInset 8 横竖同档不缩放、
+/// 底 padding 8（安全区
 /// 内坐标，不再 physicalBottomPadding 负 padding
 /// 压回物理底——编辑页是 fullScreenCover 且
 /// 检查器把手行在最底，压回物理底会把把手行
@@ -1511,9 +1511,7 @@ struct MidiEditorView: View {
                 .layoutPriority(2)
         }
         .padding(.horizontal, DesignTokens.dawMargin)
-        .padding(.top, DesignTokens.scaled(
-            DesignTokens.topBarInset,
-            landscape: isCompactHeight))
+        .padding(.top, DesignTokens.topBarInset)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesignTokens.canvas.ignoresSafeArea())

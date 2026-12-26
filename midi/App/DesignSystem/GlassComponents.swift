@@ -753,8 +753,8 @@ struct UI2DepthModalContainer<Background: View,
 
     /// 左边缘 24pt 起手条：透明、吃手势、方向判定
     /// 二选一（右滑侧滑关闭 / 下拽下拽关闭）。
-    /// 覆盖卡内左 24pt 的点按（前景左 margin 20，
-    /// 实际只压到内容左缘约 4pt，横屏岛侧全在
+    /// 覆盖卡内左 24pt 的点按（前景左 margin 24，
+    /// 恰压到内容左缘不压内容，横屏岛侧全在
     /// 安全区内不压内容），换侧滑不抢内横滑。
     private func edgeStrip(full: CGSize) -> some View {
         Color.clear

@@ -101,32 +101,33 @@ struct UI2ExploreView: View {
     /// 顶栏走 overlay 浮层（同工坊页已验证结构，
     /// 27.8.4：safeAreaBar+入场 offset+滚动边缘
     /// 效应组合是曲库独有嫌疑类，整类撤掉）；
-    /// 内容顶部避让同源推导：顶距+栏高+呼吸 8。
+    /// 内容顶部避让同源推导：顶距 8+栏高+
+    /// 不同组间隙 16（间距横竖同档不缩放，
+    /// 只栏高走组件缩放）。
     private var topBarClearance: CGFloat {
-        DesignTokens.scaled(DesignTokens.topBarInset,
-                            landscape: isLandscape)
+        DesignTokens.topBarInset
             + DesignTokens.scaled(
                 DesignTokens.capsulePrimaryHeight,
-                landscape: isLandscape) + 8
+                landscape: isLandscape) + DesignTokens.gap
     }
     private var chromeTopInset: CGFloat { topBarClearance }
-    /// 转盘底距（安全区坐标）：由末行避让
-    /// 推导（避让含 Dock 顶上方 16 间隙，
-    /// 转盘底再低 4，仍在 Dock 顶上方 12）。
+    /// 转盘底距（安全区坐标）：即末行避让，
+    /// 转盘底与 Dock 顶间隙恒 16（不同组档，
+    /// 不再人为压 4 破坏档位）。
     private var dialBottomInset: CGFloat {
         DesignTokens.bottomClearancePadding(
-            landscape: isLandscape) - 4
+            landscape: isLandscape)
     }
     /// 大卡底部避让 = 转盘底距 + 转盘高
-    /// （竖 100 + 刻度行 30 / 横 64）+ 间隙 12，
-    /// 逐项推导不再手算 206/100。
+    /// （竖 100 + 刻度行 30 / 横 64）+ 不同组
+    /// 间隙 16，逐项推导不再手算。
     private var chromeBottomInset: CGFloat {
         if chromeHidden {
             return DesignTokens.bottomClearancePadding(
                 landscape: isLandscape)
         }
         return dialBottomInset
-            + (isLandscape ? 64 : 130) + 12
+            + (isLandscape ? 64 : 130) + DesignTokens.gap
     }
     private var gridTopInset: CGFloat { topBarClearance }
     private var gridBottomInset: CGFloat {
@@ -423,9 +424,7 @@ struct UI2ExploreView: View {
         .overlay(alignment: .top) {
             topBar
                 .padding(.horizontal, DesignTokens.margin)
-                .padding(.top, DesignTokens.scaled(
-                    DesignTokens.topBarInset,
-                    landscape: isLandscape))
+                .padding(.top, DesignTokens.topBarInset)
                 .zIndex(1)
         }
         .overlay(alignment: .bottom) {
@@ -871,7 +870,7 @@ extension UI2ExploreView {
                            loading: Bool = false,
                            inset: Bool = true,
                            action: @escaping () -> Void) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: DesignTokens.titleGap) {
             if loading {
                 ProgressView()
                     .controlSize(.large)
@@ -895,17 +894,19 @@ extension UI2ExploreView {
                     Text(actionTitle)
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(DesignTokens.primaryInk)
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, DesignTokens.gap)
                         .frame(height: 44)
                         .background(Capsule()
                             .fill(DesignTokens.primaryFill))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
-                .padding(.top, 4)
+                // 说明→按钮不同组 16：spacing 已垫
+                // 8，此处只补 8，合并总距 16 不双叠
+                .padding(.top, DesignTokens.titleGap)
             }
         }
-        .padding(isLandscape ? 18 : 28)
+        .padding(isLandscape ? DesignTokens.gap : DesignTokens.margin)
         .frame(maxWidth: isLandscape ? 460 : 340)
         .liquidGlassSurface(
             in: RoundedRectangle(
@@ -950,7 +951,7 @@ extension UI2ExploreView {
                 && !reduceMotion
             ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                LazyHStack(spacing: isLandscape ? 18 : 14) {
+                LazyHStack(spacing: DesignTokens.gap) {
                     ForEach(filtered) { track in
                         carouselCard(track, width: cardWidth,
                                      height: cardHeight,
@@ -1177,9 +1178,9 @@ extension UI2ExploreView {
 
     private func cardInfo(_ track: CoreTrack, isCurrent: Bool,
                           isNarrowCard: Bool = false) -> some View {
-        HStack(alignment: .bottom, spacing: 12) {
+        HStack(alignment: .bottom, spacing: DesignTokens.titleGap) {
             VStack(alignment: .leading,
-                   spacing: isLandscape ? 3 : 6) {
+                   spacing: DesignTokens.titleGap) {
                 if !isLandscape {
                     Text("\(track.channelCount) 通道 · \(track.noteCount.formatted()) 音符")
                         .font(.system(size: 13, weight: .medium))
@@ -1196,7 +1197,7 @@ extension UI2ExploreView {
                     .allowsTightening(true)
                     .frame(maxWidth: .infinity,
                            alignment: .leading)
-                HStack(spacing: 6) {
+                HStack(spacing: DesignTokens.iconGap) {
                     Text(formatTime(track.duration))
                     if library.isFavorite(track) {
                         Image(systemName: "star.fill")
@@ -1235,7 +1236,11 @@ extension UI2ExploreView {
             // 点按穿透到封面按钮播放/暂停，
             // 随机/播放键在层外仍可点
             .allowsHitTesting(false)
-            Spacer(minLength: 8)
+            // 文字组↔按钮组真实距 = spacing 8 +
+            // Spacer 0 + spacing 8 = 16（不同组）；
+            // 随机↔播放 = 8（同组）。合并计算，
+            // 不再 spacing 12+Spacer 8 双叠成 32。
+            Spacer(minLength: 0)
             // SE 窄卡：随机 56→44、播放 64→52，
             // 标题多留约 24pt 不被按钮挤截断
             shuffleButton(queue: filtered,
@@ -1291,9 +1296,8 @@ extension UI2ExploreView {
                             ? "暂停 \(displayTitle(track))"
                             : "播放 \(displayTitle(track))")
         }
-        .padding(.horizontal,
-                 isLandscape || isNarrowCard ? 16 : 20)
-        .padding(.bottom, isLandscape ? 10 : 14)
+        .padding(.horizontal, DesignTokens.gap)
+        .padding(.bottom, DesignTokens.gap)
     }
 
     /// 右上玻璃 Menu：播放 / 收藏 / 重命名 / 删除，全接线。
@@ -1318,7 +1322,7 @@ extension UI2ExploreView {
                             vertical: isLandscape ? 5 : 3)
                 }
                 .accessibilityLabel("曲目菜单")
-        .padding(isLandscape ? 10 : 14)
+        .padding(DesignTokens.gap)
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topTrailing)
     }
@@ -1409,9 +1413,13 @@ extension UI2ExploreView {
             ForEach(filtered) { track in
                 listRow(track)
                     .ui2CardScrollTransition()
+                    // 行间真实距 = 上下 inset 8+8=16
+                    // （不同项档）；左右即页边距 24
                     .listRowInsets(EdgeInsets(
-                        top: 5, leading: DesignTokens.margin,
-                        bottom: 5, trailing: DesignTokens.margin))
+                        top: DesignTokens.titleGap,
+                        leading: DesignTokens.margin,
+                        bottom: DesignTokens.titleGap,
+                        trailing: DesignTokens.margin))
                     .listRowBackground(Color.clear)
                     .listRowSeparatorTint(DesignTokens.glassStroke)
                     // 官方 swipeActions：左滑删除（确认后
@@ -1443,9 +1451,14 @@ extension UI2ExploreView {
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollContentBackground(.hidden)
-        .contentMargins(.top, chromeTopInset,
+        // 合并计算：首/末行内容与顶栏/刻度行
+        // 真实距 16，行 inset 已垫 8，此处扣回
+        // 8 不双叠（旧版 8+5=13/12+5=17 全错档）
+        .contentMargins(.top,
+                        chromeTopInset - DesignTokens.titleGap,
                         for: .scrollContent)
-        .contentMargins(.bottom, chromeBottomInset,
+        .contentMargins(.bottom,
+                        chromeBottomInset - DesignTokens.titleGap,
                         for: .scrollContent)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -1458,7 +1471,7 @@ extension UI2ExploreView {
         return Button {
             playOrToggle(track)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 0) {
                 CoverArtView(track: track, onPalette: { palette in
                     receivePalette(palette, for: track.id)
                 }, menuEnabled: false)
@@ -1468,7 +1481,10 @@ extension UI2ExploreView {
                        height: isLandscape ? 44 : 54)
                 .clipShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                             style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
+                // 封面↔文字不同组 16，只在此垫一份
+                .padding(.trailing, DesignTokens.gap)
+                VStack(alignment: .leading,
+                       spacing: DesignTokens.titleGap) {
                     Text(displayTitle(track))
                         .font(.system(size: 15,
                                       weight: isCurrent
@@ -1482,6 +1498,9 @@ extension UI2ExploreView {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                // 尾部图标同组 8；文字↔图标组 16
+                // 只在此垫一份（外层 spacing 0）
+                HStack(spacing: DesignTokens.titleGap) {
                 if library.isFavorite(track) {
                     Image(systemName: "star.fill")
                         .font(.system(size: 12))
@@ -1516,6 +1535,8 @@ extension UI2ExploreView {
                             .accessibilityHidden(true)
                     }
                 }
+                }
+                .padding(.leading, DesignTokens.gap)
             }
             .contentShape(Rectangle())
         }
@@ -1563,7 +1584,8 @@ extension UI2ExploreView {
     /// 底部刻度行（2ONE 素材一）：左分类标签、刻度带
     /// （居中卡刻度加长高亮）、右编辑钮开歌单工具。
     private var tickRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
+          HStack(spacing: DesignTokens.iconGap) {
             Image(systemName: "square.stack.3d.up")
                 .font(.system(size: 12, weight: .semibold))
             Text(collectionMode.tickLabel)
@@ -1574,7 +1596,12 @@ extension UI2ExploreView {
                     reduceMotion: reduceMotion,
                     UI2Motion.popCurve),
                     value: collectionRaw)
+          }
+          // 图标+标签组↔刻度带不同组 16，
+          // 刻度带↔右钮 16，各只垫一份
+          .padding(.trailing, DesignTokens.gap)
             tickScale
+                .padding(.trailing, DesignTokens.gap)
             Spacer(minLength: 0)
             Button { showFeatures = true } label: {
                 Image(systemName: "music.note.list")
@@ -1596,7 +1623,7 @@ extension UI2ExploreView {
         let total = max(filtered.count, 1)
         let heroIndex = filtered.firstIndex { $0.id == heroID } ?? 0
         let shown = min(total, 13)
-        return HStack(spacing: 9) {
+        return HStack(spacing: DesignTokens.titleGap) {
             ForEach(0..<shown, id: \.self) { step in
                 let _ = shown > 1
                     ? step * (total - 1) / (shown - 1) : 0
@@ -1917,10 +1944,12 @@ extension UI2ExploreView {
     /// 卡宽封顶 210 不再过大。
     private func gridLayout(width: CGFloat)
         -> (columns: [GridItem], cardWidth: CGFloat) {
-        let spacing: CGFloat = 14
-        // 两侧页边距 margin 20×2=40（旧 -32 与
-        // 实际 padding 不一致，卡宽算大 8 贴边）
-        let available = max(width - 40, 200)
+        let spacing: CGFloat = DesignTokens.gap
+        // 两侧页边距 margin 24×2=48，与实际
+        // padding 同源引用（旧硬编码 40 在
+        // margin 改 24 后卡宽算大贴边，禁复发）
+        let available = max(
+            width - DesignTokens.margin * 2, 200)
         // 横屏宽裕：增列 + 卡宽封顶更小，一行完整
         // 露出且第二行露头，不再一张卡占满屏高
         let count = isLandscape
@@ -2008,7 +2037,7 @@ extension UI2ExploreView {
             .id("cover-\(track.id)-\(coverRevision)")
             cardBottomShade(melt: melt, track: track,
                             start: 0.46)
-            VStack(spacing: 5) {
+            VStack(spacing: DesignTokens.titleGap) {
                 if isCurrent {
                     if engine.isPreparingPlayback {
                         PreparingPlaybackIndicator(
@@ -2048,8 +2077,8 @@ extension UI2ExploreView {
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 18)
+            .padding(.horizontal, DesignTokens.gap)
+            .padding(.bottom, DesignTokens.gap)
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2278,7 +2307,7 @@ extension UI2ExploreView {
                             start: 0.46)
                 .clipShape(RoundedRectangle(
                     cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
-            VStack(spacing: 5) {
+            VStack(spacing: DesignTokens.titleGap) {
                 playlistShared(
                     Text(title)
                         .font(DesignTokens.headingFont(20))
@@ -2295,8 +2324,8 @@ extension UI2ExploreView {
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 18)
+            .padding(.horizontal, DesignTokens.gap)
+            .padding(.bottom, DesignTokens.gap)
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2396,7 +2425,7 @@ extension UI2ExploreView {
 
     private func newPlaylistCard(width: CGFloat) -> some View {
         Button { showFeatures = true } label: {
-            VStack(spacing: 10) {
+            VStack(spacing: DesignTokens.titleGap) {
                 Image(systemName: "plus")
                     .font(.system(size: 30, weight: .semibold))
                 Text("新建歌单")
@@ -2486,8 +2515,8 @@ extension UI2ExploreView {
         emptyActionTitle: String?,
         emptyAction: @escaping () -> Void) -> some View {
         return ScrollView {
-            VStack(spacing: 12) {
-                HStack(spacing: 10) {
+            VStack(spacing: DesignTokens.gap) {
+                HStack(spacing: DesignTokens.titleGap) {
                     Button {
                         withAnimation(UI2Motion.resolve(
                                       reduceMotion: reduceMotion,
@@ -2507,7 +2536,8 @@ extension UI2ExploreView {
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel("返回歌单")
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading,
+                           spacing: DesignTokens.titleGap) {
                         Text(name)
                             .font(DesignTokens.headingFont(20))
                             .foregroundStyle(DesignTokens.ink)
@@ -2622,8 +2652,10 @@ extension UI2ExploreView {
                     cardBottomShade(melt: melt,
                                     track: heroTrack)
                         .clipShape(topClip)
-                    HStack(alignment: .bottom, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .bottom,
+                           spacing: DesignTokens.titleGap) {
+                        VStack(alignment: .leading,
+                               spacing: DesignTokens.titleGap) {
                             Text("\(tracks.count) 首歌")
                                 .font(.system(size: 13,
                                               weight: .medium))
@@ -2641,6 +2673,11 @@ extension UI2ExploreView {
                         }
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
+                        // 文字组↔按钮组真实距 =
+                        // 此 8 + spacing 8 = 16；
+                        // 随机↔播放 = 8 同组
+                        .padding(.trailing,
+                                 DesignTokens.titleGap)
                         shuffleButton(queue: tracks,
                                           size: isLandscape ? 44 : 56)
                         Button {
@@ -2685,8 +2722,8 @@ extension UI2ExploreView {
                                 first: first,
                                 fallback: "播放歌单"))
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 14)
+                    .padding(.horizontal, DesignTokens.gap)
+                    .padding(.bottom, DesignTokens.gap)
                 }
                 meltTrackList(anchor: first, queue: tracks,
                               melt: melt, limit: tracks.count,
@@ -2814,7 +2851,7 @@ extension UI2ExploreView {
                          queue: [CoreTrack],
                          playlistID: String? = nil) -> some View {
         let isCurrent = engine.currentTrack?.id == track.id
-        return HStack(spacing: 12) {
+        return HStack(spacing: DesignTokens.titleGap) {
             Text("\(number)")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.white.opacity(0.62))
@@ -2822,7 +2859,8 @@ extension UI2ExploreView {
             Button {
                 playOrToggle(track, queue: queue)
             } label: {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading,
+                       spacing: DesignTokens.titleGap) {
                     Text(displayTitle(track))
                         .font(.system(size: 15,
                                       weight: isCurrent
@@ -2884,7 +2922,7 @@ extension UI2ExploreView {
             }
             .accessibilityLabel("曲目菜单")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, DesignTokens.gap)
         // 未命名曲目多一行小字，行高随内容长（最少 48）
         .frame(minHeight: 48)
         .padding(.vertical, 4)

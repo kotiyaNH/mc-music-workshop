@@ -116,7 +116,7 @@ internal fun Ui2EmptyPanel(
     onGoLibrary: () -> Unit,
 ) {
     BoxWithConstraints(
-        Modifier.fillMaxSize().padding(20.dp),
+        Modifier.fillMaxSize().padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         // 窄窗（分屏/竖屏）上下排，避免按钮把提示挤成省略号
@@ -127,7 +127,7 @@ internal fun Ui2EmptyPanel(
                     color = Win.TextDim, fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
             }
         } else {
@@ -140,7 +140,7 @@ internal fun Ui2EmptyPanel(
                     maxLines = 4, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(16.dp))
                 Ui2PrimaryButton("去曲库选一首") { onGoLibrary() }
             }
         }

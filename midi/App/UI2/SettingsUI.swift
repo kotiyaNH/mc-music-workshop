@@ -291,9 +291,7 @@ struct UI2SettingsSheet: View {
                 DesignTokens.capsulePrimaryHeight,
                 landscape: isLandscape))
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, DesignTokens.scaled(
-                DesignTokens.topBarInset,
-                landscape: isLandscape))
+            .padding(.top, DesignTokens.topBarInset)
             .padding(.bottom, 8)
             .frame(maxWidth: isLandscape ? 980 : 680)
             .frame(maxWidth: .infinity)

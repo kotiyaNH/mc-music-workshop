@@ -155,7 +155,7 @@ internal fun Ui2FeaturesEntryButton(
                 interactionSource = interaction, indication = null,
             ) { open = true }
             .heightIn(min = 48.dp)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Text(
             "歌单 · 工具",
@@ -183,7 +183,7 @@ internal fun Ui2FeaturesEntryButton(
                         .clip(Ui2.CardRadius)
                         .background(Ui2.CardFill)
                         .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                        .padding(if (maxWidth >= 820.dp) 22.dp else 16.dp),
+                        .padding(24.dp),
                 ) {
                     Ui2FeaturesPanel(
                     library = library,
@@ -243,7 +243,7 @@ internal fun Ui2FeaturesPanel(
             )
             Ui2GhostButton("关闭") { onClose() }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
         // 六页签窄窗（320dp）横滑：Row 在横滚容器里按
         // 固有宽度排布，胶囊不被挤压/截断，宽窗一排全显
         Row(
@@ -256,7 +256,7 @@ internal fun Ui2FeaturesPanel(
                 Ui2Chip(item.label, tab == item) { tab = item }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
         AnimatedContent(
             targetState = tab,
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -327,7 +327,7 @@ private fun FeatureTextField(
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
             .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         if (value.isEmpty()) {
             Text(hint, color = Win.TextDim, fontSize = 13.sp)
@@ -361,7 +361,7 @@ private fun TrackRow(
             .background(Ui2.CardFillSoft)
             .clickable { onClick() }
             .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -373,6 +373,7 @@ private fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(8.dp))
             Text(
                 track.subtitleFor(title),
                 color = Win.TextDim,
@@ -380,6 +381,7 @@ private fun TrackRow(
                 maxLines = 1,
             )
         }
+        Spacer(Modifier.width(8.dp))
         trailing()
     }
 }
@@ -389,7 +391,7 @@ private fun TrackRow(
 private fun <T> FeatureGrid(
     items: List<T>,
     cols: Int,
-    spacing: Dp = 6.dp,
+    spacing: Dp = 8.dp,
     content: @Composable (T) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
@@ -437,7 +439,7 @@ private fun PlaylistsTab(
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -475,7 +477,7 @@ private fun PlaylistsTab(
                                 .clip(Ui2.InnerRadius),
                         )
                     ) {
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(16.dp))
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -486,6 +488,7 @@ private fun PlaylistsTab(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             "${resolved.size} 首" +
                                 if (missing > 0) {
@@ -497,6 +500,7 @@ private fun PlaylistsTab(
                             fontSize = 12.sp,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Ui2PrimaryButton(
                         "播放全部",
                         enabled = resolved.isNotEmpty(),
@@ -507,7 +511,7 @@ private fun PlaylistsTab(
                     }
                 }
                 Ui2Expand(expanded) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(16.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -611,7 +615,7 @@ private fun PlaylistsTab(
                                 trailing = {
                                     Row(
                                         horizontalArrangement =
-                                            Arrangement.spacedBy(4.dp),
+                                            Arrangement.spacedBy(8.dp),
                                     ) {
                                         Ui2GhostButton(
                                             "↑",
@@ -650,7 +654,7 @@ private fun PlaylistsTab(
         }
         // 未展开时歌单卡多列铺开；展开一张则整宽详情（内含曲目网格）
         if (expandedId == null && cols > 1) {
-            FeatureGrid(playlists, cols, spacing = 10.dp) { playlist ->
+            FeatureGrid(playlists, cols, spacing = 16.dp) { playlist ->
                 playlistCard(playlist)
             }
         } else {
@@ -903,7 +907,7 @@ private fun RecommendTab(
             }
             Ui2GhostButton("刷新") { refresh() }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
         when {
             tracks.isEmpty() -> Ui2EmptyState(
                 if (isLoading) "正在读取曲库…" else "曲库是空的",
@@ -929,8 +933,8 @@ private fun RecommendTab(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(cols.coerceAtLeast(1)),
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     gridItems(items, key = { it.track.id }) { item ->
                         val track = item.track
@@ -945,7 +949,7 @@ private fun RecommendTab(
                                     onPlay(items.map { it.track }, track)
                                 }
                                 .heightIn(min = 48.dp)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -957,6 +961,7 @@ private fun RecommendTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Spacer(Modifier.height(8.dp))
                                 Text(
                                     item.reason,
                                     color = Win.AccentBright,
@@ -965,6 +970,7 @@ private fun RecommendTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Spacer(Modifier.height(8.dp))
                                 Text(
                                     track.subtitleFor(title),
                                     color = Win.TextDim,
@@ -973,14 +979,14 @@ private fun RecommendTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 "▶",
                                 color = Win.TextDim,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             Ui2GhostButton(
                                 if (fav) "♥ 已收藏" else "♡ 收藏",
                             ) { library.toggleFavorite(track.id) }
@@ -1022,7 +1028,7 @@ private fun SmartTab(
                 "播放全部", enabled = list.isNotEmpty(),
             ) { onPlay(list, list.first()) }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
         if (list.isEmpty()) {
             Ui2StatusLine(
                 when (kind) {
@@ -1038,8 +1044,8 @@ private fun SmartTab(
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             gridItems(list, key = { it.id }) { track ->
                 val fav = track.id in favorites
@@ -1187,7 +1193,7 @@ private fun OnlineTab(library: CoreLibrary) {
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Ui2Card(Modifier.fillMaxWidth()) {
             Text(
@@ -1196,14 +1202,14 @@ private fun OnlineTab(library: CoreLibrary) {
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 "下载后存入曲库，单文件上限 64MB。" +
                     "要 .mid 文件直链，网页链接不行。",
                 color = Win.TextDim,
                 fontSize = 12.sp,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
             // 输入与按钮上下排：320dp 窄窗按钮不挤压输入框，
             // 横屏/宽窗同样整宽可读
             FeatureTextField(
@@ -1212,7 +1218,7 @@ private fun OnlineTab(library: CoreLibrary) {
                 Modifier.fillMaxWidth(),
                 enabled = phase == OnlinePhase.IDLE,
             ) { urlText = it }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1230,7 +1236,7 @@ private fun OnlineTab(library: CoreLibrary) {
                 }
             }
             if (phase == OnlinePhase.DOWNLOADING) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 val total = totalBytes
                 if (total > 0) {
                     val fraction = (downloadedBytes.toFloat() / total)
@@ -1252,7 +1258,7 @@ private fun OnlineTab(library: CoreLibrary) {
                         trackColor = Win.ButtonBg,
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     onlineProgressText(downloadedBytes, totalBytes),
                     color = Win.TextDim,

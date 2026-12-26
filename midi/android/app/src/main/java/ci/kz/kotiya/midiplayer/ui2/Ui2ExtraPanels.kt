@@ -164,7 +164,8 @@ private fun panelMetrics(
         featuredW = base.featuredW * ratio,
         featuredH = base.featuredH * ratio,
         strip = base.strip * ratio,
-        gap = base.gap * 0.8f,
+        // 间距不随高缩放（系数缩放落不回 4 倍数，
+        // 横竖同档：pad 24 / gap 16 恒定）
     )
 }
 
@@ -176,13 +177,13 @@ private fun panelMetricsByWidth(width: Dp): PanelMetrics = when {
         featuredW = 190.dp, featuredH = 214.dp, strip = 148.dp,
     )
     width >= 720.dp -> PanelMetrics(
-        columns = 2, pad = 20.dp, gap = 14.dp, cover = 64.dp,
+        columns = 2, pad = 24.dp, gap = 16.dp, cover = 64.dp,
         titleSp = 16.sp, bodySp = 14.sp, subSp = 13.sp,
         headerSp = 18.sp, statSp = 34.sp,
         featuredW = 168.dp, featuredH = 192.dp, strip = 132.dp,
     )
     else -> PanelMetrics(
-        columns = 1, pad = 14.dp, gap = 10.dp, cover = 56.dp,
+        columns = 1, pad = 24.dp, gap = 16.dp, cover = 56.dp,
         titleSp = 15.sp, bodySp = 13.sp, subSp = 12.sp,
         headerSp = 16.sp, statSp = 30.sp,
         featuredW = 150.dp, featuredH = 172.dp, strip = 116.dp,
@@ -318,7 +319,7 @@ private fun SearchField(
             .clip(Ui2.Capsule)
             .background(Ui2.CardFillSoft)
             .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .padding(horizontal = if (metrics.isTablet) 18.dp else 16.dp, vertical = 0.dp),
+            .padding(horizontal = 16.dp, vertical = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -331,7 +332,7 @@ private fun SearchField(
             modifier = Modifier.weight(1f)
                 .semantics { contentDescription = placeholder }
                 .padding(
-                    vertical = if (metrics.isWide) 12.dp else if (metrics.isTablet) 11.dp else 9.dp,
+                    vertical = if (metrics.isTablet) 12.dp else 8.dp,
                 ),
             decorationBox = { inner ->
                 if (query.isEmpty()) {
@@ -456,7 +457,7 @@ private fun TrackRow(
             ) {
                 TrackCover(track, Modifier.size(metrics.cover))
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     displayTitle,
@@ -470,7 +471,7 @@ private fun TrackRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     when {
                         isFailed ->
@@ -493,7 +494,8 @@ private fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(6.dp))
+            // 钮触控内缩各 2：Spacer 4+2+2=真实 8
+            Spacer(Modifier.width(4.dp))
             TrackRowIconButton(
                 glyph = if (isFavorite) "★" else "☆",
                 description = if (isFavorite) "取消收藏" else "收藏",
@@ -684,7 +686,9 @@ internal fun Ui2LibraryPanel(
                 Ui2GhostButton("知道了") { CorePlayer.clearError() }
             }
         }
-        Ui2StatusLine(status)
+        // 空状态不组合：spacedBy 两侧各垫一份 gap，
+        // 零高状态行会让真实距变 2×gap 双叠
+        if (status.isNotBlank()) Ui2StatusLine(status)
 
         when {
             isLoading && tracks.isEmpty() -> {
@@ -704,12 +708,12 @@ internal fun Ui2LibraryPanel(
                         fontSize = (m.titleSp.value + 2f).sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         "导入 .mid / .midi 后，点一首就能播放。",
                         color = Win.TextDim, fontSize = 13.sp,
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     Row {
                         Ui2PrimaryButton("导入第一首 MIDI") { onImportMidi() }
                         Spacer(Modifier.width(8.dp))
@@ -732,7 +736,7 @@ internal fun Ui2LibraryPanel(
                         color = Win.TextMain, fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         when {
                             query.isNotBlank() -> "换个关键词试试。"
@@ -741,7 +745,7 @@ internal fun Ui2LibraryPanel(
                         },
                         color = Win.TextDim, fontSize = 13.sp,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
                     Row {
                         if (query.isNotBlank()) {
                             Ui2PrimaryButton("清除搜索") { query = "" }
@@ -806,7 +810,7 @@ internal fun Ui2LibraryPanel(
                                                         ),
                                                     ),
                                                 )
-                                                .padding(12.dp),
+                                                .padding(16.dp),
                                         ) {
                                             Text(
                                                 title,
@@ -817,6 +821,7 @@ internal fun Ui2LibraryPanel(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            Spacer(Modifier.height(8.dp))
                                             Text(
                                                 track.subtitleFor(title),
                                                 color = Color.White.copy(alpha = 0.85f),
@@ -829,12 +834,12 @@ internal fun Ui2LibraryPanel(
                                         if (playerState.currentTrack?.id == track.id) {
                                             Box(
                                                 Modifier.align(Alignment.TopEnd)
-                                                    .padding(10.dp)
+                                                    .padding(8.dp)
                                                     .clip(Ui2.Capsule)
                                                     .background(Ui2.Scrim)
                                                     .padding(
-                                                        horizontal = 10.dp,
-                                                        vertical = 5.dp,
+                                                        horizontal = 8.dp,
+                                                        vertical = 4.dp,
                                                     ),
                                             ) {
                                                 Text(
@@ -898,13 +903,13 @@ internal fun Ui2LibraryPanel(
                     .clip(Ui2.CardRadius)
                     .background(Ui2.CardFill)
                     .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                    .padding(20.dp),
+                    .padding(24.dp),
             ) {
                 Text(
                     "改名", color = Win.TextMain, fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "原文件：${target.file.name}" +
                         if (playerState.currentTrack?.id == target.id) {
@@ -915,13 +920,13 @@ internal fun Ui2LibraryPanel(
                     color = Win.TextDim, fontSize = 12.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 Box(
                     Modifier.fillMaxWidth()
                         .clip(Ui2.InnerRadius)
                         .background(Ui2.CardFillSoft)
                         .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     if (renameText.isEmpty()) {
                         Text("输入新名称", color = Win.TextDim,
@@ -938,7 +943,7 @@ internal fun Ui2LibraryPanel(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Ui2PrimaryButton(
                         "保存显示名", Modifier.weight(1f),
@@ -1136,7 +1141,7 @@ private fun SoundFontList(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             buildString {
                                 append(entry.sizeLabel)
@@ -1179,7 +1184,7 @@ private fun SoundFontList(
                         }
                     }
                     if (canDelete && !downloading) {
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         if (confirmDeleteId == entry.id) {
                             Ui2GhostButton("确认删除", danger = true) {
                                 deleteEntry(entry)
@@ -1536,7 +1541,7 @@ private fun BigStat(
             fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(8.dp))
         Text(label, color = Win.TextDim, fontSize = metrics.subSp)
     }
 }
@@ -1786,7 +1791,7 @@ internal fun Ui2ControlPanel(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             title,
                             color = Win.TextMain,
@@ -1923,7 +1928,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     buildString {
                         append(track.subtitleFor(title))
@@ -2136,7 +2141,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     ) { CorePlayer.setRate(speed) }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -2150,18 +2155,18 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     "−",
                     enabled = playerState.transpose > -12,
                 ) { CorePlayer.setTranspose(playerState.transpose - 1) }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Ui2Chip(
                     "${playerState.transpose}",
                     selected = playerState.transpose != 0,
                 ) { CorePlayer.setTranspose(0) }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Ui2GhostButton(
                     "+",
                     enabled = playerState.transpose < 12,
                 ) { CorePlayer.setTranspose(playerState.transpose + 1) }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(

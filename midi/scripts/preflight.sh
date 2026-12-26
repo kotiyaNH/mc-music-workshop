@@ -326,7 +326,42 @@ if "GlassEffectContainer" in explore_code:
 else:
     ok(gate, "曲库顶栏裸 HStack，无玻璃容器包裹")
 
-print("v27.8.5 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "九道全过")
+# 门10 间距体系（2026-12-26 kotiya 提示词）：4 倍数层级
+# 页边距24/卡间16/标题说明8/文字图标4，真实视觉间距
+# 合并计算不双叠，间距横屏不缩放。token 值写死断言 +
+# UI2Explore 间距字面量全须 4 倍数 + 网格可用宽同源引用。
+gate = "间距体系"
+gate_bad = 0
+tokens = read("midi/App/DesignSystem/DesignTokens.swift")
+for needle in ("static let margin: CGFloat = 24",
+               "static let gap: CGFloat = 16",
+               "static let titleGap: CGFloat = 8",
+               "static let iconGap: CGFloat = 4",
+               "static let topBarInset: CGFloat = 8"):
+    if needle not in tokens:
+        fail(gate, f"DesignTokens 间距档缺 {needle}"); gate_bad = 1
+import re as _re
+for i, l in code_lines(explore):
+    for m in _re.finditer(r"spacing:\s*(\d+(?:\.\d+)?)\)", l):
+        if float(m.group(1)) % 4 != 0:
+            fail(gate, f"UI2Explore:{i} spacing {m.group(1)} 非4倍数"); gate_bad = 1
+    for m in _re.finditer(r"\.padding\((?:\.[a-z]+,\s*)?(\d+(?:\.\d+)?)\)", l):
+        if float(m.group(1)) % 4 != 0:
+            fail(gate, f"UI2Explore:{i} padding {m.group(1)} 非4倍数"); gate_bad = 1
+if "width - DesignTokens.margin * 2" not in explore_code:
+    fail(gate, "网格可用宽未同源引用 margin，改边距会贴边"); gate_bad = 1
+if "scaled(DesignTokens.topBarInset" in explore_code:
+    fail(gate, "顶距间距又走系数缩放，横屏落不回4倍数"); gate_bad = 1
+shell_tokens = read("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellTokens.kt")
+for needle in ("val PageMargin = 24.dp", "val Gap = 16.dp",
+               "val TitleGap = 8.dp", "val IconGap = 4.dp",
+               "val TopBarGap = 8.dp"):
+    if needle not in shell_tokens:
+        fail(gate, f"安卓 ShellTokens 间距档缺 {needle}"); gate_bad = 1
+if not gate_bad:
+    ok(gate, "间距24/16/8/4双端同档，曲库字面量全4倍数")
+
+print("v27.8.5 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "十道全过")
 sys.exit(1 if bad else 0)
 PYEOF
 

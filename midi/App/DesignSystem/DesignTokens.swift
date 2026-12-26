@@ -108,16 +108,22 @@ enum DesignTokens {
     static let cardRadius: CGFloat = 28
     static let largeCardRadius: CGFloat = 32
     static let smallCardRadius: CGFloat = 16
-    /// 页边距：全 App 左右 20；DAW 二级面 16
-    /// （旧 Layout.page=12 清退，见 Theme.swift
-    /// Layout 转发本处，单一口径）。
-    static let margin: CGFloat = 20
+    /// 间距体系（2026-12-26 kotiya 提示词）：
+    /// 全部 4 的倍数，由外到内递减、同层级同档：
+    /// 页边距 24 / 卡片间·不同组 16 /
+    /// 标题与说明·同组 8 / 文字与图标 4。
+    /// 真实视觉间距合并计算：同一间隙只垫一份，
+    /// 不 spacing+padding 双叠。间距横屏不缩放
+    /// （×0.85 数学上落不回 4 倍数），横竖同档；
+    /// scaled 只留给组件尺寸。
+    static let margin: CGFloat = 24
     static let dawMargin: CGFloat = 16
-    static let gap: CGFloat = 12
-    static let sectionGap: CGFloat = 26
-    /// 顶栏距安全区顶 10（全 App safeAreaBar，
-    /// 废各页手算避让）；横屏单系数 0.85 缩放。
-    static let topBarInset: CGFloat = 10
+    static let gap: CGFloat = 16
+    static let sectionGap: CGFloat = 24
+    static let titleGap: CGFloat = 8
+    static let iconGap: CGFloat = 4
+    /// 顶栏距安全区顶 8（同组档，横竖同值）。
+    static let topBarInset: CGFloat = 8
     /// 胶囊/圆钮三档：主胶囊 56 / 次胶囊 44 /
     /// 圆钮 48；横屏一律 ×0.85 单系数，不各页自写。
     static let capsulePrimaryHeight: CGFloat = 56
@@ -131,9 +137,9 @@ enum DesignTokens {
     }
     /// 悬浮 Dock：圆钮 48 / 胶囊 56（主胶囊档）。
     /// 底距单一口径 dockBottomPadding：竖屏
-    /// max(12, 底部安全区)——刘海机 34（与旧
-    /// 12+22 实际位置一致，不贴底被切）、SE
-    /// 安全区 0 时 12 不悬空；横屏缩放 10。
+    /// max(16, 底部安全区)——刘海机 34 不贴底
+    /// 被切、SE 安全区 0 时 16 不悬空；
+    /// 横屏显式档 12（间距不走系数缩放）。
     /// clearance 由底距+胶囊高+间隙同源推导，
     /// 禁再各写一份魔法数脱节（旧实际 Dock
     /// 顶 34+56=90，clearance 却按 84，末行
@@ -141,7 +147,7 @@ enum DesignTokens {
     static let dockRoundSize: CGFloat = roundButtonSize
     static let dockCapsuleHeight: CGFloat =
         capsulePrimaryHeight
-    static let dockBottomInset: CGFloat = 12
+    static let dockBottomInset: CGFloat = 16
     /// Dock 顶与内容末行间隙（竖屏口径，横 ×0.85）
     static let dockContentGap: CGFloat = 16
     /// Dock 距物理底边（Dock 层忽略底部安全区，
@@ -149,12 +155,12 @@ enum DesignTokens {
     static func dockBottomPadding(
         landscape: Bool = false) -> CGFloat {
         landscape
-            ? scaled(dockBottomInset, landscape: true)
+            ? 12
             : max(dockBottomInset, windowBottomSafeInset)
     }
     /// 滚动末行避让（物理底口径，竖屏）：
     /// 底距 + 胶囊高 + 间隙（刘海机 34+56+16
-    /// =106、SE 12+56+16=84），同源推导。
+    /// =106、SE 16+56+16=88），同源推导。
     static var bottomClearancePhysical: CGFloat {
         dockBottomPadding() + dockCapsuleHeight
             + dockContentGap
@@ -174,9 +180,10 @@ enum DesignTokens {
             .safeAreaInsets.bottom ?? 0
     }
     /// 安全区内坐标的末行避让 padding：物理
-    /// 目标（底距+胶囊高+间隙，横屏各档缩放：
-    /// 10+48+14=72）减底部安全区，下限 12 保
-    /// 呼吸。刘海机 106−34=72、SE 84−0=84。
+    /// 目标（底距+胶囊高+间隙；横屏底距显式
+    /// 12、胶囊缩放 48、间隙恒 16，合计 76）
+    /// 减底部安全区，下限 16 保呼吸。
+    /// 刘海机 106−34=72、SE 88−0=88。
     /// extra 叠加悬浮批量栏等。
     static func bottomClearancePadding(
         landscape: Bool = false,
@@ -185,19 +192,18 @@ enum DesignTokens {
                 landscape: landscape)
             + scaled(dockCapsuleHeight,
                      landscape: landscape)
-            + scaled(dockContentGap,
-                     landscape: landscape)
-        return max(12, target - windowBottomSafeInset)
+            + dockContentGap
+        return max(16, target - windowBottomSafeInset)
             + extra
     }
-    /// 播放页底部胶囊组距物理底 12 时，安全区内
+    /// 播放页底部胶囊组距物理底 16 时，安全区内
     /// 坐标 padding（可为负：内容被模态容器还了
     /// 底部安全区，负 padding 把胶囊压回物理底
-    /// 上方 12，与 Dock 同口径，不再 34+8=42）。
+    /// 上方 16，与 Dock 同口径，不再 34+8=42）。
     static func physicalBottomPadding(
         _ physical: CGFloat = dockBottomInset,
         landscape: Bool = false) -> CGFloat {
-        scaled(physical, landscape: landscape)
+        (landscape ? 12 : physical)
             - windowBottomSafeInset
     }
     /// 面板两档（P0）：半屏高 =

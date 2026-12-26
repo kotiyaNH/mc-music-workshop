@@ -210,7 +210,7 @@ internal fun Ui2PrimaryButton(
                 enabled = enabled,
                 role = Role.Button,
             ) { if (guard.tryAcquire()) onClick() }
-            .padding(horizontal = ShellTokens.PageMargin, vertical = 12.dp),
+            .padding(horizontal = ShellTokens.Gap, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -258,7 +258,7 @@ internal fun Ui2GhostButton(
                 enabled = enabled,
                 role = Role.Button,
             ) { if (guard.tryAcquire()) onClick() }
-            .padding(horizontal = ShellTokens.CardPadding, vertical = 10.dp),
+            .padding(horizontal = ShellTokens.CardPadding, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -328,7 +328,7 @@ internal fun Ui2Chip(
                     Ui2.Capsule,
                 )
                 .padding(
-                    horizontal = if (compact) 10.dp else 14.dp,
+                    horizontal = 16.dp,
                     vertical = 8.dp,
                 ),
             contentAlignment = Alignment.Center,
@@ -532,7 +532,7 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
                 .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
                 .padding(
                     horizontal = ShellTokens.CardPadding,
-                    vertical = 10.dp,
+                    vertical = 12.dp,
                 ),
         ) {
             Text(
@@ -560,10 +560,8 @@ internal fun Ui2EmptyState(
                 contentDescription =
                     if (hint.isNullOrBlank()) title else "$title。$hint"
             }
-            .padding(
-                horizontal = ShellTokens.PageMargin,
-                vertical = ShellTokens.PageMargin,
-            ),
+            // 父级已给页边距：横 0 防双叠，竖 16
+            .padding(vertical = ShellTokens.Gap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -572,14 +570,14 @@ internal fun Ui2EmptyState(
             overflow = TextOverflow.Ellipsis,
         )
         if (!hint.isNullOrBlank()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 hint, color = Win.TextDim, fontSize = 13.sp,
                 maxLines = 3, overflow = TextOverflow.Ellipsis,
             )
         }
         if (actionText != null && onAction != null) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(16.dp))
             Ui2GhostButton(actionText) { onAction() }
         }
     }

@@ -572,14 +572,16 @@ struct UI2WorkshopView: View {
     // MARK: 顶栏玻璃浮层（同歌单页：分段居中浮层
     // + 两侧圆钮，浮在内容上方不占死高度）
 
-    /// 浮层占高：顶距 10 + 胶囊 56 + 底呼吸 24；
-    /// 内容首行按此留白，首卡标题不被浮层压住，
-    /// 滚动时从浮层下滚过（色雾渐变保可读）。
+    /// 浮层占高：顶距 8 + 胶囊高 + 不同组间隙
+    /// 16（与曲库页同档同公式；间距横竖同值
+    /// 不缩放，只胶囊高走组件缩放）。内容首行
+    /// 按此留白，滚动时从浮层下滚过。
     private var topOverlayClearance: CGFloat {
-        DesignTokens.scaled(
-            DesignTokens.topBarInset
-                + DesignTokens.capsulePrimaryHeight + 24,
-            landscape: isCompactHeight)
+        DesignTokens.topBarInset
+            + DesignTokens.scaled(
+                DesignTokens.capsulePrimaryHeight,
+                landscape: isCompactHeight)
+            + DesignTokens.gap
     }
 
     private var topBar: some View {
@@ -619,9 +621,7 @@ struct UI2WorkshopView: View {
             DesignTokens.capsulePrimaryHeight,
             landscape: isCompactHeight))
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.top, DesignTokens.scaled(
-            DesignTokens.topBarInset,
-            landscape: isCompactHeight))
+        .padding(.top, DesignTokens.topBarInset)
         .padding(.bottom, 8)
     }
 

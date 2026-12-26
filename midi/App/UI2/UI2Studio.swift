@@ -540,9 +540,7 @@ struct UI2StudioView: View {
                                 landscape: isCompactHeight)))
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, DesignTokens.scaled(
-                DesignTokens.topBarInset,
-                landscape: isCompactHeight))
+            .padding(.top, DesignTokens.topBarInset)
             // 底部胶囊组保持在安全区内正边距，避免负 padding 压 Home 指示条
             .padding(.bottom, isCompactHeight ? 6 : 8)
             .frame(maxWidth: isCompactHeight

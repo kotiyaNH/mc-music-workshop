@@ -190,9 +190,7 @@ struct UI2SearchSoundView: View {
                         .transition(.gradientBlurPop)
                 }
             }
-            .padding(.top, DesignTokens.scaled(
-                DesignTokens.topBarInset,
-                landscape: isLandscape))
+            .padding(.top, DesignTokens.topBarInset)
             .padding(.bottom, 8)
             .padding(.horizontal, DesignTokens.margin)
             .frame(maxWidth: .infinity)
@@ -1032,9 +1030,7 @@ struct UI2ControlView: View {
                 bentoGrid
             }
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, DesignTokens.scaled(
-                DesignTokens.topBarInset,
-                landscape: isLandscape))
+            .padding(.top, DesignTokens.topBarInset)
             .padding(.bottom, dockClearance)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])

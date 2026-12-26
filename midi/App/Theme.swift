@@ -673,7 +673,8 @@ extension View {
 }
 
 /// 原生布局 token（学开源 SoundOne Design.swift 的量级自定）：
-/// 页边距 20、卡间距 12、分区距 26、封面圆角随尺寸放大。
+/// 页边距 24、卡间距 16、分区距 24（4 倍数体系，
+/// 见 DesignTokens）、封面圆角随尺寸放大。
 enum NativeLayout {
     // 转发 DesignTokens 单一口径（见 Layout 注释）
     static let margin: CGFloat = DesignTokens.margin

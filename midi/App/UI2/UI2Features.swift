@@ -589,9 +589,7 @@ struct UI2FeaturesView: View {
                 DesignTokens.capsulePrimaryHeight,
                 landscape: isCompactHeight))
             .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, DesignTokens.scaled(
-                DesignTokens.topBarInset,
-                landscape: isCompactHeight))
+            .padding(.top, DesignTokens.topBarInset)
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity)
         }
