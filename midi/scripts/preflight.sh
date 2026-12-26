@@ -12,8 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.2}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-100}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.3}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-101}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-67}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -70,6 +71,207 @@ for k in kinds:
         print(f"FAIL: {k} 在 Exporter 的导出/校验 switch 有漏"); bad = 1
 print("WCExportKind 穷举门:", "FAIL" if bad else f"过 ({len(kinds)} 种格式)")
 sys.exit(bad)
+PYEOF
+
+say "1d. v27.8.3 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册）"
+# 静态断言局限明写：只抓已知的字面回归形状，抓不到运行时语义（如函数路径把塔命令
+# 原样喂给逐人 execute 包装、Spacer 换成 Color.clear 占位等新形状），真机验收仍要做。
+python3 - <<'PYEOF' || FAIL=1
+import glob, pathlib, re, sys
+bad = []
+def fail(gate, msg):
+    bad.append(gate); print(f"FAIL [{gate}] {msg}")
+def ok(gate, msg):
+    print(f"过 [{gate}] {msg}")
+def read(p):
+    return pathlib.Path(p).read_text(encoding="utf-8", errors="ignore")
+def code_lines(text):
+    # 去纯注释行（注释里提旧写法不算残留），保留行号
+    out = []
+    for i, l in enumerate(text.splitlines(), 1):
+        s = l.strip()
+        if s.startswith("//") or s.startswith("*") or s.startswith("/*"):
+            continue
+        out.append((i, l))
+    return out
+SWIFT = glob.glob("midi/App/**/*.swift", recursive=True)
+KOTLIN = glob.glob("midi/android/app/src/main/java/**/*.kt", recursive=True)
+KT_WS = "midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt"
+KT_SCAN = "midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt"
+
+# 门1 安卓导出 when 语义：FUNCTION_PACK/INJECT_FUNCTION 不得与 FLAT_ZIP
+# 同分支走 buildFlatWorldZip（同分支在前会让后面真分支不可达，导出全变平坦 zip）。
+# 只看 buildFlatWorldZip 调用点的分支头（图标绘制等合法同组 when 不误报）。
+gate = "安卓导出when"
+hits = 0; gate_bad = 0
+for f in KOTLIN:
+    lines = read(f).splitlines()
+    for i, l in enumerate(lines):
+        if "buildFlatWorldZip(" in l and "fun buildFlatWorldZip" not in l:
+            hits += 1
+            ctx = []
+            for j in range(i - 1, max(-1, i - 9), -1):
+                ctx.append(lines[j])
+                if "->" in lines[j]:
+                    if j > 0:
+                        ctx.append(lines[j - 1])  # 分支头可能折行
+                    break
+            ctx = "\n".join(ctx)
+            if "FUNCTION_PACK" in ctx or "INJECT_FUNCTION" in ctx:
+                fail(gate, f"{f}:{i+1} buildFlatWorldZip 分支头含 FUNCTION_PACK/INJECT_FUNCTION，同分支误走平坦zip")
+                gate_bad = 1
+ws = read(KT_WS)
+for kind in ("FUNCTION_PACK", "INJECT_FUNCTION"):
+    if not re.search(rf"Ui2ExportKind\.{kind}\s*->", ws):
+        fail(gate, f"Ui2Workshop 缺 {kind} 独立分支"); gate_bad = 1
+if hits == 0:
+    fail(gate, "找不到 buildFlatWorldZip 调用点，门失效"); gate_bad = 1
+if not gate_bad:
+    ok(gate, f"buildFlatWorldZip 调用点 {hits} 处分支头均无函数类 kind，函数类独立分支齐")
+
+# 门2 顶栏触摸：悬浮顶栏 ZStack 里分段居中、HStack 左右圆钮夹 Spacer 时，
+# Spacer 是实体视图会吃掉命中盖住分段（顶栏分段点不动回归，UI2Explore 已修
+# 为 Spacer 后紧跟 .allowsHitTesting(false)）。断言：FloatingTopSegmented/
+# collectionSegment 使用点上下窗口内的 Spacer(minLength: 0) 必须紧跟
+# allowsHitTesting(false)；色雾组件 GradientBlurScrim/GradientBlurMelt
+# 本体必须 allowsHitTesting(false)。局限：只认 Spacer 形状，Color.clear
+# 占位等新形状抓不到；标题胶囊（不可点）同构 Spacer 不在断言内。
+gate = "顶栏触摸"
+gate_bad = 0; checked = 0
+for f in SWIFT:
+    lines = read(f).splitlines()
+    for i, l in enumerate(lines):
+        if ("FloatingTopSegmented(" in l or re.search(r"^\s*collectionSegment\s*$", l)) \
+                and "struct " not in l and "var collectionSegment" not in l:
+            for j in range(max(0, i - 15), min(len(lines), i + 41)):
+                if "Spacer(minLength: 0)" in lines[j]:
+                    checked += 1
+                    nxt = "\n".join(lines[j + 1:j + 3])
+                    if ".allowsHitTesting(false)" not in nxt:
+                        fail(gate, f"{f}:{j+1} 顶栏分段窗口内 Spacer 未紧跟 allowsHitTesting(false)，会盖住分段吃命中")
+                        gate_bad = 1
+glass = read("midi/App/DesignSystem/GlassComponents.swift")
+for struct in ("GradientBlurScrim", "GradientBlurMelt"):
+    m = re.search(rf"struct {struct}\b.*?\n\}}", glass, re.S)
+    if not m or ".allowsHitTesting(false)" not in m.group(0):
+        fail(gate, f"{struct} 本体缺 allowsHitTesting(false)，色雾会拦触摸"); gate_bad = 1
+if checked == 0:
+    fail(gate, "顶栏窗口内找不到 Spacer，门失效（结构已变需更新门）"); gate_bad = 1
+if not gate_bad:
+    ok(gate, f"顶栏分段窗口内 Spacer {checked} 处均 allowsHitTesting(false)，色雾组件本体不拦触摸")
+
+# 门3 函数名 fallback：sanitizeOutputName 的 fallback 只许 "playsound"
+# （fallback: save.name 等会让显示指令与实际函数名不一致，游戏找不到函数）。
+# sanitizeFileBase 的 fallback（音乐/存档）是文件名口径，不在此门内。
+gate = "函数名fallback"
+gate_bad = 0; calls = 0
+for f in SWIFT + KOTLIN:
+    text = read(f)
+    for m in re.finditer(r"sanitizeOutputName\(", text):
+        if re.search(r"(func|fun)\s+$", text[max(0, m.start() - 12):m.start()]):
+            continue  # 定义处
+        depth = 0; end = m.end()
+        while end < len(text) and end < m.end() + 300:
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            end += 1
+        args = text[m.end():end]
+        calls += 1
+        line = text[:m.start()].count("\n") + 1
+        fm = re.search(r'fallback:\s*("[^"]*"|[\w.]+)', args)
+        if fm:
+            if fm.group(1) != '"playsound"':
+                fail(gate, f"{f}:{line} sanitizeOutputName fallback={fm.group(1)}，只许 \"playsound\"")
+                gate_bad = 1
+        elif '"playsound"' not in args:
+            fail(gate, f"{f}:{line} sanitizeOutputName 未见 fallback \"playsound\"（参数: {args.strip()[:60]}）")
+            gate_bad = 1
+if calls == 0:
+    fail(gate, "找不到 sanitizeOutputName 调用，门失效"); gate_bad = 1
+if not gate_bad:
+    ok(gate, f"sanitizeOutputName 调用 {calls} 处 fallback 全为 \"playsound\"")
+
+# 门4 多人叠份：函数生成代码禁止 playsound 目标 @a 与 execute @a…playsound
+# 嵌套字面构造（逐人 execute × 播给全员 = N² 叠音）。只扫函数生成文件，
+# 命令方块塔路径（WorkshopEngine.command / MusicExporter.commandOf）与
+# UI 示例文案、自检解析样本（McPlaysoundScanSelfCheck 输入数据）不扫。
+gate = "多人叠份"
+gate_bad = 0
+FN_FILES = [
+    "midi/App/WorkshopCore/WorkshopMcFolder.swift",
+    "midi/App/WorkshopCore/WorkshopExporter.swift",
+    "midi/App/WorkshopCore/WorkshopInject.swift",
+    KT_SCAN,
+]
+PATTERNS = [r"\bplaysound\b[^\"\n]*@a\b", r"\"@a ~", r"execute @a[^\"\n]*\bplaysound\b"]
+for f in FN_FILES:
+    text = read(f)
+    if "SelfCheck" in text:
+        text = text.split("object McPlaysoundScanSelfCheck")[0]
+    for i, l in code_lines(text):
+        # 自检守卫本身（正则/报错文案里提 playsound @a）不是生成构造，豁免
+        if ("Regex(" in l or "NSRegularExpression" in l
+                or "自检失败" in l
+                or '.contains("playsound @a")' in l
+                or "含 playsound @a" in l
+                or "含 execute @a 嵌套" in l):
+            continue
+        for pat in PATTERNS:
+            if re.search(pat, l):
+                fail(gate, f"{f}:{i} 函数生成含多人叠份字面构造: {l.strip()[:80]}")
+                gate_bad = 1
+                break
+if not gate_bad:
+    ok(gate, "函数生成文件无 playsound…@a / execute @a…playsound 字面构造")
+
+# 门5 自检过期针：#play 是安卓旧假玩家调度针，函数生成与自检断言里
+# 都不许残留（残留=自检还在验旧方案，真方案坏了查不到）。注释行不算。
+gate = "自检过期针"
+gate_bad = 0
+for f in SWIFT + KOTLIN:
+    for i, l in code_lines(read(f)):
+        if "#play" in l:
+            fail(gate, f"{f}:{i} #play 残留: {l.strip()[:80]}"); gate_bad = 1
+if not gate_bad:
+    ok(gate, "双端代码无 #play 残留")
+
+# 门6 双写注册：注入路径必须无条件双写 world_behavior_packs.json +
+# netease_world_behavior_packs.json（单写/条件写实测网易找不到函数）。
+# iOS 当前曲目注入（WorkshopInject）+ 安卓注入（McPlaysoundScan）+
+# iOS 存档转函数注入（McFolderUI）三处都须出现网易名，且前两处不许
+# 「已有网易文件才写」的条件创建形状。
+gate = "双写注册"
+gate_bad = 0
+inject_swift = read("midi/App/WorkshopCore/WorkshopInject.swift")
+if "netease_world_behavior_packs.json" not in inject_swift:
+    fail(gate, "WorkshopInject 缺 netease_world_behavior_packs.json"); gate_bad = 1
+if re.search(r'netease_world_behavior_packs\.json"\)\s*\{\s*continue', inject_swift):
+    fail(gate, "WorkshopInject 网易注册文件不存在时 continue 跳过，须无条件创建双写"); gate_bad = 1
+scan_kt = read(KT_SCAN)
+if "netease_world_behavior_packs.json" not in scan_kt:
+    fail(gate, "McPlaysoundScan 缺 netease_world_behavior_packs.json"); gate_bad = 1
+kt_lines = scan_kt.splitlines()
+unguarded_put = 0
+for i, l in enumerate(kt_lines):
+    if "netease_world_behavior_packs.json" in l and \
+            any("put(" in kt_lines[j] for j in range(max(0, i - 2), i + 1)):
+        guard = "\n".join(kt_lines[max(0, i - 4):i])
+        if "neteaseRegistration != null" not in guard:
+            unguarded_put += 1
+if unguarded_put == 0:
+    fail(gate, "McPlaysoundScan 网易注册 put 全被 neteaseRegistration != null 条件守卫（或缺 put），须无条件创建双写")
+    gate_bad = 1
+if "netease_world_behavior_packs.json" not in read("midi/App/UI2/McFolderUI.swift"):
+    fail(gate, "McFolderUI 注入路径缺 netease_world_behavior_packs.json"); gate_bad = 1
+if not gate_bad:
+    ok(gate, "三条注入路径均双写注册且无条件创建网易文件")
+
+print("v27.8.3 回归门:", "FAIL " + ",".join(sorted(set(bad))) if bad else "六道全过")
+sys.exit(1 if bad else 0)
 PYEOF
 
 say "2. 括号平衡 (Swift/Kotlin/C++)"
@@ -164,6 +366,9 @@ echo "project.yml: MARKETING_VERSION=$ACTUAL_MARKETING_VERSION CURRENT_PROJECT_V
 ANDROID_VERSION=$(grep -E 'versionName' midi/android/app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 echo "安卓 versionName=$ANDROID_VERSION（须与 iOS $ACTUAL_MARKETING_VERSION 对齐）"
 [ "$ANDROID_VERSION" = "$ACTUAL_MARKETING_VERSION" ] || bad "安卓 versionName=$ANDROID_VERSION != iOS $ACTUAL_MARKETING_VERSION，双端版本号未对齐"
+ANDROID_VERSION_CODE=$(grep -E 'versionCode' midi/android/app/build.gradle.kts | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+echo "安卓 versionCode=$ANDROID_VERSION_CODE（期望 $EXPECTED_ANDROID_VERSION_CODE）"
+[ "$ANDROID_VERSION_CODE" = "$EXPECTED_ANDROID_VERSION_CODE" ] || bad "安卓 versionCode=$ANDROID_VERSION_CODE != 期望 $EXPECTED_ANDROID_VERSION_CODE（升版时同步改本脚本默认值或传 EXPECTED_ANDROID_VERSION_CODE）"
 
 echo; echo "总耗时 $(( $(date +%s)-START ))s  模式=$MODE"
 if [ "$FAIL" -ne 0 ]; then echo "结论: 未通过，禁止触发构建，先修上面 FAIL"; exit 1; fi

@@ -2,6 +2,16 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-26 · v27.8.3 修复批（iOS build101 / 安卓 vc67，本地自测中，未推送、未构建、未发布，待批准）
+
+- 背景：27.8.2 后真机多轮函数播放与界面问题（无声/叠音/选曲与播放对不上/函数识别反复坏等），本批多子线并行修复；本条由版本/文档/preflight 子线记录，代码修复细节以各子线交付为准。
+- 修复清单摘要：安卓导出 when 中 FUNCTION_PACK/INJECT_FUNCTION 与 FLAT_ZIP 同分支误走 buildFlatWorldZip（函数类导出变平坦 zip、真分支不可达）；悬浮顶栏 ZStack 分段被 HStack 装饰 Spacer 吃命中盖住、顶栏分段点不动回归（WorkshopUI/UI2SearchControl 同构，UI2Explore 已修口径推广）；函数名 sanitizeOutputName fallback 不一致（fallback: save.name 与 playsound 混用，显示指令与实际函数名对不上）；多人叠份（逐人 execute × playsound 播给 @a 全员，N 人 N² 叠音）；自检过期针 #play 残留（旧假玩家调度方案，自检还在验旧针）；注入双写注册条件创建（netease_world_behavior_packs.json 已有才写，单写实测网易找不到函数，改无条件双写）。
+- preflight 新增六道回归门（1d 节）：安卓导出 when 语义、顶栏触摸（分段窗口内 Spacer 须紧跟 allowsHitTesting(false) + 色雾组件本体不拦触摸）、函数名 fallback 只许 playsound、多人叠份字面构造（只扫函数生成文件，塔路径/UI 示例/自检样本不误报）、#play 残留、双写注册无条件创建。静态门局限已写进脚本注释，真机验收仍要做。
+- 版本冲突口径（明说，未核清前不冒充正式版）：本文件与 README 旧称 v27.8.2 为正式版（build99）；记忆/active-tasks 称正式 Latest 为 v27.8.1、27.8.2 未发；代码此前为 27.8.2/build100/vc66。三处互相冲突，正式版到底是哪版待 kotiya 核清。本批统一升 27.8.3 / iOS build101 / 安卓 vc67 双端同步，README 已改注「修复批本地自测中、未发布」。
+- 追加封面：新增 12 张莫奈极简方形预制封面（512×512 JPEG，双端各增 111,822 字节，生成脚本 midi/scripts/make_preset_covers.py）+ 自定义封面（相册/文件、方形裁切、恢复默认），单曲/歌单/专辑长按与编辑入口可视化网格；优先级自定义>预制>模板>自动，重启不丢；同步包不带自定义图（预制选择有同步预留 API），边界已明说。
+- 自测证据（协调者汇总）：preflight quick 全过（六门全绿、Swift 全文件解析、版本 27.8.3/101/vc67）；离线真跑生成逻辑——多人模拟每人只听一份、并行轨合并 80 音/精确去重 1 段/簇外排除 1 段 10 音明示、中文名 playsound_<hash> 三处一致、双写注册保留已有包且损坏拒绝不产出、Infinity Heaven 47,567 音生成 23,094 条/时长 147.0s/每 tick 最高 24。preflight full 安卓全量编译因本机 Gradle 缓存缺 kotlin-compiler-embeddable 未能跑（环境缺失非代码报错），安卓纯逻辑已由子线 kotlinc 编译+自检通过。
+- 状态：未推送、未构建、未发布；.github/workflows 未动（安卓新签名 workflow 与 release.yml 仍本地未推送）。待 kotiya 批准后再推/构建，真机验网易出声/离开能听/全员单份/顶栏点按/封面选图。
+
 ## 2026-12-25 · v27.8.2 正式版（build99，删旧发新）
 
 - 27.8.2 内容：导出格式置顶/状态进卡片、列表可见操作菜单、函数分桶调度、选存档注入函数跟随加密与命令开关、函数类不受塔布局限制、自查失败不分享；真机续修：存档导入 deflate 多包装兼容、播放页模态看门狗防卡死、恢复误删同步函数。

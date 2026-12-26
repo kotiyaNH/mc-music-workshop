@@ -1327,3 +1327,76 @@ struct FloatingTopTitleCapsule: View {
                                 clear: true)
     }
 }
+
+// MARK: - 更换封面入口（E 线封面选择组件接入点）
+
+/// 更换封面目标：单曲 / 歌单 / 专辑分开，
+/// 入口不藏——单曲长按与 ··· 菜单、专辑卡
+/// 长按、歌单卡与歌单详情长按、搜索行长按
+/// 均有「更换封面」；播放页封面长按入口由
+/// CoverArtView 自带菜单保留。
+enum UI2CoverEntryTarget: Identifiable {
+    case track(id: String, title: String)
+    case playlist(id: String, title: String)
+    /// 专辑卡即单曲大卡，id 为该曲 id，
+    /// target 仍按专辑区分（E 线决定落点）。
+    case album(id: String, title: String)
+
+    var id: String {
+        switch self {
+        case .track(let id, _): return "track:\(id)"
+        case .playlist(let id, _): return "playlist:\(id)"
+        case .album(let id, _): return "album:\(id)"
+        }
+    }
+
+    /// E 线实际 API：CoverTarget.track(fingerprint:)/
+    /// playlist(id:)/album(key:) + CoverPickerView。
+    /// 单曲 id 必须是内容指纹（入口处用
+    /// ui2CoverFingerprint(track) 解析），
+    /// 否则选择与 CoverArtView 显示对不上。
+    var pickerTarget: CoverTarget {
+        switch self {
+        case .track(let id, _):
+            return .track(fingerprint: id)
+        case .playlist(let id, _):
+            return .playlist(id: id)
+        case .album(let id, _):
+            return .album(key: id)
+        }
+    }
+
+    var pickerTitle: String {
+        switch self {
+        case .track(_, let title),
+             .playlist(_, let title),
+             .album(_, let title):
+            return title
+        }
+    }
+}
+
+extension View {
+    /// 更换封面选择器 sheet：保存后关 sheet 并
+    /// 回调入口侧刷新（封面 revision/色板缓存），
+    /// 使单曲/列表/大卡/搜索/歌单/专辑代表
+    /// 封面同批生效；播放页/Dock 靠 CoverArtView
+    /// 观察 E 线封面 store 生效。
+    func ui2CoverPicker(
+        target: Binding<UI2CoverEntryTarget?>,
+        onSaved: @escaping () -> Void) -> some View {
+        sheet(item: target) { entry in
+            CoverPickerView(
+                target: entry.pickerTarget,
+                title: entry.pickerTitle,
+                onChange: { _ in onSaved() })
+        }
+    }
+}
+
+/// 单曲封面指纹：与 MidiCoverArtEngine 同口径
+/// （fingerprintKey 解析出的内容指纹）。
+func ui2CoverFingerprint(_ track: CoreTrack) -> String {
+    let key = CoreSyncKeys.fingerprintKey(of: track)
+    return CoreSyncKeys.parseKey(key)?.fingerprint ?? key
+}

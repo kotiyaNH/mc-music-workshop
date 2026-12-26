@@ -650,10 +650,13 @@ enum WCInjector {
     /// 加密输出先验魔数头再解密读，明文输出不得带魔数头。
 
     /// 选存档注入函数：把当前曲目的函数行为包直接
-    /// 写进存档副本的 behavior_packs/ 并注册到
-    /// world_behavior_packs.json（网易版同名文件
-    /// 存在时一并注册），原存档只读。进世界输入
-    /// /function <函数名> 播放，不用再单独导入包。
+    /// 写进存档副本的 behavior_packs/，并无条件双写
+    /// 注册 world_behavior_packs.json 与
+    /// netease_world_behavior_packs.json（不存在则
+    /// 创建；任一已有文件损坏/解析失败抛错拒绝注入，
+    /// 绝不静默清空原有行为包），原存档只读。进世界
+    /// 输入 /function <函数名> 播放，不用再单独导入包。
+    /// 核心 API 可复用：存档区一步注入与选曲注入同口径。
     static func injectFunction(
         saveURL: URL, outputURL: URL, song: WCSong,
         opt: WCOptions, fileName: String,
@@ -669,11 +672,11 @@ enum WCInjector {
             throw WCError("存档太大了（超过 1GB），无法注入")
         }
         onProgress(0.05, "生成函数行为包…")
-        let packData = try WCExporter.buildFunctionPack(
+        let built = try WCExporter.buildFunctionPackWithReport(
             song: song, opt: opt, cancel: cancel)
-        let base = WCMcFolder.sanitizeOutputName(
-            opt.title.isEmpty ? song.title : opt.title,
-            fallback: "playsound")
+        let packData = built.data
+        let report = built.report
+        let base = report.functionName
         let packUUID = WCMcFolder.stableUUID(
             seed: "header:" + base)
         let reader = try WCZipReader(url: saveURL)
@@ -686,7 +689,7 @@ enum WCInjector {
         let detection = try WCSaveCrypto.detect(
             reader: reader, dbPrefix: dbPrefix)
         let level = probeLevelDat(reader)
-        var notes: [String] = []
+        var notes: [String] = report.warnings
         if let w = level.warning { notes.append(w) }
         if level.commandsEnabled == false {
             notes.append("存档命令开关原为关，已在副本打开")
@@ -760,27 +763,26 @@ enum WCInjector {
             try stage(packDir + meta.name, data)
         }
         packReader.close()
-        // 注册：已有列表保留并去重追加本包
+        // 注册：无条件双写两份注册文件（不存在则
+        // 创建），已有列表保留并去重追加本包；任一
+        // 已有文件损坏/解析失败抛错拒绝注入，绝不
+        // 静默清空原有行为包。
         for name in registerNames {
             var list: [[String: Any]] = []
             if let meta = reader.meta(named: name) {
-                // 解析失败绝不静默注销原有行为包
                 let data = try reader.entryData(
                     meta, maxBytes: 4 * 1024 * 1024)
                 guard let parsed = try? JSONSerialization
                         .jsonObject(with: data),
                       let array = parsed
                         as? [[String: Any]] else {
-                    throw WCError("存档行为包注册文件"
-                        + "解析失败，已拒绝注入"
+                    throw WCError("存档行为包注册文件 "
+                        + "\(name) 解析失败，已拒绝注入"
                         + "（怕注销存档原有行为包）")
                 }
                 list = array.filter {
                     ($0["pack_id"] as? String) != packUUID
                 }
-            } else if name.hasSuffix(
-                "netease_world_behavior_packs.json") {
-                continue
             }
             list.append([
                 "pack_id": packUUID,
@@ -793,32 +795,69 @@ enum WCInjector {
         }
         onProgress(0.85, "打包注入副本…")
         try WCZip.writeFiles(fileEntries, to: outputURL)
-        // 回校验：产物里行为包与注册齐全才发回执
-        let verify = try WCZipReader(url: outputURL)
-        defer { verify.close() }
-        guard verify.meta(
-                named: packDir + "manifest.json") != nil,
-              verify.meta(
-                named: packDir
-                    + "functions/\(base).mcfunction") != nil,
-              verify.meta(
-                named: root + "world_behavior_packs.json")
-                != nil else {
+        // 回校验：双注册齐全且含本包、行为包条目
+        // 完整自检通过才发回执，失败删产物抛错。
+        do {
+            let verify = try WCZipReader(url: outputURL)
+            defer { verify.close() }
+            for name in registerNames {
+                guard let meta = verify.meta(named: name) else {
+                    throw WCError("注入回校验失败：缺注册文件 "
+                        + name)
+                }
+                let data = try verify.entryData(
+                    meta, maxBytes: 4 * 1024 * 1024)
+                guard let parsed = try? JSONSerialization
+                        .jsonObject(with: data),
+                      let array = parsed
+                        as? [[String: Any]],
+                      array.contains(where: {
+                          ($0["pack_id"] as? String) == packUUID
+                      }) else {
+                    throw WCError("注入回校验失败：注册文件 "
+                        + "\(name) 未含本包")
+                }
+            }
+            var packEntries: [(name: String, data: Data)] = []
+            for meta in verify.entries
+            where meta.name.hasPrefix(packDir)
+                && !meta.name.hasSuffix("/") {
+                packEntries.append((
+                    name: String(meta.name.dropFirst(
+                        packDir.count)),
+                    data: try verify.entryData(
+                        meta, maxBytes: 128 * 1024 * 1024)))
+            }
+            try WCMcFolder.validateFunctionPack(
+                entries: packEntries, expectedFunction: base,
+                expectedNotes: report.generatedNoteCount)
+            guard let manifestMeta = verify.meta(
+                    named: packDir + "manifest.json"),
+                  let manifestData = try? verify.entryData(
+                      manifestMeta, maxBytes: 4 * 1024 * 1024),
+                  let manifestObject = try? JSONSerialization
+                      .jsonObject(with: manifestData)
+                      as? [String: Any],
+                  let header = manifestObject["header"]
+                      as? [String: Any],
+                  (header["uuid"] as? String) == packUUID else {
+                throw WCError("注入回校验失败：manifest UUID "
+                    + "与注册不一致")
+            }
+        } catch {
             try? fm.removeItem(at: outputURL)
-            throw WCError("注入回校验失败：行为包未写全")
+            throw error
         }
         onProgress(1, "注入完成")
         let attrs = try fm.attributesOfItem(
             atPath: outputURL.path)
         let byteCount = (attrs[.size] as? NSNumber)?
             .intValue ?? 0
-        let events = WCEngine.dedupCommands(
-            WCEngine.effectiveNotes(song, opt),
-            syntax: opt.syntax).count
         return WCReceipt(
             kind: .injectFunctionSave, fileName: fileName,
             url: outputURL, byteCount: byteCount,
-            syntax: opt.syntax, blocks: 0, events: events,
+            syntax: opt.syntax, blocks: 0,
+            events: report.generatedNoteCount,
             sizeX: 0, sizeY: 0, sizeZ: 0,
             warning: (["进世界输入 /function \(base) 播放"
                 + "（停止加 _stop）"] + notes)

@@ -34,8 +34,8 @@ enum UI2Landscape {
         _ sizeClass: UserInterfaceSizeClass?) -> Bool {
         sizeClass == .compact
     }
-    /// 横屏 Dock 避让：物理口径 84×0.85≈71
-    /// 减底部安全区（DesignTokens 单一推导），
+    /// 横屏 Dock 避让：物理口径底距10+胶囊48
+    /// +间隙14=72 减底部安全区（DesignTokens 推导），
     /// 各页滚动内容末行滚出 Dock 之上用。
     static var dockClearance: CGFloat {
         DesignTokens.bottomClearancePadding(
@@ -333,12 +333,13 @@ struct UI2Dock: View {
         // 不再横贯整屏压内容
         .frame(maxWidth: isLandscape ? 560 : .infinity)
         .padding(.horizontal, DesignTokens.margin)
-        // 原生呈现后根视图在安全区内，Dock 层忽略
-        // 底部安全区后贴物理底，须补回 Home 指示条
-        // 高度才与旧版位置一致（真机贴底被切实证）
-        .padding(.bottom, DesignTokens.scaled(
-            DesignTokens.dockBottomInset,
-            landscape: isLandscape) + (isLandscape ? 0 : 22))
+        // 底距单一口径 DesignTokens.dockBottomPadding
+        // （刘海机 34=安全区、SE 12 不悬空、横 10），
+        // 与末行避让 clearance 同源推导不脱节；
+        // 旧 +22 魔法数使实际底距 34、clearance
+        // 却按 84 算，末行被 Dock 顶压 6pt。
+        .padding(.bottom, DesignTokens.dockBottomPadding(
+            landscape: isLandscape))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
@@ -622,8 +623,15 @@ struct UI2RootView: View {
             UI2Backdrop()
             content
                 .ui2StaggerAppear(1, key: "shell-content")
-            dockLayer
         }
+        // Dock 只占底部 overlay 条，绝不做全屏
+        // 层压在页面上方：旧 dockLayer 全高
+        // VStack+Spacer 铺满整屏压在各页顶栏
+        // 之上，Spacer 区与顶栏分段胶囊重叠，
+        // 是顶栏点不动的覆盖层嫌疑之一（同
+        // Spacer 吃命中真机实证类）；overlay
+        // 只占色雾高 160 的底部条，够不着顶栏。
+        .overlay(alignment: .bottom) { dockLayer }
         .fullScreenCover(isPresented: $showStudio) {
             studio()
         }
@@ -678,23 +686,20 @@ struct UI2RootView: View {
         // 区域先化开，不在玻璃缝隙里锐利透出乱字
         // （工坊截图底栏下「模拟器」透出实证）；
         // 色雾延到屏幕底边，无直角切线。
-        // 只占底部一条，不铺满全屏挡上面按钮触摸
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
+        // 只占底部一条（色雾高），不铺满全屏
+        // 挡上面按钮触摸：无全高 VStack/Spacer。
+        ZStack(alignment: .bottom) {
+            GradientBlurScrim(edge: .bottom,
+                              height: isLandscape ? 96 : 160)
+                .ignoresSafeArea(.container, edges: .bottom)
                 .allowsHitTesting(false)
-            ZStack(alignment: .bottom) {
-                GradientBlurScrim(edge: .bottom,
-                                  height: isLandscape ? 96 : 160)
-                    .ignoresSafeArea(.container, edges: .bottom)
-                UI2Dock(tab: tabBinding,
-                        onImportMidi: onImportMidi,
-                        onImportSoundFont: onImportSoundFont,
-                        onImportSync: onImportSync,
-                        onOpenStudio: { showStudio = true })
-            }
+            UI2Dock(tab: tabBinding,
+                    onImportMidi: onImportMidi,
+                    onImportSoundFont: onImportSoundFont,
+                    onImportSync: onImportSync,
+                    onOpenStudio: { showStudio = true })
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .bottom)
+        .frame(maxWidth: .infinity, alignment: .bottom)
         .ui2StaggerAppear(2, key: "shell-dock")
         // 贴物理底边：安全区只避 Home 指示条，
         // 悬浮 Dock 与原生 tab bar 同口径压进

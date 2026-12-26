@@ -76,6 +76,7 @@ import ci.kz.kotiya.midiplayer.WorkshopPrefs
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlaylist
+import ci.kz.kotiya.midiplayer.core2.CoreCoverStore
 import ci.kz.kotiya.midiplayer.core2.CorePlaylistStore
 import ci.kz.kotiya.midiplayer.core2.CoreMidi
 import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
@@ -421,6 +422,16 @@ private fun PlaylistsTab(
     var renamingId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
+    var coverPlaylist by remember { mutableStateOf<CorePlaylist?>(null) }
+    val coverContext = androidx.compose.ui.platform.LocalContext.current
+    coverPlaylist?.let { target ->
+        Ui2CoverPickerDialog(
+            title = target.name,
+            scopeKey = CoreCoverStore.playlistKey(target.id),
+            onDismiss = { coverPlaylist = null },
+            onStatus = { status = it },
+        )
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -456,6 +467,14 @@ private fun PlaylistsTab(
             val expanded = expandedId == playlist.id
             Ui2Card(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (Ui2OverrideCover(
+                            CoreCoverStore.playlistKey(playlist.id),
+                            Modifier.size(48.dp)
+                                .clip(Ui2.InnerRadius),
+                        )
+                    ) {
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(
                             playlist.name,
@@ -503,7 +522,14 @@ private fun PlaylistsTab(
                             renamingId = playlist.id
                             renameText = playlist.name
                         }
+                        Ui2GhostButton("更换封面") {
+                            coverPlaylist = playlist
+                        }
                         Ui2GhostButton("删除歌单", danger = true) {
+                            CoreCoverStore.clear(
+                                coverContext,
+                                CoreCoverStore.playlistKey(playlist.id),
+                            )
                             store.delete(playlist.id)
                             status = "已删除歌单「${playlist.name}」"
                         }

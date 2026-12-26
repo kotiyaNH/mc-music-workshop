@@ -171,17 +171,35 @@ enum WCEngine {
         return s
     }
 
+    /// 命令方块塔路径：声源抬到每位玩家眼睛高度
+    /// （脚底 +1.62），只播给自己（@s）一份、居中，
+    /// minvol=vol 离开也能听全。旧网易写法
+    /// execute @a … playsound … @a 是嵌套叠份
+    /// （每位执行者给全员各播一份，N 人听 N 份），
+    /// 27.8.3 起塔与函数统一单份口径；塔的布局/
+    /// 链序/延迟不变，只改发声目标。
     static func command(for note: WCNote, volume: Double,
                         syntax: WCCommandSyntax) -> String {
-        // 声源抬到眼睛高度（脚底 +1.62），转向声像不漂移。
+        let vol = formatVolume(volume)
         if syntax == .international {
             return "execute as @a at @s positioned ~ ~1.62 ~ run playsound "
                 + "note.\(soundId(of: note)) @s ~ ~ ~ "
-                + "\(formatVolume(volume)) \(formatPitch(note))"
+                + "\(vol) \(formatPitch(note)) \(vol)"
         }
         // 网易旧语法（真机实测，新 execute as/at/run 静默失败）。
         return "execute @a ~ ~1.62 ~ playsound note.\(soundId(of: note)) "
-            + "@a ~~~ \(formatVolume(volume)) \(formatPitch(note))"
+            + "@s ~ ~ ~ \(vol) \(formatPitch(note)) \(vol)"
+    }
+
+    /// 函数包路径命令正文：桶文件以
+    /// execute @s[scores={clock=t}] ~ ~1.62 ~ 执行，
+    /// 这里只给 playsound 本体（@s 单份 + minvol），
+    /// 绝不带 execute @a / playsound @a 嵌套。
+    static func functionCommand(for note: WCNote,
+                                volume: Double) -> String {
+        let vol = formatVolume(volume)
+        return "playsound note.\(soundId(of: note)) @s ~ ~ ~ "
+            + "\(vol) \(formatPitch(note)) \(vol)"
     }
 
     /// 去重后的一条命令及其代表音符。
@@ -192,8 +210,12 @@ enum WCEngine {
     }
 
     /// 同刻同音色同音高合并，音量按能量 sqrt(Σv²) 封顶 1。
+    /// forFunction=true 时生成函数包正文（@s 单份），
+    /// 否则生成命令方块塔命令（按语法 execute 形式）。
     static func dedupCommands(_ notes: [WCNote],
-                              syntax: WCCommandSyntax) -> [DedupedCommand] {
+                              syntax: WCCommandSyntax,
+                              forFunction: Bool = false)
+        -> [DedupedCommand] {
         struct Key: Hashable {
             var tick: Int
             var sound: String
@@ -222,9 +244,19 @@ enum WCEngine {
             note.volume = vol
             return DedupedCommand(
                 tick: ev.gameTick,
-                command: command(for: ev, volume: vol, syntax: syntax),
+                command: forFunction
+                    ? functionCommand(for: ev, volume: vol)
+                    : command(for: ev, volume: vol,
+                              syntax: syntax),
                 note: note)
         }
+    }
+
+    /// 函数包去重命令（单份 @s 正文，与塔路径区分）。
+    static func dedupFunctionCommands(
+        _ notes: [WCNote]
+    ) -> [DedupedCommand] {
+        dedupCommands(notes, syntax: .netease, forFunction: true)
     }
 
     /// 计数型去重（估算专用）：与 dedupCommands 同键同

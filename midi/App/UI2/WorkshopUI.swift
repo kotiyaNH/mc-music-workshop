@@ -583,30 +583,35 @@ struct UI2WorkshopView: View {
     }
 
     private var topBar: some View {
-        ZStack {
+        // 单层 HStack（同曲库顶栏根治）：旧
+        // ZStack 把整宽 HStack+Spacer 压在分段
+        // 胶囊上层，Spacer 盖住分段点不动；
+        // 两侧圆钮等宽，分段天然真居中。
+        HStack(spacing: 0) {
+            topRoundButton(
+                "info.circle",
+                label: "当前步骤说明") {
+                helpStep = expanded
+            }
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
             FloatingTopSegmented(
                 options: [(0, "流水线"), (1, "记录")],
                 selection: $tab,
                 segmentWidth: 72,
                 fontSize: 15,
                 landscape: isCompactHeight)
-            HStack {
-                topRoundButton(
-                    "info.circle",
-                    label: "当前步骤说明") {
-                    helpStep = expanded
-                }
-                Spacer(minLength: 0)
-                topRoundButton(
-                    "square.and.arrow.up",
-                    label: "跳到导出步骤") {
-                    withAnimation(UI2Motion.resolve(
-                        reduceMotion: reduceMotion,
-                        .snappy(duration: 0.3))) {
-                        tab = 0
-                        stepRaw =
-                            UI2WorkshopStep.export.rawValue
-                    }
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            topRoundButton(
+                "square.and.arrow.up",
+                label: "跳到导出步骤") {
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    .snappy(duration: 0.3))) {
+                    tab = 0
+                    stepRaw =
+                        UI2WorkshopStep.export.rawValue
                 }
             }
         }
@@ -2092,8 +2097,12 @@ struct UI2WorkshopView: View {
             }
             saveEncryptionSelector
             // MC 存档区在格式下方：存档转函数入口
-            WCMcFolderSection(outputFocus: $focusedField,
-                             session: session)
+            WCMcFolderSection(
+                outputFocus: $focusedField,
+                session: session,
+                workshopSongTitle: effectiveTrack.map {
+                    library.displayTitle(for: $0)
+                })
         }
     }
 
@@ -2114,8 +2123,10 @@ struct UI2WorkshopView: View {
                  + "直接导入游戏，进世界输入 /function "
                  + "函数名 播放，不用再导入行为包。")
             Text("方式三 · 存档转函数：下面 MC 存档区导入"
-                 + "带音乐的存档，识别后点「生成并分享」，"
-                 + "拿到行为包后同方式一。")
+                 + "带音乐的存档，识别后点「生成行为包"
+                 + "文件（不注入存档）」，拿到行为包后"
+                 + "同方式一；这一步只是生成文件，"
+                 + "还没注入存档。")
             Text("停止播放：/function 函数名_stop。"
                  + "函数名在导出回执里，中文曲名会自动"
                  + "换成安全名，照回执里写的输入。")

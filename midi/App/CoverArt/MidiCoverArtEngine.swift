@@ -201,7 +201,7 @@ enum MidiCoverArtEngine {
     }
 
     /// 锁屏/Now Playing 封面图：与 CoverArtView 同
-    /// 优先级（自定义封面 > 缓存 PNG > 程序化渲染），
+    /// 优先级（自定义 > 预制 > 缓存 PNG > 程序化渲染），
     /// 供 CorePlayer 带 MPMediaItemPropertyArtwork。
     /// 签名提取失败返回 nil，锁屏只显标题不假装。
     static func nowPlayingArtwork(track: CoreTrack) async
@@ -209,10 +209,10 @@ enum MidiCoverArtEngine {
         guard let signature = await extractSignature(
             track: track) else { return nil }
         let fingerprint = signature.fingerprint
-        let custom = customURL(fingerprint: fingerprint)
-        if let data = try? Data(contentsOf: custom),
-           let image = downsampledImage(data: data) {
-            return image
+        // 优先级：自定义 > 预制 > 缓存 PNG > 程序化渲染
+        if let hit = await loadResolvedImage(
+            for: .track(fingerprint: fingerprint)) {
+            return hit.image
         }
         if let image = await cachedCoverImage(
             fingerprint: fingerprint) {
@@ -548,27 +548,18 @@ enum MidiCoverArtEngine {
         }
     }
 
-    /// 保存相册自定义封面（后台写盘），返回兜底色盘。
+    /// 保存相册自定义封面（旧入口）：降采样解码后
+    /// 走统一保存口径——方形裁、长边 ≤1024、JPEG
+    /// 落盘（见 PresetCover.swift saveCustomCover
+    /// (image:for:)），返回兜底色盘，失败 nil。
     static func saveCustomCover(data: Data, fingerprint: String)
         async -> CoverPalette? {
-        // 性能：相册原图可达 48MP，旧版原样落盘 +
-        // 每卡（含融底副本）全尺寸解码，内存/GPU
-        // 双烧。降采样到 1260px 再存（播放页
-        // 420pt@3x 恰好 1:1，不放大发糊）。
-        guard let image = downsampledImage(data: data)
+        guard let image = downsampledImage(data: data,
+                                           maxPixel: 2048)
         else { return nil }
-        let palette = CoverPalette.fromCustomImage(image)
-        let stored = image.jpegData(compressionQuality: 0.85)
-            ?? data
-        let url = customURL(fingerprint: fingerprint)
-        let written = await Task.detached(
-            priority: .utility) {
-            (try? stored.write(to: url, options: .atomic)) != nil
-                && FileManager.default
-                    .fileExists(atPath: url.path)
-        }.value
-        // 写盘失败不假装已保存（重启即丢还无提示）
-        return written ? palette : nil
+        return await saveCustomCover(
+            image: image,
+            for: .track(fingerprint: fingerprint))
     }
 
     /// ImageIO 降采样解码：不先全尺寸解码再缩放，
@@ -1450,8 +1441,10 @@ struct CoverArtView: View, Equatable {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @State private var templateOverride: CoverTemplate?
+    @State private var preset: PresetCover?
     @State private var showPhotoPicker = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var cropImage: UIImage?
 
     var body: some View {
         // 几何约束根治溢出：scaledToFill 方图在高卡里
@@ -1463,6 +1456,10 @@ struct CoverArtView: View, Equatable {
             ZStack {
                 if let customImage {
                     Image(uiImage: customImage)
+                        .resizable()
+                        .scaledToFill()
+                } else if let presetImage = preset?.image {
+                    Image(uiImage: presetImage)
                         .resizable()
                         .scaledToFill()
                 } else if let signature,
@@ -1516,16 +1513,18 @@ struct CoverArtView: View, Equatable {
                 Button(template.title) {
                     applyTemplate(template)
                 }
-                // 签名未就绪点了没反应；自定义封面
-                // 盖着时换模板也看不见——禁用明示
+                // 签名未就绪点了没反应；自定义/预制
+                // 封面盖着时换模板也看不见——禁用明示
                 .disabled(signature == nil
-                          || customImage != nil)
+                          || customImage != nil
+                          || preset != nil)
             }
             Button("导入相册封面") { showPhotoPicker = true }
                 .disabled(signature == nil)
-            if customImage != nil {
-                Button("恢复程序化封面", role: .destructive) {
-                    removeCustom()
+            if customImage != nil || preset != nil
+                || templateOverride != nil {
+                Button("恢复默认封面", role: .destructive) {
+                    resetToDefault()
                 }
             }
         })
@@ -1534,7 +1533,27 @@ struct CoverArtView: View, Equatable {
                       matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
-            Task { await importCustom(item) }
+            Task { await stageCustom(item) }
+        }
+        .sheet(isPresented: Binding(
+            get: { cropImage != nil },
+            set: { if !$0 { cropImage = nil } })) {
+            if let cropImage {
+                CoverCropView(image: cropImage) { cropped in
+                    Task { await saveCropped(cropped) }
+                }
+            }
+        }
+        // 选择器（B 线入口）改了本曲封面：已显示实例
+        // 立即刷新，不等父视图重建/切歌
+        .onReceive(NotificationCenter.default.publisher(
+            for: .coverSelectionDidChange)) { note in
+            guard let signature else { return }
+            let key = note.userInfo?["storageKey"] as? String
+            guard key == "*" || key == CoverTarget
+                .track(fingerprint: signature.fingerprint)
+                .storageKey else { return }
+            Task { await reloadSelection(signature) }
         }
     }
 
@@ -1549,6 +1568,8 @@ struct CoverArtView: View, Equatable {
             signature = sig
             templateOverride = MidiCoverArtEngine
                 .templateOverride(fingerprint: sig.fingerprint)
+            preset = MidiCoverArtEngine.preset(
+                for: .track(fingerprint: sig.fingerprint))
             customImage = nil
             cachedImage = CoverCache.shared
                 .decodedImage(for: sig.fingerprint)
@@ -1561,6 +1582,7 @@ struct CoverArtView: View, Equatable {
         customImage = nil
         cachedImage = nil
         templateOverride = nil
+        preset = nil
         guard let sig = await MidiCoverArtEngine
             .extractSignature(track: track) else {
             // 生成失败：实版中性兜底图案 + 中性环境光，
@@ -1577,6 +1599,8 @@ struct CoverArtView: View, Equatable {
         signature = sig
         templateOverride = MidiCoverArtEngine
             .templateOverride(fingerprint: sig.fingerprint)
+        preset = MidiCoverArtEngine.preset(
+            for: .track(fingerprint: sig.fingerprint))
         await finishLoad(sig, loadTrackID: loadTrackID)
     }
 
@@ -1614,6 +1638,13 @@ struct CoverArtView: View, Equatable {
                   track.id == loadTrackID,
                   signature?.fingerprint == sig.fingerprint
             else { return }
+            // 预制盖着模板：色盘喂预制配套色，不入队
+            // 渲染程序化缓存（显示分支已走预制图）
+            if let preset {
+                onPalette?(preset.palette)
+                appeared = true
+                return
+            }
             onPalette?(sig.palette)
             let overrideAtLoad = templateOverride
             let image = await MidiCoverArtEngine
@@ -1645,50 +1676,88 @@ struct CoverArtView: View, Equatable {
                                           template: template)
     }
 
-    private func importCustom(_ item: PhotosPickerItem) async {
-        // 先捕获目标曲指纹：选图期间切歌，封面仍写
+    /// 相册选图先进方形裁切预览，确认后才保存
+    /// （旧版选完直接落盘，构图不可控）。
+    private func stageCustom(_ item: PhotosPickerItem) async {
+        guard signature != nil else { return }
+        guard let data = try? await item.loadTransferable(
+                type: Data.self),
+              let image = MidiCoverArtEngine.downsampledImage(
+                data: data, maxPixel: 2048)
+        else { return }
+        cropImage = image
+        photoItem = nil
+    }
+
+    private func saveCropped(_ cropped: UIImage) async {
+        // 先捕获目标曲指纹：裁切期间切歌，封面仍写
         // 原曲，不串到新曲；界面只在仍是原曲时更新
         guard let signature else { return }
         let fingerprint = signature.fingerprint
         let targetTrackID = track.id
-        guard let data = try? await item.loadTransferable(
-                type: Data.self),
-              let palette = await MidiCoverArtEngine
-                .saveCustomCover(data: data,
-                                 fingerprint: fingerprint)
+        guard let palette = await MidiCoverArtEngine
+            .saveCustomCover(
+                image: cropped,
+                for: .track(fingerprint: fingerprint))
         else { return }
         guard track.id == targetTrackID,
               self.signature?.fingerprint == fingerprint
         else { return }
-        let decoded = await Task.detached(priority: .utility) {
-            MidiCoverArtEngine.downsampledImage(data: data)
-        }.value
-        // 解码期间切歌：自定义图只落盘给原曲，
-        // 不得显示到新曲封面上。
-        guard track.id == targetTrackID,
-              self.signature?.fingerprint == fingerprint
-        else { return }
-        customImage = decoded
+        customImage = cropped
         cachedImage = nil
         onPalette?(palette)
     }
 
-    private func removeCustom() {
-        guard let signature else { return }
-        let url = MidiCoverArtEngine
-            .customURL(fingerprint: signature.fingerprint)
-        // 删失败保留显示，不假装已恢复（下次打开又冒出）
-        if FileManager.default.fileExists(atPath: url.path),
-           (try? FileManager.default
-               .removeItem(at: url)) == nil {
+    /// 选择变化通知后重读本曲生效封面（自定义/预制/
+    /// 恢复默认都走此路，与 finishLoad 同优先级）
+    private func reloadSelection(
+        _ sig: MidiCoverSignature) async {
+        let target = CoverTarget.track(
+            fingerprint: sig.fingerprint)
+        templateOverride = MidiCoverArtEngine
+            .templateOverride(fingerprint: sig.fingerprint)
+        preset = MidiCoverArtEngine.preset(for: target)
+        if let hit = await MidiCoverArtEngine
+            .loadResolvedImage(for: target) {
+            guard signature?.fingerprint == sig.fingerprint
+            else { return }
+            // 自定义图与预制图分开存状态，显示分支
+            // 才能按优先级选（预制走 preset?.image）
+            if MidiCoverArtEngine.hasCustomCover(for: target) {
+                customImage = hit.image
+            } else {
+                customImage = nil
+            }
+            cachedImage = nil
+            onPalette?(hit.palette)
             return
         }
+        guard signature?.fingerprint == sig.fingerprint
+        else { return }
         customImage = nil
+        onPalette?(sig.palette)
+        cachedImage = await MidiCoverArtEngine
+            .cachedCoverImage(fingerprint: sig.fingerprint)
+        if cachedImage == nil {
+            MidiCoverArtEngine.renderAndCache(
+                signature: sig,
+                template: templateOverride ?? sig.template)
+        }
+    }
+
+    private func resetToDefault() {
+        guard let signature else { return }
+        // 删失败保留显示，不假装已恢复（下次打开又冒出）
+        guard MidiCoverArtEngine.resetCoverToDefault(
+            for: .track(fingerprint: signature.fingerprint))
+        else { return }
+        customImage = nil
+        preset = nil
+        templateOverride = nil
         onPalette?(signature.palette)
         // 回程序化封面：缓存图可能已被自定义图
         // 期间清掉，入队补渲染（显示先走 Canvas）
         MidiCoverArtEngine.renderAndCache(
-            signature: signature,
-            template: templateOverride ?? signature.template)
+            signature: signature, template: signature.template)
     }
 }

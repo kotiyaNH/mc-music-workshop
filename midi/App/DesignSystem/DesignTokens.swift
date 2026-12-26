@@ -129,20 +129,36 @@ enum DesignTokens {
         landscape ? (value * landscapeScale).rounded()
                   : value
     }
-    /// 悬浮 Dock：圆钮 48 / 胶囊 56（主胶囊档），
-    /// 距物理屏幕底边 12（Dock 忽略底部安全区
-    /// 贴物理底，不再安全区 34 + 手算双叠）。
+    /// 悬浮 Dock：圆钮 48 / 胶囊 56（主胶囊档）。
+    /// 底距单一口径 dockBottomPadding：竖屏
+    /// max(12, 底部安全区)——刘海机 34（与旧
+    /// 12+22 实际位置一致，不贴底被切）、SE
+    /// 安全区 0 时 12 不悬空；横屏缩放 10。
+    /// clearance 由底距+胶囊高+间隙同源推导，
+    /// 禁再各写一份魔法数脱节（旧实际 Dock
+    /// 顶 34+56=90，clearance 却按 84，末行
+    /// 被压 6pt、转盘与 Dock 重叠）。
     static let dockRoundSize: CGFloat = roundButtonSize
     static let dockCapsuleHeight: CGFloat =
         capsulePrimaryHeight
     static let dockBottomInset: CGFloat = 12
-    /// 滚动末行避让（物理底口径）：Dock 顶
-    /// 12+56=68，再留 16 间隙 = 84。内容在安全区
-    /// 内排布时 padding = 84 − 底部安全区
-    /// （刘海机 34→50、SE 0→84），旧固定 58 在
-    /// SE 上末行被 Dock 压住即此因。横屏整体
-    /// ×0.85（胶囊 48 + 底距 10 + 间隙 14 ≈ 71）。
-    static let bottomClearancePhysical: CGFloat = 84
+    /// Dock 顶与内容末行间隙（竖屏口径，横 ×0.85）
+    static let dockContentGap: CGFloat = 16
+    /// Dock 距物理底边（Dock 层忽略底部安全区，
+    /// padding 直接用此值）。
+    static func dockBottomPadding(
+        landscape: Bool = false) -> CGFloat {
+        landscape
+            ? scaled(dockBottomInset, landscape: true)
+            : max(dockBottomInset, windowBottomSafeInset)
+    }
+    /// 滚动末行避让（物理底口径，竖屏）：
+    /// 底距 + 胶囊高 + 间隙（刘海机 34+56+16
+    /// =106、SE 12+56+16=84），同源推导。
+    static var bottomClearancePhysical: CGFloat {
+        dockBottomPadding() + dockCapsuleHeight
+            + dockContentGap
+    }
     /// 兼容旧调用：直接转发物理推导（竖屏），
     /// SE/刘海机自动适配，不再固定 58/50。
     static var dockClearance: CGFloat {
@@ -157,14 +173,20 @@ enum DesignTokens {
             .first { $0.isKeyWindow }?
             .safeAreaInsets.bottom ?? 0
     }
-    /// 安全区内坐标的末行避让 padding：
-    /// 物理目标 84（横屏 ×0.85）减底部安全区，
-    /// 下限 12 保呼吸。extra 叠加悬浮批量栏等。
+    /// 安全区内坐标的末行避让 padding：物理
+    /// 目标（底距+胶囊高+间隙，横屏各档缩放：
+    /// 10+48+14=72）减底部安全区，下限 12 保
+    /// 呼吸。刘海机 106−34=72、SE 84−0=84。
+    /// extra 叠加悬浮批量栏等。
     static func bottomClearancePadding(
         landscape: Bool = false,
         extra: CGFloat = 0) -> CGFloat {
-        let target = scaled(bottomClearancePhysical,
-                            landscape: landscape)
+        let target = dockBottomPadding(
+                landscape: landscape)
+            + scaled(dockCapsuleHeight,
+                     landscape: landscape)
+            + scaled(dockContentGap,
+                     landscape: landscape)
         return max(12, target - windowBottomSafeInset)
             + extra
     }

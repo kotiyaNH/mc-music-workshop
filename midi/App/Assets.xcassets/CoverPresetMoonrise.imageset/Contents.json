@@ -1,0 +1,13 @@
+{
+  "images": [
+    {
+      "filename": "cover-preset-moonrise.jpg",
+      "idiom": "universal",
+      "scale": "1x"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

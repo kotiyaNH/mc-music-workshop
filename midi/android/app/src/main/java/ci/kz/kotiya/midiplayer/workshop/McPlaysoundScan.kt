@@ -59,6 +59,13 @@ object McPlaysoundScan {
         val durationTicks: Int,
         val events: List<Event>,
         val warnings: List<String>,
+        /** 活动栏原曲名（选曲=所选/改名后曲名，扫描=存档名）。 */
+        val title: String = saveName,
+        /** 去重/聚类丢弃的序列数与音数（明示，不静默）。 */
+        val discardedSequences: Int = 0,
+        val discardedNotes: Int = 0,
+        /** 选曲路径 24 音/tick 摊开不删音（扫描路径保持原节拍）。 */
+        val spreadNotes: Boolean = false,
     )
 
     /** 生成的一个导出文件（文件名 + 内容字节）。 */
@@ -299,17 +306,20 @@ object McPlaysoundScan {
             )
         }
 
-        val (events, sequenceCount, seqWarnings) = buildSequences(blocks)
-        warnings.addAll(seqWarnings)
+        val seq = buildSequences(blocks)
+        warnings.addAll(seq.warnings)
         return ScanResult(
             saveName = saveName,
             encryptionState = incomingState,
             commandBlockCount = blocks.size,
-            playsoundCount = events.size,
-            sequenceCount = sequenceCount,
-            durationTicks = events.maxOfOrNull { it.tick } ?: 0,
-            events = events,
+            playsoundCount = seq.events.size,
+            sequenceCount = seq.sequenceCount,
+            durationTicks = seq.events.maxOfOrNull { it.tick } ?: 0,
+            events = seq.events,
             warnings = warnings,
+            title = saveName,
+            discardedSequences = seq.discardedSequences,
+            discardedNotes = seq.discardedNotes,
         )
     }
 
@@ -380,9 +390,17 @@ object McPlaysoundScan {
 
     private data class Pos(val x: Int, val y: Int, val z: Int)
 
+    private data class SeqResult(
+        val events: List<Event>,
+        val sequenceCount: Int,
+        val warnings: List<String>,
+        val discardedSequences: Int,
+        val discardedNotes: Int,
+    )
+
     private fun buildSequences(
         blocks: List<RawBlock>,
-    ): Triple<List<Event>, Int, List<String>> {
+    ): SeqResult {
         val warnings = mutableListOf<String>()
         val indexByPos = HashMap<Pos, Int>()
         var duplicatePos = 0
@@ -536,10 +554,23 @@ object McPlaysoundScan {
                 else -> blocks[b[0]].x.compareTo(blocks[a[0]].x)
             }
         }
-        val events = mutableListOf<Event>()
+        // 每条序列先独立算真节拍（TickDelay 累计）并归一化
+        // playsound（多目标 execute/@a 一律收成单份 @s，
+        // 声音/音量/音调钳制校验），再做序列级去重/聚类，
+        // 不再把全部序列无条件叠在一起重复发声。
+        class SeqData(
+            val order: Int,
+            val events: List<Event>,
+            val minX: Int, val maxX: Int,
+            val minY: Int, val maxY: Int,
+            val minZ: Int, val maxZ: Int,
+        )
+        var invalidNotes = 0
+        val seqData = mutableListOf<SeqData>()
         for ((seqIndex, order) in sequences.withIndex()) {
             var tick = 0
             var first = true
+            val evs = mutableListOf<Event>()
             for (i in order) {
                 val block = blocks[i]
                 val step = if (first || block.mode == 2 ||
@@ -550,29 +581,183 @@ object McPlaysoundScan {
                     1
                 }
                 first = false
-                tick = minOf(tick + step, Int.MAX_VALUE / 2)
+                tick = minOf(
+                    tick.toLong() + step.coerceIn(0, 1_000_000),
+                    (Int.MAX_VALUE / 2).toLong(),
+                ).toInt()
                 if (!block.isPlaysound) continue
                 val parsed = parsePlaysound(block.command)
-                events.add(
+                val vol = parsed.second ?: 1.0
+                if (parsed.first.isEmpty() || vol <= 0.0) {
+                    invalidNotes++
+                    continue
+                }
+                evs.add(
                     Event(
                         sequence = seqIndex + 1,
                         tick = tick,
-                        command = normalizeCommand(block.command),
+                        command = canonicalPlaysound(
+                            parsed.first, vol, parsed.third ?: 1.0,
+                        ),
                         sound = parsed.first,
-                        volume = parsed.second,
-                        pitch = parsed.third,
+                        volume = vol,
+                        pitch = parsed.third ?: 1.0,
                         x = block.x, y = block.y, z = block.z,
                         mode = block.mode,
                         tickDelay = block.delay,
                     ),
                 )
             }
+            if (evs.isEmpty()) continue
+            seqData.add(
+                SeqData(
+                    order = seqIndex,
+                    events = evs,
+                    minX = evs.minOf { it.x }, maxX = evs.maxOf { it.x },
+                    minY = evs.minOf { it.y }, maxY = evs.maxOf { it.y },
+                    minZ = evs.minOf { it.z }, maxZ = evs.maxOf { it.z },
+                ),
+            )
+        }
+        if (invalidNotes > 0) {
+            warnings.add(
+                "$invalidNotes 条 playsound 声音名不合法或音量为 0，已丢弃。",
+            )
+        }
+        var discardedSequences = 0
+        var discardedNotes = 0
+        fun noteKey(e: Event, baseTick: Int): String =
+            "${e.tick - baseTick}|${e.sound}|" +
+                "${fmtNum(e.volume ?: 1.0)}|${fmtNum(e.pitch ?: 1.0)}"
+        // 精确去重：相对节拍+声音+音量+音调全同只留一条
+        val exactSeen = HashSet<List<String>>()
+        val deduped = mutableListOf<SeqData>()
+        for (seq in seqData) {
+            val baseTick = seq.events.minOf { it.tick }
+            val sig = seq.events.map { noteKey(it, baseTick) }
+            if (exactSeen.add(sig)) {
+                deduped.add(seq)
+            } else {
+                discardedSequences++
+                discardedNotes += seq.events.size
+            }
+        }
+        // 近重复：Jaccard >= 0.9 只留音多的一条（同音数留先到）
+        val bySize = deduped.sortedWith(
+            compareByDescending<SeqData> { it.events.size }
+                .thenBy { it.order },
+        )
+        val keptNear = mutableListOf<SeqData>()
+        val keptSets = mutableListOf<Set<String>>()
+        for (seq in bySize) {
+            val baseTick = seq.events.minOf { it.tick }
+            val set = seq.events.map { noteKey(it, baseTick) }.toSet()
+            val isNearDup = keptSets.any { other ->
+                val minSize = minOf(set.size, other.size)
+                val maxSize = maxOf(set.size, other.size)
+                if (maxSize == 0 ||
+                    minSize.toDouble() / maxSize < 0.9
+                ) {
+                    false
+                } else {
+                    val inter = set.count { it in other }
+                    val union = set.size + other.size - inter
+                    union > 0 && inter.toDouble() / union >= 0.9
+                }
+            }
+            if (isNearDup) {
+                discardedSequences++
+                discardedNotes += seq.events.size
+            } else {
+                keptNear.add(seq)
+                keptSets.add(set)
+            }
+        }
+        if (discardedSequences > 0) {
+            warnings.add(
+                "序列去重：丢弃 $discardedSequences 条重复/近重复序列" +
+                    "（$discardedNotes 音），避免同一首歌多份叠音。",
+            )
+        }
+        // 空间聚类：bbox 各向扩 32 格相交即同簇；只播主簇
+        // （音最多），簇内并行轨合并，簇外排除并明示丢弃数。
+        val kept = if (keptNear.isEmpty()) {
+            emptyList()
+        } else {
+            val parent = IntArray(keptNear.size) { it }
+            fun find(a: Int): Int {
+                var r = a
+                while (parent[r] != r) r = parent[r]
+                var c = a
+                while (parent[c] != r) {
+                    val n = parent[c]; parent[c] = r; c = n
+                }
+                return r
+            }
+            for (i in keptNear.indices) {
+                for (j in i + 1 until keptNear.size) {
+                    val a = keptNear[i]
+                    val b = keptNear[j]
+                    val overlap =
+                        a.minX - 32 <= b.maxX + 32 &&
+                            b.minX - 32 <= a.maxX + 32 &&
+                            a.minY - 32 <= b.maxY + 32 &&
+                            b.minY - 32 <= a.maxY + 32 &&
+                            a.minZ - 32 <= b.maxZ + 32 &&
+                            b.minZ - 32 <= a.maxZ + 32
+                    if (overlap) {
+                        val ra = find(i)
+                        val rb = find(j)
+                        if (ra != rb) parent[rb] = ra
+                    }
+                }
+            }
+            val clusters = keptNear.indices.groupBy { find(it) }
+            val mainRoot = clusters.entries.maxWithOrNull(
+                compareBy<Map.Entry<Int, List<Int>>> { entry ->
+                    entry.value.sumOf { keptNear[it].events.size }
+                }.thenBy { it.value.size }
+                    .thenBy { -it.value.minOf { i -> keptNear[i].order } },
+            )?.key
+            val main = mutableListOf<SeqData>()
+            var clusterDroppedSeq = 0
+            var clusterDroppedNotes = 0
+            for ((idx, seq) in keptNear.withIndex()) {
+                if (find(idx) == mainRoot) {
+                    main.add(seq)
+                } else {
+                    clusterDroppedSeq++
+                    clusterDroppedNotes += seq.events.size
+                }
+            }
+            if (clusterDroppedSeq > 0) {
+                discardedSequences += clusterDroppedSeq
+                discardedNotes += clusterDroppedNotes
+                warnings.add(
+                    "空间聚类：主簇外 $clusterDroppedSeq 条序列" +
+                        "（$clusterDroppedNotes 音）已排除，" +
+                        "只播音最多的主簇（含并行轨）。",
+                )
+            }
+            main.sortedBy { it.order }
+        }
+        val events = mutableListOf<Event>()
+        for ((newIndex, seq) in kept.withIndex()) {
+            for (e in seq.events) {
+                events.add(e.copy(sequence = newIndex + 1))
+            }
         }
         events.sortWith(
-            compareBy({ it.sequence }, { it.tick },
+            compareBy({ it.tick }, { it.sequence },
                 { it.x }, { it.y }, { it.z }),
         )
-        return Triple(events, sequences.size, warnings)
+        return SeqResult(
+            events = events,
+            sequenceCount = kept.size,
+            warnings = warnings,
+            discardedSequences = discardedSequences,
+            discardedNotes = discardedNotes,
+        )
     }
 
     /**
@@ -659,20 +844,74 @@ object McPlaysoundScan {
         return command
     }
 
-    /** 解析 playsound 声音/音量/音调（尽力而为，口径同 iOS）。 */
+    /** 数字格式化：去尾零，防科学计数法进命令。 */
+    internal fun fmtNum(v: Double): String {
+        val safe = if (v.isFinite()) v else 0.0
+        return String.format(Locale.US, "%.6f", safe)
+            .trimEnd('0').trimEnd('.').ifBlank { "0" }
+    }
+
+    /** 单份发声规范命令：只对 @s，带 minvol=vol 不衰减。 */
+    internal fun canonicalPlaysound(
+        sound: String,
+        volume: Double,
+        pitch: Double,
+    ): String {
+        val vol = volume.coerceIn(0.0, 1.0)
+        val pit = pitch.coerceIn(0.01, 256.0)
+        return "playsound $sound @s ~ ~ ~ " +
+            "${fmtNum(vol)} ${fmtNum(pit)} ${fmtNum(vol)}"
+    }
+
+    /** 分词：尊重 [] 选择器参数与引号内的空格（多目标/区间）。 */
+    private fun tokenize(command: String): List<String> {
+        val tokens = mutableListOf<String>()
+        val sb = StringBuilder()
+        var depth = 0
+        var inQuote = false
+        var escaped = false
+        for (c in command) {
+            when {
+                escaped -> { sb.append(c); escaped = false }
+                c == '\\' && inQuote -> { sb.append(c); escaped = true }
+                c == '"' -> { sb.append(c); inQuote = !inQuote }
+                !inQuote && c == '[' -> { depth++; sb.append(c) }
+                !inQuote && c == ']' -> {
+                    if (depth > 0) depth--; sb.append(c)
+                }
+                !inQuote && depth == 0 && c.isWhitespace() -> {
+                    if (sb.isNotEmpty()) {
+                        tokens.add(sb.toString()); sb.clear()
+                    }
+                }
+                else -> sb.append(c)
+            }
+        }
+        if (sb.isNotEmpty()) tokens.add(sb.toString())
+        return tokens
+    }
+
+    /**
+     * 解析 playsound 声音/音量/音调（真节拍归一化加固）：
+     * 认 execute 嵌套、多目标选择器（@a/@s/@e[scores={..}]）、
+     * 相对/绝对坐标三种写法；声音名只认 [a-z0-9_.:-]，
+     * 音量钳 0..1、音调钳 0.01..256，非有限数丢弃该字段。
+     */
     private fun parsePlaysound(
         command: String,
     ): Triple<String, Double?, Double?> {
-        val tokens = normalizeCommand(command)
-            .split(' ').filter { it.isNotEmpty() }
+        val tokens = tokenize(normalizeCommand(command))
         val at = tokens.indexOfFirst {
             it.lowercase(Locale.US) == "playsound"
         }
         if (at < 0 || at + 1 >= tokens.size) {
             return Triple("", null, null)
         }
-        val sound = tokens[at + 1]
-        var rest = tokens.drop(at + 3)
+        val sound = tokens[at + 1].lowercase(Locale.US)
+        if (!sound.matches(Regex("[a-z0-9][a-z0-9_.:-]*"))) {
+            return Triple("", null, null)
+        }
+        var rest = tokens.drop(at + 3) // 跳过目标选择器（多目标只取一份）
         val first = rest.firstOrNull()
         if (first != null && (first.contains('~') ||
                 first.contains('^'))
@@ -691,11 +930,9 @@ object McPlaysoundScan {
         }
         val numbers = rest.mapNotNull { it.toDoubleOrNull() }
             .filter { it.isFinite() }
-        return when {
-            numbers.size >= 2 -> Triple(sound, numbers[0], numbers[1])
-            numbers.size == 1 -> Triple(sound, numbers[0], null)
-            else -> Triple(sound, null, null)
-        }
+        val vol = numbers.getOrNull(0)?.coerceIn(0.0, 1.0)
+        val pitch = numbers.getOrNull(1)?.coerceIn(0.01, 256.0)
+        return Triple(sound, vol, pitch)
     }
 
     // ---------------------------------------------------------------
@@ -721,7 +958,10 @@ object McPlaysoundScan {
             cleaned = cleaned.take(48).trim('_', '-')
         }
         if (cleaned.none { it in 'a'..'z' }) {
-            return fallback + "_" + shortHash(raw)
+            // 中文/空名统一 playsound_<hash>（UI/回执/包内一致），
+            // 不再随调用方 fallback 漂移
+            return "playsound_" +
+                shortHash(raw.ifBlank { "playsound" })
         }
         if (cleaned.first() in '0'..'9') cleaned = "m_$cleaned"
         return cleaned
@@ -764,80 +1004,251 @@ object McPlaysoundScan {
     fun playCommand(outputName: String): String =
         "/function ${sanitizeOutputName(outputName, "playsound")}"
 
+    /** 一步注入函数回执（UI 明示，不假成功）。 */
+    data class InjectFunctionResult(
+        val base: String,
+        val playCommand: String,
+        val noteCount: Int,
+        val bucketCount: Int,
+        val commandsPatched: Boolean,
+        val encryptionNote: String,
+        val discardedSequences: Int,
+        val discardedNotes: Int,
+    )
+
+    /** 调度后的一音（合并/摊开后口径）。 */
+    private data class ScheduledNote(
+        val tick: Int,
+        val sound: String,
+        val volume: Double,
+        val pitch: Double,
+    )
+
     /**
-     * 生成行为包 .mcpack + 节拍表 + 启动函数副本
-     * （与 iOS 同口径）：包内 manifest +
-     * functions/<base>.mcfunction 启动 +
-     * <base>_tick 每 tick 调度 + <base>_stop +
-     * tick.json。旧版裸 .mcfunction 游戏不加载、
-     * 全部命令同 tick 执行，必播放失败。
+     * 音符调度：同 tick 同声同调能量合并（单份不叠音）；
+     * 选曲路径每 tick 最多 24 音，超出的顺延到后续 tick
+     * 摊开、不删音（总时长随之延长）；扫描路径保原节拍。
+     */
+    private fun scheduleNotes(result: ScanResult): List<ScheduledNote> {
+        val groups = LinkedHashMap<Triple<Int, String, String>, Pair<ScheduledNote, Double>>()
+        for (event in result.events) {
+            val parsed = if (event.sound.isNotEmpty()) {
+                Triple(event.sound, event.volume, event.pitch)
+            } else {
+                parsePlaysound(event.command)
+            }
+            val vol = (parsed.second ?: 1.0).coerceIn(0.0, 1.0)
+            if (parsed.first.isEmpty() || vol <= 0.0) continue
+            val pitch = (parsed.third ?: 1.0).coerceIn(0.01, 256.0)
+            val tick = event.tick.coerceAtLeast(0)
+            val key = Triple(tick, parsed.first, fmtNum(pitch))
+            val old = groups[key]
+            groups[key] = if (old == null) {
+                ScheduledNote(tick, parsed.first, vol, pitch) to vol * vol
+            } else {
+                old.first to old.second + vol * vol
+            }
+        }
+        val merged = groups.values.mapNotNull { (note, energy) ->
+            val vol = minOf(
+                1.0,
+                kotlin.math.round(kotlin.math.sqrt(energy) * 100.0) / 100.0,
+            )
+            if (vol <= 0.0) null else note.copy(volume = vol)
+        }.sortedWith(compareBy({ it.tick }, { it.sound }, { it.pitch }))
+        if (!result.spreadNotes) return merged
+        val perTick = HashMap<Int, Int>()
+        val out = ArrayList<ScheduledNote>(merged.size)
+        for (note in merged) {
+            var t = note.tick
+            while ((perTick[t] ?: 0) >= 24) t++
+            perTick[t] = (perTick[t] ?: 0) + 1
+            out.add(if (t == note.tick) note else note.copy(tick = t))
+        }
+        return out.sortedWith(
+            compareBy({ it.tick }, { it.sound }, { it.pitch }),
+        )
+    }
+
+    private fun actionbarLine(
+        clock: String,
+        atTick: Int,
+        title: String,
+        pct: Int,
+        remainTicks: Int,
+        totalTicks: Int,
+        ended: Boolean,
+    ): String {
+        fun mmss(ticks: Int): String {
+            val sec = (ticks.coerceAtLeast(0) + 19) / 20
+            return "${sec / 60}:${"%02d".format(sec % 60)}"
+        }
+        val filled = (pct.coerceIn(0, 100) * 20 + 50) / 100
+        val bar = "█".repeat(filled) + "░".repeat(20 - filled)
+        val line2 = if (ended) {
+            "$bar 100% · 播放结束 · 总 ${mmss(totalTicks)}"
+        } else {
+            "$bar $pct% · 剩余 ${mmss(remainTicks)} / 总 ${mmss(totalTicks)}"
+        }
+        val text = "♪ $title\n$line2"
+        return "execute @s[scores={$clock=$atTick,p=1}] ~~~ " +
+            "titleraw @s actionbar {\"rawtext\":[{\"text\":" +
+            jsonString(text) + "}]}"
+    }
+
+    /**
+     * 生成行为包 .mcpack + 节拍表 + 启动函数副本。
+     * 单份发声：每玩家时钟 mcw_<hash>、开关 mcw_<hash>p、镜像
+     * #mcw<hash>；tick 初始化中途加入者（无分/开关为 0
+     * 者同步镜像）、推进时钟、按 20 tick 分桶 dispatch；
+     * 桶内每音 execute @s[scores={时钟=t,p=1}] 眼高发声
+     * playsound <声> @s ~ ~ ~ vol pitch minvol，
+     * 禁 playsound @a 嵌套（一人一份不叠音）。
+     * 活动栏每桶（20 tick）更新两行原曲名+进度/剩余/总，
+     * 结尾 100%+结束提示，曲名 JSON 完整转义。
+     * 生成后回读自检（音数/桶/tick.json/函数名），
+     * 不过抛错，调用方不得分享坏包。
      */
     fun makeExportFiles(
         result: ScanResult,
         outputName: String,
     ): List<ExportFile> {
         val base = sanitizeOutputName(outputName, "playsound")
-        val json = beatTableJson(result, base)
+        val title = result.title.ifBlank { base }
+            .replace("\n", " ").replace("\r", " ").trim()
+            .ifBlank { "音乐" }
+        val notes = scheduleNotes(result)
+        require(notes.isNotEmpty()) { "没有可生成的 playsound 音符" }
+        val totalTicks = maxOf(1, notes.maxOf { it.tick })
+        val endTick = totalTicks + 1
+        val bucketCount = endTick / 20 + 1
+        val hash = shortHash(base)
+        val clock = "mcw_$hash"
+        val playing = "${clock}p"
+        val mirror = "#mcw$hash"
+        val tag = "mcw${hash}i"
         fun commentSafe(text: String) =
             text.replace("\n", " ").replace("\r", " ")
-        val objective = "mcw_" + shortHash(base)
         val startText = listOf(
             "# ${commentSafe(base)} 启动：/function $base",
-            "# 来源存档：${commentSafe(result.saveName)}" +
-                "（只读识别，未改存档）",
-            "# playsound ${result.playsoundCount} 音 · " +
-                "时长 ${result.durationTicks} tick · " +
-                "停止：/function ${base}_stop",
-            "scoreboard objectives add $objective dummy",
-            "scoreboard players set #t $objective -1",
-            "scoreboard players set #play $objective 1",
+            "# 曲名：${commentSafe(title)} · ${notes.size} 音 · " +
+                "时长 $totalTicks tick · 停止：/function ${base}_stop",
+            "gamerule commandblockoutput false",
+            "gamerule sendcommandfeedback false",
+            "scoreboard objectives add $clock dummy",
+            "scoreboard objectives add $playing dummy",
+            "tag @a remove $tag",
+            "scoreboard players set $mirror $clock -1",
+            "scoreboard players set $mirror $playing 1",
+            "scoreboard players set @a $clock -1",
+            "scoreboard players set @a $playing 1",
+            "tag @a add $tag",
+            "titleraw @a actionbar {\"rawtext\":[{\"text\":" +
+                jsonString("♪ $title\n开始播放 · 停止 /function ${base}_stop") +
+                "}]}",
         ).joinToString("\n") + "\n"
         val stopText = listOf(
             "# ${commentSafe(base)} 停止",
-            "scoreboard players set #play $objective 0",
+            "scoreboard players set @a $playing 0",
+            "scoreboard players set $mirror $playing 0",
+            "titleraw @a actionbar {\"rawtext\":[{\"text\":" +
+                jsonString("♪ $title\n已停止") + "}]}",
         ).joinToString("\n") + "\n"
         val tickLines = mutableListOf(
             "# ${commentSafe(base)} 每 tick 调度" +
                 "（tick.json 注册，勿手动运行）",
-            "execute if score #play $objective " +
-                "matches 1 run scoreboard players " +
-                "add #t $objective 1",
+            "scoreboard objectives add $clock dummy",
+            "scoreboard objectives add $playing dummy",
+            // 中途加入者初始化：无时钟分者先标记已初始化者，
+            // 未标记的从镜像同步时钟与开关，再统一打标记
+            "execute @a[scores={$clock=-2147483648..2147483647}] " +
+                "~~~ tag @s add $tag",
+            "execute @a[tag=!$tag] ~~~ scoreboard players " +
+                "operation @s $clock = $mirror $clock",
+            "execute @a[tag=!$tag] ~~~ scoreboard players " +
+                "operation @s $playing = $mirror $playing",
+            "tag @a add $tag",
+            // 离线错过启动、重进时开关为 0 者同步镜像（停播时
+            // 镜像开关同为 0，同步无副作用）
+            "execute @a[scores={$playing=0}] ~~~ scoreboard players " +
+                "operation @s $clock = $mirror $clock",
+            "execute @a[scores={$playing=0}] ~~~ scoreboard players " +
+                "operation @s $playing = $mirror $playing",
+            // 推进镜像（只由一名播放中玩家触发一次）与每玩家时钟
+            "execute @a[scores={$playing=1},c=1] ~~~ scoreboard " +
+                "players add $mirror $clock 1",
+            "execute @a[scores={$playing=1}] ~~~ scoreboard " +
+                "players add @s $clock 1",
         )
-        for (event in result.events) {
-            var command = commentSafe(event.command).trim()
-            if (command.startsWith("/")) {
-                command = command.drop(1)
-            }
-            if (command.isEmpty()) continue
+        for (b in 0 until bucketCount) {
+            val lo = b * 20
+            val hi = lo + 19
             tickLines.add(
-                "execute if score #t $objective " +
-                    "matches ${event.tick} run $command",
+                "execute @a[scores={$clock=$lo..$hi,$playing=1}] " +
+                    "~~~ function ${base}_b$b",
             )
         }
-        tickLines.add(
-            "execute if score #t $objective matches " +
-                "${result.durationTicks + 1} run " +
-                "scoreboard players set #play " +
-                "$objective 0",
-        )
         val tickText = tickLines.joinToString("\n") + "\n"
-        val manifest = """
-            {
-              "format_version": 2,
-              "header": {
-                "name": "MC音乐工坊 · $base",
-                "description": "函数播放：/function $base（${result.playsoundCount} 音）",
-                "uuid": "${stableUUID("header:$base")}",
-                "version": [1, 0, 0],
-                "min_engine_version": [1, 16, 0]
-              },
-              "modules": [{
-                "type": "data",
-                "uuid": "${stableUUID("module:$base")}",
-                "version": [1, 0, 0]
-              }]
+        val notesByBucket = notes.groupBy { it.tick / 20 }
+        val bucketTexts = (0 until bucketCount).map { b ->
+            val lo = b * 20
+            val lines = mutableListOf(
+                "# ${commentSafe(base)} 桶 $b（tick $lo..${lo + 19}）",
+            )
+            if (lo <= totalTicks) {
+                val pct = (lo.toLong() * 100 / totalTicks).toInt()
+                    .coerceIn(0, 100)
+                lines.add(
+                    actionbarLine(
+                        clock, lo, title, pct,
+                        totalTicks - lo, totalTicks, ended = false,
+                    ),
+                )
             }
-        """.trimIndent() + "\n"
+            for (note in notesByBucket[b].orEmpty()) {
+                lines.add(
+                    "execute @s[scores={$clock=${note.tick},$playing=1}] " +
+                        "~ ~1.62 ~ playsound ${note.sound} @s ~ ~ ~ " +
+                        "${fmtNum(note.volume)} ${fmtNum(note.pitch)} " +
+                        fmtNum(note.volume),
+                )
+            }
+            if (endTick / 20 == b) {
+                lines.add(
+                    actionbarLine(
+                        clock, endTick, title, 100,
+                        0, totalTicks, ended = true,
+                    ),
+                )
+                lines.add(
+                    "execute @s[scores={$clock=$endTick,$playing=1}] ~~~ " +
+                        "scoreboard players set @s $playing 0",
+                )
+                lines.add(
+                    "execute @s[scores={$clock=$endTick,$playing=1}] ~~~ " +
+                        "scoreboard players set $mirror $playing 0",
+                )
+            }
+            lines.joinToString("\n") + "\n"
+        }
+        val manifest = "{\n" +
+            "  \"format_version\": 2,\n" +
+            "  \"header\": {\n" +
+            "    \"name\": " +
+                jsonString("MC音乐工坊 · $title") + ",\n" +
+            "    \"description\": " +
+                jsonString("函数播放：/function $base（${notes.size} 音）") +
+                ",\n" +
+            "    \"uuid\": \"${stableUUID("header:$base")}\",\n" +
+            "    \"version\": [1, 0, 0],\n" +
+            "    \"min_engine_version\": [1, 16, 0]\n" +
+            "  },\n" +
+            "  \"modules\": [{\n" +
+            "    \"type\": \"data\",\n" +
+            "    \"uuid\": \"${stableUUID("module:$base")}\",\n" +
+            "    \"version\": [1, 0, 0]\n" +
+            "  }]\n" +
+            "}\n"
         val packBytes = ByteArrayOutputStream().use { baos ->
             ZipOutputStream(baos).use { zip ->
                 fun entry(name: String, text: String) {
@@ -849,6 +1260,9 @@ object McPlaysoundScan {
                 entry("functions/$base.mcfunction", startText)
                 entry("functions/${base}_tick.mcfunction", tickText)
                 entry("functions/${base}_stop.mcfunction", stopText)
+                for ((b, text) in bucketTexts.withIndex()) {
+                    entry("functions/${base}_b$b.mcfunction", text)
+                }
                 entry(
                     "functions/tick.json",
                     "{\"values\":[\"${base}_tick\"]}\n",
@@ -856,6 +1270,25 @@ object McPlaysoundScan {
             }
             baos.toByteArray()
         }
+        // 生成自检回读：不过不交坏包
+        verifyFunctionPack(packBytes, base, notes.size, bucketCount)
+        val scheduledResult = result.copy(
+            events = notes.mapIndexed { i, note ->
+                Event(
+                    sequence = 1, tick = note.tick,
+                    command = canonicalPlaysound(
+                        note.sound, note.volume, note.pitch,
+                    ),
+                    sound = note.sound, volume = note.volume,
+                    pitch = note.pitch,
+                    x = 0, y = 0, z = 0, mode = 2, tickDelay = 0,
+                ).copy(sequence = i + 1)
+            },
+            playsoundCount = notes.size,
+            durationTicks = totalTicks,
+            title = title,
+        )
+        val json = beatTableJson(scheduledResult, base)
         return listOf(
             ExportFile("$base.mcpack", packBytes),
             ExportFile(
@@ -867,6 +1300,71 @@ object McPlaysoundScan {
                 startText.toByteArray(Charsets.UTF_8),
             ),
         )
+    }
+
+    /**
+     * 行为包回读自检：函数名合法、manifest/tick.json/
+     * 启动/停止/每桶齐全、桶内音数与调度一致、
+     * 无 playsound @a 嵌套、tick dispatch 桶数一致。
+     */
+    fun verifyFunctionPack(
+        packBytes: ByteArray,
+        base: String,
+        expectedNotes: Int,
+        expectedBuckets: Int,
+    ) {
+        require(base.matches(Regex("[a-z][a-z0-9_-]*"))) {
+            "函数名不合法：$base"
+        }
+        val inner = readZipEntries(packBytes)
+        fun text(name: String): String =
+            inner[name]?.toString(Charsets.UTF_8)
+                ?: throw IllegalStateException("行为包自检失败：缺 $name")
+        require(text("manifest.json").contains(stableUUID("header:$base"))) {
+            "行为包自检失败：manifest UUID 不一致"
+        }
+        require(
+            text("functions/tick.json").contains("\"${base}_tick\""),
+        ) { "行为包自检失败：tick.json 未注册 ${base}_tick" }
+        text("functions/$base.mcfunction")
+        text("functions/${base}_stop.mcfunction")
+        val tickText = text("functions/${base}_tick.mcfunction")
+        val dispatch = tickText.lines().count {
+            it.contains("function ${base}_b")
+        }
+        require(dispatch == expectedBuckets) {
+            "行为包自检失败：桶 dispatch $dispatch != $expectedBuckets"
+        }
+        var noteLines = 0
+        for (b in 0 until expectedBuckets) {
+            val bucket = text("functions/${base}_b$b.mcfunction")
+            for (line in bucket.lines()) {
+                if (!line.contains(" playsound ")) continue
+                noteLines++
+                require(!line.contains(" playsound ") ||
+                    !Regex("playsound\\s+\\S+\\s+@a\\b").containsMatchIn(line)) {
+                    "行为包自检失败：桶内 playsound @a 嵌套"
+                }
+                require(line.contains("@s[scores={mcw_")) {
+                    "行为包自检失败：桶内音符未按每玩家时钟门控"
+                }
+            }
+        }
+        require(noteLines == expectedNotes) {
+            "行为包自检失败：音数 $noteLines != $expectedNotes"
+        }
+    }
+
+    private fun readZipEntries(bytes: ByteArray): Map<String, ByteArray> {
+        val inner = LinkedHashMap<String, ByteArray>()
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
+            var e = zip.nextEntry
+            while (e != null) {
+                if (!e.isDirectory) inner[e.name] = zip.readBytes()
+                e = zip.nextEntry
+            }
+        }
+        return inner
     }
 
     /** 当前曲目直导：命令列表组装成扫描结果走同一行为包生成。 */
@@ -881,122 +1379,243 @@ object McPlaysoundScan {
         sequenceCount = 1,
         durationTicks = events.maxOfOrNull { it.first } ?: 0,
         events = events.mapIndexed { i, (tick, cmd) ->
-            Event(i, tick, cmd, "", null, null, 0, 0, 0, 0, 0)
+            val parsed = parsePlaysound(cmd)
+            Event(
+                i, tick, cmd, parsed.first,
+                parsed.second, parsed.third, 0, 0, 0, 0, 0,
+            )
         },
         warnings = emptyList(),
+        title = title,
+        spreadNotes = true,
     )
 
+    /** 注册文件合并：损坏拒绝，不静默清空原有行为包注册。 */
+    private fun mergeRegistration(
+        existing: String?,
+        uuid: String,
+        label: String,
+    ): String {
+        val regEntry = "{\"pack_id\":\"$uuid\",\"version\":[1,0,0]}"
+        if (existing == null) return "[$regEntry]\n"
+        val trimmed = existing.trim()
+        require(trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            "存档 $label 注册文件损坏，已拒绝注入（未清空原注册）"
+        }
+        if (trimmed.contains(uuid)) return existing
+        val inner = trimmed.drop(1).dropLast(1).trim()
+        return if (inner.isEmpty()) {
+            "[$regEntry]\n"
+        } else {
+            "[$inner,$regEntry]\n"
+        }
+    }
+
+    /** level.dat 命令开关打开（副本）：解析失败拒绝不明示假成功。 */
+    private fun patchLevelDatCommands(raw: ByteArray): ByteArray {
+        require(raw.size > 8) { "存档 level.dat 太小，已拒绝注入函数" }
+        val fields = try {
+            NbtReader(raw.copyOfRange(8, raw.size)).readRootTyped()
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "存档 level.dat 解析失败，已拒绝注入函数：${e.message}",
+                e,
+            )
+        }
+        val patched = LinkedHashMap(fields)
+        for (name in listOf(
+            "cheatsEnabled", "commandsEnabled", "commandblocksenabled",
+        )) {
+            patched[name] = NbtValue.ByteVal(1)
+        }
+        val nbt = writeTypedCompound("", patched)
+        val out = ByteArrayOutputStream()
+        for (i in 0..3) out.write(raw[i].toInt() and 0xFF)
+        for (i in 0..3) out.write((nbt.size shr (8 * i)) and 0xFF)
+        out.write(nbt)
+        return out.toByteArray()
+    }
+
     /**
-     * 选存档注入函数：拷贝存档 zip，行为包写进
-     * behavior_packs/mcw_<base>/ 并注册
-     * world_behavior_packs.json，原存档不动。
-     * 空条目原样拷贝（Zip 流处理 0 字节条目）。
+     * 一步注入函数：拷贝存档 zip，行为包写进
+     * behavior_packs/mcw_<base>/，双写注册
+     * world_behavior_packs.json 与
+     * netease_world_behavior_packs.json（无条件两文件，
+     * 损坏拒绝不静默清空），level.dat 打开命令开关，
+     * db 字节原样拷贝即加密跟随原存档。原存档不动。
+     * 写完回读自检（音数/桶/tick.json/双注册/函数名），
+     * 不过删坏件抛错，不分享。
      */
     fun injectFunctionIntoSaveZip(
         save: File,
         out: File,
         result: ScanResult,
         outputName: String,
-    ) {
+    ): InjectFunctionResult {
         val base = sanitizeOutputName(outputName, "playsound")
         val packDir = "behavior_packs/mcw_$base/"
         val packFiles = makeExportFiles(result, outputName)
-        // 从 mcpack 解出包内文件
-        val inner = mutableMapOf<String, ByteArray>()
-        java.util.zip.ZipInputStream(
-            packFiles[0].bytes.inputStream(),
-        ).use { zip ->
-            var e = zip.nextEntry
-            while (e != null) {
-                inner[e.name] = zip.readBytes()
-                e = zip.nextEntry
-            }
-        }
+        val inner = readZipEntries(packFiles[0].bytes)
+        val notes = scheduleNotes(result)
+        val bucketCount = (maxOf(1, notes.maxOf { it.tick }) + 1) / 20 + 1
         var registration: String? = null
         var neteaseRegistration: String? = null
-        var worldRoot = ""
+        var levelDatName: String? = null
+        var levelDatRaw: ByteArray? = null
+        var dbEncrypted: Boolean? = null
         java.util.zip.ZipInputStream(save.inputStream()).use { zip ->
             var e = zip.nextEntry
             while (e != null) {
-                if (e.name.endsWith("level.dat")) {
-                    worldRoot = e.name.removeSuffix("level.dat")
-                }
-                if (e.name.endsWith(
-                        "netease_world_behavior_packs.json",
-                    )
-                ) {
-                    neteaseRegistration = zip.readBytes()
-                        .toString(Charsets.UTF_8)
-                } else if (e.name.endsWith(
-                        "world_behavior_packs.json",
-                    )
-                ) {
-                    registration = zip.readBytes()
-                        .toString(Charsets.UTF_8)
+                val name = e.name
+                when {
+                    name == "level.dat" ||
+                        name.endsWith("/level.dat") -> {
+                        val data = zip.readBytes()
+                        if (levelDatName == null ||
+                            name.length < levelDatName!!.length
+                        ) {
+                            levelDatName = name
+                            levelDatRaw = data
+                        }
+                    }
+                    name.endsWith("netease_world_behavior_packs.json") ->
+                        neteaseRegistration =
+                            zip.readBytes().toString(Charsets.UTF_8)
+                    name.endsWith("world_behavior_packs.json") ->
+                        registration =
+                            zip.readBytes().toString(Charsets.UTF_8)
+                    name.endsWith("db/CURRENT") -> {
+                        val data = zip.readBytes()
+                        dbEncrypted = SaveCrypto.hasMagic(data)
+                    }
+                    else -> zip.readBytes()
                 }
                 e = zip.nextEntry
             }
         }
+        val worldRoot = levelDatName?.removeSuffix("level.dat")
+            ?: throw IllegalStateException(
+                "存档里找不到 level.dat，已拒绝注入函数",
+            )
+        val patchedLevelDat = patchLevelDatCommands(levelDatRaw!!)
         val uuid = stableUUID("header:$base")
-        val regEntry =
-            "{\"pack_id\":\"$uuid\",\"version\":[1,0,0]}"
-        fun buildReg(existing: String?): String = when {
-            existing == null -> "[$regEntry]\n"
-            existing.contains(uuid) -> existing
-            existing.trim().endsWith("]") ->
-                existing.trim().dropLast(1)
-                    .let { if (it.endsWith("[")) it + regEntry
-                           else "$it,$regEntry" } + "]\n"
-            else -> throw IllegalStateException(
-                "存档行为包注册文件损坏，已拒绝注入",
-            )
-        }
-        val regText = when {
-            registration == null -> "[$regEntry]\n"
-            registration!!.contains(uuid) -> registration!!
-            registration!!.trim().endsWith("]") ->
-                registration!!.trim().dropLast(1)
-                    .let { if (it.endsWith("[")) it + regEntry
-                           else "$it,$regEntry" } + "]\n"
-            else -> throw IllegalStateException(
-                "存档行为包注册文件损坏，已拒绝注入",
-            )
-        }
-        java.util.zip.ZipOutputStream(out.outputStream()).use { zip ->
-            fun put(name: String, bytes: ByteArray) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(bytes)
-                zip.closeEntry()
+        val regText = mergeRegistration(
+            registration, uuid, "world_behavior_packs.json",
+        )
+        val neteaseRegText = mergeRegistration(
+            neteaseRegistration, uuid,
+            "netease_world_behavior_packs.json",
+        )
+        try {
+            java.util.zip.ZipOutputStream(out.outputStream()).use { zip ->
+                val written = HashSet<String>()
+                fun put(name: String, bytes: ByteArray) {
+                    if (!written.add(name)) return
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+                java.util.zip.ZipInputStream(save.inputStream()).use { zin ->
+                    var e = zin.nextEntry
+                    while (e != null) {
+                        val data = zin.readBytes()
+                        val skip = e.name.startsWith(worldRoot + packDir) ||
+                            e.name == worldRoot +
+                                "world_behavior_packs.json" ||
+                            e.name == worldRoot +
+                                "netease_world_behavior_packs.json" ||
+                            e.name == levelDatName
+                        if (!skip && !e.isDirectory) put(e.name, data)
+                        e = zin.nextEntry
+                    }
+                }
+                for ((name, bytes) in inner) {
+                    put(worldRoot + packDir + name, bytes)
+                }
+                put(worldRoot + "level.dat", patchedLevelDat)
+                put(
+                    worldRoot + "world_behavior_packs.json",
+                    regText.toByteArray(Charsets.UTF_8),
+                )
+                put(
+                    worldRoot + "netease_world_behavior_packs.json",
+                    neteaseRegText.toByteArray(Charsets.UTF_8),
+                )
             }
-            java.util.zip.ZipInputStream(save.inputStream()).use { zin ->
-                var e = zin.nextEntry
+            // 回读自检：双注册含 UUID、包内 tick.json/桶/音数齐
+            val check = LinkedHashMap<String, ByteArray>()
+            java.util.zip.ZipInputStream(out.inputStream()).use { zip ->
+                var e = zip.nextEntry
                 while (e != null) {
-                    val skip = e.name.startsWith(worldRoot + packDir) ||
-                        e.name == worldRoot + "world_behavior_packs.json" ||
+                    if (e.name.startsWith(worldRoot + packDir) ||
+                        e.name == worldRoot +
+                            "world_behavior_packs.json" ||
                         e.name == worldRoot +
                             "netease_world_behavior_packs.json"
-                    if (!skip) put(e.name, zin.readBytes())
-                    e = zin.nextEntry
+                    ) {
+                        check[e.name] = zip.readBytes()
+                    } else {
+                        zip.readBytes()
+                    }
+                    e = zip.nextEntry
                 }
             }
-            for ((name, bytes) in inner) {
-                put(worldRoot + packDir + name, bytes)
+            for (regName in listOf(
+                "world_behavior_packs.json",
+                "netease_world_behavior_packs.json",
+            )) {
+                val text = check[worldRoot + regName]
+                    ?.toString(Charsets.UTF_8)
+                require(text != null && text.contains(uuid)) {
+                    "注入自检失败：$regName 未注册"
+                }
             }
-            put(worldRoot + "world_behavior_packs.json",
-                regText.toByteArray(Charsets.UTF_8))
-            if (neteaseRegistration != null) {
-                put(worldRoot +
-                    "netease_world_behavior_packs.json",
-                    buildReg(neteaseRegistration)
-                        .toByteArray(Charsets.UTF_8))
+            val packCheck = check.entries
+                .filter { it.key.startsWith(worldRoot + packDir) }
+                .associate {
+                    it.key.removePrefix(worldRoot + packDir) to it.value
+                }
+            val repacked = ByteArrayOutputStream().use { baos ->
+                ZipOutputStream(baos).use { zip ->
+                    for ((name, bytes) in packCheck) {
+                        zip.putNextEntry(ZipEntry(name))
+                        zip.write(bytes)
+                        zip.closeEntry()
+                    }
+                }
+                baos.toByteArray()
             }
+            verifyFunctionPack(repacked, base, notes.size, bucketCount)
+        } catch (e: Throwable) {
+            out.delete()
+            throw e
         }
+        return InjectFunctionResult(
+            base = base,
+            playCommand = "/function $base",
+            noteCount = notes.size,
+            bucketCount = bucketCount,
+            commandsPatched = true,
+            encryptionNote = when (dbEncrypted) {
+                true -> "加密跟随原存档（网易加密 db 字节未改）"
+                false -> "加密跟随原存档（明文 db 未改）"
+                null -> "未见 db/CURRENT，db 条目原样拷贝"
+            },
+            discardedSequences = result.discardedSequences,
+            discardedNotes = result.discardedNotes,
+        )
     }
 
     /** 节拍表 JSON：字段与 iOS BeatTable 一致，键按字母序。 */
     private fun beatTableJson(result: ScanResult, base: String): String {
         val sb = StringBuilder()
         sb.append("{\n")
+        sb.append("  \"title\" : ")
+            .append(jsonString(result.title)).append(",\n")
+        sb.append("  \"discardedNotes\" : ")
+            .append(result.discardedNotes).append(",\n")
+        sb.append("  \"discardedSequences\" : ")
+            .append(result.discardedSequences).append(",\n")
         sb.append("  \"commandBlockCount\" : ")
             .append(result.commandBlockCount).append(",\n")
         sb.append("  \"durationTicks\" : ")
@@ -1067,6 +1686,8 @@ object McPlaysoundScan {
                 '\n' -> sb.append("\\n")
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
                 else -> if (c.code < 0x20) {
                     sb.append(
                         String.format(Locale.US, "\\u%04x", c.code),
@@ -1337,11 +1958,17 @@ object McPlaysoundScanSelfCheck {
             expect(result.commandBlockCount == 6) {
                 "命令方块应 6 个，实际 ${result.commandBlockCount}"
             }
-            expect(result.playsoundCount == 4) {
-                "playsound 应 4 音，实际 ${result.playsoundCount}"
+            // 孤立脉冲在主簇外（bbox 扩 32 不相交）被排除明示
+            expect(result.playsoundCount == 3) {
+                "playsound 应 3 音，实际 ${result.playsoundCount}"
             }
-            expect(result.sequenceCount == 2) {
-                "序列应 2 条，实际 ${result.sequenceCount}"
+            expect(result.sequenceCount == 1) {
+                "序列应 1 条，实际 ${result.sequenceCount}"
+            }
+            expect(result.discardedSequences == 1 &&
+                result.discardedNotes == 1) {
+                "簇外丢弃应 1 序列 1 音，实际 " +
+                    "${result.discardedSequences}/${result.discardedNotes}"
             }
             val chain = result.events.filter { it.sequence == 1 }
             expect(chain.map { it.tick } == listOf(0, 4, 6)) {
@@ -1367,13 +1994,14 @@ object McPlaysoundScanSelfCheck {
                 "函数文件名净化不对：${files[0].fileName}"
             }
             val fnText = String(files[2].bytes, Charsets.UTF_8)
-            expect(fnText.contains("scoreboard players set #play") &&
+            expect(fnText.contains("gamerule commandblockoutput") &&
+                fnText.contains("scoreboard players set @a $playing 1") &&
                 String(files[0].bytes, Charsets.UTF_8)
                     .contains("functions/tick.json")) {
                 "函数文件内容不对"
             }
             val json = String(files[1].bytes, Charsets.UTF_8)
-            expect(json.contains("\"playsoundCount\" : 4") &&
+            expect(json.contains("\"playsoundCount\" : 3") &&
                 json.contains("\"sound\" : \"note.harp\"")) {
                 "节拍表 JSON 不对"
             }
@@ -1388,7 +2016,7 @@ object McPlaysoundScanSelfCheck {
                 File(root, "enc"), chunkValue, encrypted = true,
             )
             val encResult = McPlaysoundScan.scan(encDir, "加密世界")
-            expect(encResult.playsoundCount == 4 &&
+            expect(encResult.playsoundCount == 3 &&
                 encResult.encryptionState ==
                 McSaveEncryptionState.ENCRYPTED) {
                 "加密存档应自动解密只读识别"
@@ -1408,7 +2036,7 @@ object McPlaysoundScanSelfCheck {
             expect(walResult.warnings.any {
                 it.contains("数据库日志非空")
             }) { "WAL 非空应警告" }
-            expect(walResult.playsoundCount == 4) {
+            expect(walResult.playsoundCount == 3) {
                 "WAL 警告后应继续识别"
             }
             passed.add("WAL 只警告")

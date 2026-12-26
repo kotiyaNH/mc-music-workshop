@@ -41,7 +41,7 @@ struct UI2SearchSoundView: View {
     /// 键盘升起批量栏隐藏时不加（结果区不留空带）。
     private var listBottomMargin: CGFloat {
         // 批量栏底在 Dock 顶上方 10、栏高
-        // 52/46、末行再留 8：相对物理避让 84
+        // 52/46、末行再留 8：相对末行避让
         // 的增量 = 栏高 + 2（逐项推导，见 batchBar）
         dockClearance
             + (selecting && segment == .search
@@ -83,6 +83,9 @@ struct UI2SearchSoundView: View {
     @State private var scrolledTrackID: String?
     @State private var batchDeleteConfirm = false
     @State private var batchShareURLs: [URL]?
+    /// 更换封面入口（搜索行/最近长按菜单）
+    @State private var coverTarget: UI2CoverEntryTarget?
+    @State private var coverRevision = 0
     @ObservedObject private var playlistStore =
         UI2PlaylistStore.shared
 
@@ -157,7 +160,14 @@ struct UI2SearchSoundView: View {
             // 无分割线；搜索框与筛选胶囊同为悬浮
             // 玻璃，内容从栏下色雾里透出。
             VStack(spacing: 10) {
-                ZStack {
+                // 单层 HStack（同曲库顶栏根治）：
+                // 旧 ZStack 整宽 HStack+Spacer 压在
+                // 分段上层盖住点按；两侧圆钮等宽
+                // （隐藏占位同宽），分段天然真居中。
+                HStack(spacing: 0) {
+                    multiSelectCircle
+                    Spacer(minLength: 0)
+                        .allowsHitTesting(false)
                     FloatingTopSegmented(
                         options: [
                             (Segment.search, "曲库搜索"),
@@ -166,11 +176,9 @@ struct UI2SearchSoundView: View {
                         segmentWidth: 88,
                         fontSize: 15,
                         landscape: isLandscape)
-                    HStack {
-                        multiSelectCircle
-                        Spacer(minLength: 0)
-                        sortCircle
-                    }
+                    Spacer(minLength: 0)
+                        .allowsHitTesting(false)
+                    sortCircle
                 }
                 .frame(height: DesignTokens.scaled(
                     DesignTokens.capsulePrimaryHeight,
@@ -208,8 +216,8 @@ struct UI2SearchSoundView: View {
             if selecting, segment == .search, !searchFocused {
                 batchBar
                     .padding(.horizontal, DesignTokens.margin)
-                    // 批量栏底 = Dock 顶 + 10（物理），
-                    // 相对末行避让 84 减 6
+                    // 批量栏底 = Dock 顶 + 10（物理）：
+                    // 末行避让含 16 间隙，减 6 即 10
                     .padding(.bottom, dockClearance - 6)
                     .transition(.gradientBlurPop)
             }
@@ -238,6 +246,9 @@ struct UI2SearchSoundView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将移入回收站，可在设置里恢复。")
+        }
+        .ui2CoverPicker(target: $coverTarget) {
+            coverRevision += 1
         }
         .sheet(item: Binding(
             get: { batchShareURLs.map {
@@ -776,6 +787,7 @@ struct UI2SearchSoundView: View {
             HStack(spacing: 12) {
                 CoverArtView(track: track, menuEnabled: false)
                     .equatable()
+                    .id("cover-\(track.id)-\(coverRevision)")
                     .frame(width: isLandscape ? 40 : 46,
                            height: isLandscape ? 40 : 46)
                     .clipShape(RoundedRectangle(
@@ -830,6 +842,14 @@ struct UI2SearchSoundView: View {
                 track: track,
                 queue: filteredRows.map(\.track),
                 title: title)
+            Divider()
+            Button {
+                coverTarget = .track(id: ui2CoverFingerprint(track),
+                                     title: title)
+            } label: {
+                Label("更换封面",
+                      systemImage: "photo.on.rectangle")
+            }
         })
         .accessibilityLabel(selecting
             ? (isSelected ? "取消选择 \(title)"
@@ -950,6 +970,9 @@ struct UI2ControlView: View {
     }
 
     @State private var appeared = false
+    /// 更换封面入口（近期封面长按菜单）
+    @State private var coverTarget: UI2CoverEntryTarget?
+    @State private var coverRevision = 0
     @StateObject private var trackActions =
         UI2TrackActionController()
 
@@ -997,6 +1020,9 @@ struct UI2ControlView: View {
         .scrollIndicators(.hidden)
         .foregroundStyle(DesignTokens.ink)
         .ui2TrackActions(trackActions)
+        .ui2CoverPicker(target: $coverTarget) {
+            coverRevision += 1
+        }
         .onAppear {
             PlaybackSettingsPersistence.shared.attach(engine)
             guard !appeared else { return }
@@ -1129,6 +1155,7 @@ struct UI2ControlView: View {
             VStack(alignment: .leading, spacing: 6) {
                 CoverArtView(track: track, menuEnabled: false)
                     .equatable()
+                    .id("cover-\(track.id)-\(coverRevision)")
                     .frame(width: isLandscape ? 60 : 76,
                            height: isLandscape ? 60 : 76)
                     .clipShape(RoundedRectangle(
@@ -1158,6 +1185,14 @@ struct UI2ControlView: View {
                 track: track,
                 queue: recentTracks.map(\.track),
                 title: title)
+            Divider()
+            Button {
+                coverTarget = .track(id: ui2CoverFingerprint(track),
+                                     title: title)
+            } label: {
+                Label("更换封面",
+                      systemImage: "photo.on.rectangle")
+            }
         }
         .accessibilityLabel("播放 \(title)")
     }

@@ -440,11 +440,14 @@ object MusicExporter {
         return if (syntax == CommandSyntax.INTERNATIONAL) {
             // 国际版基岩当前语法（1.19.50+ execute 重写后）
             "execute as @a at @s positioned ~ ~1.62 ~ run playsound " +
-                "note.${soundIdOf(ev)} @s ~ ~ ~ ${fmtVol(volume)} ${fmtPitch(ev)}"
+                "note.${soundIdOf(ev)} @s ~ ~ ~ ${fmtVol(volume)} " +
+                "${fmtPitch(ev)} ${fmtVol(volume)}"
         } else {
-            // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）
-            "execute @a ~ ~1.62 ~ playsound note.${soundIdOf(ev)} @a ~~~ " +
-                "${fmtVol(volume)} ${fmtPitch(ev)}"
+            // 网易版旧语法（真机实测，新 execute as/at/run 静默失败）；
+            // 单份发声：每玩家在自己眼高只对 @s 播，禁 playsound @a
+            // 嵌套（旧版 N 人在线每人听 N 份叠音）；minvol=vol 不衰减
+            "execute @a ~ ~1.62 ~ playsound note.${soundIdOf(ev)} @s ~~~ " +
+                "${fmtVol(volume)} ${fmtPitch(ev)} ${fmtVol(volume)}"
         }
     }
 

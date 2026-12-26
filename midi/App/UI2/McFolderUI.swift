@@ -2,6 +2,17 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// 函数名唯一口径：UI 显示 / 一步注入回执 /
+/// 包内函数名三处全走核心
+/// WCMcFolder.functionName(outputName:)
+/// （fallback 恒 playsound）。旧版注入回执
+/// fallback 存档名、包内 fallback playsound，
+/// 中文/空输出名时回执写的 /function 与包里
+/// 真名对不上，进游戏报找不到函数。
+func mcWorkshopFunctionName(outputName: String) -> String {
+    WCMcFolder.functionName(outputName: outputName)
+}
+
 // MARK: - MC 存档压缩包（工坊导出步内嵌）
 //
 // 只走压缩包导入：网易 MC 文件夹不暴露给「文件」，
@@ -27,10 +38,52 @@ final class WCMcFolderStore: ObservableObject {
     /// 导入前就常显预填默认名，用户先改的名
     /// 不被识别覆盖（只覆盖自动填的名）。
     @Published var outputName = "playsound"
-    /// 活动栏显示的曲名（可重命名，空用存档名）
+    /// 存档导入曲名（活动栏显示，可重命名）。
+    /// 默认填原曲名：工坊所选曲原名优先，其次
+    /// 存档内识别曲名（核心暂未提供该字段）；
+    /// 绝不拿存档名冒充，实在无原名留空提示填。
     @Published var songDisplayName = ""
+    /// 工坊所选曲原名（WorkshopUI 下传，与
+    /// 存档导入曲名同屏分两行显示，不混源）。
+    @Published private(set) var workshopSongTitle: String?
+    private var autoSongDisplayName: String?
+    private var songDisplayNameEdited = false
+    /// 曲名归属存档：切换存档重置，不串名。
+    private var songNameSaveID: String?
     private var autoOutputName: String?
     private var outputNameEdited = false
+
+    /// 用户编辑导入曲名时调用（自动预填不算）。
+    func markSongDisplayNameEdited() {
+        songDisplayNameEdited = true
+    }
+
+    /// 工坊选曲变化下传：未手改导入曲名时
+    /// 自动预填跟随工坊所选原名。
+    func setWorkshopSongTitle(_ title: String?) {
+        let cleaned = title?.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let value = (cleaned?.isEmpty == false)
+            ? cleaned : nil
+        guard value != workshopSongTitle else { return }
+        workshopSongTitle = value
+        if !songDisplayNameEdited {
+            songDisplayName = value ?? ""
+            autoSongDisplayName = value
+        }
+    }
+
+    /// 活动栏实际曲名：导入曲名 > 工坊原名 >
+    /// 函数名。绝不回落存档名冒充原曲名
+    /// （核心 displayName 为 nil 时会用存档名，
+    /// 故此处永不传 nil）。
+    func activityBarTitle(outputName: String) -> String {
+        let edited = songDisplayName.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !edited.isEmpty { return edited }
+        if let workshopSongTitle { return workshopSongTitle }
+        return mcWorkshopFunctionName(outputName: outputName)
+    }
     /// 用户编辑输出名时调用（区分自动预填与手动改动）。
     func markOutputNameEdited() {
         outputNameEdited = true
@@ -152,6 +205,14 @@ final class WCMcFolderStore: ObservableObject {
                     self.selectedSaveID = nil
                     self.scanResult = nil
                     self.exportSelfCheck = nil
+                    // 新压缩包：导入曲名重置不串名，
+                    // 按工坊所选原名重新预填（无则空）
+                    self.songNameSaveID = nil
+                    self.songDisplayNameEdited = false
+                    self.songDisplayName =
+                        self.workshopSongTitle ?? ""
+                    self.autoSongDisplayName =
+                        self.workshopSongTitle
                     let states = imported.saves.map {
                         "「\($0.name)」进来时\($0.encryptionState.label)"
                     }.joined(separator: "；")
@@ -179,8 +240,8 @@ final class WCMcFolderStore: ObservableObject {
         guard let gen = beginOperation() else { return }
         let ext = (archiveName?.lowercased()
             .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
-        let base = WCMcFolder.sanitizeOutputName(
-            outputName, fallback: save.name)
+        let base = mcWorkshopFunctionName(
+            outputName: outputName)
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> (URL, String) in
                 // 选择器驱动变换：不因活文件状态匹配而跳过，
@@ -246,17 +307,28 @@ final class WCMcFolderStore: ObservableObject {
               let scanResult else { return }
         guard let gen = beginOperation() else { return }
         let name = outputName
-        let disp = songDisplayName.isEmpty
-            ? nil : songDisplayName
+        let disp = activityBarTitle(outputName: name)
         let ext = (archiveName?.lowercased()
             .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> (URL, String) in
-                let base = WCMcFolder.sanitizeOutputName(
-                    name, fallback: save.name)
-                let files = try WCMcFolder.makeExportFiles(
-                    result: scanResult, outputName: name,
-                    displayName: disp)
+                // 回执/包目录/包内函数名同源：与
+                // makeExportFiles 内净化口径一致
+                // （fallback playsound），中文/空
+                // 输出名回执也写包里真名。
+                let base = mcWorkshopFunctionName(
+                    outputName: name)
+                // 生成报告为音数/函数名唯一口径，
+                // 回读对账按报告核对，不拿扫描数冒充；
+                // 核心生成后已自检，注入后再回读对账
+                let (files, report) = try WCMcFolder
+                    .makeExportFilesWithReport(
+                        result: scanResult, outputName: name,
+                        displayName: disp)
+                guard report.functionName == base else {
+                    throw WCError("函数名口径不一致，"
+                        + "已取消注入。")
+                }
                 guard let pack = files.first(where: {
                     $0.fileName.hasSuffix(".mcpack") })
                 else { throw WCError("行为包生成失败") }
@@ -282,10 +354,23 @@ final class WCMcFolderStore: ObservableObject {
                     isDirectory: true)
                 try? fm.removeItem(at: packDir)
                 var manifestUUID = ""
+                // 包内实际音数（桶文件 playsound 行），
+                // 注入后回读对账的期望值
+                var expectedSoundCount = 0
                 for entry in reader.entries
                 where !entry.name.hasSuffix("/") {
                     let data = try reader.entryData(
                         entry, maxBytes: 64 * 1024 * 1024)
+                    if entry.name.hasPrefix(
+                        "functions/\(base)_b"),
+                       entry.name.hasSuffix(".mcfunction") {
+                        expectedSoundCount += String(
+                            decoding: data, as: UTF8.self)
+                            .components(separatedBy: "\n")
+                            .filter {
+                                $0.contains("playsound ")
+                            }.count
+                    }
                     let dest = packDir.appendingPathComponent(
                         entry.name)
                     try fm.createDirectory(
@@ -305,25 +390,33 @@ final class WCMcFolderStore: ObservableObject {
                 guard !manifestUUID.isEmpty else {
                     throw WCError("行为包清单缺 UUID")
                 }
-                // 只写一份注册：双写网易会双开包，
-                // tick 跑两遍时钟翻倍。已有网易文件
-                // 写网易，否则写标准名。
-                // 双写注册：网易认哪个文件未定，
-                // 单写实测函数找不到，恢复双写。
+                // 无条件双写两个注册文件：网易认
+                // 哪个未定，单写实测函数找不到，
+                // 双写必须保留。任一已有文件损坏
+                // （读不出/不是注册数组）直接抛错
+                // 取消注入，绝不静默清空重写——
+                // 清空会把存档原有行为包注册全抹掉。
+                // 旧版只拦 world_ 开头，netease_
+                // 损坏被静默清空即此坑。
                 let regNames =
                     ["world_behavior_packs.json",
                      "netease_world_behavior_packs.json"]
                 for regName in regNames {
                     let reg = copy.appendingPathComponent(regName)
                     var list: [[String: Any]] = []
-                    if let data = try? Data(contentsOf: reg),
-                       let arr = try? JSONSerialization
-                        .jsonObject(with: data)
-                        as? [[String: Any]] {
+                    if fm.fileExists(atPath: reg.path) {
+                        guard let data = try? Data(
+                                contentsOf: reg),
+                              let arr = try? JSONSerialization
+                                .jsonObject(with: data)
+                                as? [[String: Any]]
+                        else {
+                            throw WCError(
+                                "存档注册文件 \(regName) 已损坏，"
+                                + "为免抹掉原有行为包注册，"
+                                + "已取消注入。")
+                        }
                         list = arr
-                    } else if fm.fileExists(atPath: reg.path),
-                              regName.hasPrefix("world") {
-                        throw WCError("注册文件损坏，已取消注入")
                     }
                     list.removeAll {
                         ($0["pack_id"] as? String)
@@ -335,6 +428,25 @@ final class WCMcFolderStore: ObservableObject {
                         withJSONObject: list,
                         options: [.prettyPrinted])
                     try out.write(to: reg)
+                }
+                // 注入后回读对账，不过不报成功：
+                // 两注册文件都含本包 UUID 且仅一份、
+                // 函数文件齐全、桶内音数与生成包
+                // 一致、清单 UUID 与注册一致。
+                try Self.verifyInjectedPack(
+                    saveCopy: copy, packDir: packDir,
+                    base: base,
+                    manifestUUID: manifestUUID,
+                    expectedSoundCount: report
+                        .generatedNoteCount,
+                    scannedSoundCount: scanResult
+                        .playsoundCount)
+                guard expectedSoundCount
+                        == report.generatedNoteCount else {
+                    throw WCError("注入回读失败：生成包音数 "
+                        + "\(expectedSoundCount) 与报告 "
+                        + "\(report.generatedNoteCount) "
+                        + "对不上，已取消导出。")
                 }
                 var entry = save
                 entry.url = copy
@@ -430,6 +542,15 @@ final class WCMcFolderStore: ObservableObject {
         selectedSaveID = save.id
         scanResult = nil
         exportSelfCheck = nil
+        // 切换存档：导入曲名重置不串名，按工坊
+        // 所选原名预填（无原名留空提示填，绝不
+        // 拿存档名冒充）；同存档重扫保留手改。
+        if songNameSaveID != save.id {
+            songNameSaveID = save.id
+            songDisplayNameEdited = false
+            songDisplayName = workshopSongTitle ?? ""
+            autoSongDisplayName = workshopSongTitle
+        }
         if !outputNameEdited
             || outputName == autoOutputName {
             outputName = save.name
@@ -450,6 +571,16 @@ final class WCMcFolderStore: ObservableObject {
                 switch result {
                 case .success(let scanned):
                     self.scanResult = scanned
+                    // 导入曲名预填优先级：工坊所选原名
+                    // > 存档内识别原曲名 > 留空提示填；
+                    // 手改过不覆盖，绝不拿存档名冒充。
+                    if !self.songDisplayNameEdited,
+                       self.workshopSongTitle == nil,
+                       let detected = scanned.detectedTitle,
+                       !detected.isEmpty {
+                        self.songDisplayName = detected
+                        self.autoSongDisplayName = detected
+                    }
                     if scanned.playsoundCount == 0 {
                         self.setStatus(
                             "识别完成：\(scanned.commandBlockCount.formatted()) "
@@ -478,13 +609,13 @@ final class WCMcFolderStore: ObservableObject {
         guard let scanResult else { return }
         guard let gen = beginOperation() else { return }
         let name = outputName
-        let disp = songDisplayName.isEmpty
-            ? nil : songDisplayName
+        let disp = activityBarTitle(outputName: name)
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> ([URL], String, Bool) in
-                let files = try WCMcFolder.makeExportFiles(
-                    result: scanResult, outputName: name,
-                    displayName: disp)
+                let (files, report) = try WCMcFolder
+                    .makeExportFilesWithReport(
+                        result: scanResult, outputName: name,
+                        displayName: disp)
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent(
                         "McFolderExports", isDirectory: true)
@@ -497,62 +628,46 @@ final class WCMcFolderStore: ObservableObject {
                         file.data, to: dest)
                     return dest
                 }
-                // 导出后回读自检：.mcfunction 命令数/
-                // playsound 行数与识别对账，播放指令
-                // 与文件名一致（重命名随改）。
-                let base = WCMcFolder.sanitizeOutputName(
-                    name, fallback: "playsound")
+                // 生成后回读自检：真解包核对实际
+                // 音数/桶/tick.json/清单/函数名
+                // （validateGeneratedPack），不过
+                // 不分享；旧版对压缩字节找子串 +
+                // 找已不存在的 #play 开关，恒误报。
+                let base = mcWorkshopFunctionName(
+                    outputName: name)
                 var problems: [String] = []
-                // 函数名合法性：游戏只认小写字母/
-                // 数字/下划线/连字符，中文名必报
-                // 「没有找到函数」，自检必须拦。
-                let nameLegal = base.unicodeScalars
-                    .allSatisfy {
-                        (97...122).contains($0.value)
-                            || (48...57).contains($0.value)
-                            || $0.value == 95
-                            || $0.value == 45
-                    } && base.unicodeScalars.first.map {
-                        (97...122).contains($0.value)
-                    } == true
-                if !nameLegal {
-                    problems.append(
-                        "函数名 \(base) 不合法，游戏找不到")
-                }
-                // 行为包必须在且非空：裸 .mcfunction
-                // 游戏不加载，自检按包验不按裸文件验。
+                var actualSoundCount = 0
                 if let packURL = urls.first(where: {
-                    $0.lastPathComponent == "\(base).mcpack"
-                }), let packData = try? Data(
-                    contentsOf: packURL),
-                   packData.count > 200 {
-                    let packText = String(
-                        decoding: packData, as: UTF8.self)
-                    for needle in [
-                        "manifest.json",
-                        "functions/\(base).mcfunction",
-                        "functions/\(base)_tick.mcfunction",
-                        "functions/tick.json",
-                    ] where !packText.contains(needle) {
-                        problems.append(
-                            "行为包缺 \(needle)")
+                    $0.pathExtension == "mcpack"
+                }) {
+                    let verdict = Self.validateGeneratedPack(
+                        packURL: packURL, outputName: name,
+                        scannedSoundCount: scanResult
+                            .playsoundCount,
+                        expectedSoundCount: report
+                            .generatedNoteCount)
+                    if report.functionName != base {
+                        problems.append("报告函数名与界面"
+                            + "显示的 \(base) 对不上")
                     }
-                } else {
-                    problems.append("回读不到 \(base).mcpack")
-                }
-                let functionURL = urls.first {
-                    $0.lastPathComponent == "\(base).mcfunction"
-                }
-                if let functionURL,
-                   let text = try? String(
-                       contentsOf: functionURL,
-                       encoding: .utf8) {
-                    if !text.contains(
-                        "scoreboard players set #play") {
-                        problems.append("启动函数缺播放开关")
+                    // 核心自检核对落盘包（实际音数/
+                    // 桶/tick.json/注册/函数名）
+                    do {
+                        try WCMcFolder.validateFunctionPack(
+                            data: try Data(
+                                contentsOf: packURL),
+                            expectedFunction: base,
+                            expectedNotes: report
+                                .generatedNoteCount)
+                    } catch {
+                        problems.append(error
+                            .localizedDescription)
                     }
+                    problems += verdict.problems
+                    actualSoundCount = verdict
+                        .actualSoundCount
                 } else {
-                    problems.append("回读不到 \(base).mcfunction")
+                    problems.append("没生成出行为包文件")
                 }
                 if let jsonURL = urls.first(where: {
                     $0.pathExtension == "json"
@@ -561,26 +676,25 @@ final class WCMcFolderStore: ObservableObject {
                        .jsonObject(with: data)
                        as? [String: Any] {
                     if (object["playsoundCount"] as? Int)
-                        != scanResult.playsoundCount {
-                        problems.append("节拍表音符数不一致")
-                    }
-                    if (object["sequenceCount"] as? Int)
-                        != scanResult.sequenceCount {
-                        problems.append("节拍表序列数不一致")
+                        != report.generatedNoteCount {
+                        problems.append("节拍表音符数与"
+                            + "生成报告对不上")
                     }
                     if (object["name"] as? String) != base {
-                        problems.append("节拍表名与文件名不一致")
+                        problems.append("节拍表名与函数名 "
+                            + "\(base) 对不上")
                     }
                 } else {
-                    problems.append("回读不到节拍表 JSON")
+                    problems.append("回读不到节拍表，"
+                        + "生成可能不完整")
                 }
                 let check = problems.isEmpty
-                    ? "自检通过：\(scanResult.playsoundCount) 音 · "
-                        + "\(scanResult.sequenceCount) 段 · "
-                        + "行为包齐全 · 播放指令 "
-                        + "/function \(base)。"
-                    : "自检差异：" + problems.joined(
-                        separator: "；")
+                    ? "自检通过：包内 \(actualSoundCount) 音"
+                        + "（识别 \(report.scannedNoteCount) "
+                        + "音）· 行为包齐全 · "
+                        + "播放指令 /function \(base)。"
+                    : "自检没过，已取消分享："
+                        + problems.joined(separator: "；")
                 return (urls, check, problems.isEmpty)
             }
             await MainActor.run { [weak self] in
@@ -699,7 +813,216 @@ final class WCMcFolderStore: ObservableObject {
         }
         top.present(activity, animated: true)
     }
+
+    // MARK: 注入回读对账 / 生成自检（与核心
+    // validateFunctionPack 双核对）
+
+    /// 一步注入后回读存档副本对账：双注册含
+    /// 本包 UUID 且仅一份、函数文件齐全、桶内
+    /// playsound 音数与生成包一致（且识别有音
+    /// 时包内不能为 0）、清单 UUID 与注册一致。
+    /// 任一不过抛人话错误，上层不报成功不分享。
+    nonisolated static func verifyInjectedPack(
+        saveCopy: URL, packDir: URL, base: String,
+        manifestUUID: String, expectedSoundCount: Int,
+        scannedSoundCount: Int) throws {
+        let fm = FileManager.default
+        for regName in ["world_behavior_packs.json",
+                        "netease_world_behavior_packs.json"] {
+            let reg = saveCopy.appendingPathComponent(regName)
+            guard let data = try? Data(contentsOf: reg),
+                  let list = try? JSONSerialization
+                    .jsonObject(with: data)
+                    as? [[String: Any]]
+            else {
+                throw WCError("注入回读失败：注册文件 "
+                    + "\(regName) 读不回来，已取消导出。")
+            }
+            let hits = list.filter {
+                ($0["pack_id"] as? String) == manifestUUID
+            }.count
+            guard hits == 1 else {
+                throw WCError("注入回读失败：\(regName) 里"
+                    + "本包注册有 \(hits) 份（应为 1 份），"
+                    + "已取消导出。")
+            }
+        }
+        let functions = packDir
+            .appendingPathComponent("functions")
+        for file in ["\(base).mcfunction",
+                     "\(base)_tick.mcfunction",
+                     "\(base)_stop.mcfunction",
+                     "tick.json"] {
+            guard fm.fileExists(atPath: functions
+                    .appendingPathComponent(file).path)
+            else {
+                throw WCError("注入回读失败：包里缺 "
+                    + "functions/\(file)，已取消导出。")
+            }
+        }
+        var actual = 0
+        var buckets = 0
+        let names = (try? fm.contentsOfDirectory(
+            atPath: functions.path)) ?? []
+        for name in names
+        where name.hasPrefix("\(base)_b")
+            && name.hasSuffix(".mcfunction") {
+            buckets += 1
+            if let text = try? String(
+                contentsOf: functions
+                    .appendingPathComponent(name),
+                encoding: .utf8) {
+                actual += text
+                    .components(separatedBy: "\n")
+                    .filter { $0.contains("playsound ") }
+                    .count
+            }
+        }
+        guard actual == expectedSoundCount else {
+            throw WCError("注入回读失败：包内音数 "
+                + "\(actual) 与生成时 \(expectedSoundCount) "
+                + "对不上，已取消导出。")
+        }
+        if scannedSoundCount > 0, actual == 0 {
+            throw WCError("注入回读失败：识别到 "
+                + "\(scannedSoundCount) 音，包里却一个音"
+                + "都没有，已取消导出。")
+        }
+        if actual > 0, buckets == 0 {
+            throw WCError("注入回读失败：调度桶文件"
+                + "缺失，已取消导出。")
+        }
+        guard let manifestData = try? Data(contentsOf:
+                packDir.appendingPathComponent(
+                    "manifest.json")),
+              let obj = try? JSONSerialization
+                .jsonObject(with: manifestData)
+                as? [String: Any],
+              let header = obj["header"] as? [String: Any],
+              (header["uuid"] as? String) == manifestUUID
+        else {
+            throw WCError("注入回读失败：行为包清单 "
+                + "UUID 与注册对不上，已取消导出。")
+        }
+    }
+
+    /// 生成行为包自检：真解包核对，不再对压缩
+    /// 字节做子串查找、不再找已不存在的 #play
+    /// 开关（旧针恒报缺播放开关）。核对：函数
+    /// 名与输出名口径一致且合法、清单 UUID/
+    /// 引擎版本、启动/调度/停止/tick.json 齐全
+    /// 且 tick.json 注册本包调度、桶文件齐全、
+    /// 包内实际音数（识别有音时不能为 0，且
+    /// 不超过识别总数——只播主序列只会更少）。
+    /// 返回人话问题清单，空 = 通过；附实际音数。
+    nonisolated static func validateGeneratedPack(
+        packURL: URL, outputName: String,
+        scannedSoundCount: Int,
+        expectedSoundCount: Int? = nil)
+        -> (problems: [String], actualSoundCount: Int) {
+        let base = mcWorkshopFunctionName(
+            outputName: outputName)
+        var problems: [String] = []
+        let nameLegal = !base.isEmpty
+            && base.unicodeScalars.allSatisfy {
+                (97...122).contains($0.value)
+                    || (48...57).contains($0.value)
+                    || $0.value == 95 || $0.value == 45
+            } && base.unicodeScalars.first.map {
+                (97...122).contains($0.value)
+            } == true
+        if !nameLegal {
+            problems.append("函数名 \(base) 不合法，"
+                + "游戏会找不到这个函数")
+        }
+        if packURL.lastPathComponent != "\(base).mcpack" {
+            problems.append("行为包文件名与函数名 "
+                + "\(base) 对不上")
+        }
+        guard let reader = try? WCZipReader(url: packURL)
+        else {
+            return (problems + ["行为包打不开，"
+                + "文件可能已损坏"], 0)
+        }
+        defer { reader.close() }
+        let names = Set(reader.entries.map(\.name))
+        for needed in ["manifest.json",
+                       "functions/\(base).mcfunction",
+                       "functions/\(base)_tick.mcfunction",
+                       "functions/\(base)_stop.mcfunction",
+                       "functions/tick.json"]
+        where !names.contains(needed) {
+            problems.append("行为包缺 \(needed)")
+        }
+        func entryText(_ name: String) -> String? {
+            guard let meta = reader.entries.first(
+                    where: { $0.name == name }),
+                  let data = try? reader.entryData(
+                    meta, maxBytes: 64 * 1024 * 1024)
+            else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }
+        if let manifest = entryText("manifest.json"),
+           let obj = try? JSONSerialization.jsonObject(
+               with: Data(manifest.utf8))
+               as? [String: Any],
+           let header = obj["header"] as? [String: Any] {
+            if (header["uuid"] as? String)?
+                .isEmpty != false {
+                problems.append("行为包清单缺 UUID，"
+                    + "游戏认不出这个包")
+            }
+            if header["min_engine_version"] == nil {
+                problems.append("行为包清单缺引擎版本，"
+                    + "网易版可能拒绝加载")
+            }
+        } else if names.contains("manifest.json") {
+            problems.append("行为包清单读不出来")
+        }
+        if let tick = entryText("functions/tick.json"),
+           !tick.contains("\"\(base)_tick\"") {
+            problems.append("tick.json 没注册本包的"
+                + "调度函数，播起来不会出声")
+        }
+        if let start = entryText(
+            "functions/\(base).mcfunction"),
+           !start.contains("\(base)_stop") {
+            problems.append("启动函数里没有停止入口")
+        }
+        var actual = 0
+        var buckets = 0
+        for name in names
+        where name.hasPrefix("functions/\(base)_b")
+            && name.hasSuffix(".mcfunction") {
+            buckets += 1
+            actual += (entryText(name) ?? "")
+                .components(separatedBy: "\n")
+                .filter { $0.contains("playsound ") }
+                .count
+        }
+        if scannedSoundCount > 0, actual == 0 {
+            problems.append("识别到 \(scannedSoundCount) "
+                + "音，包里却一个音都没有")
+        }
+        if actual > scannedSoundCount,
+           scannedSoundCount > 0 {
+            problems.append("包内音数 \(actual) 比识别"
+                + "总数 \(scannedSoundCount) 还多，"
+                + "可能叠了重复序列")
+        }
+        if let expectedSoundCount,
+           actual != expectedSoundCount {
+            problems.append("包内音数 \(actual) 与生成"
+                + "报告 \(expectedSoundCount) 对不上")
+        }
+        if actual > 0, buckets == 0 {
+            problems.append("调度桶文件缺失，"
+                + "音符排不上节拍")
+        }
+        return (problems, actual)
+    }
 }
+
 
 // MARK: - 界面（导出步深色卡内，白字）
 
@@ -711,6 +1034,9 @@ struct WCMcFolderSection: View {
     /// 导出存档按选择器变换（旧版两套系统脱节：
     /// 明文选加密导出仍明文、选解密像重复解）。
     @ObservedObject var session: WCWorkshopSession
+    /// 工坊所选曲原名（与存档导入曲名同屏
+    /// 分行显示，默认预填导入曲名）。
+    var workshopSongTitle: String? = nil
     @ObservedObject private var store = WCMcFolderStore.shared
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -844,9 +1170,13 @@ struct WCMcFolderSection: View {
         .animation(popAnimation, value: store.status)
         .sensoryFeedback(.success, trigger: copyToken)
         .onAppear {
+            store.setWorkshopSongTitle(workshopSongTitle)
             withAnimation(popAnimation) {
                 guideAppeared = true
             }
+        }
+        .onChange(of: workshopSongTitle) { _, title in
+            store.setWorkshopSongTitle(title)
         }
         .confirmationDialog(
             confirm?.title ?? "",
@@ -942,7 +1272,7 @@ struct WCMcFolderSection: View {
         VStack(alignment: .leading, spacing: 5) {
             guideStep(1, "点下面「导入存档压缩包」，选带音乐的存档")
             guideStep(2, "点存档，等它识别出多少音")
-            guideStep(3, "点「生成并分享」，拿到行为包 .mcpack")
+            guideStep(3, "点「生成行为包文件（不注入存档）」，拿到 .mcpack")
             guideStep(4, "把行为包导入游戏并启用，进世界输入播放指令")
         }
         .padding(12)
@@ -995,8 +1325,8 @@ struct WCMcFolderSection: View {
     /// 显示，改名后文件名/函数名/指令实时随改；
     /// 生成后自检结果同区显示。
     private var outputNameAndCommand: some View {
-        let base = WCMcFolder.sanitizeOutputName(
-            store.outputName, fallback: "playsound")
+        let base = mcWorkshopFunctionName(
+            outputName: store.outputName)
         let playCommand = "/function \(base)"
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
@@ -1023,20 +1353,59 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
-                Text("曲名（活动栏显示，可重命名）")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
-                TextField("导入的音乐名字", text:
-                    $store.songDisplayName)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white)
+                // 曲名同屏两行分清来源：工坊所选
+                // （只读展示）/ 存档导入（可重命名，
+                // 活动栏显示这个）。默认已填原曲名，
+                // 空着明说要填，不拿存档名冒充。
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text("工坊所选：")
+                            .font(.system(size: 11,
+                                          weight: .bold))
+                            .foregroundStyle(
+                                .white.opacity(0.8))
+                        Text(store.workshopSongTitle
+                             ?? "还没选曲")
+                            .font(.system(size: 13,
+                                          weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 6) {
+                        Text("存档导入：")
+                            .font(.system(size: 11,
+                                          weight: .bold))
+                            .foregroundStyle(
+                                .white.opacity(0.8))
+                        TextField("填写导入曲名（活动栏显示）",
+                                  text: Binding(
+                            get: { store.songDisplayName },
+                            set: {
+                                store.songDisplayName = $0
+                                store.markSongDisplayNameEdited()
+                            }))
+                            .font(.system(size: 14))
+                            .foregroundStyle(.white)
+                            .autocorrectionDisabled()
+                    }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(Color.white.opacity(0.14),
                                 in: RoundedRectangle(
                                     cornerRadius: 12,
                                     style: .continuous))
-                    .autocorrectionDisabled()
+                    if store.songDisplayName
+                        .trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        .isEmpty {
+                        Text("还没填导入曲名：填上原曲名，"
+                            + "活动栏才显示对的名字；"
+                            + "不填则显示函数名。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(
+                                .white.opacity(0.65))
+                    }
+                }
                 Text("这一步只是生成行为包文件，还没注入存档；"
                     + "要注入用导出格式里的「选存档注入函数」。"
                     + "播放按 tick 间隔调度，不是全部同时响；"

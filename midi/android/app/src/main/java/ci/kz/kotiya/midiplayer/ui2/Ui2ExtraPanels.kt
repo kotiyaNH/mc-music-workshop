@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,6 +90,7 @@ import ci.kz.kotiya.midiplayer.SoundMode
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.core2.CoreCoverArt
 import ci.kz.kotiya.midiplayer.core2.CoreCoverEngine
+import ci.kz.kotiya.midiplayer.core2.CoreCoverStore
 import ci.kz.kotiya.midiplayer.core2.CoreCoverSignature
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.core2.CoreNote
@@ -270,6 +273,14 @@ private fun TrackCover(
     track: CoreTrack,
     modifier: Modifier = Modifier,
 ) {
+    // 自定义/预制覆盖优先，图不可读回退程序化封面
+    if (Ui2OverrideCover(
+            CoreCoverStore.trackKey(track.id),
+            modifier.clip(Ui2.InnerRadius),
+        )
+    ) {
+        return
+    }
     val signature = remember(track.id, track.noteCount) {
         syntheticSignature(track)
     }
@@ -412,6 +423,7 @@ private fun TrackRowIconButton(
  * 标题/副标题允许两行完整显示。
  * [onDelete] 为 null 时菜单不显示删除（搜索干净列表）。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TrackRow(
     track: CoreTrack,
@@ -426,6 +438,14 @@ private fun TrackRow(
     modifier: Modifier = Modifier,
     metrics: PanelMetrics = NarrowMetrics,
 ) {
+    var coverPickerOpen by remember { mutableStateOf(false) }
+    if (coverPickerOpen) {
+        Ui2CoverPickerDialog(
+            title = displayTitle,
+            scopeKey = CoreCoverStore.trackKey(track.id),
+            onDismiss = { coverPickerOpen = false },
+        )
+    }
     val fill = when {
         isCurrent && Win.isDark -> Color(0xFF2A2A2A).copy(alpha = 0.96f)
         isCurrent -> Color(0xFFD8EEF5).copy(alpha = 0.96f)
@@ -436,7 +456,15 @@ private fun TrackRow(
         fill = fill,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TrackCover(track, Modifier.size(metrics.cover))
+            // 长按封面直接换封面（菜单里也有入口）
+            Box(
+                Modifier.combinedClickable(
+                    onClick = { onPlay() },
+                    onLongClick = { coverPickerOpen = true },
+                ),
+            ) {
+                TrackCover(track, Modifier.size(metrics.cover))
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -472,7 +500,8 @@ private fun TrackRow(
                 description = if (isFavorite) "取消收藏" else "收藏",
                 selected = isFavorite,
             ) { onToggleFavorite() }
-            if (onRename != null || onDelete != null) {
+            // 更多操作菜单恒显（更换封面入口）
+            run {
                 Spacer(Modifier.width(4.dp))
                 Box {
                     var menuOpen by remember { mutableStateOf(false) }
@@ -485,6 +514,13 @@ private fun TrackRow(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("更换封面") },
+                            onClick = {
+                                menuOpen = false
+                                coverPickerOpen = true
+                            },
+                        )
                         if (onRename != null) {
                             DropdownMenuItem(
                                 text = { Text("改名") },
@@ -539,6 +575,7 @@ internal fun Ui2LibraryPanel(
     val isLoading by library.isLoading.collectAsState()
     val playerState by CorePlayer.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var renameTarget by remember { mutableStateOf<CoreTrack?>(null) }
     var renameText by remember { mutableStateOf("") }
 
@@ -916,6 +953,11 @@ internal fun Ui2LibraryPanel(
                             scope.launch {
                                 val renamed = withContext(Dispatchers.IO) {
                                     library.renameFile(target, name)
+                                }
+                                if (renamed != null) {
+                                    CoreCoverStore.renameTrack(
+                                        context, target.id, renamed.id,
+                                    )
                                 }
                                 status = if (renamed != null) {
                                     "文件已重命名为「${renamed.title}」"
@@ -1844,7 +1886,13 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                 )
                 .clip(Ui2.CardRadius),
         ) {
-            CoreCoverArt(coverSignature, Modifier.fillMaxSize())
+            if (!Ui2OverrideCover(
+                    CoreCoverStore.trackKey(track.id),
+                    Modifier.fillMaxSize(),
+                )
+            ) {
+                CoreCoverArt(coverSignature, Modifier.fillMaxSize())
+            }
             Column(
                 Modifier.align(Alignment.BottomStart)
                     .fillMaxWidth()

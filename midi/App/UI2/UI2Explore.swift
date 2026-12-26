@@ -101,9 +101,9 @@ struct UI2ExploreView: View {
     /// 系统自动扣栏高），内容顶部只留呼吸距，
     /// 废旧手算 82/62（切页顶距跳变根因）。
     private var chromeTopInset: CGFloat { 8 }
-    /// 转盘底距（安全区坐标）：转盘底边在
-    /// Dock 顶（物理 68/横 58）上方 12，
-    /// 由物理避让 84（横 ×0.85）推导。
+    /// 转盘底距（安全区坐标）：由末行避让
+    /// 推导（避让含 Dock 顶上方 16 间隙，
+    /// 转盘底再低 4，仍在 Dock 顶上方 12）。
     private var dialBottomInset: CGFloat {
         DesignTokens.bottomClearancePadding(
             landscape: isLandscape) - 4
@@ -178,6 +178,12 @@ struct UI2ExploreView: View {
     @State private var palettes: [String: CoverPalette] = [:]
     @State private var paletteBox = UI2PaletteBox()
     @State private var showFeatures = false
+    /// 更换封面入口目标（长按/··· 菜单触发）
+    @State private var coverTarget: UI2CoverEntryTarget?
+    /// 封面保存后递增：CoverArtView equatable
+    /// 只比曲目字段，靠 id 变化强制重建重读
+    /// 新封面（大卡/列表/专辑/歌单代表同批）。
+    @State private var coverRevision = 0
     /// 沉浸隐藏：顶栏/头像行/刻度/转盘可整体隐藏，
     /// 大卡随之放大；隐藏后顶部留小胶囊恢复
     /// （真机反馈：上面几个固定着没法隐藏）。
@@ -448,6 +454,12 @@ struct UI2ExploreView: View {
                 .gradientBlurAppear()
                 .presentationBackground(DesignTokens.canvas)
         }
+        .ui2CoverPicker(target: $coverTarget) {
+            coverRevision += 1
+            palettes.removeAll()
+            paletteBox.pending.removeAll()
+            reportAmbient()
+        }
         .ui2TrackActions(trackActions)
         .onAppear {
             exportedNames = workshopSession.exportRecords
@@ -497,37 +509,27 @@ extension UI2ExploreView {
     /// 顶栏（2ONE 图二）：左 52 圆钮 + 中玻璃胶囊
     /// 真居中，无右钮（音色/单曲入口收进左菜单）。
     private var topBar: some View {
-        Group {
-            if isLandscape {
-                // 横屏分段真居中：ZStack 居中分段，
-                // 菜单/隐藏钮贴两边（旧 HStack+Spacer
-                // 把分段挤在左侧不居中）
-                ZStack {
-                    collectionSegment
-                    HStack {
-                        menuCircle
-                        Spacer(minLength: 0)
-                            .allowsHitTesting(false)
-                        hideChromeButton
-                    }
-                }
-                .frame(height: DesignTokens.scaled(
-                    DesignTokens.capsulePrimaryHeight,
-                    landscape: true))
-            } else {
-                ZStack {
-                    collectionSegment
-                    HStack {
-                        menuCircle
-                        Spacer(minLength: 0)
-                            .allowsHitTesting(false)
-                        hideChromeButton
-                    }
-                }
-                .frame(height: DesignTokens
-                    .capsulePrimaryHeight)
-            }
+        // 单层 HStack，绝不 ZStack 把整宽
+        // HStack{圆钮+Spacer+圆钮} 压在分段胶囊
+        // 上层：Spacer 区域正好整幅盖住居中分段
+        // （393 宽时 Spacer 约 x68…325，分段
+        // x94…298 全在其内），Spacer 即使关
+        // allowsHitTesting 真机分段仍点不动
+        // （27.8.2 截图实证：选中歌单切不走）。
+        // 两侧圆钮等宽（48/横 41），单层排布
+        // 分段天然真居中，且上方再无任何覆盖层。
+        HStack(spacing: 0) {
+            menuCircle
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            collectionSegment
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            hideChromeButton
         }
+        .frame(height: DesignTokens.scaled(
+            DesignTokens.capsulePrimaryHeight,
+            landscape: isLandscape))
     }
 
     /// 右圆钮：隐藏顶栏/头像/转盘进沉浸大卡，
@@ -993,6 +995,7 @@ extension UI2ExploreView {
                 receivePalette(palette, for: track.id)
             }, menuEnabled: false)
             .equatable()
+            .id("cover-\(track.id)-\(coverRevision)")
             .frame(maxWidth: .infinity,
                    maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -1192,14 +1195,32 @@ extension UI2ExploreView {
     private func trackMenuItems(
         _ track: CoreTrack,
         queue: [CoreTrack]? = nil,
-        playlistID: String? = nil) -> some View {
-        UI2TrackMenuItems(
-            track: track, queue: queue ?? filtered,
-            title: displayTitle(track),
-            playlistID: playlistID,
-            onRenamed: { old, renamed in
-                if heroID == old.id { heroID = renamed.id }
-            })
+        playlistID: String? = nil,
+        coverAsAlbum: Bool = false) -> some View {
+        Group {
+            UI2TrackMenuItems(
+                track: track, queue: queue ?? filtered,
+                title: displayTitle(track),
+                playlistID: playlistID,
+                onRenamed: { old, renamed in
+                    if heroID == old.id {
+                        heroID = renamed.id
+                    }
+                })
+            Divider()
+            // 更换封面入口不藏：长按与 ··· 菜单
+            // 同一份（大卡/列表/专辑/歌单曲目行）
+            Button {
+                coverTarget = coverAsAlbum
+                    ? .album(id: track.id,
+                             title: displayTitle(track))
+                    : .track(id: ui2CoverFingerprint(track),
+                             title: displayTitle(track))
+            } label: {
+                Label("更换封面",
+                      systemImage: "photo.on.rectangle")
+            }
+        }
     }
 
     private func playOrToggle(_ track: CoreTrack) {
@@ -1275,6 +1296,7 @@ extension UI2ExploreView {
                     receivePalette(palette, for: track.id)
                 }, menuEnabled: false)
                 .equatable()
+                .id("cover-\(track.id)-\(coverRevision)")
                 .frame(width: isLandscape ? 44 : 54,
                        height: isLandscape ? 44 : 54)
                 .clipShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
@@ -1769,10 +1791,17 @@ extension UI2ExploreView {
             ?? CoverPalette.fallback.cardBottomMeltColor
         return Button { playOrToggle(track) } label: {
         ZStack(alignment: .bottom) {
-            CoverArtView(track: track, onPalette: { palette in
-                receivePalette(palette, for: track.id)
-            }, menuEnabled: false)
-            .equatable()
+            CoverTargetImageView(
+                target: .album(key: track.id),
+                onPalette: { palette in
+                    receivePalette(palette, for: track.id)
+                }) {
+                CoverArtView(track: track, onPalette: { palette in
+                    receivePalette(palette, for: track.id)
+                }, menuEnabled: false)
+                .equatable()
+            }
+            .id("cover-\(track.id)-\(coverRevision)")
             cardBottomShade(melt: melt, track: track,
                             start: 0.46)
             VStack(spacing: 5) {
@@ -1820,7 +1849,9 @@ extension UI2ExploreView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .ui2CardScrollTransition()
-        .contextMenu { trackMenuItems(track) }
+        .contextMenu {
+            trackMenuItems(track, coverAsAlbum: true)
+        }
         .accessibilityLabel(
             "\(displayTitle(track))，\(formatTime(track.duration))")
     }
@@ -1936,6 +1967,7 @@ extension UI2ExploreView {
         title: String, subtitle: String,
         track: CoreTrack?, width: CGFloat,
         matchedPlaylistID: String? = nil,
+        coverTarget: CoverTarget? = nil,
         action: @escaping () -> Void
     ) -> some View {
         let melt = track.flatMap { palettes[$0.id] }?
@@ -1949,11 +1981,36 @@ extension UI2ExploreView {
         ZStack(alignment: .bottom) {
             if let track {
                 playlistShared(
-                    CoverArtView(track: track,
-                                 onPalette: { palette in
-                        receivePalette(palette, for: track.id)
-                    }, menuEnabled: false)
-                    .equatable()
+                    Group {
+                        if let coverTarget {
+                            CoverTargetImageView(
+                                target: coverTarget,
+                                onPalette: { palette in
+                                    receivePalette(
+                                        palette,
+                                        for: track.id)
+                                }) {
+                                CoverArtView(
+                                    track: track,
+                                    onPalette: { palette in
+                                        receivePalette(
+                                            palette,
+                                            for: track.id)
+                                    }, menuEnabled: false)
+                                .equatable()
+                            }
+                        } else {
+                            CoverArtView(
+                                track: track,
+                                onPalette: { palette in
+                                    receivePalette(
+                                        palette,
+                                        for: track.id)
+                                }, menuEnabled: false)
+                            .equatable()
+                        }
+                    }
+                    .id("cover-\(track.id)-\(coverRevision)")
                     .clipShape(RoundedRectangle(
                         cornerRadius: DesignTokens.largeCardRadius,
                         style: .continuous))
@@ -2072,7 +2129,8 @@ extension UI2ExploreView {
             subtitle: "\(resolved.0.count) 首歌",
             track: representative(resolved.0, seed: seed),
             width: width,
-            matchedPlaylistID: playlist.id) {
+            matchedPlaylistID: playlist.id,
+            coverTarget: .playlist(id: playlist.id)) {
             withAnimation(UI2Motion.resolve(
                           reduceMotion: reduceMotion,
                           UI2Motion.pageCurve)) {
@@ -2086,6 +2144,14 @@ extension UI2ExploreView {
                 if selectedPlaylistID == deleted.id {
                     selectedPlaylistID = nil
                 }
+            }
+            Divider()
+            Button {
+                coverTarget = .playlist(
+                    id: playlist.id, title: playlist.name)
+            } label: {
+                Label("更换封面",
+                      systemImage: "photo.on.rectangle")
             }
         }
     }
@@ -2276,14 +2342,38 @@ extension UI2ExploreView {
             VStack(spacing: 0) {
                 ZStack(alignment: .bottomLeading) {
                     playlistShared(
-                        CoverArtView(
-                            track: heroTrack,
-                            onPalette: { palette in
-                                receivePalette(
-                                    palette,
-                                    for: heroTrack.id)
-                            }, menuEnabled: false)
-                        .equatable()
+                        Group {
+                            if let playlist {
+                                CoverTargetImageView(
+                                    target: .playlist(
+                                        id: playlist.id),
+                                    onPalette: { palette in
+                                        receivePalette(
+                                            palette,
+                                            for: heroTrack.id)
+                                    }) {
+                                    CoverArtView(
+                                        track: heroTrack,
+                                        onPalette: { palette in
+                                            receivePalette(
+                                                palette,
+                                                for: heroTrack.id)
+                                        },
+                                        menuEnabled: false)
+                                    .equatable()
+                                }
+                            } else {
+                                CoverArtView(
+                                    track: heroTrack,
+                                    onPalette: { palette in
+                                        receivePalette(
+                                            palette,
+                                            for: heroTrack.id)
+                                    }, menuEnabled: false)
+                                .equatable()
+                            }
+                        }
+                        .id("cover-\(heroTrack.id)-\(coverRevision)")
                         .frame(height: isLandscape
                                ? 190 : 300)
                         .clipShape(topClip)
@@ -2371,6 +2461,14 @@ extension UI2ExploreView {
                     if selectedPlaylistID == deleted.id {
                         selectedPlaylistID = nil
                     }
+                }
+                Divider()
+                Button {
+                    coverTarget = .playlist(
+                        id: playlist.id, title: playlist.name)
+                } label: {
+                    Label("更换封面",
+                          systemImage: "photo.on.rectangle")
                 }
             } else {
                 Button {

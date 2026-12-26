@@ -1479,7 +1479,7 @@ private fun Ui2SetSyntaxGrid(
         Triple(CommandStyle.FOLLOW, "跟随格式" to "⇄",
             "zip→网易旧 · .mcworld→国际新，注入探测存档"),
         Triple(CommandStyle.NETEASE, "网易旧语法" to ">_",
-            "execute @a ~ ~1.62 ~ playsound note.harp @a ~~~"),
+            "execute @a ~ ~1.62 ~ playsound note.harp @s ~~~"),
         Triple(CommandStyle.INTERNATIONAL, "国际新语法" to "◎",
             "execute as @a at @s … run playsound note.harp @s"),
     )

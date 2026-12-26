@@ -372,6 +372,18 @@ internal fun Ui2WorkshopPanel(
             ?: CoreLibrary.stripHashPrefix(it.title)
             ?: "未命名曲目"
     } ?: "音乐"
+    // 导出曲名：默认原曲名（所选曲 displayTitle），同屏可
+    // 重命名；按曲 id 存改名，切歌不串、改回原名即默认。
+    // 导入曲名（MIDI 内嵌/文件名）在选曲卡同屏明示对照。
+    var exportTitleEdits by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    fun effectiveExportTitle(): String {
+        val id = song?.id
+        val edited = id?.let { exportTitleEdits[it] }
+        return edited?.trim()?.ifBlank { null }
+            ?: displayTitle(song)
+    }
 
     var syntaxTick by remember { mutableIntStateOf(0) }
     // 语法聚焦重读：设置页改了语法、工坊窗常驻不重建时，
@@ -719,7 +731,14 @@ internal fun Ui2WorkshopPanel(
                 if (scanned.playsoundCount > 0) {
                     status = "识别完成：${scanned.playsoundCount} 音 · " +
                         "${scanned.sequenceCount} 条序列 · " +
-                        "${scanned.durationTicks} tick。输出前可改名。"
+                        "${scanned.durationTicks} tick" +
+                        if (scanned.discardedSequences > 0) {
+                            "（去重/聚类丢弃 " +
+                                "${scanned.discardedSequences} 条序列/" +
+                                "${scanned.discardedNotes} 音）"
+                        } else {
+                            ""
+                        } + "。输出前可改名。"
                     statusError = false
                 } else {
                     status = "识别完成：${scanned.commandBlockCount} " +
@@ -821,21 +840,25 @@ internal fun Ui2WorkshopPanel(
                     val tmp = File(dir, "$base-注入前.zip")
                     McArchiveImport.repackage(entry.dir, tmp)
                     val out = File(dir, "$base-注入函数.zip")
-                    McPlaysoundScan.injectFunctionIntoSaveZip(
-                        tmp, out, scanned, outputName,
-                    )
+                    val injected = McPlaysoundScan
+                        .injectFunctionIntoSaveZip(
+                            tmp, out, scanned, outputName,
+                        )
                     val grownKB = ((out.length() -
                         tmp.length()).coerceAtLeast(0) / 1024)
                     tmp.delete()
-                    out to grownKB
+                    Triple(out, grownKB, injected)
                 }
                 val base = McPlaysoundScan.sanitizeOutputName(
                     outputName, "playsound",
                 )
-                status = "注入成功并已导出存档，文件增长约 " +
-                    "${pair.second} KB。进世界输入 " +
-                    "/function $base 开始播放，输入 " +
-                    "/function ${base}_stop 停止。"
+                status = "一步注入函数并导出存档成功" +
+                    "（自检回读通过：${pair.third.noteCount} 音 · " +
+                    "${pair.third.bucketCount} 桶），文件增长约 " +
+                    "${pair.second} KB；${pair.third.encryptionNote}；" +
+                    "副本已打开命令开关（原存档不动）。进世界输入 " +
+                    "${pair.third.playCommand} 开始播放，输入 " +
+                    "${pair.third.playCommand}_stop 停止。"
                 statusError = false
                 onExport(pair.first, pair.first.name)
             } catch (e: CancellationException) {
@@ -934,7 +957,7 @@ internal fun Ui2WorkshopPanel(
             emptySet()
         }
         return ExportOptions(
-            title = displayTitle(song)
+            title = effectiveExportTitle()
                 .filter { it.code >= 0x20 && it.code != 0x7F }
                 .trim().take(512).ifBlank { "音乐" },
             structureName = "mystructure:音乐",
@@ -977,7 +1000,7 @@ internal fun Ui2WorkshopPanel(
         if (applyMixer) soloChannels else emptySet(),
         if (applyMixer) channelUserVolumes else emptyMap(),
         if (applyMixer) transpose else 0, song?.id,
-        currentSong?.id, displayTitle(song),
+        currentSong?.id, effectiveExportTitle(),
     ) {
         estimateGeneration += 1
         val generation = estimateGeneration
@@ -1099,8 +1122,9 @@ internal fun Ui2WorkshopPanel(
             statusError = false
             return false
         }
+        val rawTitle = effectiveExportTitle().ifBlank { "音乐" }
         val title = MusicExporter.sanitizeFileBase(
-            displayTitle(song).ifBlank { "音乐" }, "音乐",
+            rawTitle, "音乐",
         )
         val eff = effectiveSyntax(kind)
         val tag = if (eff == CommandSyntax.INTERNATIONAL) {
@@ -1116,7 +1140,7 @@ internal fun Ui2WorkshopPanel(
                 saveFile?.nameWithoutExtension ?: title, "存档",
             ) + "-注入音乐-$tag.zip"
             Ui2ExportKind.FUNCTION_PACK ->
-                McPlaysoundScan.sanitizeOutputName(title, "playsound") +
+                McPlaysoundScan.sanitizeOutputName(rawTitle, "playsound") +
                     ".mcpack"
             Ui2ExportKind.INJECT_FUNCTION ->
                 MusicExporter.sanitizeFileBase(
@@ -1183,13 +1207,16 @@ internal fun Ui2WorkshopPanel(
                     // 与界面估算块数/命令数不一致说明设置已变，
                     // 放弃本次导出让用户按新预览确认，不偷偷换口径
                     val actual = MusicExporter.estimate(current, options)
+                    val functionKind =
+                        kind == Ui2ExportKind.FUNCTION_PACK ||
+                            kind == Ui2ExportKind.INJECT_FUNCTION
                     require(
                         actual.blocks == expectedEstimate?.blocks &&
                             actual.events == expectedEstimate.events &&
                             actual.sizeX == expectedEstimate.sizeX &&
                             actual.sizeY == expectedEstimate.sizeY &&
                             actual.sizeZ == expectedEstimate.sizeZ &&
-                            !actual.overLimit,
+                            (functionKind || !actual.overLimit),
                     ) {
                         "设置已变化（预览 ${expectedEstimate?.blocks} 块" +
                             " → 实际 ${actual.blocks} 块），" +
@@ -1205,8 +1232,7 @@ internal fun Ui2WorkshopPanel(
                                 cacheFile, bytes, checkCancelled,
                             )
                         }
-                        Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK,
-                Ui2ExportKind.INJECT_FUNCTION -> {
+                        Ui2ExportKind.FLAT_ZIP -> {
                             val bytes = MusicExporter.buildFlatWorldZip(
                                 current, options, levelDat(),
                                 onProgress, checkCancelled,
@@ -1225,19 +1251,19 @@ internal fun Ui2WorkshopPanel(
                         }
                         Ui2ExportKind.FUNCTION_PACK -> {
                             val result = McPlaysoundScan.songResult(
-                                title,
+                                rawTitle,
                                 MusicExporter.functionEvents(
                                     current, options,
                                 ),
                             )
                             val bytes = McPlaysoundScan
-                                .makeExportFiles(result, title)[0].bytes
+                                .makeExportFiles(result, rawTitle)[0].bytes
                             receipt = MusicExporter.writeAtomically(
                                 cacheFile, bytes, checkCancelled,
                             )
-                            injectNote = "已生成函数行为包，进游戏" +
-                                "导入并在世界行为包里启用，输入 " +
-                                McPlaysoundScan.playCommand(title) +
+                            injectNote = "已生成函数行为包（自检回读通过），" +
+                                "进游戏导入并在世界行为包里启用，输入 " +
+                                McPlaysoundScan.playCommand(rawTitle) +
                                 " 播放，停止加 _stop"
                         }
                         Ui2ExportKind.INJECT_FUNCTION -> {
@@ -1247,26 +1273,27 @@ internal fun Ui2WorkshopPanel(
                                 "存档不存在或不可读"
                             }
                             val result = McPlaysoundScan.songResult(
-                                title,
+                                rawTitle,
                                 MusicExporter.functionEvents(
                                     current, options,
                                 ),
                             )
-                            McPlaysoundScan.injectFunctionIntoSaveZip(
-                                save, cacheFile, result, title,
-                            )
+                            val injected = McPlaysoundScan
+                                .injectFunctionIntoSaveZip(
+                                    save, cacheFile, result, rawTitle,
+                                )
                             val grownKB = ((cacheFile.length() -
                                 save.length()).coerceAtLeast(0) /
                                 1024)
-                            val baseName = McPlaysoundScan
-                                .sanitizeOutputName(
-                                    title, "playsound",
-                                )
-                            injectNote = "注入成功并已导出存档，" +
-                                "文件增长约 $grownKB KB。" +
-                                "进世界输入 /function $baseName " +
+                            injectNote = "一步注入函数并导出存档成功" +
+                                "（自检回读通过：${injected.noteCount} 音 · " +
+                                "${injected.bucketCount} 桶），" +
+                                "文件增长约 $grownKB KB；" +
+                                injected.encryptionNote +
+                                "；副本已打开命令开关（原存档不动）。" +
+                                "进世界输入 ${injected.playCommand} " +
                                 "开始播放，输入 " +
-                                "/function ${baseName}_stop 停止。"
+                                "${injected.playCommand}_stop 停止。"
                             receipt = MusicExporter.receiptOf(cacheFile)
                         }
                         Ui2ExportKind.INJECT -> {
@@ -1358,7 +1385,13 @@ internal fun Ui2WorkshopPanel(
                 }
                 injectRetry = null
                 status = (injectNote ?: "已生成 $fileName") +
-                    " · ${expectedEstimate?.blocks} 块 · " +
+                    if (kind == Ui2ExportKind.FUNCTION_PACK ||
+                        kind == Ui2ExportKind.INJECT_FUNCTION
+                    ) {
+                        " · ${expectedEstimate?.events} 音 · "
+                    } else {
+                        " · ${expectedEstimate?.blocks} 块 · "
+                    } +
                     "${finalReceipt.sizeBytes / 1024} KB · " +
                     "SHA ${finalReceipt.shortSha}（已回读校验）"
                 statusError = false
@@ -1398,8 +1431,15 @@ internal fun Ui2WorkshopPanel(
                     }
                 } else {
                     if (directImportMc) {
-                        status = (status ?: "") +
-                            "；结构文件不支持直接导入，改走保存文件"
+                        status = (status ?: "") + when (kind) {
+                            Ui2ExportKind.STRUCTURE ->
+                                "；结构文件不支持直接导入，改走保存文件"
+                            Ui2ExportKind.FUNCTION_PACK ->
+                                "；函数包需在游戏内导入启用，改走保存文件"
+                            Ui2ExportKind.INJECT_FUNCTION ->
+                                "；注入函数存档改走保存文件"
+                            else -> ""
+                        }
                     }
                     handOffExport(cacheFile, fileName)
                 }
@@ -1484,7 +1524,16 @@ internal fun Ui2WorkshopPanel(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "存档：${saveFile.name}\n" +
-                        "曲目：${displayTitle(song)}\n" +
+                        "曲目：${effectiveExportTitle()}\n" +
+                        if (pendingInjectKind ==
+                            Ui2ExportKind.INJECT_FUNCTION
+                        ) {
+                            "方式：一步注入函数并导出存档副本" +
+                                "（双写行为包注册、打开命令开关、" +
+                                "加密跟随原存档）\n"
+                        } else {
+                            ""
+                        } +
                         "语法：" + if (
                             effectiveSyntax(Ui2ExportKind.INJECT) ==
                             CommandSyntax.INTERNATIONAL
@@ -1585,7 +1634,7 @@ internal fun Ui2WorkshopPanel(
             else -> 1
         }
         fun summaryFor(index: Int): String = when (index) {
-            0 -> displayTitle(song) +
+            0 -> effectiveExportTitle() +
                 if (parseWarning != null) " · 部分解析" else ""
             1 -> when (commandStyle) {
                 CommandStyle.FOLLOW -> "跟随格式（自动）"
@@ -1620,6 +1669,63 @@ internal fun Ui2WorkshopPanel(
                             song.subtitleFor(displayTitle(song)),
                             color = Color.White.copy(alpha = 0.8f),
                             fontSize = 12.sp,
+                        )
+                        // 所选/导入曲名同屏：所选默认原曲名可重命名
+                        // （导出/活动栏/函数名都跟它），导入曲名
+                        // （MIDI 内嵌名/文件名）只读对照。
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "所选曲名（导出用，可改）",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(Ui2.InnerRadius)
+                                .background(
+                                    Color.White.copy(alpha = 0.14f),
+                                )
+                                .heightIn(min = 48.dp)
+                                .padding(
+                                    horizontal = 12.dp,
+                                    vertical = 10.dp,
+                                ),
+                        ) {
+                            BasicTextField(
+                                value = exportTitleEdits[song.id]
+                                    ?: displayTitle(song),
+                                onValueChange = { value ->
+                                    exportTitleEdits =
+                                        if (value == displayTitle(song)) {
+                                            exportTitleEdits - song.id
+                                        } else {
+                                            exportTitleEdits +
+                                                (song.id to value)
+                                        }
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                ),
+                                cursorBrush = SolidColor(Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(
+                            "导入曲名：" + (parsed?.trackNames
+                                ?.firstOrNull()?.takeIf {
+                                    it.isNotBlank()
+                                } ?: parsed?.fileName
+                                ?: song.file?.name ?: "—") +
+                                " · 函数名：" +
+                                McPlaysoundScan.sanitizeOutputName(
+                                    effectiveExportTitle(), "playsound",
+                                ),
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp,
                         )
                         parseError?.let {
                             Spacer(Modifier.height(6.dp))
@@ -2271,12 +2377,27 @@ internal fun Ui2WorkshopPanel(
                                         outputName,
                                     )
                                 Text(
+                                    "导入曲名：${entry.name}",
+                                    color = Color.White.copy(
+                                        alpha = 0.8f,
+                                    ),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
                                     "${scanned.playsoundCount} 音 · " +
                                         "${scanned.sequenceCount} " +
                                         "条序列 · " +
                                         "${scanned.durationTicks} " +
                                         "tick · 命令方块 " +
-                                        "${scanned.commandBlockCount} 个",
+                                        "${scanned.commandBlockCount} 个" +
+                                        if (scanned.discardedSequences > 0) {
+                                            " · 丢弃 " +
+                                                "${scanned.discardedSequences}" +
+                                                " 序列/" +
+                                                "${scanned.discardedNotes} 音"
+                                        } else {
+                                            ""
+                                        },
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -2299,7 +2420,8 @@ internal fun Ui2WorkshopPanel(
                                     )
                                 }
                                 Text(
-                                    "输出名称（改这里自定义指令）",
+                                    "所选曲名/输出名称（默认导入曲名，可改；" +
+                                        "活动栏与函数名跟它）",
                                     color = Color.White.copy(
                                         alpha = 0.8f,
                                     ),
@@ -3401,10 +3523,10 @@ private fun Ui2WsSyntaxGrid(
         Triple(CommandStyle.FOLLOW, "跟随格式",
             "zip→网易旧语法 · .mcworld→国际新语法，注入时探测存档"),
         Triple(CommandStyle.NETEASE, "网易旧语法",
-            "execute @a ~ ~1.62 ~ playsound note.harp @a ~~~ 1 1"),
+            "execute @a ~ ~1.62 ~ playsound note.harp @s ~~~ 1 1 1"),
         Triple(CommandStyle.INTERNATIONAL, "国际新语法",
             "execute as @a at @s positioned ~ ~1.62 ~ run " +
-                "playsound note.harp @s ~ ~ ~ 1 1"),
+                "playsound note.harp @s ~ ~ ~ 1 1 1"),
     )
     if (wide) {
         Row(

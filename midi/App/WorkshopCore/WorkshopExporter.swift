@@ -56,56 +56,73 @@ enum WCExporter {
 
 
     /// 函数行为包：当前曲目音符经 effectiveNotes +
-    /// dedupCommands（与塔导出同一条链、同一语法口径）
-    /// 生成计分板调度函数包。导入游戏、在世界行为包
-    /// 启用后 /function <函数名> 按节拍播放，
-    /// /function <函数名>_stop 停止。函数名严格净化
-    /// （中文曲名退 playsound+哈希，游戏才找得到）。
-    static func buildFunctionPack(
+    /// dedupFunctionCommands（@s 单份正文，与塔路径
+    /// 区分）生成计分板调度函数包，与存档识别生成
+    /// 同口径：每玩家一份时钟、活动栏每桶、24/tick
+    /// 摊开不删音、start 含 gamerule 与开始/停止
+    /// 提示、min_engine [1,16,0]。导入游戏、在世界
+    /// 行为包启用后 /function <函数名> 按节拍播放，
+    /// /function <函数名>_stop 停止。生成后自检回读。
+    static func buildFunctionPackWithReport(
         song: WCSong, opt: WCOptions,
         onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
-    ) throws -> Data {
+    ) throws -> (data: Data, report: WCMcGenerationReport) {
         onProgress(0.05, "生成函数调度…")
         let notes = WCEngine.effectiveNotes(song, opt)
-        let commands = WCEngine.dedupCommands(
-            notes, syntax: opt.syntax)
+        let commands = WCEngine.dedupFunctionCommands(notes)
         try cancel?.check()
         guard !commands.isEmpty else {
             throw WCError("当前没有可导出的命令：检查声部静音"
                 + "是否把声部全关了。")
         }
-        let base = WCMcFolder.sanitizeOutputName(
-            opt.title.isEmpty ? song.title : opt.title,
-            fallback: "playsound")
-        let objective = "mcw_" + WCMcFolder.shortHash(base)
-        let duration = commands.map(\.tick).max() ?? 0
-        let startText = [
-            "# \(base) 启动：/function \(base)",
-            "# MC音乐工坊导出 · \(commands.count) 音 · "
-                + "时长 \(duration) tick · "
-                + "停止：/function \(base)_stop",
-            "scoreboard objectives add \(objective) dummy",
-            "scoreboard objectives add \(objective)p dummy",
-            "scoreboard players set @a \(objective) -1",
-            "scoreboard players set @a \(objective)p 1",
-        ].joined(separator: "\n") + "\n"
-        let stopText = [
-            "# \(base) 停止",
-            "scoreboard players set @a \(objective)p 0",
-            "stopsound @a",
-        ].joined(separator: "\n") + "\n"
-        let tickEntries = WCMcFolder.bucketedTickEntries(
-            base: base, objective: objective,
-            events: commands.map { ($0.tick, $0.command) },
+        // 曲名口径：用户改名（opt.title）优先，未改名
+        // 用原曲名；函数名与活动栏同源，不再对不上。
+        let title = opt.title.isEmpty ? song.title : opt.title
+        let base = WCMcFolder.functionName(outputName: title)
+        // 24/tick 摊开不删音，duration 随摊开更新。
+        let sorted = commands.sorted { $0.tick < $1.tick }
+        let spread = try WCMcFolder.spreadTicks(
+            sorted.map(\.tick))
+        let duration = spread.max() ?? 0
+        let report = WCMcGenerationReport(
+            generatedNoteCount: sorted.count,
+            scannedNoteCount: sorted.count,
+            deduplicatedSequenceCount: 0,
+            deduplicatedNoteCount: 0,
+            excludedSequenceCount: 0,
+            excludedNoteCount: 0,
+            nonSoundDroppedCount: 0,
+            durationTicks: duration,
+            functionName: base,
+            includedSequenceCount: 1,
+            warnings: duration > (sorted.map(\.tick).max() ?? 0)
+                ? ["同 tick 超过 \(WCMcFolder.maxNotesPerTick) 音"
+                    + "已顺延摊开不删音，时长拉长到 "
+                    + "\(duration) tick。"]
+                : [])
+        let startText = WCMcFolder.functionStartText(
+            base: base, displayName: title, report: report,
+            extraComments: ["MC音乐工坊导出"])
+        let stopText = WCMcFolder.functionStopText(base: base)
+        let tickEntries = try WCMcFolder.bucketedTickEntries(
+            base: base,
+            objective: WCMcFolder.clockObjective(
+                functionName: base),
+            events: zip(spread, sorted).map {
+                (tick: $0.0, command: $0.1.command)
+            },
             duration: duration,
-            displayName: song.title)
+            displayName: title)
         let manifest: [String: Any] = [
             "format_version": 2,
             "header": [
                 "name": "MC音乐工坊 · \(base)",
                 "description": "函数播放：/function \(base)"
-                    + "（\(commands.count) 音）",
+                    + "（生成 \(report.generatedNoteCount) 音，"
+                    + "扫描 \(report.scannedNoteCount) 音，"
+                    + "去重 0 序列，排除 0 序列/0 音，"
+                    + "非声音丢弃 0）",
                 "uuid": WCMcFolder.stableUUID(
                     seed: "header:" + base),
                 "version": [1, 0, 0],
@@ -122,7 +139,7 @@ enum WCExporter {
             withJSONObject: manifest,
             options: [.prettyPrinted, .sortedKeys])
         onProgress(0.8, "打包行为包…")
-        return try WCZip.write(entries: [
+        let pack = try WCZip.write(entries: [
             WCZip.Entry(name: "manifest.json",
                         data: manifestData),
             WCZip.Entry(
@@ -140,6 +157,21 @@ enum WCExporter {
                 data: Data(
                     "{\"values\":[\"\(base)_tick\"]}\n".utf8)),
         ])
+        try cancel?.check()
+        try WCMcFolder.validateFunctionPack(
+            data: pack, expectedFunction: base,
+            expectedNotes: report.generatedNoteCount)
+        return (pack, report)
+    }
+
+    static func buildFunctionPack(
+        song: WCSong, opt: WCOptions,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> Data {
+        try buildFunctionPackWithReport(
+            song: song, opt: opt, onProgress: onProgress,
+            cancel: cancel).data
     }
 
     // MARK: - 对外入口（落盘真回执版）
@@ -166,6 +198,7 @@ enum WCExporter {
         }
         let data: Data
         var warning: String?
+        var functionReport: WCMcGenerationReport?
         switch kind {
         case .structure:
             data = try buildStructure(song: song, opt: opt,
@@ -186,15 +219,19 @@ enum WCExporter {
             data = built.data
             warning = built.warning
         case .functionPack:
-            data = try buildFunctionPack(
+            let built = try buildFunctionPackWithReport(
                 song: song, opt: opt,
                 onProgress: onProgress, cancel: cancel)
+            data = built.data
+            functionReport = built.report
             warning = "把 .mcpack 导入游戏、在世界行为包里"
                 + "启用后，输入 /function "
-                + WCMcFolder.sanitizeOutputName(
-                    opt.title.isEmpty ? song.title : opt.title,
-                    fallback: "playsound")
+                + built.report.functionName
                 + " 播放（停止加 _stop）。"
+                + (built.report.warnings.isEmpty
+                    ? ""
+                    : built.report.warnings
+                        .joined(separator: "；"))
         case .injectSave, .injectFunctionSave:
             throw WCError("注入存档请走 WCInjector")
         }
@@ -203,13 +240,15 @@ enum WCExporter {
         // 回读校验：落盘文件与生成字节一致且格式可解析，
         // 校验不过删产物并抛错，绝不发假回执。
         do {
-            try verifyExportedFile(at: destination, kind: kind,
-                                   saveEncryption: opt.saveEncryption,
-                                   expectedBytes: data.count,
-                                   expectedBlocks: estimate.blocks,
-                                   expectedSize: [estimate.sizeX,
-                                                  estimate.sizeY,
-                                                  estimate.sizeZ])
+            try verifyExportedFile(
+                at: destination, kind: kind,
+                saveEncryption: opt.saveEncryption,
+                expectedBytes: data.count,
+                expectedBlocks: estimate.blocks,
+                expectedSize: [estimate.sizeX,
+                               estimate.sizeY,
+                               estimate.sizeZ],
+                functionReport: functionReport)
         } catch {
             try? FileManager.default.removeItem(at: destination)
             throw error
@@ -218,7 +257,9 @@ enum WCExporter {
         return WCReceipt(
             kind: kind, fileName: fileName, url: destination,
             byteCount: data.count, syntax: opt.syntax,
-            blocks: estimate.blocks, events: estimate.events,
+            blocks: estimate.blocks,
+            events: functionReport?.generatedNoteCount
+                ?? estimate.events,
             sizeX: estimate.sizeX, sizeY: estimate.sizeY,
             sizeZ: estimate.sizeZ, warning: warning, verified: true)
     }
@@ -226,7 +267,8 @@ enum WCExporter {
     private static func verifyExportedFile(
         at url: URL, kind: WCExportKind,
         saveEncryption: WCSaveEncryption, expectedBytes: Int,
-        expectedBlocks: Int, expectedSize: [Int]
+        expectedBlocks: Int, expectedSize: [Int],
+        functionReport: WCMcGenerationReport? = nil
     ) throws {
         let attrs = try FileManager.default
             .attributesOfItem(atPath: url.path)
@@ -236,17 +278,15 @@ enum WCExporter {
         }
         switch kind {
         case .functionPack:
-            let reader = try WCZipReader(url: url)
-            defer { reader.close() }
-            let names = reader.entries.map(\.name)
-            guard names.contains("manifest.json"),
-                  names.contains("functions/tick.json"),
-                  names.contains(where: {
-                      $0.hasPrefix("functions/")
-                          && $0.hasSuffix("_tick.mcfunction")
-                  }) else {
-                throw WCError("导出回读校验失败：行为包结构不全")
+            // 落盘回读走完整自检（manifest/tick/桶/
+            // 音数/每 tick 上限/无叠份），不再只看文件名。
+            guard let functionReport else {
+                throw WCError("导出回读校验失败：缺生成报告")
             }
+            try WCMcFolder.validateFunctionPack(
+                data: try Data(contentsOf: url),
+                expectedFunction: functionReport.functionName,
+                expectedNotes: functionReport.generatedNoteCount)
         case .injectFunctionSave:
             // 注入产物由 WCInjector 自带回校验，
             // 不走 exportToFile。

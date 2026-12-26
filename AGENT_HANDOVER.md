@@ -1,10 +1,11 @@
 # AGENT_HANDOVER
 
-## 1. 当前进度快照（2026-12-25 晚更新）
+## 1. 当前进度快照（2026-12-26 更新）
 - 最终目标：MC音乐工坊双端App，MIDI播放+转MC基岩版音乐（命令方块塔/函数行为包）。iOS单页原生Liquid Glass，安卓多窗口Win11桌面，功能同步形态按平台。本仓由旁聊「MC音乐工坊」(2887d9f9) 负责，主聊天不管本仓。
-- 现行版本：正式 Release v27.8.2（iOS 27.8.2/build99 未签名 + 安卓 27.8.2 debug 签名，旧版 v27.6.8 已删）。安卓新签名 workflow 与 release.yml 未推送，勿顺手带上。
+- 现行版本：代码 v27.8.3 修复批（iOS 27.8.3/build101 + 安卓 27.8.3/vc67），本地自测中，未推送、未构建、未发布，待批准。正式版口径冲突待核：HANDOFF/README 旧称 v27.8.2 正式版 build99，记忆/active-tasks 称正式 Latest v27.8.1 且 27.8.2 未发，代码此前 27.8.2/build100/vc66——核清前不把任何一版当正式版对外宣称（详见 HANDOFF 2026-12-26 条目）。安卓新签名 workflow 与 release.yml 未推送，勿顺手带上。
+- 27.8.3 修复批内容：安卓导出 when 函数类与 FLAT_ZIP 同分支误走平坦 zip、悬浮顶栏分段被装饰 Spacer 吃命中点不动回归、函数名 fallback 不一致、多人叠份（逐人 execute × playsound @a）、自检过期针 #play、注入双写注册条件创建；preflight 新增六道对应回归门（1d 节）。
 - 27.7.0 内容：全 App 悬浮顶栏统一（去整宽实底改首页玻璃胶囊）、播放页底组与首页 Dock 底距对等、函数导出改真行为包 .mcpack 计分板按节拍调度（裸 .mcfunction 游戏不加载/中文函数名不合法/全命令同 tick 三根因已修，iOS 安卓同步）。
-- 未完成：安卓新签名 workflow + release.yml 本地未推送（安卓 CI 现仍出 debug 包）；当前曲目直导函数包与仓库清理批进行中。
+- 未完成：27.8.3 各子线修复合流 + preflight 全过 + kotiya 批准后才推送/构建；正式版口径核清；安卓新签名 workflow + release.yml 本地未推送（安卓 CI 现仍出 debug 包）。
 
 ## 2. 实现方案与原生能力地图
 - 核心链路：midi/现行整合版，包名ci.kz.kotiya.midiplayer。安卓Kotlin/Compose midi/android/，iOS SwiftUI最低iOS26 midi/App/。推前preflight.sh full全过才触发构建，CI只出包。
