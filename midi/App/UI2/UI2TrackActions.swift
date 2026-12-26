@@ -142,7 +142,7 @@ private struct UI2TrackActionsModifier: ViewModifier {
             controller.notice = "名称不能为空，未重命名。"
             return
         }
-        let wasCurrent = engine.currentTrack?.id == target.id
+        let wasCurrent = engine.isCurrent(target)
         let wasPlaying = engine.wantsPlayback
         let position = engine.position
         guard let renamed = library.renameFile(
@@ -246,7 +246,7 @@ struct UI2TrackMenuItems: View {
     /// 在播显暂停、准备中显准备中（再点不取消
     /// 意图）、失败显重试；非当前曲单 load 带断点。
     private var isCurrent: Bool {
-        engine.currentTrack?.id == track.id
+        engine.isCurrent(track)
     }
     private var playLabel: String {
         guard isCurrent else { return "播放" }

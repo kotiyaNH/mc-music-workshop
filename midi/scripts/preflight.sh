@@ -471,6 +471,23 @@ grep -q "formIntersection(validChannels)" midi/App/Core/CorePlayer.swift \
   || bad "solo 不存在通道剪枝丢失"
 echo "无声陷阱门通过"
 
+say "6e. 来源/时长守恒门 (压扁拦截/断借名/快照比对, 27.8.7真机4:42→0:10)"
+# 压扁序列并入生成必须拒绝（双端），不许整曲压成几秒齐响
+grep -q "flattenedIncludedCount == 0" midi/App/WorkshopCore/WorkshopMcFolder.swift \
+  || bad "iOS 压扁拦截丢失"
+grep -q "flattenedIncludedCount == 0" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt \
+  || bad "安卓压扁拦截丢失"
+# 存档标题不借工坊选曲名（音符与标题必须同源）
+if grep -nE "songDisplayName =.*workshopSongTitle|prefill = scanned.detectedTitle" -A1 midi/App/UI2/McFolderUI.swift | grep -q "workshopSongTitle"; then
+  bad "存档导入曲名又借工坊选曲名预填"
+fi
+grep -q "来源：存档" midi/App/UI2/McFolderUI.swift \
+  || bad "生成预览/回执来源明示丢失"
+# 当前曲判定核心字段全比对，不只文件名 id
+grep -q "current.noteCount == track.noteCount" midi/App/Core/CorePlayer.swift \
+  || bad "isCurrent 快照比对丢失"
+echo "来源/时长守恒门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

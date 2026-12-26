@@ -149,6 +149,10 @@ struct WCMcScanResult: Sendable {
     /// （活动栏默认名；识别不到为 nil，界面留空
     /// 提示填，绝不拿存档名冒充）。
     var detectedTitle: String? = nil
+    /// 节拍被压扁的序列 id（无时钟+链延迟全0）：
+    /// 生成时若并入主簇必须拒绝，绝不把整曲
+    /// 压成几秒齐响（27.8.7 真机 4:42→0:10）。
+    var flattenedSequenceIDs: Set<Int> = []
 }
 
 /// 函数包生成报告（27.8.3 统一口径）：界面音数/时长/
@@ -198,6 +202,8 @@ struct WCMcGenerationReport: Equatable, Sendable {
     /// 包版本（manifest header/module 与双注册
     /// 三处同值，随内容哈希派生）。
     var packVersion: [Int] = [1, 0, 0]
+    /// 并入生成的压扁序列数（>0 时导出拒绝）。
+    var flattenedIncludedCount: Int = 0
 }
 
 /// 加密状态变换回执。
@@ -737,7 +743,8 @@ enum WCMcFolder {
             warnings: warnings,
             existingFunctionNames: existingFunctions,
             nonSoundCount: built.nonSoundCount,
-            detectedTitle: detectTitle(blocks))
+            detectedTitle: detectTitle(blocks),
+            flattenedSequenceIDs: built.flattenedSequenceIDs)
     }
 
     private static func floorDiv(_ a: Int, _ b: Int) -> Int {
@@ -1123,7 +1130,8 @@ enum WCMcFolder {
     private static func buildSequences(
         _ blocks: [RawBlock]
     ) -> (events: [WCMcPlaysoundEvent], sequenceCount: Int,
-          warnings: [String], nonSoundCount: Int) {
+          warnings: [String], nonSoundCount: Int,
+          flattenedSequenceIDs: Set<Int>) {
         var warnings: [String] = []
         // 坐标键带维度：同坐标不同维度是两块，
         // 邻接绝不跨维度串链。
@@ -1314,6 +1322,7 @@ enum WCMcFolder {
         var clampedScoreCount = 0
         var noClockSequenceCount = 0
         var flattenedSequenceCount = 0
+        var flattenedSequenceIDs: Set<Int> = []
         var rejectedKeywordNotes: [String] = []
         // 先逐序列算原始节拍（时钟序列为绝对分数），
         // 再统一减全曲基准：绝不各序列各自归一化
@@ -1435,6 +1444,8 @@ enum WCMcFolder {
                     noClockSequenceCount += 1
                     if Set(rawAssigned).count <= 1 {
                         flattenedSequenceCount += 1
+                        flattenedSequenceIDs.insert(
+                            seqIndex + 1)
                     }
                 }
             }
@@ -1504,7 +1515,8 @@ enum WCMcFolder {
                 < ($1.sequence, $1.tick, $1.x, $1.y, $1.z)
         }
         return (events: events, sequenceCount: sequences.count,
-                warnings: warnings, nonSoundCount: nonSoundCount)
+                warnings: warnings, nonSoundCount: nonSoundCount,
+                flattenedSequenceIDs: flattenedSequenceIDs)
     }
 
     /// 解析命令里全部 scores={目标=值} 候选：区间 a..b
@@ -2802,7 +2814,11 @@ enum WCMcFolder {
                 nearDuplicateSequenceCount,
             droppedZeroVolumeCount: droppedZeroVolumeCount,
             pitchFoldedCount: pitchFoldedCount,
-            mergedNoteCount: mergedNoteCount)
+            mergedNoteCount: mergedNoteCount,
+            flattenedIncludedCount: mainMembers.filter {
+                result.flattenedSequenceIDs.contains(
+                    keptGroups[$0].id)
+            }.count)
         return (included, report)
     }
 
@@ -3187,6 +3203,22 @@ enum WCMcFolder {
         var report = selection.report
         // 实际函数名以报告为准（净化名+内容哈希）
         let base = report.functionName
+        // 压扁拦截：无时钟节拍的序列并入生成会把
+        // 整曲压到同一 tick 再摊成几秒齐响爆音
+        // （真机 4:42→0:10）。拒绝生成并指明正路：
+        // 工坊选曲注入（音符带真实秒数）或换带
+        // 时钟分数的存档。预览报告仍可看警告。
+        guard report.flattenedIncludedCount == 0 else {
+            throw WCError("已拒绝生成：存档里 "
+                + "\(report.flattenedIncludedCount) 段序列"
+                + "没识别到音乐时钟、链延迟全为 0，"
+                + "节拍被压扁，生成只会把整曲压成"
+                + "几秒齐响（总时长仅 "
+                + "\(mmss(report.durationTicks))）。"
+                + "这不是工坊选曲的音符；要注入选的歌，"
+                + "请用工坊「选存档注入函数」；要转存档"
+                + "已有音乐，请换带时钟分数的存档。")
+        }
         guard report.generatedNoteCount > 0 else {
             throw WCError("没有可生成的 playsound："
                 + "扫描 \(report.scannedNoteCount) 音，"

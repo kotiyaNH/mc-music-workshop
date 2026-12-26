@@ -1090,7 +1090,7 @@ extension UI2ExploreView {
 
     private func heroCard(_ track: CoreTrack,
                           cardWidth: CGFloat) -> some View {
-        let isCurrent: Bool = engine.currentTrack?.id == track.id
+        let isCurrent: Bool = engine.isCurrent(track)
         let melt: Color = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
         return ZStack(alignment: .bottomLeading) {
@@ -1411,7 +1411,7 @@ extension UI2ExploreView {
 
     private func playOrToggle(_ track: CoreTrack,
                               queue: [CoreTrack]) {
-        if engine.currentTrack?.id == track.id {
+        if engine.isCurrent(track) {
             // 接管本表面队列再 toggle：下一首按
             // 所见列表走，不回退旧表面队列
             engine.adoptQueue(queue)
@@ -1428,7 +1428,7 @@ extension UI2ExploreView {
     /// 曲时与 toggle 行为对齐，不再写「播放」却暂停。
     private func collectionPlayLabel(
         first: CoreTrack, fallback: String) -> String {
-        guard engine.currentTrack?.id == first.id else {
+        guard engine.isCurrent(first) else {
             return fallback
         }
         if engine.isPreparingPlayback { return "准备中" }
@@ -1500,7 +1500,7 @@ extension UI2ExploreView {
     }
 
     private func listRow(_ track: CoreTrack) -> some View {
-        let isCurrent = engine.currentTrack?.id == track.id
+        let isCurrent = engine.isCurrent(track)
         return Button {
             playOrToggle(track)
         } label: {
@@ -2052,7 +2052,7 @@ extension UI2ExploreView {
     /// 通道·时长行；点按播放（整卡按压缩放反馈）。
     private func albumCard(_ track: CoreTrack,
                            width: CGFloat) -> some View {
-        let isCurrent = engine.currentTrack?.id == track.id
+        let isCurrent = engine.isCurrent(track)
         let melt = palettes[track.id]?.cardBottomMeltColor
             ?? CoverPalette.fallback.cardBottomMeltColor
         return Button { playOrToggle(track) } label: {
@@ -2883,7 +2883,7 @@ extension UI2ExploreView {
     private func meltRow(_ track: CoreTrack, number: Int,
                          queue: [CoreTrack],
                          playlistID: String? = nil) -> some View {
-        let isCurrent = engine.currentTrack?.id == track.id
+        let isCurrent = engine.isCurrent(track)
         return HStack(spacing: DesignTokens.titleGap) {
             Text("\(number)")
                 .font(.system(size: 14, weight: .medium))

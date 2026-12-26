@@ -764,7 +764,7 @@ struct UI2SearchSoundView: View {
 
     private func resultRow(_ track: CoreTrack, title: String)
         -> some View {
-        let isCurrent = engine.currentTrack?.id == track.id
+        let isCurrent = engine.isCurrent(track)
         let isSelected = selectedIDs.contains(track.id)
         return Button {
             if selecting {
@@ -1158,7 +1158,7 @@ struct UI2ControlView: View {
 
     private func recentThumb(_ track: CoreTrack, title: String)
         -> some View {
-        let isCurrent = engine.currentTrack?.id == track.id
+        let isCurrent = engine.isCurrent(track)
         return Button {
             if isCurrent {
                 engine.adoptQueue(recentTracks.map(\.track))

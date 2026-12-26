@@ -646,6 +646,24 @@ final class CorePlayer: ObservableObject {
     /// setQueue(autoplay:false) 触发一次解析、紧接着
     /// 再 load(resume) 第二次解析，首解析纯浪费且
     /// 大曲切歌双倍等。调用方传 library.resumePosition。
+    /// 当前曲判定按核心字段全比对，不只 id：
+    /// id 只是文件名，同名文件被替换/重扫后
+    /// 元数据（时长/音数）已变时，旧快照不得
+    /// 冒充新选曲（真机大卡 3329 音 vs 面板
+    /// 3580 音、点选原地没反应）。字段不一致
+    /// 一律按新曲重载。
+    func isCurrent(_ track: CoreTrack) -> Bool {
+        guard let current = currentTrack else {
+            return false
+        }
+        return current.id == track.id
+            && current.url == track.url
+            && current.title == track.title
+            && current.duration == track.duration
+            && current.channelCount == track.channelCount
+            && current.noteCount == track.noteCount
+    }
+
     func playFromLibrary(_ track: CoreTrack,
                          queue tracks: [CoreTrack],
                          resumePosition: Double,
@@ -660,7 +678,7 @@ final class CorePlayer: ObservableObject {
         // 意图原样保留；autoplay 且尚无起播意图才
         // 补 play。失败曲不走此路，照常重载重试。
         // 要暂停当前曲的入口显式走 togglePlay。
-        if currentTrack?.id == track.id, !loadFailed {
+        if isCurrent(track), !loadFailed {
             adoptQueue(list)
             if autoplay, !wantsPlayback {
                 play()

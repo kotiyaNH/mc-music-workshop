@@ -321,7 +321,7 @@ struct UI2SettingsSheet: View {
                         statusText = "名称不能为空，未改动"
                     } else {
                         let wasCurrent =
-                            engine.currentTrack?.id == track.id
+                            engine.isCurrent(track)
                         let position = engine.position
                         // 准备中（解析/SF2 加载）已登记
                         // 的起播意图也算，同曲目菜单口径

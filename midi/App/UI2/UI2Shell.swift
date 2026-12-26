@@ -521,7 +521,7 @@ struct UI2DockCoverButton: View {
     /// 未播放时展示的首曲不上报，保持中性底。
     private func reportPlayback(_ palette: CoverPalette,
                                 for track: CoreTrack) {
-        guard engine.currentTrack?.id == track.id else { return }
+        guard engine.isCurrent(track) else { return }
         UI2AmbientStore.shared.setPlayback(palette)
     }
 
@@ -538,7 +538,7 @@ struct UI2DockCoverButton: View {
             return "打开播放页，暂无歌曲"
         }
         let name = library.displayTitle(for: track)
-        let state = engine.currentTrack?.id == track.id
+        let state = engine.isCurrent(track)
             ? (engine.isPreparingPlayback ? "准备中"
                : engine.loadFailed ? "播放失败"
                : engine.isPlaying ? "正在播放" : "已暂停")

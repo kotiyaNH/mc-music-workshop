@@ -289,7 +289,7 @@ struct UI2WorkshopView: View {
 
     private var sameTrackAsPlaying: Bool {
         guard let track = effectiveTrack else { return false }
-        return player.currentTrack?.id == track.id
+        return player.isCurrent(track)
     }
 
     private var mixerApplies: Bool {
@@ -496,7 +496,7 @@ struct UI2WorkshopView: View {
         parseError = nil
         let title = library.displayTitle(for: track)
         // 正在播放同一首时复用播放器已解析结果，免重读文件
-        let playingParsed = player.currentTrack?.id == track.id
+        let playingParsed = player.isCurrent(track)
             ? player.parsed : nil
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> WCSong in

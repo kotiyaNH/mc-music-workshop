@@ -81,10 +81,10 @@ final class WCMcFolderStore: ObservableObject {
             ? cleaned : nil
         guard value != workshopSongTitle else { return }
         workshopSongTitle = value
-        if !songDisplayNameEdited, detectedTitle == nil {
-            songDisplayName = value ?? ""
-            autoSongDisplayName = value
-        }
+        // 断借名（27.8.7）：存档扫描的音符与工坊
+        // 选曲不是同一首，导入曲名绝不跟随工坊名
+        // 预填——借名正是「选的和播的不是一个」
+        // 的来源。工坊所选只作只读对照行。
     }
 
     /// 视图下传所选实际语法并刷新生成预览。
@@ -147,7 +147,8 @@ final class WCMcFolderStore: ObservableObject {
             return detectedTitle
         }
         if !edited.isEmpty { return edited }
-        if let workshopSongTitle { return workshopSongTitle }
+        // 不回落工坊选曲名：标题必须与音符同源
+        // （存档识别名/手改名），无名退函数名。
         return mcWorkshopFunctionName(outputName: outputName)
     }
     /// 用户编辑输出名时调用（区分自动预填与手动改动）。
@@ -278,10 +279,8 @@ final class WCMcFolderStore: ObservableObject {
                     // 按工坊所选原名重新预填（无则空）
                     self.songNameSaveID = nil
                     self.songDisplayNameEdited = false
-                    self.songDisplayName =
-                        self.workshopSongTitle ?? ""
-                    self.autoSongDisplayName =
-                        self.workshopSongTitle
+                    self.songDisplayName = ""
+                    self.autoSongDisplayName = nil
                     let states = imported.saves.map {
                         "「\($0.name)」进来时\($0.encryptionState.label)"
                     }.joined(separator: "；")
@@ -648,10 +647,14 @@ final class WCMcFolderStore: ObservableObject {
                 // 回执带实际语法/生成计数/全部警告
                 // （主簇外排除、Jaccard 去重、摊开、
                 // vol=0 丢弃、折叠）与 level.dat 说明。
-                let receipt = "实际语法：\(report.syntax.label)；"
+                let receipt = "来源：存档「\(save.name)」"
+                    + "扫描的歌（非工坊选曲），曲名"
+                    + "「\(disp)」；实际语法："
+                    + "\(report.syntax.label)；"
                     + "生成 \(report.generatedNoteCount) 音"
                     + "（扫描 \(report.scannedNoteCount) 音，"
-                    + "时长 \(report.durationTicks) tick）；"
+                    + "时长 \(WCMcFolder.mmss(report.durationTicks))"
+                    + " / \(report.durationTicks) tick）；"
                     + levelNote + "；"
                     + (conflictNotes + report.warnings)
                         .joined(separator: "；")
@@ -755,8 +758,8 @@ final class WCMcFolderStore: ObservableObject {
             songNameSaveID = save.id
             detectedTitle = nil
             songDisplayNameEdited = false
-            songDisplayName = workshopSongTitle ?? ""
-            autoSongDisplayName = workshopSongTitle
+            songDisplayName = ""
+            autoSongDisplayName = nil
         }
         if !outputNameEdited
             || outputName == autoOutputName {
@@ -785,8 +788,8 @@ final class WCMcFolderStore: ObservableObject {
                     // 活动栏以它为默认最高优先级。
                     self.detectedTitle = scanned.detectedTitle
                     if !self.songDisplayNameEdited {
+                        // 只认存档识别名，不借工坊选曲名
                         let prefill = scanned.detectedTitle
-                            ?? self.workshopSongTitle
                         self.songDisplayName = prefill ?? ""
                         self.autoSongDisplayName = prefill
                     }
@@ -1864,7 +1867,9 @@ struct WCMcFolderSection: View {
             // 一致）；预览未就绪才显示扫描口径并
             // 明说，绝不拿扫描数冒充生成数。
             if let preview = store.generationPreview {
-                Text("将生成 \(preview.generatedNoteCount.formatted()) 音 · "
+                Text("来源：存档「\(result.saveName)」扫描"
+                    + "（非工坊选曲）· 将生成 "
+                    + "\(preview.generatedNoteCount.formatted()) 音 · "
                     + "时长 \(preview.durationTicks.formatted()) tick"
                     + "（\(WCMcFolder.mmss(preview.durationTicks))）· "
                     + "\(preview.syntax.label)")

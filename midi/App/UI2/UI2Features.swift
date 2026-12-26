@@ -725,7 +725,7 @@ struct UI2FeaturesView: View {
         // 也重播，且点按即 recordPlayed——解析
         // 失败的曲也被记进最近播放。最近播放
         // 只由真起播回调 onTrackStarted 记。
-        if player.currentTrack?.id == start.id {
+        if player.isCurrent(start) {
             player.adoptQueue(queue)
             player.togglePlay()
         } else {
@@ -2264,7 +2264,7 @@ struct UI2RecommendView: View {
         else { return }
         // 同歌单入口统一口径：当前曲接管+toggle，
         // 别的曲带 resume 单 load，不预记最近播放
-        if player.currentTrack?.id == track.id {
+        if player.isCurrent(track) {
             player.adoptQueue(queue)
             player.togglePlay()
         } else {

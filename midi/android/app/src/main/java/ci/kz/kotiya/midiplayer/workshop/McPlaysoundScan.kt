@@ -74,6 +74,8 @@ object McPlaysoundScan {
         val droppedZeroVolume: Int = 0,
         /** 近重复 Jaccard>=0.9 去重序列数（丢弃子集）。 */
         val nearDuplicateSequences: Int = 0,
+        /** 并入生成的压扁序列数（>0 拒绝生成）。 */
+        val flattenedIncludedCount: Int = 0,
     )
 
     /** 生成的一个导出文件（文件名 + 内容字节）。 */
@@ -399,6 +401,8 @@ object McPlaysoundScan {
             detectedTitle = detectTitle(facedBlocks),
             droppedZeroVolume = seq.droppedZeroVolume,
             nearDuplicateSequences = seq.nearDuplicateSequences,
+            flattenedIncludedCount =
+                seq.flattenedIncludedCount,
         )
     }
 
@@ -708,6 +712,7 @@ object McPlaysoundScan {
         val nearDuplicateSequences: Int = 0,
         /** 去重/排除前原曲时长（生成不截尾）。 */
         val originalDurationTicks: Int = 0,
+        val flattenedIncludedCount: Int = 0,
     )
 
     /** 剥 execute 包装（网易/国际，可嵌套），露内层命令。 */
@@ -1168,6 +1173,7 @@ object McPlaysoundScan {
         var clampedScoreCount = 0
         var noClockSequenceCount = 0
         var flattenedSequenceCount = 0
+        val flattenedOrders = mutableSetOf<Int>()
         val rejectedNotes = mutableListOf<String>()
         val pending = mutableListOf<PendingSeq>()
         for ((seqIndex, order) in sequences.withIndex()) {
@@ -1276,6 +1282,7 @@ object McPlaysoundScan {
                     noClockSequenceCount++
                     if (rawTicks.toSet().size <= 1) {
                         flattenedSequenceCount++
+                        flattenedOrders.add(seqIndex)
                     }
                 }
             }
@@ -1568,6 +1575,9 @@ object McPlaysoundScan {
             droppedZeroVolume = droppedZeroVolume,
             nearDuplicateSequences = nearDuplicateSequences,
             originalDurationTicks = originalDurationTicks,
+            flattenedIncludedCount = kept.count {
+                it.order in flattenedOrders
+            },
         )
     }
 
@@ -2349,6 +2359,17 @@ object McPlaysoundScan {
         val sanitized = sanitizeOutputName(
             outputName, "playsound",
         )
+        // 压扁拦截（同 iOS）：无时钟节拍生成只会
+        // 把整曲压成几秒齐响，拒绝并指明正路。
+        require(result.flattenedIncludedCount == 0) {
+            "已拒绝生成：存档里 " +
+                "${result.flattenedIncludedCount} 段序列" +
+                "没识别到音乐时钟、链延迟全为 0，节拍" +
+                "被压扁，生成只会把整曲压成几秒齐响。" +
+                "这不是工坊选曲的音符；要注入选的歌，" +
+                "请用工坊选曲注入；要转存档已有音乐，" +
+                "请换带时钟分数的存档。"
+        }
         val schedule = scheduleNotes(result)
         val notes = schedule.notes
         require(notes.isNotEmpty()) { "没有可生成的 playsound 音符" }
