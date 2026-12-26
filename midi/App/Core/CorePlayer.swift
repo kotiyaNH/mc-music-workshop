@@ -1660,9 +1660,14 @@ final class CorePlayer: ObservableObject {
         track.append(contentsOf: [
             0x00, 0xC0 | UInt8(channel),
             UInt8(clamping: program)])
+        // 试听增益走 velocity：AVMIDIPlayer 无
+        // volume 成员（2026-12-23 与 12-26 两次
+        // 编译翻车），主音量缩放到 100 基准。
+        let auditionVelocity = UInt8(clamping:
+            max(1, Int((100 * masterVolume).rounded())))
         track.append(contentsOf: [
             0x00, 0x90 | UInt8(channel),
-            UInt8(pitch), 100])
+            UInt8(pitch), auditionVelocity])
         // 576 ticks @480ppq/120bpm = 0.6s，VLQ 编码
         track.append(contentsOf: [0x84, 0x40,
                                   0x80 | UInt8(channel),
@@ -1709,11 +1714,6 @@ final class CorePlayer: ObservableObject {
             }
             return
         }
-        // 试听音量跟主音量走（同音符盒试听只吃
-        // masterGain、不吃通道增益）：旧版不设
-        // volume 恒 1.0，主音量调小后试听仍满
-        // 音量炸耳、与实际播放响度对不上。
-        player.volume = masterVolume
         player.prepareToPlay()
         auditionPlayer = player
         player.play()

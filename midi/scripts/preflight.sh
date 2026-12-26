@@ -449,6 +449,12 @@ fi
 say "6b. 离线模拟门 (Infinity Heaven 计数口径+双语法不变量)"
 python3 midi/scripts/offline_sim_check.py || FAIL=1
 
+
+say "6c. AVMIDIPlayer API 门 (无 volume/pause 成员, 两次翻车)"
+if grep -nE '(midiPlayer|auditionPlayer|player)\.(volume|pause\()' midi/App/Core/CorePlayer.swift | grep -v '^.*://'; then
+  bad "AVMIDIPlayer 无 volume/pause 成员，试听增益走 velocity"
+else echo "AVMIDIPlayer API 门通过"; fi
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
