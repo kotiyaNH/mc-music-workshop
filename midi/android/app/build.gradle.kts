@@ -59,8 +59,8 @@ android {
         applicationId = "ci.kz.kotiya.midiplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 71
-        versionName = "27.8.7"
+        versionCode = 72
+        versionName = "27.8.8"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -131,14 +131,17 @@ android {
 }
 
 dependencies {
-    val bom = platform("androidx.compose:compose-bom:2024.12.01")
+    val bom = platform("androidx.compose:compose-bom:2026.02.00")
     implementation(bom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Mochi Compose 0.7.0（官方 feice11，0.7.1 未发布勿写）：
+    // iOS 风动效/G2 圆角/AGSL 液态玻璃，逐屏替换安卓 UI
+    implementation("io.github.feice11:mochi-compose:0.7.0")
 }

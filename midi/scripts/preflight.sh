@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.7}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-105}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-71}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.8}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-106}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-72}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -487,6 +487,26 @@ grep -q "来源：存档" midi/App/UI2/McFolderUI.swift \
 grep -q "current.noteCount == track.noteCount" midi/App/Core/CorePlayer.swift \
   || bad "isCurrent 快照比对丢失"
 echo "来源/时长守恒门通过"
+
+say "6f. Mochi 重构门 (安卓 UI 库接入/功能不丢, 27.8.8)"
+# 依赖坐标与工具链对齐（0.7.1 未发布，写了必拉不到）
+grep -q 'io.github.feice11:mochi-compose:0.7.0' midi/android/app/build.gradle.kts \
+  || bad "Mochi 依赖丢失或版本漂移（0.7.1 未发布勿写）"
+grep -q 'compose-bom:2026.02.00' midi/android/app/build.gradle.kts \
+  || bad "Compose BOM 未对齐库要求 2026.02.00"
+grep -q 'kotlin.plugin.compose.*2.3.21' midi/android/build.gradle.kts \
+  || bad "Kotlin Compose 编译器未对齐 2.3.21"
+# 主题桥接与第一批替换在位
+grep -q "mochiGlassMaterials()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt \
+  || bad "Mochi 玻璃材质桥接丢失"
+grep -q "MochiFilterSegmented" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt \
+  || bad "曲库 Mochi 分段丢失"
+grep -q "回收站" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt \
+  || bad "回收站动作钮丢失（功能一项不少）"
+# 窗口系统保留原实现（主打卖点，库组件不许碰）
+grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt \
+  || bad "红绿灯窗口系统被动"
+echo "Mochi 重构门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

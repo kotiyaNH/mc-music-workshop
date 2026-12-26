@@ -642,9 +642,9 @@ internal fun Ui2LibraryPanel(
                 headerActions()
                 Spacer(Modifier.width(8.dp))
             }
-            Ui2GhostButton("走带") { onOpenWindow(Win2Kind.TRANSPORT) }
+            MochiGhostButton("走带") { onOpenWindow(Win2Kind.TRANSPORT) }
             Spacer(Modifier.width(8.dp))
-            Ui2PrimaryButton("导入 MIDI") { onImportMidi() }
+            MochiPrimaryButton("导入 MIDI") { onImportMidi() }
         }
         val filterChips: @Composable () -> Unit = {
             // 窄窗横滑不裁：入口+三 chip+回收站超宽时可滑到
@@ -653,12 +653,29 @@ internal fun Ui2LibraryPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (panelWidth < 560.dp) headerActions()
-                // 27.8.7 与 iOS 曲库分段同量级：视觉高 48dp
-                Ui2Chip("全部 ${tracks.size}", filter == "all", large = true) { filter = "all" }
-                Ui2Chip("收藏 ${favorites.size}", filter == "fav", large = true) { filter = "fav" }
-                Ui2Chip("最近", filter == "recent", large = true) { filter = "recent" }
+                // 27.8.8 Mochi 分段：高 48 与旧 large chip 同档，
+                // 果冻滑块/拖尾/滑选触感；回收站是动作钮不进分段
+                MochiFilterSegmented(
+                    labels = listOf(
+                        "全部 ${tracks.size}",
+                        "收藏 ${favorites.size}",
+                        "最近",
+                    ),
+                    selectedIndex = when (filter) {
+                        "fav" -> 1
+                        "recent" -> 2
+                        else -> 0
+                    },
+                    onSelect = { index ->
+                        filter = when (index) {
+                            1 -> "fav"
+                            2 -> "recent"
+                            else -> "all"
+                        }
+                    },
+                )
                 if (trash.isNotEmpty()) {
-                    Ui2Chip("回收站 ${trash.size}", selected = false, large = true) {
+                    MochiActionChip("回收站 ${trash.size}") {
                         onOpenWindow(Win2Kind.SETTINGS)
                     }
                 }

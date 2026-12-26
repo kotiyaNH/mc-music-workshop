@@ -143,27 +143,9 @@ internal fun Ui2FeaturesEntryButton(
     modifier: Modifier = Modifier,
 ) {
     var open by remember { mutableStateOf(false) }
-    val interaction = remember { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
-    Box(
-        modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.Capsule)
-            .background(Ui2.CardFillSoft)
-            .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .clickable(
-                interactionSource = interaction, indication = null,
-            ) { open = true }
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Text(
-            "歌单 · 工具",
-            color = Win.TextMain,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+    // 27.8.8 Mochi 入口胶囊：高 48 与筛选行同高，补防连点守卫
+    Box(modifier) {
+        MochiEntryButton("歌单 · 工具") { open = true }
     }
     if (open) {
         Dialog(

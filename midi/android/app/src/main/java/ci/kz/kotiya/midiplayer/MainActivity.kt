@@ -76,6 +76,10 @@ import ci.kz.kotiya.midiplayer.ui2.Ui2SoundPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2TracksPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2TransportPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2WorkshopPanel
+import ui.feice.mochi.theme.ColorSchemeMode
+import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.ThemeController
+import ui.feice.mochi.theme.mochiGlassMaterials
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellCoverState
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellImportActions
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellRoot
@@ -205,7 +209,26 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
             onSurface = Color(0xFF0A0A0A),
         )
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    // Mochi 主题桥接（27.8.8）：莫奈取色随 App 深浅设置走，
+    // 液态玻璃材质开启；系统栏图标仍由上方 SideEffect 管，
+    // 窗口系统与间距 token 不动。MaterialTheme 保留供存量组件。
+    val mochiController = remember(themeMode) {
+        ThemeController(
+            when (themeMode) {
+                ThemeMode.SYSTEM -> ColorSchemeMode.MonetSystem
+                ThemeMode.LIGHT -> ColorSchemeMode.MonetLight
+                ThemeMode.DARK -> ColorSchemeMode.MonetDark
+            },
+        )
+    }
+    MaterialTheme(colorScheme = scheme) {
+        MochiTheme(
+            controller = mochiController,
+            materials = mochiGlassMaterials(),
+            systemBarAppearance = false,
+            content = content,
+        )
+    }
 }
 
 /** 保存选择器待落盘请求：源文件 + 建议名 + 记录类型。 */
